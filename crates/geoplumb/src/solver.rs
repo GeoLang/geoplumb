@@ -13,12 +13,13 @@
 //!
 //! an empty link is not always a failure: registered adapters (transforms
 //! whose template constraint leaves their retargeted fields free) are
-//! tried against the failing link, and one whose bridged output meets the
-//! demand is spliced in before re-solving. the solver never knows which
+//! chained breadth first against the failing link, and the first adapter of
+//! the shortest chain whose output meets the demand is spliced in before
+//! re-solving, the rest of the chain on the next round. the solver never knows which
 //! caps field an adapter fixes, the element's constraint declares it
 
 use crate::caps::{Caps, CapsSet, Constraint, FieldMask, conflicting_fields, meet};
-use crate::element::Adapter;
+use crate::element::{Adapter, Transform};
 use crate::error::{Error, Result};
 use crate::graph::{Graph, Node, NodeId};
 
@@ -36,7 +37,7 @@ pub fn solve(graph: &mut Graph) -> Result<Vec<Caps>> {
     let edges: usize = (0..graph.len())
         .map(|i| graph.parents(NodeId(i)).len())
         .sum();
-    for _ in 0..=edges {
+    for _ in 0..=edges * MAX_ADAPTER_CHAIN {
         match try_solve(graph)? {
             Outcome::Solved(caps) => return Ok(caps),
             Outcome::NeedsPlug {
@@ -257,9 +258,8 @@ fn no_common_value(fields: &[&str]) -> String {
     }
 }
 
-/// try each registered adapter against the failing link: one whose bridged
-/// output meets the demand gets spliced, in registration order, taking the
-/// bridged set's first pattern. otherwise the link fails as before
+const MAX_ADAPTER_CHAIN: usize = 3;
+
 fn plug_or_fail(
     adapters: &[Adapter],
     demand: &CapsSet,
@@ -268,28 +268,78 @@ fn plug_or_fail(
     parent: usize,
     child: usize,
 ) -> Result<Outcome> {
-    for adapter in adapters {
-        let bridged = meet(&adapter.template.output_set(offer), demand, coupling);
-        for alt in &bridged.alternatives {
-            if let Some(element) = (adapter.build)(alt) {
-                return Ok(Outcome::NeedsPlug {
-                    parent,
-                    child,
-                    element,
-                });
-            }
-        }
+    if let Some(element) = first_adapter_of_shortest_chain(adapters, demand, offer, coupling) {
+        return Ok(Outcome::NeedsPlug {
+            parent,
+            child,
+            element,
+        });
     }
     Err(Error::EmptyLink {
         upstream: NodeId(parent),
         downstream: NodeId(child),
         detail: format!(
-            "producer offers {:?}, consumer side needs {:?}, no adapter bridges it{}",
+            "producer offers {:?}, consumer side needs {:?}, no adapter chain bridges it{}",
             offer.alternatives,
             demand.alternatives,
             no_common_value(&conflicting_fields(demand, offer, coupling))
         ),
     })
+}
+
+fn build_first(adapter: &Adapter, target: &CapsSet) -> Option<Box<dyn Transform>> {
+    target
+        .alternatives
+        .iter()
+        .find_map(|alt| (adapter.build)(alt))
+}
+
+fn first_adapter_of_shortest_chain(
+    adapters: &[Adapter],
+    demand: &CapsSet,
+    offer: &CapsSet,
+    coupling: Option<FieldMask>,
+) -> Option<Box<dyn Transform>> {
+    let mut paths: Vec<(Vec<usize>, CapsSet)> = vec![(Vec::new(), offer.clone())];
+    for _ in 0..MAX_ADAPTER_CHAIN {
+        let mut longer = Vec::new();
+        for (path, reached) in &paths {
+            for (index, adapter) in adapters.iter().enumerate() {
+                let next = adapter.template.output_set(reached);
+                if next.is_empty() || next == *reached {
+                    continue;
+                }
+                let mut chain = path.clone();
+                chain.push(index);
+                let bridged = meet(&next, demand, coupling);
+                if !bridged.is_empty()
+                    && let Some(element) = build_chain_head(adapters, &chain, offer, &bridged)
+                {
+                    return Some(element);
+                }
+                longer.push((chain, next));
+            }
+        }
+        paths = longer;
+    }
+    None
+}
+
+fn build_chain_head(
+    adapters: &[Adapter],
+    chain: &[usize],
+    offer: &CapsSet,
+    bridged: &CapsSet,
+) -> Option<Box<dyn Transform>> {
+    let head = &adapters[chain[0]];
+    let target = match chain.get(1) {
+        None => bridged.clone(),
+        Some(&second) => head
+            .template
+            .output_set(offer)
+            .intersect(&adapters[second].template.input_set()),
+    };
+    build_first(head, &target)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -9,8 +9,11 @@ use futures::future::BoxFuture;
 use geoplumb::caps::{
     CapsPattern, CapsSet, Constraint, RasterPattern, SetField, TensorPattern, ValueKind,
 };
+use geoplumb::chunk::{TensorChunk, TensorData};
 use geoplumb::element::{Source, Transform};
-use geoplumb::elements::{Hillshade, RasterSrc, TensorConv, ToRaster, ToTensor};
+use geoplumb::elements::{
+    ClassRule, Hillshade, RasterSrc, TensorConv, ToClasses, ToRaster, ToTensor,
+};
 use geoplumb::{Bbox, Chunk, Crs, Engine, Error, Graph, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
@@ -151,16 +154,40 @@ fn multi_channel_tensor_cannot_satisfy_a_single_band_consumer() {
     }
 }
 
-#[test]
-fn raster_source_cannot_feed_a_tensor_element_directly() {
+#[tokio::test]
+async fn raster_source_feeding_a_tensor_element_gets_unit_scale_to_tensor_spliced() {
     let mut g = Graph::new();
     let raster = g.add_source(Box::new(src()));
-    g.add_transform(raster, Box::new(conv()));
-    match Engine::new(g, 64 << 20) {
-        Err(Error::EmptyLink { .. }) => {}
-        Err(other) => panic!("expected EmptyLink, got {other:?}"),
-        Ok(_) => panic!("kind mismatch must fail negotiation"),
-    }
+    let plugged = g.add_transform(raster, Box::new(conv()));
+    let explicit_tensor = g.add_transform(
+        raster,
+        Box::new(ToTensor {
+            scales: vec![1.0; CHANNELS],
+            offsets: vec![0.0; CHANNELS],
+        }),
+    );
+    let explicit = g.add_transform(explicit_tensor, Box::new(conv()));
+    let engine = Engine::new(g, 64 << 20).unwrap();
+
+    let req = WindowReq {
+        bbox: window(16, 16, 80, 64),
+        resolution: CELL,
+        time: None,
+    };
+    let plugged = engine
+        .pull(plugged, req)
+        .await
+        .unwrap()
+        .into_tensor()
+        .unwrap();
+    let explicit = engine
+        .pull(explicit, req)
+        .await
+        .unwrap()
+        .into_tensor()
+        .unwrap();
+    assert_eq!(plugged.channels, CHANNELS as u16);
+    assert_eq!(plugged.system(), explicit.system());
 }
 
 #[test]
@@ -378,4 +405,91 @@ async fn tensor_chunks_spill_to_disk_and_reload() {
         "reloaded tensor differs from the computed one"
     );
     assert_eq!(again.channels, CHANNELS as u16);
+}
+
+fn classes_of(rule: ClassRule, channels: &[[f32; 4]]) -> geoplumb::Result<Vec<f64>> {
+    let bbox = window(0, 0, 2, 2);
+    let tensor = Chunk::Tensor(TensorChunk {
+        data: TensorData::System(channels.concat()),
+        channels: channels.len() as u16,
+        bbox,
+        resolution: CELL,
+        crs: Crs::WGS84,
+    });
+    let req = WindowReq {
+        bbox,
+        resolution: CELL,
+        time: None,
+    };
+    let classes = ToClasses { rule }.compute(&req, &tensor)?;
+    let band = classes.raster()?.bands.band(0).unwrap().to_raster();
+    Ok(band.data().to_vec())
+}
+
+fn same_classes(got: &[f64], want: [f64; 4]) -> bool {
+    got.iter()
+        .zip(want)
+        .all(|(g, w)| g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan()))
+}
+
+#[test]
+fn argmax_takes_the_first_largest_channel_and_nan_is_nodata() {
+    let got = classes_of(
+        ClassRule::Argmax,
+        &[
+            [0.1, 5.0, 2.0, f32::NAN],
+            [0.9, 1.0, 2.0, 0.0],
+            [0.3, 4.0, 1.0, 1.0],
+        ],
+    )
+    .unwrap();
+    assert!(same_classes(&got, [1.0, 0.0, 0.0, f64::NAN]), "{got:?}");
+}
+
+#[test]
+fn sigmoid_threshold_marks_logits_at_or_above_it() {
+    let got = classes_of(
+        ClassRule::SigmoidThreshold(0.5),
+        &[[-1.0, 0.0, 2.0, f32::NAN]],
+    )
+    .unwrap();
+    assert!(same_classes(&got, [0.0, 1.0, 1.0, f64::NAN]), "{got:?}");
+}
+
+#[test]
+fn codes_pass_through_and_a_fraction_fails() {
+    let got = classes_of(ClassRule::Codes, &[[0.0, 3.0, 254.0, f32::NAN]]).unwrap();
+    assert!(same_classes(&got, [0.0, 3.0, 254.0, f64::NAN]), "{got:?}");
+    assert!(classes_of(ClassRule::Codes, &[[0.0, 2.5, 1.0, 1.0]]).is_err());
+}
+
+#[test]
+fn classes_are_one_categorical_u8_band() {
+    let mut g = Graph::new();
+    let raster = g.add_source(Box::new(one_band_src()));
+    let tensor = g.add_transform(raster, Box::new(to_tensor_one_band()));
+    let classes = g.add_transform(
+        tensor,
+        Box::new(ToClasses {
+            rule: ClassRule::SigmoidThreshold(0.5),
+        }),
+    );
+    let engine = Engine::new(g, 64 << 20).unwrap();
+    let caps = engine.caps(classes).raster();
+    assert_eq!(caps.bands, 1);
+    assert_eq!(
+        caps.dtypes,
+        geoplumb::caps::BandDtypes::from(geoplumb::caps::Dtype::U8 { nodata: Some(255) })
+    );
+    assert_eq!(
+        caps.value_kinds,
+        geoplumb::caps::BandKinds::from(ValueKind::Categorical)
+    );
+}
+
+fn to_tensor_one_band() -> ToTensor {
+    ToTensor {
+        scales: vec![1.0],
+        offsets: vec![0.0],
+    }
 }

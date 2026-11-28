@@ -7,6 +7,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use geoplumb::elements::{GpkgSrc, write_geopackage};
 use geoplumb::{Bbox, Crs, Source, VectorFeature, WindowReq};
+use geoplumb_server::ExportQuery;
+use geoplumb_server::chips::{ChipsQuery, Sampling, write_chips};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
 use projicio_core::Transform;
@@ -1042,4 +1044,174 @@ fn geoplumb_info_prints_what_the_cog_declares() {
          - 300 x 200\n\
          - 150 x 100\n"
     );
+}
+
+const CHIP_PX: usize = 100;
+
+fn chips_layer_file(dir: &Path) -> std::path::PathBuf {
+    let dem = write_dem(dir);
+    let text = format!(
+        r#"
+[[layer]]
+name = "dem"
+source = {{ kind = "cog", path = "{dem}" }}
+
+[[layer]]
+name = "classes"
+source = {{ kind = "cog", path = "{dem}" }}
+gray = {{ min = 0.0, max = 3.0 }}
+
+[[layer.op]]
+kind = "reclassify"
+classes = [
+    {{ min = 0.0, max = 500.0, value = 1.0 }},
+    {{ min = 500.0, max = 1000.0, value = 2.0 }},
+]
+"#
+    );
+    let path = dir.join("layers.toml");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn chips_query(count: Option<usize>, seed: u64, validation: f64, block: usize) -> ChipsQuery {
+    ChipsQuery {
+        image: "dem".into(),
+        label: "classes".into(),
+        window: ExportQuery {
+            bbox: format!("{ORIGIN_X},46.6,7.6,{ORIGIN_Y}"),
+            crs: "EPSG:4326".into(),
+            resolution: CELL,
+            t: None,
+        },
+        size: CHIP_PX,
+        sampling: match count {
+            Some(count) => Sampling::Random { count },
+            None => Sampling::Grid,
+        },
+        seed,
+        validation,
+        block,
+    }
+}
+
+fn chip_index(output: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(output.join("chips.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn chip_cell(chip: &serde_json::Value) -> (usize, usize) {
+    let id = chip["id"].as_str().unwrap();
+    let (col, row) = id.split_once('_').unwrap();
+    (col.parse().unwrap(), row.parse().unwrap())
+}
+
+fn chip_pixels(output: &Path, chip: &serde_json::Value, kind: &str) -> Raster {
+    let path = output
+        .join(chip["split"].as_str().unwrap())
+        .join(kind)
+        .join(format!("{}.tif", chip["id"].as_str().unwrap()));
+    let bytes = std::fs::read(path).unwrap();
+    let reader = CogReader::open(bytes.as_slice()).unwrap();
+    reader.read_window(0, 0, 0, CHIP_PX, CHIP_PX).unwrap()
+}
+
+#[tokio::test]
+async fn chips_cover_the_window_on_its_grid_and_keep_each_block_in_one_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = chips_layer_file(dir.path());
+    let output = dir.path().join("chips");
+    let written = write_chips(&layers, chips_query(None, 3, 0.5, 2), &output)
+        .await
+        .unwrap();
+    assert_eq!(written.train + written.validation, 24);
+    assert!(written.train > 0 && written.validation > 0);
+
+    let index = chip_index(&output);
+    assert_eq!(index.len(), 24);
+    let mut block_splits: HashMap<(usize, usize), String> = HashMap::new();
+    for chip in &index {
+        let (col, row) = chip_cell(chip);
+        let split = chip["split"].as_str().unwrap().to_string();
+        let earlier = block_splits
+            .entry((col / 2, row / 2))
+            .or_insert(split.clone());
+        assert_eq!(*earlier, split, "chip {col}_{row} left its block's split");
+
+        let image = chip_pixels(&output, chip, "images");
+        let labels = chip_pixels(&output, chip, "labels");
+        for r in 0..CHIP_PX {
+            for c in 0..CHIP_PX {
+                let lon = ORIGIN_X + ((col * CHIP_PX + c) as f64 + 0.5) * CELL;
+                let lat = ORIGIN_Y - ((row * CHIP_PX + r) as f64 + 0.5) * CELL;
+                let height = dem_at(lon, lat);
+                assert!((image.get(r, c).unwrap() - height).abs() < 1e-9);
+                let class = if height < 500.0 { 1.0 } else { 2.0 };
+                assert_eq!(labels.get(r, c).unwrap(), class);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn chip_stats_are_the_mean_and_deviation_of_the_training_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = chips_layer_file(dir.path());
+    let output = dir.path().join("chips");
+    write_chips(&layers, chips_query(None, 5, 0.3, 1), &output)
+        .await
+        .unwrap();
+
+    let mut values = Vec::new();
+    for chip in chip_index(&output) {
+        if chip["split"] == "train" {
+            values.extend_from_slice(chip_pixels(&output, &chip, "images").data());
+        }
+    }
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+    let stats: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(output.join("stats.json")).unwrap()).unwrap();
+    assert!((stats["mean"][0].as_f64().unwrap() - mean).abs() < 1e-6);
+    assert!((stats["std"][0].as_f64().unwrap() - variance.sqrt()).abs() < 1e-6);
+    let class_total: u64 = stats["class_pixels"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|count| count.as_u64().unwrap())
+        .sum();
+    assert_eq!(class_total, values.len() as u64);
+}
+
+#[tokio::test]
+async fn random_chips_take_the_count_and_repeat_with_their_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = chips_layer_file(dir.path());
+    let mut chosen = Vec::new();
+    for (run, seed) in [(0, 1), (1, 1), (2, 2)] {
+        let output = dir.path().join(format!("chips-{run}"));
+        write_chips(&layers, chips_query(Some(5), seed, 0.0, 1), &output)
+            .await
+            .unwrap();
+        let mut cells: Vec<(usize, usize)> = chip_index(&output).iter().map(chip_cell).collect();
+        cells.sort();
+        assert_eq!(cells.len(), 5);
+        chosen.push(cells);
+    }
+    assert_eq!(chosen[0], chosen[1]);
+    assert_ne!(chosen[0], chosen[2]);
+}
+
+#[tokio::test]
+async fn chips_refuse_a_directory_that_holds_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = chips_layer_file(dir.path());
+    let message = write_chips(&layers, chips_query(None, 1, 0.2, 1), dir.path())
+        .await
+        .err()
+        .unwrap();
+    assert!(message.contains("not empty"), "{message}");
 }

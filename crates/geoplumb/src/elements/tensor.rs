@@ -1,19 +1,17 @@
 //! tensor elements, pure rust. `ToTensor` scales raster bands into CHW f32
 //! channels, `TensorConv` runs a 3x3 kernel per channel with one pixel of
-//! halo, `ToRaster` hands channels back as raster bands. inference itself
-//! lives outside this repo, these are the windowed pre- and post-processing
-//! ends of it
+//! halo, `ToRaster` hands channels back as raster bands
 
-use crate::bands::RasterBands;
+use crate::bands::{RasterBands, narrowed_raster};
 use crate::caps::{
     BandDtypes, BandKinds, Caps, CapsPattern, CapsSet, Constraint, Dtype, FieldMask, RasterPattern,
     SetField, TensorDtype, TensorPattern, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk, TensorChunk, TensorData};
-use crate::element::Transform;
+use crate::element::{Adapter, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
-use terrano_core::{SampleGrid, TypedBand};
+use terrano_core::{Raster, SampleGrid, TypedBand};
 
 /// fields a raster to tensor transform carries over: the common fields plus
 /// the plane count, which couples raster bands to tensor channels so a band
@@ -37,6 +35,39 @@ pub struct ToTensor {
     pub offsets: Vec<f32>,
 }
 
+fn raster_to_tensor(channels: SetField<u16>) -> Constraint {
+    Constraint::Derived {
+        input: CapsSet::one(CapsPattern::Raster(RasterPattern::default())),
+        passthrough: cross_kind_passthrough(),
+        output: CapsPattern::Tensor(TensorPattern {
+            dtype: SetField::one(TensorDtype::F32),
+            channels,
+            ..TensorPattern::default()
+        }),
+    }
+}
+
+impl ToTensor {
+    pub fn adapter() -> Adapter {
+        Adapter {
+            template: raster_to_tensor(SetField::Any),
+            build: Box::new(|target| {
+                let CapsPattern::Tensor(tensor) = target else {
+                    return None;
+                };
+                let SetField::OneOf(channels) = &tensor.channels else {
+                    return None;
+                };
+                let channels = usize::from(*channels.first()?);
+                Some(Box::new(ToTensor {
+                    scales: vec![1.0; channels],
+                    offsets: vec![0.0; channels],
+                }) as Box<dyn Transform>)
+            }),
+        }
+    }
+}
+
 impl Transform for ToTensor {
     fn identity(&self) -> String {
         format!(
@@ -46,15 +77,7 @@ impl Transform for ToTensor {
     }
 
     fn constraint(&self) -> Constraint {
-        Constraint::Derived {
-            input: CapsSet::one(CapsPattern::Raster(RasterPattern::default())),
-            passthrough: cross_kind_passthrough(),
-            output: CapsPattern::Tensor(TensorPattern {
-                dtype: SetField::one(TensorDtype::F32),
-                channels: SetField::one(self.scales.len() as u16),
-                ..TensorPattern::default()
-            }),
-        }
+        raster_to_tensor(SetField::one(self.scales.len() as u16))
     }
 
     fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
@@ -231,6 +254,107 @@ impl Transform for ToRaster {
             .collect::<core::result::Result<Vec<_>, _>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(bands)?,
+            bbox: input.bbox,
+            resolution: input.resolution,
+            crs: input.crs,
+        }))
+    }
+}
+
+const CLASS_DTYPE: Dtype = Dtype::U8 { nodata: Some(255) };
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClassRule {
+    SigmoidThreshold(f32),
+    Argmax,
+    // models exported with a final ArgMax output the codes themselves
+    Codes,
+}
+
+pub struct ToClasses {
+    pub rule: ClassRule,
+}
+
+impl ToClasses {
+    fn class_of(&self, scores: &[f32]) -> Result<f64> {
+        if scores.iter().any(|v| v.is_nan()) {
+            return Ok(f64::NAN);
+        }
+        match self.rule {
+            ClassRule::SigmoidThreshold(threshold) => {
+                let probability = 1.0 / (1.0 + (-scores[0]).exp());
+                Ok(if probability >= threshold { 1.0 } else { 0.0 })
+            }
+            ClassRule::Argmax => {
+                let mut best = 0;
+                for (i, &score) in scores.iter().enumerate() {
+                    if score > scores[best] {
+                        best = i;
+                    }
+                }
+                Ok(best as f64)
+            }
+            ClassRule::Codes => {
+                let code = scores[0];
+                if code.fract() != 0.0 || !(0.0..255.0).contains(&code) {
+                    return Err(Error::Source(format!(
+                        "to classes: {code} is not a class code from 0 to 254"
+                    )));
+                }
+                Ok(f64::from(code))
+            }
+        }
+    }
+}
+
+impl Transform for ToClasses {
+    fn identity(&self) -> String {
+        format!("ToClasses rule={:?}", self.rule)
+    }
+
+    fn constraint(&self) -> Constraint {
+        let channels = match self.rule {
+            ClassRule::SigmoidThreshold(_) | ClassRule::Codes => SetField::one(1),
+            ClassRule::Argmax => SetField::AtLeast(2),
+        };
+        Constraint::Derived {
+            input: CapsSet::one(CapsPattern::Tensor(TensorPattern {
+                channels,
+                ..TensorPattern::default()
+            })),
+            passthrough: FieldMask {
+                bands: false,
+                ..cross_kind_passthrough()
+            },
+            output: CapsPattern::Raster(RasterPattern {
+                bands: SetField::one(1),
+                dtypes: SetField::one(BandDtypes::from(CLASS_DTYPE)),
+                value_kinds: SetField::one(BandKinds::from(ValueKind::Categorical)),
+                ..RasterPattern::default()
+            }),
+        }
+    }
+
+    fn plan(&self, out: &WindowReq) -> WindowReq {
+        *out
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        let input = input.tensor()?.crop_to(&out.bbox)?;
+        let (cols, rows) = (input.width(), input.height());
+        let plane = cols * rows;
+        let values = input.system();
+        let mut scores = vec![0.0f32; input.channels as usize];
+        let mut classes = Vec::with_capacity(plane);
+        for i in 0..plane {
+            for (c, score) in scores.iter_mut().enumerate() {
+                *score = values[c * plane + i];
+            }
+            classes.push(self.class_of(&scores)?);
+        }
+        let classes = Raster::from_vec(cols, rows, classes, input.resolution, f64::NAN)?;
+        Ok(Chunk::Raster(RasterChunk {
+            bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
             bbox: input.bbox,
             resolution: input.resolution,
             crs: input.crs,

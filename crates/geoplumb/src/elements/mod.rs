@@ -13,6 +13,8 @@ mod grib;
 pub mod hydrology;
 pub mod mosaic;
 pub mod netcdf;
+#[cfg(feature = "onnx")]
+pub mod onnx;
 pub mod points;
 pub mod raster_vector;
 pub mod reproject;
@@ -31,6 +33,8 @@ pub mod zarr;
 
 #[cfg(feature = "gdal")]
 pub use self::gdal::GdalSrc;
+#[cfg(feature = "onnx")]
+pub use self::onnx::{OnnxModel, OnnxModelConfig, Provider};
 #[cfg(feature = "wgpu")]
 pub use self::wgpu::{Download, Upload, WgpuConvolve};
 pub use algebra::{Combine, MapAlgebra};
@@ -51,14 +55,14 @@ pub use reproject::Reproject;
 pub use shapefile_reader::read_shapefile;
 pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
-pub use tensor::{TensorConv, ToRaster, ToTensor};
+pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
 pub use vec_ops::{VecClip, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
 pub use viewshed::Viewshed;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
 
 pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
-    vec![Reproject::adapter(), Cast::adapter()]
+    vec![Reproject::adapter(), Cast::adapter(), ToTensor::adapter()]
 }
 pub use terrain::{Aspect, Hillshade, Slope};
 pub mod mask;

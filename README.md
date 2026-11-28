@@ -23,6 +23,7 @@ A served layer file can name these:
 - Vector ops: `vec_filter`, `vec_schema` and `vec_clip`, and `rasterize`, which burns a constant or a numeric property per feature into a raster.
 - Raster clip: `clip_raster`, which turns every pixel whose centre lies outside the polygons of another layer of the file into nodata, as `gdalwarp -cutline` does without `-crop_to_cutline`. See below.
 - Point op: `idw`, which grids LAS or COPC points into one raster band.
+- Model op: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed` and `stream_order`, each over a one-band DEM. See below.
 - Fan-in: several `input` entries, each with its own op chain, joined by `mosaic` or a two-input `combine`, with an optional chain after the join.
 
@@ -67,6 +68,22 @@ kind = "stream_order"
 crs = "EPSG:32632"
 region = [381990.0, 5145210.0, 419010.0, 5183190.0]
 threshold = 1000350.0
+```
+
+`onnx` runs a model on a grid of windows the size of its input and serves its output as classes or values. `mean` and `std` normalize each band, `(value - mean) / std`, and the band count must equal the model's input channels. `halo` drops that many pixels at each window edge, and `overlap` blends neighbouring windows over that many pixels with linear weights, the roles of Raster Vision's `crop_sz` and `stride`. `resolution` is the ground resolution the model was trained at, in the layer's crs units, and a request coarser than twice that is nodata. `output = "classes"` gives one band of class codes, through `threshold` on the sigmoid of a one-channel model or the argmax of a multi-channel one, and a model that outputs class codes passes them through. `output = "values"` gives the scores as f32 bands. `provider` is `cpu` or `cuda`. onnxruntime 1.20 or later is loaded when the layer starts, from `ORT_DYLIB_PATH` or the system library path, and the CUDA provider needs an onnxruntime built with it. Like `reclassify`, the layer names its own `gray` or `ramp`.
+
+```toml
+[[layer.op]]
+kind = "onnx"
+model = "/models/buildings.onnx"
+provider = "cuda"
+output = "classes"
+threshold = 0.5
+mean = [123.7, 116.3, 103.5]
+std = [58.4, 57.1, 57.4]
+halo = 32
+overlap = 64
+resolution = 0.3
 ```
 
 `clip_raster` takes `cutline`, the name of a layer in the same file whose chain ends in polygons, such as a `geojson` or `gpkg` layer or one ending in `polygonize`. The output keeps the raster's grid, bands, sample format and value kind. A pixel stays when its centre lies inside a polygon of the cutline layer and outside its holes, the rule `rasterize` burns by, and every other pixel of every band becomes nodata. The cutline layer is reprojected into the raster's CRS, and each tile reads only the features that reach it. At zoom levels coarser than the cutline's vertex spacing its polygons are simplified first, as they are for `rasterize`. Its features have to be polygons or multipolygons, and it cannot have a `clip_raster` of its own. Nodata is the band's own, NaN in a float band and the sentinel in an integer band that has one. An integer band without a sentinel needs `nodata`, which becomes its sentinel, and a kept pixel equal to it moves one step off it, as in `cast`. `nodata` on a band that already marks absent cells fails at startup. A clipped layer carries no colour table into exports.
@@ -165,12 +182,15 @@ source = { kind = "gdal", path = "/data/dem.tif", band = 1 }
 cargo install --path crates/geoplumb-server --bin geoplumb
 geoplumb run <layers.toml> <layer> --bbox minx,miny,maxx,maxy --crs EPSG:<code> --resolution <r> [--t <start>/<end>] -o <out>
 geoplumb pyramid <layers.toml> <layer> --bbox west,south,east,north [--min-zoom <z>] --max-zoom <z> [--t <start>/<end>] -o <dir>
+geoplumb chips <layers.toml> --image <layer> --label <layer> --bbox minx,miny,maxx,maxy --crs EPSG:<code> --resolution <r> [--t <start>/<end>] --size <px> [--count <n>] --seed <s> --validation <fraction> --block <chips> -o <dir>
 geoplumb info <file.tif>
 ```
 
 `run` builds the one layer it names. `--bbox`, `--crs`, `--resolution` and `--t` mean what they mean on `GET /export/{layer}`, and the grid is sized the same way. A raster layer writes a COG to a `.tif` or `.tiff` path, in the layout the export route writes. A vector layer writes GeoJSON to a `.geojson` path or a GeoPackage to a `.gpkg` path: the features in the bbox, clipped to it and merged back where chunk seams cut them. GeoJSON coordinates are lon/lat, so a `.geojson` output takes `--crs EPSG:4326` only. A `.gpkg` path takes any `--crs` with well-known text in crs-definitions and gets one feature table named after the layer, with a `fid` key, a `geom` column declared as the one geometry type every feature shares or `GEOMETRY`, a column per property typed `INTEGER`, `REAL`, `BOOLEAN` or `TEXT` from the values it takes, the extent in `gpkg_contents`, and the rtree index and triggers GDAL writes for GeoPackage 1.4. A property named `fid` or `geom` in any case is refused, and so is an empty layer or property name or one holding a NUL or a double quote. When the `.gpkg` path already holds a GeoPackage, the run writes into it in one SQLite transaction: a feature table of the same name, matched ignoring ASCII case, is dropped with its rtree, triggers and rows in `gpkg_contents`, `gpkg_geometry_columns`, `gpkg_extensions`, `gpkg_data_columns` and `gpkg_ogr_contents`, and every other table is kept. A failed run leaves that file as it was. An existing file that is not a GeoPackage, or a table of that name that is tiles or attributes, fails the run and is left alone. Any other extension is an error. Every other output is written under a temporary name in the output's directory and renamed when it is complete, so a failed run leaves no file. There is no time limit and no pixel cap. The COG is a classic TIFF, so a run whose compressed tiles pass 4 GiB fails after its last tile.
 
 `pyramid` writes every xyz tile covering a lon/lat bbox from `--min-zoom`, 0 by default, to `--max-zoom`, as `<dir>/z/x/y.png` for a raster layer and `<dir>/z/x/y.mvt` for a vector layer. Each file holds the bytes `GET /tiles/{layer}/{z}/{x}/{y}` serves for that tile, so any static file server serves the directory as the layer.
+
+`chips` writes training data for a model: the chip-sized cells of the window from its north-west corner, every cell or `--count` of them chosen by `--seed`, as an image COG and a label COG each. The label layer ends in one categorical integer band, a `reclassify`, a `cast` after `rasterize`, or a categorical `cog`. A cell whose label has no labelled pixel or whose image has an absent one is skipped. Blocks of `--block` by `--block` cells go wholly to training or validation, a fraction `--validation` of them to validation, so neighbouring chips never straddle the split. The output directory gets `train/images`, `train/labels`, `validation/images` and `validation/labels`, `chips.jsonl` with one line per chip (id, split, bbox, crs, pixels per class), and `stats.json` with each image band's `mean` and `std` over the training chips, the values the `onnx` op takes, and the pixels per class.
 
 `info` prints one `key: value` line each for size, band count, sample format, bits, CRS, geotransform (GDAL order), compression, predictor and nodata, then the overview sizes as a list. It reads what terrano's `CogReader` reads: classic or BigTIFF, tiled or striped, uncompressed, LZW, deflate, ZSTD, JPEG or WebP, pixel- or band-interleaved.
 
@@ -266,6 +286,8 @@ cargo test --all --all-features
 ```
 
 The default build is pure Rust with no GDAL. The `gdal` feature, on `geoplumb` and on `geoplumb-server`, adds the `gdal` source and links the system libgdal, so `--all-features` needs it installed (`apt-get install libgdal-dev` on Debian and Ubuntu, GDAL 3.4 to 3.12). Build the server with it by `cargo build --release -p geoplumb-server --features gdal`, or the image by `docker build --build-arg GDAL=1 .`, which installs bookworm's `libgdal32` at runtime. The `wgpu` feature, on `geoplumb` only, adds the GPU tensor path (`Graph::with_gpu`, `Upload`, `Download`, `WgpuConvolve`) over wgpu, which needs Vulkan, Metal or DX12 at runtime. Its tests skip without a GPU adapter unless `GEOPLUMB_REQUIRE_GPU=1` is set, and mesa's lavapipe (`apt-get install mesa-vulkan-drivers`) is enough to run them. Depends on the sibling GeoLang crates `terrano-core` (raster kernels), `projicio-core` (CRS transforms), `nubis-core` (point clouds) and `topoi-core` (vector geometry), all as git dependencies on master.
+
+The `onnx` feature, on `geoplumb` and on `geoplumb-server`, adds the `onnx` op. It builds with nothing installed, and its model tests skip without onnxruntime unless `GEOPLUMB_REQUIRE_ONNX=1`. The CUDA test skips unless `GEOPLUMB_REQUIRE_CUDA=1`. It needs a GPU build of onnxruntime with `ORT_DYLIB_PATH` pointing at its `libonnxruntime.so`, and the CUDA and cuDNN libraries it was built against on `LD_LIBRARY_PATH`. The fixture models in `crates/geoplumb/tests/onnx_fixture` come from `uv run --no-project --with onnx==1.23.2 make_models.py` in that directory.
 
 See [DESIGN.md](DESIGN.md) for the architecture and [CHANGELOG.md](CHANGELOG.md) for history.
 

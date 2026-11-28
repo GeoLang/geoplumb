@@ -245,6 +245,56 @@ async fn wgpu_convolve_matches_the_cpu_convolve() {
 }
 
 #[tokio::test]
+async fn a_raster_wired_into_a_wgpu_convolve_gets_a_to_tensor_and_upload_chain() {
+    let Some(context) = context(64 << 20) else {
+        return;
+    };
+    let mut g = Graph::with_gpu(context);
+    let raster_source = g.add_source(Box::new(src()));
+    let convolve = g.add_transform(raster_source, Box::new(WgpuConvolve { kernel: KERNEL }));
+    let gpu_raster = g.add_transform(convolve, Box::new(ToRaster));
+    let gpu = Engine::new(g, 64 << 20).unwrap();
+    assert_eq!(
+        gpu.node_count(),
+        6,
+        "the solve splices to tensor and upload before the convolve and a download after it"
+    );
+    assert_eq!(gpu.caps(convolve).tensor().domain, Domain::Wgpu);
+
+    let mut g = Graph::new();
+    let raster_source = g.add_source(Box::new(src()));
+    let convolve = g.add_transform(raster_source, Box::new(TensorConv { kernel: KERNEL }));
+    let cpu_raster = g.add_transform(convolve, Box::new(ToRaster));
+    let cpu = Engine::new(g, 64 << 20).unwrap();
+
+    let req = seam_window_request();
+    let got = gpu
+        .pull(gpu_raster, req)
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    let want = cpu
+        .pull(cpu_raster, req)
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    for c in 0..CHANNELS {
+        let (a, b) = (
+            got.bands.band(c).unwrap().to_raster(),
+            want.bands.band(c).unwrap().to_raster(),
+        );
+        for (i, (x, y)) in a.data().iter().zip(b.data()).enumerate() {
+            assert!(
+                (x - y).abs() < 1e-5,
+                "channel {c} cell {i}: wgpu {x} vs cpu {y}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_pull_submits_once_per_batch() {
     let Some(context) = context(64 << 20) else {
         return;

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use geoplumb_server::ExportQuery;
+use geoplumb_server::chips::{ChipsQuery, Sampling, write_chips};
 use geoplumb_server::cli::{PyramidQuery, cog_info, write_layer, write_pyramid};
 
 #[derive(Parser)]
@@ -78,6 +79,50 @@ enum Command {
         output: PathBuf,
     },
     #[command(
+        about = "Write training chips of an image layer and a label layer as COGs under <output>/train and <output>/validation, with chips.jsonl and stats.json"
+    )]
+    Chips {
+        #[arg(help = "the layer TOML geoplumb-server reads")]
+        layers: PathBuf,
+        #[arg(long, help = "the layer the image chips come from")]
+        image: String,
+        #[arg(
+            long,
+            help = "the layer the label chips come from, one categorical integer band"
+        )]
+        label: String,
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            help = "minx,miny,maxx,maxy in the units of --crs"
+        )]
+        bbox: String,
+        #[arg(long, help = "EPSG:<code> of the chips")]
+        crs: String,
+        #[arg(long, help = "pixel size in the units of --crs")]
+        resolution: f64,
+        #[arg(
+            long,
+            help = "rfc 3339 start/end interval, the source's own when absent"
+        )]
+        t: Option<String>,
+        #[arg(long, help = "chip side in pixels")]
+        size: usize,
+        #[arg(
+            long,
+            help = "the number of chips taken at random, every chip of the window when absent"
+        )]
+        count: Option<usize>,
+        #[arg(long, help = "seed of the random choices")]
+        seed: u64,
+        #[arg(long, help = "fraction of blocks that go to validation")]
+        validation: f64,
+        #[arg(long, help = "side of a split block in chips")]
+        block: usize,
+        #[arg(short = 'o', long = "output", help = "an empty or new directory")]
+        output: PathBuf,
+    },
+    #[command(
         about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG"
     )]
     Info {
@@ -124,6 +169,48 @@ async fn main() {
             write_pyramid(&layers, &layer, query, &output)
                 .await
                 .map(|written| println!("{written} tiles under {}", output.display()))
+        }
+        Command::Chips {
+            layers,
+            image,
+            label,
+            bbox,
+            crs,
+            resolution,
+            t,
+            size,
+            count,
+            seed,
+            validation,
+            block,
+            output,
+        } => {
+            let query = ChipsQuery {
+                image,
+                label,
+                window: ExportQuery {
+                    bbox,
+                    crs,
+                    resolution,
+                    t,
+                },
+                size,
+                sampling: match count {
+                    Some(count) => Sampling::Random { count },
+                    None => Sampling::Grid,
+                },
+                seed,
+                validation,
+                block,
+            };
+            write_chips(&layers, query, &output).await.map(|written| {
+                println!(
+                    "{} training and {} validation chips under {}",
+                    written.train,
+                    written.validation,
+                    output.display()
+                )
+            })
         }
         Command::Info { file } => cog_info(&file).map(|text| print!("{text}")),
     };

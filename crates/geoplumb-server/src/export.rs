@@ -28,7 +28,7 @@ const MAX_EXPORT_VALUES: f64 = 16384.0 * 16384.0;
 
 const STREAM_CHUNK_BYTES: usize = 64 << 10;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ExportQuery {
     pub bbox: String,
     pub crs: String,

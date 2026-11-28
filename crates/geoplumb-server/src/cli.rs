@@ -68,7 +68,7 @@ async fn features(job: &LayerJob) -> Result<VectorChunk, String> {
     Ok(pulled.crop_to(&bbox).dissolve())
 }
 
-fn read_layer_file(
+pub(crate) fn read_layer_file(
     layers: &Path,
     layer: &str,
 ) -> Result<(LayerConfig, Arc<[LayerConfig]>), String> {

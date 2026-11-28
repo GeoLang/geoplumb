@@ -2309,6 +2309,72 @@ fn config_parses_a_gdal_layers_value_kind() {
     ));
 }
 
+fn onnx_layer_file(dem: &str) -> String {
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../geoplumb/tests/onnx_fixture/box_sum.onnx")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    format!(
+        r#"
+[[layer]]
+name = "ridges"
+source = {{ kind = "cog", path = "{dem}" }}
+gray = {{ min = 0.0, max = 1.0 }}
+
+[[layer.op]]
+kind = "onnx"
+model = "{model}"
+provider = "cpu"
+output = "classes"
+threshold = 0.5
+mean = [500.0]
+std = [100.0]
+halo = 1
+overlap = 4
+resolution = {CELL}
+"#
+    )
+}
+
+#[cfg(not(feature = "onnx"))]
+#[test]
+fn an_onnx_layer_fails_to_parse_without_the_feature() {
+    let message = Config::parse(&onnx_layer_file("/data/dem.tif")).unwrap_err();
+    assert!(message.contains("layer ridges"), "{message}");
+    assert!(message.contains("onnx feature"), "{message}");
+}
+
+#[cfg(feature = "onnx")]
+#[tokio::test]
+async fn an_onnx_layer_serves_its_classes_as_a_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::parse(&onnx_layer_file(&write_dem(dir.path()))).unwrap();
+    let layers = match Layer::build_all(config, 64 << 20, None) {
+        Ok(layers) => layers,
+        Err(e) if std::env::var("GEOPLUMB_REQUIRE_ONNX").is_ok_and(|value| value == "1") => {
+            panic!("GEOPLUMB_REQUIRE_ONNX is set: {e}")
+        }
+        Err(e) if e.to_string().contains("loading onnxruntime") => return,
+        Err(e) => panic!("{e}"),
+    };
+    let app = router(layers, None);
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let (status, body) = get(&app, &format!("/tiles/ridges/12/{x}/{y}.png")).await;
+    assert_eq!(status, StatusCode::OK);
+    let grays = opaque_grays(&body);
+    assert!(!grays.is_empty());
+    assert!(grays.iter().all(|g| *g == 0 || *g == 255), "{grays:?}");
+}
+
+#[test]
+fn an_onnx_threshold_needs_classes_output() {
+    let text =
+        onnx_layer_file("/data/dem.tif").replace("output = \"classes\"", "output = \"values\"");
+    let message = Config::parse(&text).unwrap_err();
+    assert!(message.contains("threshold"), "{message}");
+}
+
 #[cfg(not(feature = "gdal"))]
 #[test]
 fn a_gdal_layer_fails_to_parse_without_the_feature() {

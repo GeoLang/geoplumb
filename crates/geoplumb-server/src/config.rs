@@ -280,9 +280,36 @@ pub enum CompositeConfig {
     Count,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderConfig {
+    Cpu,
+    Cuda,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelOutputConfig {
+    Classes,
+    Values,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpConfig {
+    // an onnx model, in a server built with the `onnx` feature
+    Onnx {
+        model: PathBuf,
+        provider: ProviderConfig,
+        output: ModelOutputConfig,
+        threshold: Option<f32>,
+        mean: Vec<f32>,
+        #[serde(rename = "std")]
+        standard_deviation: Vec<f32>,
+        halo: u32,
+        overlap: u32,
+        resolution: f64,
+    },
     Hillshade {
         azimuth: f64,
         altitude: f64,
@@ -626,6 +653,9 @@ pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
 pub(crate) const GDAL_NOT_BUILT: &str =
     "the gdal source needs a server built with the gdal feature, this one was built without it";
 
+pub(crate) const ONNX_NOT_BUILT: &str =
+    "the onnx op needs a server built with the onnx feature, this one was built without it";
+
 /// what one source and the chain over it have to satisfy before the layer
 /// can serve tiles
 fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
@@ -682,6 +712,16 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
 fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
     for op in ops {
         match op {
+            OpConfig::Onnx {
+                output: ModelOutputConfig::Values,
+                threshold: Some(_),
+                ..
+            } => {
+                return Err("an onnx threshold applies to output = \"classes\"".into());
+            }
+            OpConfig::Onnx { .. } if cfg!(not(feature = "onnx")) => {
+                return Err(ONNX_NOT_BUILT.into());
+            }
             OpConfig::Convolve {
                 scales, offsets, ..
             } if scales.len() != offsets.len() => {
@@ -845,6 +885,7 @@ impl LayerConfig {
                 OpConfig::Viewshed { .. } => Some(VIEWSHED_GRAY),
                 OpConfig::Contours { .. } | OpConfig::Polygonize => Some(DEFAULT_GRAY),
                 OpConfig::Reclassify { .. }
+                | OpConfig::Onnx { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
                 | OpConfig::FlowDirection { .. }

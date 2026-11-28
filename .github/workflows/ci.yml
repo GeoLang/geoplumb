@@ -9,16 +9,20 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # microsoft/onnxruntime on github returns 404, pypi still serves its wheels
+  ONNXRUNTIME_WHEEL_URL: https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
+  ONNXRUNTIME_WHEEL_SHA256: 99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8
 
 jobs:
   check:
     strategy:
       matrix:
         include:
-          # only the ubuntu leg installs libgdal and lavapipe, so only it builds the gdal and wgpu features
+          # only the ubuntu leg installs libgdal, lavapipe and onnxruntime, so only it builds the gdal, wgpu and onnx features
           - os: ubuntu-latest
             features: --all-features
             require_gpu: "1"
+            require_onnx: "1"
           - os: windows-latest
             features: ""
           - os: macos-latest
@@ -33,6 +37,13 @@ jobs:
       - name: Install GDAL and lavapipe
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libgdal-dev mesa-vulkan-drivers
+      - name: Install onnxruntime
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/onnxruntime.whl" "$ONNXRUNTIME_WHEEL_URL"
+          echo "$ONNXRUNTIME_WHEEL_SHA256  $RUNNER_TEMP/onnxruntime.whl" | sha256sum -c
+          python3 -m zipfile -e "$RUNNER_TEMP/onnxruntime.whl" "$RUNNER_TEMP/onnxruntime"
+          echo "ORT_DYLIB_PATH=$(echo "$RUNNER_TEMP"/onnxruntime/onnxruntime/capi/libonnxruntime.so.*)" >> "$GITHUB_ENV"
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -40,6 +51,7 @@ jobs:
       - name: Test
         env:
           GEOPLUMB_REQUIRE_GPU: ${{ matrix.require_gpu }}
+          GEOPLUMB_REQUIRE_ONNX: ${{ matrix.require_onnx }}
         run: cargo test --all ${{ matrix.features }}
 
   deny:
@@ -65,12 +77,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install GDAL and lavapipe
         run: sudo apt-get update && sudo apt-get install -y libgdal-dev mesa-vulkan-drivers
+      - name: Install onnxruntime
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/onnxruntime.whl" "$ONNXRUNTIME_WHEEL_URL"
+          echo "$ONNXRUNTIME_WHEEL_SHA256  $RUNNER_TEMP/onnxruntime.whl" | sha256sum -c
+          python3 -m zipfile -e "$RUNNER_TEMP/onnxruntime.whl" "$RUNNER_TEMP/onnxruntime"
+          echo "ORT_DYLIB_PATH=$(echo "$RUNNER_TEMP"/onnxruntime/onnxruntime/capi/libonnxruntime.so.*)" >> "$GITHUB_ENV"
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Generate coverage
         run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
         env:
           GEOPLUMB_REQUIRE_GPU: "1"
+          GEOPLUMB_REQUIRE_ONNX: "1"
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         with:

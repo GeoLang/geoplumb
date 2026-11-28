@@ -11,6 +11,7 @@
 // proving Send for geoplumb's wgpu chunks exceeds the default limit
 #![recursion_limit = "256"]
 
+pub mod chips;
 pub mod cli;
 pub mod config;
 mod export;
@@ -41,6 +42,8 @@ use geoplumb::elements::{
     TensorConv, ToRaster, ToTensor, VecClip, VecFilter, VecSchema, VecSrc, Viewshed, Watershed,
     ZarrLayer, ZarrSrc, ZarrStore,
 };
+#[cfg(feature = "onnx")]
+use geoplumb::elements::{OnnxModel, OnnxModelConfig, Provider, ToClasses};
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 
@@ -273,6 +276,45 @@ fn add_ops(
     let mut crs = crs;
     for op in ops {
         node = match op {
+            #[cfg(feature = "onnx")]
+            OpConfig::Onnx {
+                model,
+                provider,
+                output,
+                threshold,
+                mean,
+                standard_deviation,
+                halo,
+                overlap,
+                resolution,
+            } => {
+                let model = OnnxModel::open(OnnxModelConfig {
+                    path: model.clone(),
+                    provider: match provider {
+                        config::ProviderConfig::Cpu => Provider::Cpu,
+                        config::ProviderConfig::Cuda => Provider::Cuda,
+                    },
+                    mean: mean.clone(),
+                    standard_deviation: standard_deviation.clone(),
+                    halo: *halo,
+                    overlap: *overlap,
+                    resolution: *resolution,
+                })
+                .map_err(|e| e.to_string())?;
+                let class_rule = match output {
+                    config::ModelOutputConfig::Classes => {
+                        Some(model.class_rule(*threshold).map_err(|e| e.to_string())?)
+                    }
+                    config::ModelOutputConfig::Values => None,
+                };
+                let scores = model.add_to(graph, node);
+                match class_rule {
+                    Some(rule) => graph.add_transform(scores, Box::new(ToClasses { rule })),
+                    None => graph.add_transform(scores, Box::new(ToRaster)),
+                }
+            }
+            #[cfg(not(feature = "onnx"))]
+            OpConfig::Onnx { .. } => return Err(config::ONNX_NOT_BUILT.into()),
             OpConfig::Hillshade { azimuth, altitude } => {
                 graph.add_transform(node, Box::new(Hillshade::new(*azimuth, *altitude)))
             }
