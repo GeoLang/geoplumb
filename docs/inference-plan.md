@@ -156,7 +156,7 @@ Phase 1, the element:
       seams cropped and blended, blended output is the same bits for any
       pull, blending removes the jump at window edges, and coarse pulls are
       nodata. They skip without onnxruntime unless `GEOPLUMB_REQUIRE_ONNX=1`.
-- [ ] CI with onnxruntime installed and `GEOPLUMB_REQUIRE_ONNX=1`.
+- [x] CI with onnxruntime installed and `GEOPLUMB_REQUIRE_ONNX=1`.
 - [x] A CUDA run on a GPU build of onnxruntime: 1.32.0 on an RTX 2080 Ti
       matches the CPU provider. It skips unless `GEOPLUMB_REQUIRE_CUDA=1`.
 

@@ -424,6 +424,19 @@ fn project_features(
     Ok(VectorChunk::new(features, out.bbox, out.resolution, to))
 }
 
+pub(crate) fn project_geometry(
+    geometry: &FeatureGeometry,
+    transform: &projicio_core::Transform,
+) -> Result<FeatureGeometry> {
+    let mut coords = Vec::new();
+    collect_coords(geometry, &mut coords);
+    let projected = transform
+        .convert_batch(&coords)
+        .map_err(|e| Error::Projection(e.to_string()))?;
+    let mut src = projected.into_iter().map(|(x, y)| Coord::new(x, y));
+    Ok(rebuild(geometry, &mut src))
+}
+
 fn collect_coords(geometry: &FeatureGeometry, out: &mut Vec<(f64, f64)>) {
     match geometry {
         FeatureGeometry::Point(p) => out.push((p.0.x, p.0.y)),

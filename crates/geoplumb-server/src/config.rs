@@ -310,6 +310,19 @@ pub enum OpConfig {
         overlap: u32,
         resolution: f64,
     },
+    // a random forest trained at load on the pixels under the labels
+    Classifier {
+        labels: Box<SourceConfig>,
+        property: String,
+        crs: CrsConfig,
+        resolution: f64,
+        #[serde(default = "default_max_samples_per_class")]
+        max_samples_per_class: usize,
+        #[serde(default = "default_trees")]
+        trees: u16,
+        #[serde(default)]
+        seed: u64,
+    },
     Hillshade {
         azimuth: f64,
         altitude: f64,
@@ -508,6 +521,14 @@ pub enum UnaryOpConfig {
 
 /// one channel, values unchanged: what a convolve scales by when the
 /// layer names nothing
+fn default_max_samples_per_class() -> usize {
+    5000
+}
+
+fn default_trees() -> u16 {
+    100
+}
+
 fn identity_scales() -> Vec<f32> {
     vec![1.0]
 }
@@ -611,6 +632,15 @@ impl Config {
                     check_branch(source, &layer.ops).map_err(named)?;
                 }
                 LayerShape::Fanin(_, inputs) => {
+                    let input_classifies = inputs.iter().any(|input| {
+                        input
+                            .ops
+                            .iter()
+                            .any(|op| matches!(op, OpConfig::Classifier { .. }))
+                    });
+                    if input_classifies {
+                        return Err(named(CLASSIFIER_IN_INPUT.into()));
+                    }
                     for (i, input) in inputs.iter().enumerate() {
                         check_branch(&input.source, &input.ops)
                             .map_err(|e| named(format!("input {}: {e}", i + 1)))?;
@@ -652,6 +682,9 @@ pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
 
 pub(crate) const GDAL_NOT_BUILT: &str =
     "the gdal source needs a server built with the gdal feature, this one was built without it";
+
+pub(crate) const CLASSIFIER_IN_INPUT: &str =
+    "a classifier trains on the layer's chain, so it goes in the layer's own ops, after the fanin";
 
 pub(crate) const ONNX_NOT_BUILT: &str =
     "the onnx op needs a server built with the onnx feature, this one was built without it";
@@ -721,6 +754,22 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             }
             OpConfig::Onnx { .. } if cfg!(not(feature = "onnx")) => {
                 return Err(ONNX_NOT_BUILT.into());
+            }
+            OpConfig::Classifier { resolution, .. }
+                if !(resolution.is_finite() && *resolution > 0.0) =>
+            {
+                return Err(format!(
+                    "classifier needs a positive resolution, got {resolution}"
+                ));
+            }
+            OpConfig::Classifier {
+                max_samples_per_class: 0,
+                ..
+            } => {
+                return Err("classifier needs a max_samples_per_class above zero".into());
+            }
+            OpConfig::Classifier { trees: 0, .. } => {
+                return Err("classifier needs at least one tree".into());
             }
             OpConfig::Convolve {
                 scales, offsets, ..
@@ -886,6 +935,7 @@ impl LayerConfig {
                 OpConfig::Contours { .. } | OpConfig::Polygonize => Some(DEFAULT_GRAY),
                 OpConfig::Reclassify { .. }
                 | OpConfig::Onnx { .. }
+                | OpConfig::Classifier { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
                 | OpConfig::FlowDirection { .. }

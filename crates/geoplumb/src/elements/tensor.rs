@@ -261,7 +261,7 @@ impl Transform for ToRaster {
     }
 }
 
-const CLASS_DTYPE: Dtype = Dtype::U8 { nodata: Some(255) };
+pub(crate) const CLASS_DTYPE: Dtype = Dtype::U8 { nodata: Some(255) };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClassRule {

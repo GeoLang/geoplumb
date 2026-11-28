@@ -3568,3 +3568,79 @@ fn color_relief_and_ramp_layers_refuse_what_they_cannot_colour() {
         }
     ));
 }
+
+fn write_land_cover_labels(dir: &Path) -> String {
+    let square = |class: u8, west: f64| {
+        let east = west + 0.05;
+        format!(
+            r#"{{"type":"Feature","properties":{{"cover":{class}}},"geometry":{{"type":"Polygon","coordinates":[[[{west},46.85],[{east},46.85],[{east},46.9],[{west},46.9],[{west},46.85]]]}}}}"#
+        )
+    };
+    let path = dir.join("cover.geojson");
+    let json = format!(
+        r#"{{"type":"FeatureCollection","features":[{},{}]}}"#,
+        square(1, 7.05),
+        square(2, 7.25)
+    );
+    std::fs::write(&path, json).unwrap();
+    path.display().to_string().replace('\\', "/")
+}
+
+fn classifier_layer_file(dem: &str, labels: &str) -> String {
+    format!(
+        r#"
+[[layer]]
+name = "cover"
+source = {{ kind = "cog", path = "{dem}" }}
+gray = {{ min = 1.0, max = 2.0 }}
+
+[[layer.op]]
+kind = "classifier"
+labels = {{ kind = "geojson", path = "{labels}" }}
+property = "cover"
+crs = "EPSG:4326"
+resolution = {CELL}
+trees = 10
+"#
+    )
+}
+
+#[tokio::test]
+async fn a_classifier_layer_serves_its_label_classes_as_a_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = classifier_layer_file(&write_dem(dir.path()), &write_land_cover_labels(dir.path()));
+    let layers = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, None).unwrap();
+    let app = router(layers, None);
+    // a zoom 10 tile spans lon 7.03 to 7.38, both label squares
+    let (x, y) = tile_of(10, 7.2, 46.87);
+    let (status, body) = get(&app, &format!("/tiles/cover/10/{x}/{y}.png")).await;
+    assert_eq!(status, StatusCode::OK);
+    let grays = opaque_grays(&body);
+    assert!(grays.contains(&0) && grays.contains(&255), "{grays:?}");
+    assert!(grays.iter().all(|g| *g == 0 || *g == 255), "{grays:?}");
+}
+
+#[test]
+fn a_classifier_in_a_fanin_input_fails_to_parse() {
+    let text = r#"
+[[layer]]
+name = "cover"
+fanin = { kind = "mosaic" }
+gray = { min = 1.0, max = 2.0 }
+
+[[layer.input]]
+source = { kind = "cog", path = "/data/dem.tif" }
+
+[[layer.input.op]]
+kind = "classifier"
+labels = { kind = "geojson", path = "/data/cover.geojson" }
+property = "cover"
+crs = "EPSG:4326"
+resolution = 0.001
+
+[[layer.input]]
+source = { kind = "cog", path = "/data/dem.tif" }
+"#;
+    let message = Config::parse(text).unwrap_err();
+    assert!(message.contains("layer's own ops"), "{message}");
+}

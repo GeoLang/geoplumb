@@ -9,6 +9,7 @@
 pub mod bands;
 pub mod caps;
 pub mod chunk;
+pub mod classifier;
 pub mod element;
 pub mod elements;
 pub mod encode;
@@ -18,6 +19,7 @@ pub mod export;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod graph;
+pub mod random;
 pub mod resample;
 pub mod solver;
 mod spill;

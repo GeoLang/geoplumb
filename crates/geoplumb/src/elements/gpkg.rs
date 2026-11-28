@@ -7,7 +7,7 @@ use futures::future::BoxFuture;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
-use topoi_core::geojson::FeatureGeometry;
+use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 
 use super::file_stamp;
 use super::vector::{geometry_envelope, simplify_geometry};
@@ -15,7 +15,7 @@ use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, Vec
 use crate::chunk::{Chunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::Source;
 use crate::error::{Error, Result};
-use crate::window::{GridSpec, WindowReq};
+use crate::window::{Bbox, GridSpec, WindowReq};
 
 pub struct GpkgSrc {
     table: Arc<FeatureTable>,
@@ -186,6 +186,31 @@ impl GpkgSrc {
             // own base when it has no segments
             base_resolution: longer_side / 1024.0,
             crs,
+        })
+    }
+
+    pub fn read_features(&self) -> Result<FeatureCollection> {
+        let everywhere = WindowReq {
+            bbox: Bbox::new(
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            ),
+            resolution: self.base_resolution,
+            time: None,
+        };
+        let features = self
+            .table
+            .query_window(&connect(&self.table.path)?, &everywhere)?;
+        Ok(FeatureCollection {
+            features: features
+                .into_iter()
+                .map(|feature| Feature {
+                    geometry: Some(feature.geometry),
+                    properties: feature.properties,
+                })
+                .collect(),
         })
     }
 

@@ -12,6 +12,7 @@
 #![recursion_limit = "256"]
 
 pub mod chips;
+mod classifier;
 pub mod cli;
 pub mod config;
 mod export;
@@ -227,7 +228,7 @@ fn add_layer_chain(
                 let (source, info) = open_source(&layer.name, &input.source)?;
                 let crs = source_crs(source.as_ref())?;
                 let head = graph.add_source(source);
-                let (tip, tip_crs) = add_ops(graph, head, &input.ops, crs, layer_file)?;
+                let (tip, tip_crs) = add_ops(graph, head, &input.ops, crs, layer_file, None)?;
                 tips.push(tip);
                 infos.push(info);
                 input_crs.push(tip_crs);
@@ -242,7 +243,7 @@ fn add_layer_chain(
             (joined, input_crs[0], composite_info(&layer.name, infos))
         }
     };
-    let (node, chain_crs) = add_ops(graph, node, &layer.ops, crs, layer_file)?;
+    let (node, chain_crs) = add_ops(graph, node, &layer.ops, crs, layer_file, Some(layer))?;
     Ok(LayerChain {
         node,
         chain_crs,
@@ -271,11 +272,41 @@ fn add_ops(
     ops: &[OpConfig],
     crs: Crs,
     layer_file: &[LayerConfig],
+    owning_layer: Option<&LayerConfig>,
 ) -> Result<(NodeId, Crs), String> {
     let mut node = node;
     let mut crs = crs;
-    for op in ops {
+    for (index, op) in ops.iter().enumerate() {
         node = match op {
+            OpConfig::Classifier {
+                labels,
+                property,
+                crs: training_crs,
+                resolution,
+                max_samples_per_class,
+                trees,
+                seed,
+            } => {
+                let Some(layer) = owning_layer else {
+                    return Err(config::CLASSIFIER_IN_INPUT.into());
+                };
+                let image_layer = LayerConfig {
+                    ops: ops[..index].to_vec(),
+                    ..layer.clone()
+                };
+                let training = classifier::ClassifierTraining {
+                    labels,
+                    property,
+                    crs: training_crs.0,
+                    resolution: *resolution,
+                    max_samples_per_class: *max_samples_per_class,
+                    trees: *trees,
+                    seed: *seed,
+                };
+                let trained = classifier::train_classifier(&image_layer, layer_file, &training)?;
+                eprintln!("layer {}: {}", layer.name, trained.report);
+                graph.add_transform(node, Box::new(trained.classifier))
+            }
             #[cfg(feature = "onnx")]
             OpConfig::Onnx {
                 model,

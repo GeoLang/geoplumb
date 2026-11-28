@@ -23,7 +23,7 @@ A served layer file can name these:
 - Vector ops: `vec_filter`, `vec_schema` and `vec_clip`, and `rasterize`, which burns a constant or a numeric property per feature into a raster.
 - Raster clip: `clip_raster`, which turns every pixel whose centre lies outside the polygons of another layer of the file into nodata, as `gdalwarp -cutline` does without `-crop_to_cutline`. See below.
 - Point op: `idw`, which grids LAS or COPC points into one raster band.
-- Model op: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature. See below.
+- Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, and `classifier`, a random forest trained on labelled points or polygons when the layer starts. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed` and `stream_order`, each over a one-band DEM. See below.
 - Fan-in: several `input` entries, each with its own op chain, joined by `mosaic` or a two-input `combine`, with an optional chain after the join.
 
@@ -84,6 +84,17 @@ std = [58.4, 57.1, 57.4]
 halo = 32
 overlap = 64
 resolution = 0.3
+```
+
+`classifier` trains a random forest when the layer starts and classifies every pixel of the chain before it into one categorical band. `labels` is a `geojson`, `gpkg`, `shapefile` or `csv` source of points and polygons, and `property` names the integer class code of each feature, from 0 to 254. The chain before the op is pulled in `crs` at `resolution` under the labels: a point trains on the pixel under it, a polygon on every pixel whose centre it covers, and a pixel with any band nodata is skipped. Each class keeps at most `max_samples_per_class` pixels (5000 when absent), chosen by `seed` (0). The forest has `trees` trees (100) at scikit-learn's defaults otherwise. A label feature with another geometry or a bad class code, or a class left with no usable pixel, fails the layer. The out-of-bag accuracy, overall and per class, goes to stderr when the layer starts, and it reads high for polygon labels, whose neighbouring pixels are alike. A pixel with any band nodata classifies to nodata, and so does every pixel of a request coarser than twice `resolution`. The forest is trained again at every start. The op goes in the layer's own chain, after any fanin, and like `reclassify` the layer names its own `gray` or `ramp`.
+
+```toml
+[[layer.op]]
+kind = "classifier"
+labels = { kind = "gpkg", path = "/data/labels.gpkg" }
+property = "class"
+crs = "EPSG:32632"
+resolution = 10.0
 ```
 
 `clip_raster` takes `cutline`, the name of a layer in the same file whose chain ends in polygons, such as a `geojson` or `gpkg` layer or one ending in `polygonize`. The output keeps the raster's grid, bands, sample format and value kind. A pixel stays when its centre lies inside a polygon of the cutline layer and outside its holes, the rule `rasterize` burns by, and every other pixel of every band becomes nodata. The cutline layer is reprojected into the raster's CRS, and each tile reads only the features that reach it. At zoom levels coarser than the cutline's vertex spacing its polygons are simplified first, as they are for `rasterize`. Its features have to be polygons or multipolygons, and it cannot have a `clip_raster` of its own. Nodata is the band's own, NaN in a float band and the sentinel in an integer band that has one. An integer band without a sentinel needs `nodata`, which becomes its sentinel, and a kept pixel equal to it moves one step off it, as in `cast`. `nodata` on a band that already marks absent cells fails at startup. A clipped layer carries no colour table into exports.

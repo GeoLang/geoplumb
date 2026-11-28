@@ -254,3 +254,19 @@ async fn a_geometry_that_does_not_decode_fails_the_read_naming_the_row() {
     assert!(error.contains(TABLE), "{error}");
     assert!(error.contains(&format!("row {broken_id}")), "{error}");
 }
+
+#[test]
+fn read_features_returns_every_row_with_its_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_fixture(dir.path(), WGS84, true);
+    let read = GpkgSrc::open(&path, None, None)
+        .unwrap()
+        .read_features()
+        .unwrap();
+    let written = fixture_collection();
+    assert_eq!(read.features.len(), written.features.len());
+    for (read, written) in read.features.iter().zip(&written.features) {
+        assert_eq!(read.geometry, written.geometry);
+        assert_eq!(read.properties, written.properties);
+    }
+}

@@ -48,12 +48,44 @@ geoplumb chips layers.toml --image s2-median --label landcover \
 ## 2. Classical models in the graph
 
 A `classifier` op trains a random forest when the layer starts, from
-labelled points or polygons in another layer of the file and the image
-chain's values under them, and classifies every pixel of a pull. Earth
-Engine's classifiers work this way. Over foundation model embeddings
-(inference plan, phase 3) it maps land cover from a few hundred labels.
-The model is trained once per identity, which covers the labels file and
-the parameters, so an edited label file retrains on the next start.
+labelled points or polygons and the image chain's values under them, and
+classifies every pixel of a pull. Earth Engine's classifiers work this way.
+Over foundation model embeddings (inference plan, phase 3) it maps land
+cover from a few hundred labels.
+
+```toml
+[[layer.op]]
+kind = "classifier"
+labels = { kind = "gpkg", path = "labels.gpkg" }
+property = "class"
+crs = "EPSG:32632"
+resolution = 10
+max_samples_per_class = 5000
+trees = 100
+seed = 0
+```
+
+- The features are the raster bands of the chain before the op. An
+  embedding model's channels arrive as bands through an `onnx` op with
+  `output = "values"`.
+- `labels` is a vector source: `geojson`, `gpkg`, `shapefile` or `csv`.
+- A point trains on the pixel under it, a polygon on every pixel centre
+  inside it. Other geometries fail the layer.
+- The chain is pulled in `crs` at `resolution` under the labels. Pixels
+  with any band nodata are skipped.
+- Each class keeps at most `max_samples_per_class` pixels, chosen by
+  `seed`, so a large polygon cannot outweigh the rest.
+- `property` holds integer class codes from 0 to 254. Anything else fails
+  the layer, naming the feature. 255 is the output's nodata.
+- A class with no usable pixel fails the layer, with its feature count.
+- smartcore 0.7's random forest, with `trees` and `seed` exposed and the
+  rest at scikit-learn's defaults. Not behind a cargo feature.
+- Out-of-bag accuracy, overall and per class, goes to stderr at load. It
+  reads high for polygon labels, whose pixels resemble their neighbours.
+- The forest lives in memory and retrains at every start.
+- Output is one categorical u8 band. A pixel with any band nodata is
+  nodata, and so is every pixel of a pull coarser than twice `resolution`.
+- The op goes in a layer's own chain, after any fanin.
 
 ## 3. Python
 
@@ -66,6 +98,6 @@ A PyO3 module exposing a chip sampler as an iterable, so a PyTorch
       `chips.jsonl` and `stats.json`.
 - [ ] Balanced sampling: cells accepted until each class reaches a pixel
       share.
-- [ ] `classifier` op with a random forest, after checking the Rust crates
-      for one.
+- [x] `classifier` op with a random forest.
+- [ ] Cache a trained forest on disk across restarts.
 - [ ] Python chip iterable.

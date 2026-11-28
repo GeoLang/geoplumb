@@ -222,7 +222,7 @@ fn accumulate_zones(
 /// burned. the geometry goes in unclipped: topoi's coverage rules burn a
 /// sub-window as exactly that slice of the whole burn, so tiled aggregation
 /// lands on the same pixels a single pass would
-fn zone_labels(shapes: &[(FeatureGeometry, f64)], tile: &RasterChunk) -> Vec<f64> {
+pub(crate) fn zone_labels(shapes: &[(FeatureGeometry, f64)], tile: &RasterChunk) -> Vec<f64> {
     let (cols, rows) = (tile.width(), tile.height());
     let window = GridWindow {
         origin_x: tile.bbox.min_x,
