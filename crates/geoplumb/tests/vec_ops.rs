@@ -1033,7 +1033,7 @@ async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(
 }
 
 #[tokio::test]
-async fn a_polygon_outside_every_operation_area_fails_the_pull_naming_the_pair() {
+async fn a_polygon_outside_every_operation_area_projects_through_the_ballpark_operation() {
     // epsg 4269 is nad83 lon/lat, and only its ballpark operation to wgs 84 reaches antarctica
     let source = VecSrc::new(
         FeatureCollection {
@@ -1054,11 +1054,30 @@ async fn a_polygon_outside_every_operation_area_fails_the_pull_naming_the_pair()
         resolution: 20_000.0,
         time: None,
     };
-    let error = engine.pull(tip, window).await.unwrap_err();
+    let pulled = engine
+        .pull(tip, window)
+        .await
+        .unwrap()
+        .into_vector()
+        .unwrap();
+    let merged = pulled.dissolve();
+    assert_eq!(merged.features.len(), 1);
+    let [min_x, min_y, max_x, max_y] = coord_bounds(&coords_of(&merged.features[0].geometry));
+    // printf -- '-60 -10\n-80 10\n' | cs2cs -d 6 EPSG:4269 EPSG:3857
     assert!(
-        error
-            .to_string()
-            .contains("no coordinate operation from NAD83 to WGS 84 / Pseudo-Mercator"),
-        "{error}"
+        (min_x + 1_113_194.907_933).abs() < 1.0,
+        "west edge at {min_x}"
+    );
+    assert!(
+        (max_y + 8_399_737.889_818).abs() < 1.0,
+        "north edge at {max_y}"
+    );
+    assert!(
+        (max_x - 1_113_194.907_933).abs() < 1.0,
+        "east edge at {max_x}"
+    );
+    assert!(
+        (min_y + 15_538_711.096_309).abs() < 1.0,
+        "south edge at {min_y}"
     );
 }

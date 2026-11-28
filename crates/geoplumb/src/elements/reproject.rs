@@ -204,8 +204,11 @@ pub(crate) fn warp_to_grid(
             ));
         }
     }
-    let src_pts = inverse
-        .convert_batch(&centers)
+    // gdalwarp's proj_create_crs_to_crs falls back to the ballpark operation outside every area of use
+    let src_pts = centers
+        .iter()
+        .map(|&(x, y)| inverse.convert_allowing_ballpark(x, y))
+        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| Error::Projection(e.to_string()))?;
     let center_x = (out.bbox.min_x + out.bbox.max_x) / 2.0;
     let center_y = (out.bbox.min_y + out.bbox.max_y) / 2.0;
@@ -401,8 +404,10 @@ fn project_features(
         collect_coords(geometry, &mut coords);
     }
     // vertices only, no densification, the same trade geodukt's reproject makes
-    let projected = forward
-        .convert_batch(&coords)
+    let projected = coords
+        .iter()
+        .map(|&(x, y)| forward.convert_allowing_ballpark(x, y))
+        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| Error::Projection(e.to_string()))?;
     let mut src = projected.into_iter().map(|(x, y)| Coord::new(x, y));
     let mut features = Vec::new();
