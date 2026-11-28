@@ -3,7 +3,7 @@ use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::{CogSrc, Combine, Hillshade, MapAlgebra, Mosaic, RasterSrc, Reproject};
 use geoplumb::tile::{XyzTile, render_tile};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
-use terrano_core::{BandedRaster, BinaryOp, CogParams, Raster, write_cog};
+use terrano_core::{BandedRaster, BinaryOp, CogParams, GeoKeyDirectory, Raster, write_cog};
 
 const W: usize = 600;
 const H: usize = 400;
@@ -172,7 +172,7 @@ async fn cog_src_decimates_categories_by_mode() {
         tile_height: 64,
         // terrano averages the overviews it writes
         overview_levels: 0,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
@@ -589,7 +589,7 @@ mod gdal {
     use super::*;
     use geoplumb::element::Source;
     use geoplumb::elements::GdalSrc;
-    use terrano_core::{GeoTiffMetadata, SampleFormat, write_geotiff_bands};
+    use terrano_core::{GeoKeyDirectory, GeoTiffMetadata, SampleFormat, write_geotiff_bands};
 
     async fn read(src: &impl Source, req: &WindowReq) -> RasterChunk {
         src.read(req).await.unwrap().into_raster().unwrap()
@@ -605,7 +605,7 @@ mod gdal {
             origin_y: ORIGIN_Y,
             pixel_width: CELL,
             pixel_height: CELL,
-            epsg: 4326,
+            geo_keys: GeoKeyDirectory::geographic(4326),
         };
         let mut bytes = Vec::new();
         write_geotiff_bands(

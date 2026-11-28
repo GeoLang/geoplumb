@@ -244,10 +244,9 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
         .split_first()
         .expect("CogReader::open fails on a tiff with no image");
     let format = base.sample_format();
-    let crs = match meta.epsg {
-        // terrano reads a geotiff without an epsg geokey as code 0
-        0 => "none".to_string(),
-        code => format!("EPSG:{code}"),
+    let crs = match meta.geo_keys.epsg() {
+        None => "none".to_string(),
+        Some(code) => format!("EPSG:{code}"),
     };
     // tiff compression and predictor tag values
     let compression = match base.compression() {

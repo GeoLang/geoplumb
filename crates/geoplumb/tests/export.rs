@@ -183,7 +183,7 @@ async fn the_base_level_is_the_engine_pull_resampled_onto_the_grid() {
 
     let reader = CogReader::open(bytes.as_slice()).unwrap();
     let meta = reader.meta();
-    assert_eq!(meta.epsg, 32632);
+    assert_eq!(meta.geo_keys.epsg(), Some(32632));
     assert_eq!((meta.origin_x, meta.origin_y), (ORIGIN_X, ORIGIN_Y));
     assert_eq!((meta.pixel_width, meta.pixel_height), (CELL, CELL));
 

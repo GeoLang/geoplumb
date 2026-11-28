@@ -58,7 +58,7 @@ impl RasterSrc {
             data,
             meta.origin_x,
             meta.origin_y,
-            Crs(u32::from(meta.epsg)),
+            Crs::from_geo_keys(&meta.geo_keys)?,
             value_kinds,
         ))
     }

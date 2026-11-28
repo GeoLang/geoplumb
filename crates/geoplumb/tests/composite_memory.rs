@@ -14,7 +14,7 @@ use geoplumb::element::Source;
 use geoplumb::elements::stac::{MAX_PARALLEL_ITEM_READS, STACK_VALUE_BUDGET};
 use geoplumb::elements::{Composite, StacSearch, StacSrc};
 use geoplumb::{Bbox, WindowReq};
-use terrano_core::{CogParams, Raster, write_cog};
+use terrano_core::{CogParams, GeoKeyDirectory, Raster, write_cog};
 
 struct PeakAlloc {
     live: AtomicUsize,
@@ -100,7 +100,7 @@ fn cog(value: f64) -> Vec<u8> {
         tile_width: 128,
         tile_height: 128,
         overview_levels: 1,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,

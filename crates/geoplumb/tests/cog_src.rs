@@ -14,7 +14,9 @@ use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
 use geoplumb::elements::{CogSrc, Hillshade, HttpRange, RasterSrc, Reproject};
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
-use terrano_core::{BandedRaster, CogParams, RangeRead, Raster, write_cog, write_cog_bands};
+use terrano_core::{
+    BandedRaster, CogParams, GeoKeyDirectory, RangeRead, Raster, write_cog, write_cog_bands,
+};
 
 const W: usize = 600;
 const H: usize = 400;
@@ -52,7 +54,7 @@ fn params(overview_levels: u32) -> CogParams {
         tile_width: 64,
         tile_height: 64,
         overview_levels,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,

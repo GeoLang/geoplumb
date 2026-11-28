@@ -8,7 +8,7 @@ use geoplumb::elements::{CogSrc, MapAlgebra, Mosaic, RasterSrc, Reproject};
 use geoplumb::export::{ExportGrid, write_cog};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, RasterBands, RasterChunk, WindowReq};
-use terrano_core::{BandedRaster, CogParams, CogReader, Raster, UnaryOp};
+use terrano_core::{BandedRaster, CogParams, CogReader, GeoKeyDirectory, Raster, UnaryOp};
 
 const W: usize = 1100;
 const H: usize = 600;
@@ -115,7 +115,7 @@ fn line_cog(dir: &std::path::Path) -> std::path::PathBuf {
         tile_height: 64,
         // terrano averages the overviews it writes
         overview_levels: 0,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,

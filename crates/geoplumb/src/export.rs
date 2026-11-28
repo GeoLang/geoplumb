@@ -84,12 +84,7 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
     let Caps::Raster(caps) = engine.caps(node) else {
         return Err(Error::Kind("raster"));
     };
-    let epsg = u16::try_from(caps.crs.0).map_err(|_| {
-        terrano_core::Error::InvalidInput(format!(
-            "{} does not fit the 16 bit epsg key of a geotiff",
-            caps.crs
-        ))
-    })?;
+    let geo_keys = caps.crs.geo_keys()?;
     let bands = usize::from(caps.bands);
     let value_kinds = caps.value_kinds.clone();
     let first = caps.dtypes.band(0);
@@ -100,7 +95,7 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
         tile_width: COG_TILE_PX as u32,
         tile_height: COG_TILE_PX as u32,
         overview_levels: overview_levels(grid.cols, grid.rows),
-        epsg,
+        geo_keys,
         origin_x: grid.origin_x,
         origin_y: grid.origin_y,
         pixel_width: grid.pixel_size,

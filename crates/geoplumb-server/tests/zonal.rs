@@ -11,7 +11,7 @@ use axum::http::{Request, StatusCode, header};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
 use serde_json::{Value, json};
-use terrano_core::{CogParams, Raster, write_cog};
+use terrano_core::{CogParams, GeoKeyDirectory, Raster, write_cog};
 use tower::ServiceExt;
 
 const WIDTH: usize = 600;
@@ -68,7 +68,7 @@ fn split_cog() -> Vec<u8> {
         tile_width: 256,
         tile_height: 256,
         overview_levels: 2,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,

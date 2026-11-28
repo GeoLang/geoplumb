@@ -4,7 +4,10 @@
 
 use std::fmt;
 
-use terrano_core::{SampleFormat, TypedBand};
+use projicio_core::epsg::{self, CrsKind};
+use terrano_core::{GeoKeyDirectory, SampleFormat, TypedBand};
+
+use crate::error::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Hash)]
 pub struct Crs(pub u32);
@@ -15,6 +18,30 @@ impl Crs {
 
     pub fn authority(&self) -> String {
         format!("EPSG:{}", self.0)
+    }
+
+    pub fn from_geo_keys(keys: &GeoKeyDirectory) -> crate::error::Result<Crs> {
+        let code = keys
+            .epsg()
+            .ok_or_else(|| Error::Source("the geotiff has no epsg crs geokey".into()))?;
+        Ok(Crs(u32::from(code)))
+    }
+
+    pub fn geo_keys(&self) -> crate::error::Result<GeoKeyDirectory> {
+        let code = u16::try_from(self.0).map_err(|_| {
+            Error::Write(format!(
+                "{self} does not fit the 16 bit epsg key of a geotiff"
+            ))
+        })?;
+        let metadata = epsg::metadata(self.0)
+            .ok_or_else(|| Error::Write(format!("{self} is not in the epsg registry")))?;
+        match metadata.kind {
+            CrsKind::Geographic => Ok(GeoKeyDirectory::geographic(code)),
+            CrsKind::Projected => Ok(GeoKeyDirectory::projected(code)),
+            CrsKind::Other => Err(Error::Write(format!(
+                "{self} is neither geographic nor projected, the two kinds a geotiff stores by code"
+            ))),
+        }
     }
 }
 
@@ -1118,5 +1145,23 @@ impl Constraint {
                 )
             })),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geo_keys_take_the_crs_kind_from_the_epsg_registry() {
+        assert_eq!(
+            Crs(7844).geo_keys().unwrap(),
+            GeoKeyDirectory::geographic(7844)
+        );
+        assert_eq!(
+            Crs(4087).geo_keys().unwrap(),
+            GeoKeyDirectory::projected(4087)
+        );
+        assert!(Crs(5498).geo_keys().is_err());
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-28
+
+- terrano-core locked to 81d9f75, which reads TIFFs through geotiff-reader and replaces the `epsg` field of `CogParams` and `GeoTiffMetadata` with `geo_keys`. `Crs::geo_keys` writes a crs as a geographic or projected GeoTIFF code by its kind in projicio's EPSG registry, where terrano used to guess the kind from the code range, so `.tif` tiles, `GET /export/{layer}` and `geoplumb run` in EPSG:7844 are now written geographic and in EPSG:4087 projected. A crs of any other kind, or missing from the registry, fails the write. `cog` and `geotiff` sources whose file has no EPSG crs geokey fail at open, where they used to serve the layer in EPSG:0
+
 ## 2026-11-27
 
 - `elements::read_shapefile` and `elements::read_csv` return a file's topoi `FeatureCollection` as parsed, with no window clip, and the shapefile's resolved crs. An empty file is an empty collection. `VecSrc::from_shapefile` and `VecSrc::from_csv` call them. The `.shp`, `.shx`, `.dbf`, `.prj` and `.cpg` of a shapefile are opened without following symlinks, `O_NOFOLLOW` on unix and `FILE_FLAG_OPEN_REPARSE_POINT` on windows, and a symlink fails the read naming the path. libc is a unix dependency of geoplumb. `write_geopackage` writes into an existing GeoPackage in one transaction, replacing the feature table of the same name with its rtree, triggers and metadata rows and keeping every other table, and refuses a file that is not a GeoPackage. `geoplumb run -o out.gpkg` onto an existing GeoPackage keeps its other layers, where it used to replace the whole file. An empty or NUL-holding table or column name is refused

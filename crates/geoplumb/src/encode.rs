@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use crate::bands::finite_value;
-use crate::caps::{Crs, Dtype};
+use crate::caps::Dtype;
 use crate::chunk::RasterChunk;
 use crate::elements::ColorRelief;
 use crate::error::{Error, Result};
@@ -78,7 +78,6 @@ pub fn png_rgba(chunk: &RasterChunk) -> Result<Vec<u8>> {
 }
 
 pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<u8>> {
-    let Crs(epsg) = chunk.crs;
     let bands = chunk.bands.bands();
     let first = Dtype::of(&bands[0]);
     let one_dtype = bands.iter().all(|band| Dtype::of(band) == first);
@@ -100,7 +99,7 @@ pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<
         tile_width: width.next_multiple_of(16) as u32,
         tile_height: height.next_multiple_of(16) as u32,
         overview_levels: 0,
-        epsg: epsg as u16,
+        geo_keys: chunk.crs.geo_keys()?,
         origin_x: chunk.bbox.min_x,
         origin_y: chunk.bbox.max_y,
         pixel_width: chunk.resolution,

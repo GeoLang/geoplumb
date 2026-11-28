@@ -45,7 +45,7 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             origin_y: meta.origin_y,
             base_resolution: meta.pixel_width,
             bands,
-            crs: Crs(u32::from(meta.epsg)),
+            crs: Crs::from_geo_keys(&meta.geo_keys)?,
             value_kinds,
             dtype,
             nodata,

@@ -23,7 +23,8 @@ use rusqlite::types::Value;
 use shapefile::PolygonRing;
 use shapefile::dbase::{FieldValue, Record, TableWriterBuilder};
 use terrano_core::{
-    BandedRaster, CogParams, CogReader, GeoTiffMetadata, Raster, write_cog, write_cog_bands,
+    BandedRaster, CogParams, CogReader, GeoKeyDirectory, GeoTiffMetadata, Raster, write_cog,
+    write_cog_bands,
 };
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
@@ -53,7 +54,7 @@ fn cog_params() -> CogParams {
         tile_width: 256,
         tile_height: 256,
         overview_levels: 2,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
@@ -2326,7 +2327,7 @@ fn write_striped_dem(dir: &Path) -> String {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
     };
     let mut bytes = Vec::new();
     terrano_core::write_geotiff_bands(
@@ -2421,7 +2422,7 @@ gray = {{ min = {}, max = {} }}
     // the web mercator corner and pixel size of the tile that was asked for
     let (min_x, _, max_x, max_y) = tile_bounds(12, x, y);
     let pixel = (max_x - min_x) / 256.0;
-    assert_eq!(meta.epsg, 3857);
+    assert_eq!(meta.geo_keys.epsg(), Some(3857));
     assert!((meta.origin_x - min_x).abs() < pixel, "{}", meta.origin_x);
     assert!((meta.origin_y - max_y).abs() < pixel, "{}", meta.origin_y);
     assert!((meta.pixel_width - pixel).abs() < pixel / 100.0);

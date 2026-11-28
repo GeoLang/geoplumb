@@ -18,7 +18,9 @@ use geoplumb::elements::{
     stac::{STACK_VALUE_BUDGET, s3_to_https},
 };
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
-use terrano_core::{BandedRaster, CogParams, Raster, SampleFormat, write_cog, write_cog_bands};
+use terrano_core::{
+    BandedRaster, CogParams, GeoKeyDirectory, Raster, SampleFormat, write_cog, write_cog_bands,
+};
 
 const CELL: f64 = 0.001;
 const ORIGIN_X: f64 = 7.0;
@@ -55,7 +57,7 @@ fn params(x0: usize) -> CogParams {
         tile_width: 64,
         tile_height: 64,
         overview_levels: 2,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X + x0 as f64 * CELL,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
@@ -1678,7 +1680,7 @@ impl UtmGrid {
             .collect();
         let raster = Raster::from_vec(self.cols, self.rows, data, UTM_CELL, f64::NAN).unwrap();
         let params = CogParams {
-            epsg: self.epsg,
+            geo_keys: GeoKeyDirectory::projected(self.epsg),
             origin_x: self.origin_x,
             origin_y: self.origin_y,
             pixel_width: UTM_CELL,
@@ -1730,7 +1732,7 @@ impl UtmGrid {
             .collect();
         let raster = Raster::from_vec(self.cols, self.rows, data, UTM_CELL, f64::NAN).unwrap();
         let params = CogParams {
-            epsg: self.epsg,
+            geo_keys: GeoKeyDirectory::projected(self.epsg),
             origin_x: self.origin_x,
             origin_y: self.origin_y,
             pixel_width: UTM_CELL,

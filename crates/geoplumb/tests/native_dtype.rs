@@ -648,7 +648,7 @@ fn cog_of(band: &TypedBand, palette: Option<Vec<[u16; 3]>>) -> CogBytes {
         tile_width: 256,
         tile_height: 256,
         overview_levels: 0,
-        epsg: CRS.0 as u16,
+        geo_keys: CRS.geo_keys().unwrap(),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,

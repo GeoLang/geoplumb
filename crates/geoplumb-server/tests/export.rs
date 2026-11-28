@@ -10,7 +10,9 @@ use geoplumb::{Bbox, Crs, Source, VectorFeature, WindowReq};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
 use projicio_core::Transform;
-use terrano_core::{CogParams, CogReader, RangeRead, Raster, SampleFormat, write_cog};
+use terrano_core::{
+    CogParams, CogReader, GeoKeyDirectory, RangeRead, Raster, SampleFormat, write_cog,
+};
 use topoi_core::Point;
 use topoi_core::geojson::{FeatureGeometry, read_geojson};
 use tower::ServiceExt;
@@ -44,7 +46,7 @@ fn write_cog_of(dir: &Path, name: &str, value: impl Fn(usize, usize) -> f64) -> 
         tile_width: 256,
         tile_height: 256,
         overview_levels: 2,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
@@ -166,7 +168,7 @@ async fn a_wgs84_layer_exports_onto_the_utm_grid_it_was_asked_for() {
 fn assert_holds_the_dem_on_the_100_m_utm_grid<R: RangeRead>(reader: &CogReader<R>) {
     let [min_x, _, _, max_y] = utm_window();
     let meta = reader.meta();
-    assert_eq!(meta.epsg, 32632);
+    assert_eq!(meta.geo_keys.epsg(), Some(32632));
     assert_eq!((meta.origin_x, meta.origin_y), (min_x, max_y));
     assert_eq!((meta.pixel_width, meta.pixel_height), (100.0, 100.0));
     let base = &reader.levels()[0];
@@ -347,8 +349,12 @@ async fn a_lowercase_epsg_authority_names_the_same_crs() {
         String::from_utf8_lossy(&answer.body)
     );
     assert_eq!(
-        CogReader::open(answer.body.as_slice()).unwrap().meta().epsg,
-        32632
+        CogReader::open(answer.body.as_slice())
+            .unwrap()
+            .meta()
+            .geo_keys
+            .epsg(),
+        Some(32632)
     );
 }
 
@@ -1006,7 +1012,7 @@ fn geoplumb_info_prints_what_the_cog_declares() {
         tile_width: 256,
         tile_height: 256,
         overview_levels: 2,
-        epsg: 32632,
+        geo_keys: GeoKeyDirectory::projected(32632),
         origin_x: 380000.0,
         origin_y: 5190000.0,
         pixel_width: 20.0,

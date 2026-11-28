@@ -11,7 +11,8 @@ use geoplumb::element::Source;
 use geoplumb::elements::{GdalSrc, RasterSrc};
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, WindowReq};
 use terrano_core::{
-    BandedRaster, GeoTiffMetadata, Raster, SampleFormat, TypedBand, write_geotiff_bands,
+    BandedRaster, GeoKeyDirectory, GeoTiffMetadata, Raster, SampleFormat, TypedBand,
+    write_geotiff_bands,
 };
 
 const W: usize = 600;
@@ -70,7 +71,7 @@ fn geotiff_bytes() -> Vec<u8> {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
     };
     let mut bytes = Vec::new();
     write_geotiff_bands(&banded(), &meta, SampleFormat::F64, &mut bytes).unwrap();
@@ -367,7 +368,7 @@ async fn an_int16_band_is_served_as_int16_with_its_nodata() {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        epsg: 4326,
+        geo_keys: GeoKeyDirectory::geographic(4326),
     };
     let mut bytes = Vec::new();
     write_geotiff_bands(
