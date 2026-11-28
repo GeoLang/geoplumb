@@ -250,6 +250,6 @@ pub(crate) fn parse_bbox(text: &str) -> Result<Bbox, String> {
 fn parse_crs(text: &str, layer_crs: Crs) -> Result<Crs, String> {
     let crs = parse_epsg(text)?;
     Transform::new(&layer_crs.authority(), &crs.authority())
-        .map_err(|error| format!("crs {crs} is unknown to projicio: {error}"))?;
+        .map_err(|error| format!("projicio cannot convert {layer_crs} to {crs}: {error}"))?;
     Ok(crs)
 }

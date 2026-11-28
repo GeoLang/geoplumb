@@ -802,8 +802,10 @@ impl Inner {
             None => Ok(Bbox::new(b[0], b[1], b[2], b[3])),
             Some(t) => {
                 let edges = densified_edges(b[0], b[1], b[2], b[3]);
-                let converted = t
-                    .convert_batch(&edges)
+                let converted = edges
+                    .iter()
+                    .map(|&(x, y)| t.convert_allowing_ballpark(x, y))
+                    .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(|e| Error::Source(e.to_string()))?;
                 let mut min = (f64::INFINITY, f64::INFINITY);
                 let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -821,8 +823,10 @@ impl Inner {
             None => Ok([b.min_x, b.min_y, b.max_x, b.max_y]),
             Some(t) => {
                 let edges = densified_edges(b.min_x, b.min_y, b.max_x, b.max_y);
-                let converted = t
-                    .convert_batch(&edges)
+                let converted = edges
+                    .iter()
+                    .map(|&(x, y)| t.convert_allowing_ballpark(x, y))
+                    .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(|e| Error::Source(e.to_string()))?;
                 let mut out = [
                     f64::INFINITY,

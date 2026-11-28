@@ -10,6 +10,7 @@ use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::resample::{OutputGrid, resampled_band};
 use crate::window::{Bbox, GridSpec, WindowReq};
+use projicio_core::epsg::CrsKind;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -42,9 +43,9 @@ struct LatitudeBand {
 const WEB_MERCATOR_MAX_LATITUDE: f64 = 85.051_128_779_806_59;
 
 fn latitude_band(from: Crs, to: Crs) -> Option<LatitudeBand> {
-    let geographic = projicio_core::epsg::proj4_definition(from.0)
-        .is_some_and(|definition| definition.contains("+proj=longlat"));
-    // projicio's web mercator refuses latitudes near the poles
+    let geographic = projicio_core::epsg::metadata(from.0)
+        .is_some_and(|metadata| metadata.kind == CrsKind::Geographic);
+    // projicio's web mercator puts the poles far outside its square
     (geographic && to == Crs::WEB_MERCATOR).then_some(LatitudeBand {
         south: -WEB_MERCATOR_MAX_LATITUDE,
         north: WEB_MERCATOR_MAX_LATITUDE,
@@ -137,8 +138,10 @@ fn envelope(t: &projicio_core::Transform, b: &Bbox) -> Result<Bbox> {
             pts.push((x, y));
         }
     }
-    let out = t
-        .convert_batch(&pts)
+    let out = pts
+        .iter()
+        .map(|&(x, y)| t.convert_allowing_ballpark(x, y))
+        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| Error::Projection(e.to_string()))?;
     let mut env = Bbox::new(
         f64::INFINITY,
@@ -158,7 +161,10 @@ fn envelope(t: &projicio_core::Transform, b: &Bbox) -> Result<Bbox> {
 /// ground distance a `step` at (x, y) maps to under `t`, the local scale
 /// factor that rescales a resolution across the projection
 pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f64) -> f64 {
-    match (t.convert(x, y), t.convert(x + step, y)) {
+    match (
+        t.convert_allowing_ballpark(x, y),
+        t.convert_allowing_ballpark(x + step, y),
+    ) {
         (Ok((x0, y0)), Ok((x1, y1))) => (x1 - x0).hypot(y1 - y0).max(1e-12),
         _ => step,
     }
@@ -342,7 +348,7 @@ fn projected_grid(
     let cx = input.origin_x + probe_cells * input.base_resolution;
     let cy = input.origin_y - probe_cells * input.base_resolution;
     let origin = forward
-        .convert(input.origin_x, input.origin_y)
+        .convert_allowing_ballpark(input.origin_x, input.origin_y)
         .unwrap_or((input.origin_x, input.origin_y));
     let (origin_x, origin_y) = canonical_origin(to, origin);
     GridSpec {

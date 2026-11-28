@@ -971,13 +971,19 @@ async fn one_reproject_element_takes_a_raster_and_a_vector_chain() {
 
 #[tokio::test]
 async fn a_polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator() {
-    // epsg 4269 is nad83 lon/lat
-    for crs in [Crs::WGS84, Crs(4269)] {
-        polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(crs).await;
-    }
+    let half_world = 20_037_508.342_789_244;
+    polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(Crs::WGS84, -half_world).await;
+    // epsg 4322 is wgs 72 lon/lat, whose helmert operations to wgs 84 cover the world
+    // echo -85.05112877980659 -10 | cs2cs -d 6 EPSG:4322 EPSG:3857
+    let wgs72_south_edge = -20_037_504.258_196;
+    polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(Crs(4322), wgs72_south_edge)
+        .await;
 }
 
-async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(crs: Crs) {
+async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(
+    crs: Crs,
+    south_edge: f64,
+) {
     let half_world = 20_037_508.342_789_244;
     let source = VecSrc::new(
         FeatureCollection {
@@ -1019,9 +1025,40 @@ async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(crs: C
     assert_eq!(merged.features.len(), 1);
     let [min_x, min_y, max_x, max_y] = coord_bounds(&coords_of(&merged.features[0].geometry));
     assert!(
-        (min_y + half_world).abs() < 1.0,
+        (min_y - south_edge).abs() < 1.0,
         "{crs} south edge at {min_y}"
     );
     assert!((max_y - north).abs() < 1.0, "{crs} north edge at {max_y}");
     assert!((min_x - x0).abs() < 1.0 && (max_x - x1).abs() < 1.0);
+}
+
+#[tokio::test]
+async fn a_polygon_outside_every_operation_area_fails_the_pull_naming_the_pair() {
+    // epsg 4269 is nad83 lon/lat, and only its ballpark operation to wgs 84 reaches antarctica
+    let source = VecSrc::new(
+        FeatureCollection {
+            features: vec![feature(
+                FeatureGeometry::Polygon(Polygon::new(rect(-10.0, -80.0, 10.0, -60.0), vec![])),
+                props(&[("kind", json!("antarctic"))]),
+            )],
+        },
+        Crs(4269),
+    )
+    .unwrap();
+    let mut g = Graph::new();
+    let src = g.add_source(Box::new(source));
+    let tip = g.add_transform(src, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let engine = Engine::new(g, 64 << 20).unwrap();
+    let window = WindowReq {
+        bbox: Bbox::new(-1_500_000.0, -16_000_000.0, 1_500_000.0, -8_000_000.0),
+        resolution: 20_000.0,
+        time: None,
+    };
+    let error = engine.pull(tip, window).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("no coordinate operation from NAD83 to WGS 84 / Pseudo-Mercator"),
+        "{error}"
+    );
 }

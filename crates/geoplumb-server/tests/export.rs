@@ -299,7 +299,11 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
         ),
         (
             format!("/export/dem?bbox={bbox}&crs=EPSG:1&resolution=100"),
-            "unknown to projicio",
+            "EPSG:1 is not in the registry",
+        ),
+        (
+            format!("/export/dem?bbox={bbox}&crs=EPSG:5498&resolution=100"),
+            "is a compound CRS",
         ),
         (format!("/export/dem?bbox={bbox}&resolution=100"), "crs"),
         (

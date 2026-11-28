@@ -7,6 +7,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
+use projicio_core::epsg::CrsKind;
 use terrano_core::{
     Raster, fill_sinks, flow_accumulation, flow_direction, stream_order, watershed,
 };
@@ -25,11 +26,13 @@ fn projected_dem(crs: Crs, output: ValueKind) -> Constraint {
 }
 
 fn check_crs_and_region(element: &str, crs: Crs, region: &Bbox) -> Result<()> {
-    let definition = projicio_core::epsg::proj4_definition(crs.0).ok_or_else(|| {
-        Error::InvalidGraph(format!("{element} crs {crs} has no projicio definition"))
+    let metadata = projicio_core::epsg::metadata(crs.0).ok_or_else(|| {
+        Error::InvalidGraph(format!(
+            "{element} crs {crs} is not in projicio's epsg registry"
+        ))
     })?;
     // d8 distances in degrees differ between the two axes
-    if definition.contains("+proj=longlat") {
+    if metadata.kind == CrsKind::Geographic {
         return Err(Error::InvalidGraph(format!(
             "{element} needs a projected crs, {crs} is longitude and latitude"
         )));
