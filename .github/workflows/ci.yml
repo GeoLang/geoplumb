@@ -54,6 +54,17 @@ jobs:
           GEOPLUMB_REQUIRE_ONNX: ${{ matrix.require_onnx }}
         run: cargo test --all ${{ matrix.features }}
 
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10
+      - name: Test the python module
+        working-directory: crates/geoplumb-python
+        run: uv run --python 3.12 pytest
+
   deny:
     runs-on: ubuntu-latest
     steps:

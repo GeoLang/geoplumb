@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use geoplumb_server::ExportQuery;
-use geoplumb_server::chips::{ChipsQuery, Sampling, write_chips};
+use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
 use geoplumb_server::cli::{PyramidQuery, cog_info, write_layer, write_pyramid};
 
 #[derive(Parser)]
@@ -193,15 +193,17 @@ async fn main() {
             output,
         } => {
             let query = ChipsQuery {
-                image,
-                label,
-                window: ExportQuery {
-                    bbox,
-                    crs,
-                    resolution,
-                    t,
+                layers: ChipLayersQuery {
+                    image,
+                    label,
+                    window: ExportQuery {
+                        bbox,
+                        crs,
+                        resolution,
+                        t,
+                    },
+                    size,
                 },
-                size,
                 sampling: match (count, balanced) {
                     (Some(count), true) => Sampling::Balanced { count },
                     (Some(count), false) => Sampling::Random { count },

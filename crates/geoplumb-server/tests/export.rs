@@ -8,7 +8,7 @@ use axum::http::{Request, StatusCode, header};
 use geoplumb::elements::{GpkgSrc, write_geopackage};
 use geoplumb::{Bbox, Crs, Source, VectorFeature, WindowReq};
 use geoplumb_server::ExportQuery;
-use geoplumb_server::chips::{ChipsQuery, Sampling, write_chips};
+use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
 use projicio_core::{Coord3d, Transform};
@@ -1092,15 +1092,17 @@ classes = [
 
 fn chips_query(sampling: Sampling, seed: u64, validation: f64, block: usize) -> ChipsQuery {
     ChipsQuery {
-        image: "dem".into(),
-        label: "classes".into(),
-        window: ExportQuery {
-            bbox: format!("{ORIGIN_X},46.6,7.6,{ORIGIN_Y}"),
-            crs: "EPSG:4326".into(),
-            resolution: CELL,
-            t: None,
+        layers: ChipLayersQuery {
+            image: "dem".into(),
+            label: "classes".into(),
+            window: ExportQuery {
+                bbox: format!("{ORIGIN_X},46.6,7.6,{ORIGIN_Y}"),
+                crs: "EPSG:4326".into(),
+                resolution: CELL,
+                t: None,
+            },
+            size: CHIP_PX,
         },
-        size: CHIP_PX,
         sampling,
         seed,
         validation,

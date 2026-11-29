@@ -6,7 +6,7 @@ use geoplumb::caps::{Dtype, RasterCaps, ValueKind};
 use geoplumb::export::{ExportGrid, write_cog};
 use geoplumb::random::{cell_hash, splitmix64};
 use geoplumb::resample::resample_to_grid;
-use geoplumb::{Caps, Engine, NodeId, TimeInterval, WindowReq};
+use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, WindowReq};
 use serde_json::json;
 use tempfile::NamedTempFile;
 use terrano_core::Raster;
@@ -23,17 +23,24 @@ pub enum Sampling {
     Balanced { count: usize },
 }
 
-pub struct ChipsQuery {
+#[derive(Clone)]
+pub struct ChipLayersQuery {
     pub image: String,
     pub label: String,
     pub window: ExportQuery,
     pub size: usize,
+}
+
+#[derive(Clone)]
+pub struct ChipsQuery {
+    pub layers: ChipLayersQuery,
     pub sampling: Sampling,
     pub seed: u64,
     pub validation: f64,
     pub block: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct ChipsWritten {
     pub train: usize,
     pub validation: usize,
@@ -46,13 +53,13 @@ struct LayerEngine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Split {
+pub enum Split {
     Train,
     Validation,
 }
 
 impl Split {
-    fn directory(self) -> &'static str {
+    pub fn directory(self) -> &'static str {
         match self {
             Split::Train => "train",
             Split::Validation => "validation",
@@ -150,15 +157,12 @@ impl CellOrder {
 }
 
 async fn labelled_cells(
-    label: &LayerEngine,
-    plan: &Plan,
-    size: usize,
+    layers: &ChipLayers,
     cells: Vec<(usize, usize)>,
 ) -> Result<Vec<LabelledCell>, String> {
     let mut labelled = Vec::new();
     for cell in cells {
-        let labels = exact_bands(label, &cell_grid(plan, size, cell), plan.time).await?;
-        let class_pixels = class_pixels_of(labels[0].data());
+        let class_pixels = class_pixels_of(layers.read_label(cell).await?.data());
         if !class_pixels.is_empty() {
             labelled.push(LabelledCell { cell, class_pixels });
         }
@@ -224,6 +228,202 @@ async fn exact_bands(
     Ok(exact.bands.into_rasters())
 }
 
+pub struct ChipLayers {
+    image: LayerEngine,
+    label: LayerEngine,
+    plan: Plan,
+    size: usize,
+}
+
+impl ChipLayers {
+    pub fn open(layers: &Path, query: &ChipLayersQuery) -> Result<ChipLayers, String> {
+        if query.size == 0 {
+            return Err("--size must be at least 1".into());
+        }
+        let (image, plan) = layer_engine(layers, &query.image, &query.window)?;
+        let (label, _) = layer_engine(layers, &query.label, &query.window)?;
+        check_label_caps(&query.label, &label.caps)?;
+        let size = query.size;
+        if plan.grid.cols / size == 0 || plan.grid.rows / size == 0 {
+            return Err(format!(
+                "the window is {} by {} px, smaller than one {size} px chip",
+                plan.grid.cols, plan.grid.rows
+            ));
+        }
+        Ok(ChipLayers {
+            image,
+            label,
+            plan,
+            size,
+        })
+    }
+
+    pub fn crs(&self) -> Crs {
+        self.plan.crs
+    }
+
+    pub fn grid(&self, cell: (usize, usize)) -> ExportGrid {
+        cell_grid(&self.plan, self.size, cell)
+    }
+
+    fn cells(&self) -> Vec<(usize, usize)> {
+        let cells_across = self.plan.grid.cols / self.size;
+        (0..self.plan.grid.rows / self.size)
+            .flat_map(|row| (0..cells_across).map(move |col| (col, row)))
+            .collect()
+    }
+
+    pub async fn read_label(&self, cell: (usize, usize)) -> Result<Raster, String> {
+        let mut bands = exact_bands(&self.label, &self.grid(cell), self.plan.time).await?;
+        Ok(bands.remove(0))
+    }
+
+    pub async fn read_image(&self, cell: (usize, usize)) -> Result<Vec<Raster>, String> {
+        exact_bands(&self.image, &self.grid(cell), self.plan.time).await
+    }
+}
+
+pub struct Chip {
+    pub cell: (usize, usize),
+    pub split: Split,
+    pub class_pixels: BTreeMap<i64, u64>,
+}
+
+impl Chip {
+    pub fn id(&self) -> String {
+        let (col, row) = self.cell;
+        format!("{col}_{row}")
+    }
+}
+
+pub struct ChipStats {
+    pub chips: ChipsWritten,
+    pub mean: Vec<f64>,
+    pub standard_deviation: Vec<f64>,
+    pub class_pixels: BTreeMap<i64, u64>,
+}
+
+pub struct ChipSampler<'a> {
+    layers: &'a ChipLayers,
+    seed: u64,
+    validation: f64,
+    block: usize,
+    cells: CellOrder,
+    wanted: usize,
+    taken: ChipsWritten,
+    taken_class_pixels: BTreeMap<i64, u64>,
+    train_moments: Vec<RunningMoments>,
+    train_class_pixels: BTreeMap<i64, u64>,
+}
+
+impl<'a> ChipSampler<'a> {
+    pub async fn new(
+        layers: &'a ChipLayers,
+        query: &ChipsQuery,
+    ) -> Result<ChipSampler<'a>, String> {
+        if query.block == 0 {
+            return Err("--block must be at least 1".into());
+        }
+        if !(0.0..=1.0).contains(&query.validation) {
+            return Err(format!(
+                "--validation {} is not a fraction from 0 to 1",
+                query.validation
+            ));
+        }
+        let all_cells = layers.cells();
+        let (cells, wanted) = match query.sampling {
+            Sampling::Grid => (CellOrder::Fixed(all_cells.into_iter()), usize::MAX),
+            Sampling::Random { count } => (
+                CellOrder::Fixed(shuffled(all_cells, query.seed).into_iter()),
+                count,
+            ),
+            Sampling::Balanced { count } => {
+                let candidates = shuffled(all_cells, query.seed);
+                let labelled = labelled_cells(layers, candidates).await?;
+                (CellOrder::RarestClassFirst(labelled), count)
+            }
+        };
+        Ok(ChipSampler {
+            layers,
+            seed: query.seed,
+            validation: query.validation,
+            block: query.block,
+            cells,
+            wanted,
+            taken: ChipsWritten {
+                train: 0,
+                validation: 0,
+            },
+            taken_class_pixels: BTreeMap::new(),
+            train_moments: vec![RunningMoments::default(); usize::from(layers.image.caps.bands)],
+            train_class_pixels: BTreeMap::new(),
+        })
+    }
+
+    pub async fn next_chip(&mut self) -> Result<Option<Chip>, String> {
+        while self.taken.train + self.taken.validation < self.wanted {
+            let Some(cell) = self.cells.next(&self.taken_class_pixels) else {
+                return Ok(None);
+            };
+            let class_pixels = class_pixels_of(self.layers.read_label(cell).await?.data());
+            if class_pixels.is_empty() {
+                continue;
+            }
+            let bands = self.layers.read_image(cell).await?;
+            if bands
+                .iter()
+                .any(|band| band.data().iter().any(|v| v.is_nan()))
+            {
+                continue;
+            }
+            let (col, row) = cell;
+            let block_col = (col / self.block) as u64;
+            let block_row = (row / self.block) as u64;
+            let split = if unit_interval(self.seed, block_col, block_row) < self.validation {
+                Split::Validation
+            } else {
+                Split::Train
+            };
+            for (code, count) in &class_pixels {
+                *self.taken_class_pixels.entry(*code).or_default() += count;
+            }
+            match split {
+                Split::Train => {
+                    self.taken.train += 1;
+                    for (band, band_moments) in bands.iter().zip(self.train_moments.iter_mut()) {
+                        for value in band.data() {
+                            band_moments.add(*value);
+                        }
+                    }
+                    for (code, count) in &class_pixels {
+                        *self.train_class_pixels.entry(*code).or_default() += count;
+                    }
+                }
+                Split::Validation => self.taken.validation += 1,
+            }
+            return Ok(Some(Chip {
+                cell,
+                split,
+                class_pixels,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub fn stats(&self) -> ChipStats {
+        ChipStats {
+            chips: self.taken,
+            mean: self.train_moments.iter().map(|m| m.mean).collect(),
+            standard_deviation: self
+                .train_moments
+                .iter()
+                .map(RunningMoments::standard_deviation)
+                .collect(),
+            class_pixels: self.train_class_pixels.clone(),
+        }
+    }
+}
+
 async fn write_chip(
     layer: &LayerEngine,
     grid: ExportGrid,
@@ -268,148 +468,62 @@ pub async fn write_chips(
     query: ChipsQuery,
     output: &Path,
 ) -> Result<ChipsWritten, String> {
-    if query.size == 0 || query.block == 0 {
-        return Err("--size and --block must be at least 1".into());
-    }
-    if !(0.0..=1.0).contains(&query.validation) {
-        return Err(format!(
-            "--validation {} is not a fraction from 0 to 1",
-            query.validation
-        ));
-    }
     let layers_path = layers.to_path_buf();
-    let (image_name, label_name) = (query.image.clone(), query.label.clone());
-    let window = query.window.clone();
+    let opening_query = query.layers.clone();
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
-    let (image, label, plan) = tokio::task::spawn_blocking(move || {
-        let (image, plan) = layer_engine(&layers_path, &image_name, &window)?;
-        let (label, _) = layer_engine(&layers_path, &label_name, &window)?;
-        check_label_caps(&label_name, &label.caps)?;
-        Ok::<_, String>((image, label, plan))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let chip_layers =
+        tokio::task::spawn_blocking(move || ChipLayers::open(&layers_path, &opening_query))
+            .await
+            .map_err(|e| e.to_string())??;
+    let mut sampler = ChipSampler::new(&chip_layers, &query).await?;
     create_directories(output)?;
-
-    let size = query.size;
-    let cells_across = plan.grid.cols / size;
-    let cells_down = plan.grid.rows / size;
-    if cells_across == 0 || cells_down == 0 {
-        return Err(format!(
-            "the window is {} by {} px, smaller than one {size} px chip",
-            plan.grid.cols, plan.grid.rows
-        ));
-    }
-    let all_cells: Vec<(usize, usize)> = (0..cells_down)
-        .flat_map(|row| (0..cells_across).map(move |col| (col, row)))
-        .collect();
-    let (mut cells, wanted) = match query.sampling {
-        Sampling::Grid => (CellOrder::Fixed(all_cells.into_iter()), usize::MAX),
-        Sampling::Random { count } => (
-            CellOrder::Fixed(shuffled(all_cells, query.seed).into_iter()),
-            count,
-        ),
-        Sampling::Balanced { count } => {
-            let candidates = shuffled(all_cells, query.seed);
-            let labelled = labelled_cells(&label, &plan, size, candidates).await?;
-            (CellOrder::RarestClassFirst(labelled), count)
-        }
-    };
-
-    let mut moments = vec![RunningMoments::default(); usize::from(image.caps.bands)];
-    let mut class_pixels: BTreeMap<i64, u64> = BTreeMap::new();
-    let mut written_class_pixels: BTreeMap<i64, u64> = BTreeMap::new();
     let mut index_lines = String::new();
-    let mut written = ChipsWritten {
-        train: 0,
-        validation: 0,
-    };
-    while written.train + written.validation < wanted {
-        let Some((col, row)) = cells.next(&written_class_pixels) else {
-            break;
-        };
-        let grid = cell_grid(&plan, size, (col, row));
-        let labels = exact_bands(&label, &grid, plan.time).await?;
-        let chip_classes = class_pixels_of(labels[0].data());
-        if chip_classes.is_empty() {
-            continue;
-        }
-        let bands = exact_bands(&image, &grid, plan.time).await?;
-        if bands
-            .iter()
-            .any(|band| band.data().iter().any(|v| v.is_nan()))
-        {
-            continue;
-        }
-        let block_col = (col / query.block) as u64;
-        let block_row = (row / query.block) as u64;
-        let split = if unit_interval(query.seed, block_col, block_row) < query.validation {
-            Split::Validation
-        } else {
-            Split::Train
-        };
-
-        for (code, count) in &chip_classes {
-            *written_class_pixels.entry(*code).or_default() += count;
-        }
-        if split == Split::Train {
-            for (band, band_moments) in bands.iter().zip(moments.iter_mut()) {
-                for value in band.data() {
-                    band_moments.add(*value);
-                }
-            }
-            for (code, count) in &chip_classes {
-                *class_pixels.entry(*code).or_default() += count;
-            }
-        }
-
-        let id = format!("{col}_{row}");
-        let split_directory = output.join(split.directory());
+    while let Some(chip) = sampler.next_chip().await? {
+        let grid = chip_layers.grid(chip.cell);
+        let id = chip.id();
+        let split_directory = output.join(chip.split.directory());
         write_chip(
-            &image,
+            &chip_layers.image,
             grid,
-            plan.time,
+            chip_layers.plan.time,
             &split_directory.join("images").join(format!("{id}.tif")),
         )
         .await?;
         write_chip(
-            &label,
+            &chip_layers.label,
             grid,
-            plan.time,
+            chip_layers.plan.time,
             &split_directory.join("labels").join(format!("{id}.tif")),
         )
         .await?;
         let bbox = grid.bbox();
         let line = json!({
             "id": id,
-            "split": split.directory(),
+            "split": chip.split.directory(),
             "bbox": [bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y],
-            "crs": plan.crs.to_string(),
-            "class_pixels": class_counts(&chip_classes),
+            "crs": chip_layers.crs().to_string(),
+            "class_pixels": class_counts(&chip.class_pixels),
         });
         index_lines.push_str(&line.to_string());
         index_lines.push('\n');
-        match split {
-            Split::Train => written.train += 1,
-            Split::Validation => written.validation += 1,
-        }
     }
 
-    let stats = json!({
-        "crs": plan.crs.to_string(),
-        "resolution": plan.grid.pixel_size,
-        "size": size,
-        "chips": { "train": written.train, "validation": written.validation },
-        "mean": moments.iter().map(|m| m.mean).collect::<Vec<_>>(),
-        "std": moments.iter().map(RunningMoments::standard_deviation).collect::<Vec<_>>(),
-        "class_pixels": class_counts(&class_pixels),
+    let stats = sampler.stats();
+    let stats_json = json!({
+        "crs": chip_layers.crs().to_string(),
+        "resolution": chip_layers.plan.grid.pixel_size,
+        "size": chip_layers.size,
+        "chips": { "train": stats.chips.train, "validation": stats.chips.validation },
+        "mean": stats.mean,
+        "std": stats.standard_deviation,
+        "class_pixels": class_counts(&stats.class_pixels),
     });
     write_text(&output.join("chips.jsonl"), &index_lines)?;
     write_text(
         &output.join("stats.json"),
-        &serde_json::to_string_pretty(&stats).expect("stats serialize"),
+        &serde_json::to_string_pretty(&stats_json).expect("stats serialize"),
     )?;
-    Ok(written)
+    Ok(stats.chips)
 }
 
 fn class_counts(classes: &BTreeMap<i64, u64>) -> serde_json::Map<String, serde_json::Value> {

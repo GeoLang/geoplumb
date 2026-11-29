@@ -93,8 +93,11 @@ seed = 0
 
 ## 3. Python
 
-A PyO3 module exposing a chip sampler as an iterable, so a PyTorch
-`DataLoader` reads chips from the graph without files.
+`crates/geoplumb-python` is a PyO3 module. `geoplumb.Chips` runs the
+selection `geoplumb chips` runs and keeps the chip list and the training
+statistics. `split()` gives a map-style dataset that pulls each chip through
+the graph, so a PyTorch `DataLoader` reads chips without files, shuffles
+them and reads them in worker processes.
 
 ## Phases
 
@@ -104,4 +107,4 @@ A PyO3 module exposing a chip sampler as an iterable, so a PyTorch
       the fewest pixels so far.
 - [x] `classifier` op with a random forest.
 - [x] Cache a trained forest on disk across restarts.
-- [ ] Python chip iterable.
+- [x] Python chip dataset.
