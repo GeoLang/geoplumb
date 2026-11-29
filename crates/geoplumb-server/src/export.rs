@@ -212,6 +212,9 @@ fn plan(layer: &Layer, query: &ExportQuery) -> Result<Plan, String> {
         ));
     };
     let plan = Plan::from_query(query, layer.chain_crs)?;
+    plan.crs
+        .geo_keys()
+        .map_err(|error| format!("cannot export in {}: {error}", plan.crs))?;
     let (cols, rows) = (plan.grid.cols as f64, plan.grid.rows as f64);
     let tile = COG_TILE_PX as f64;
     // two 32 bit sides and a band count overflow a usize product

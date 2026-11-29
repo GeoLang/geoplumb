@@ -10,6 +10,7 @@ use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::resample::{OutputGrid, resampled_band};
 use crate::window::{Bbox, GridSpec, WindowReq};
+use projicio_core::Coord3d;
 use projicio_core::epsg::CrsKind;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
@@ -135,13 +136,11 @@ fn envelope(t: &projicio_core::Transform, b: &Bbox) -> Result<Bbox> {
             if x == xs[1] && y == ys[1] {
                 continue;
             }
-            pts.push((x, y));
+            pts.push(Coord3d::new(x, y, 0.0));
         }
     }
-    let out = pts
-        .iter()
-        .map(|&(x, y)| t.convert_allowing_ballpark(x, y))
-        .collect::<std::result::Result<Vec<_>, _>>()
+    let out = t
+        .convert_batch(&pts)
         .map_err(|e| Error::Projection(e.to_string()))?;
     let mut env = Bbox::new(
         f64::INFINITY,
@@ -149,7 +148,7 @@ fn envelope(t: &projicio_core::Transform, b: &Bbox) -> Result<Bbox> {
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     );
-    for (x, y) in out {
+    for Coord3d { x, y, .. } in out {
         env.min_x = env.min_x.min(x);
         env.min_y = env.min_y.min(y);
         env.max_x = env.max_x.max(x);
@@ -162,10 +161,10 @@ fn envelope(t: &projicio_core::Transform, b: &Bbox) -> Result<Bbox> {
 /// factor that rescales a resolution across the projection
 pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f64) -> f64 {
     match (
-        t.convert_allowing_ballpark(x, y),
-        t.convert_allowing_ballpark(x + step, y),
+        t.convert(Coord3d::new(x, y, 0.0)),
+        t.convert(Coord3d::new(x + step, y, 0.0)),
     ) {
-        (Ok((x0, y0)), Ok((x1, y1))) => (x1 - x0).hypot(y1 - y0).max(1e-12),
+        (Ok(start), Ok(end)) => (end.x - start.x).hypot(end.y - start.y).max(1e-12),
         _ => step,
     }
 }
@@ -198,17 +197,15 @@ pub(crate) fn warp_to_grid(
     let mut centers = Vec::with_capacity(cols * rows);
     for row in 0..rows {
         for col in 0..cols {
-            centers.push((
+            centers.push(Coord3d::new(
                 out.bbox.min_x + (col as f64 + 0.5) * res,
                 out.bbox.max_y - (row as f64 + 0.5) * res,
+                0.0,
             ));
         }
     }
-    // gdalwarp's proj_create_crs_to_crs falls back to the ballpark operation outside every area of use
-    let src_pts = centers
-        .iter()
-        .map(|&(x, y)| inverse.convert_allowing_ballpark(x, y))
-        .collect::<std::result::Result<Vec<_>, _>>()
+    let src_pts = inverse
+        .convert_batch(&centers)
         .map_err(|e| Error::Projection(e.to_string()))?;
     let center_x = (out.bbox.min_x + out.bbox.max_x) / 2.0;
     let center_y = (out.bbox.min_y + out.bbox.max_y) / 2.0;
@@ -225,7 +222,7 @@ pub(crate) fn warp_to_grid(
         .enumerate()
         .map(|(bi, band)| {
             resampled_band(band, value_kinds.band(bi), input, &grid, |index| {
-                src_pts[index]
+                (src_pts[index].x, src_pts[index].y)
             })
         })
         .collect();
@@ -351,8 +348,10 @@ fn projected_grid(
     let cx = input.origin_x + probe_cells * input.base_resolution;
     let cy = input.origin_y - probe_cells * input.base_resolution;
     let origin = forward
-        .convert_allowing_ballpark(input.origin_x, input.origin_y)
-        .unwrap_or((input.origin_x, input.origin_y));
+        .convert(Coord3d::new(input.origin_x, input.origin_y, 0.0))
+        .map_or((input.origin_x, input.origin_y), |origin| {
+            (origin.x, origin.y)
+        });
     let (origin_x, origin_y) = canonical_origin(to, origin);
     GridSpec {
         origin_x,
@@ -404,12 +403,12 @@ fn project_features(
         collect_coords(geometry, &mut coords);
     }
     // vertices only, no densification, the same trade geodukt's reproject makes
-    let projected = coords
-        .iter()
-        .map(|&(x, y)| forward.convert_allowing_ballpark(x, y))
-        .collect::<std::result::Result<Vec<_>, _>>()
+    let projected = forward
+        .convert_batch(&coords)
         .map_err(|e| Error::Projection(e.to_string()))?;
-    let mut src = projected.into_iter().map(|(x, y)| Coord::new(x, y));
+    let mut src = projected
+        .into_iter()
+        .map(|point| Coord::new(point.x, point.y));
     let mut features = Vec::new();
     for (f, geometry) in &inside {
         let geometry = rebuild(geometry, &mut src);
@@ -433,18 +432,24 @@ pub(crate) fn project_geometry(
     let projected = transform
         .convert_batch(&coords)
         .map_err(|e| Error::Projection(e.to_string()))?;
-    let mut src = projected.into_iter().map(|(x, y)| Coord::new(x, y));
+    let mut src = projected
+        .into_iter()
+        .map(|point| Coord::new(point.x, point.y));
     Ok(rebuild(geometry, &mut src))
 }
 
-fn collect_coords(geometry: &FeatureGeometry, out: &mut Vec<(f64, f64)>) {
+fn flat_point(c: &Coord) -> Coord3d {
+    Coord3d::new(c.x, c.y, 0.0)
+}
+
+fn collect_coords(geometry: &FeatureGeometry, out: &mut Vec<Coord3d>) {
     match geometry {
-        FeatureGeometry::Point(p) => out.push((p.0.x, p.0.y)),
-        FeatureGeometry::MultiPoint(mp) => out.extend(mp.points().iter().map(|p| (p.0.x, p.0.y))),
-        FeatureGeometry::LineString(l) => out.extend(l.coords().iter().map(|c| (c.x, c.y))),
+        FeatureGeometry::Point(p) => out.push(flat_point(&p.0)),
+        FeatureGeometry::MultiPoint(mp) => out.extend(mp.points().iter().map(|p| flat_point(&p.0))),
+        FeatureGeometry::LineString(l) => out.extend(l.coords().iter().map(flat_point)),
         FeatureGeometry::MultiLineString(mls) => {
             for l in mls.linestrings() {
-                out.extend(l.coords().iter().map(|c| (c.x, c.y)));
+                out.extend(l.coords().iter().map(flat_point));
             }
         }
         FeatureGeometry::Polygon(p) => collect_polygon(p, out),
@@ -461,10 +466,10 @@ fn collect_coords(geometry: &FeatureGeometry, out: &mut Vec<(f64, f64)>) {
     }
 }
 
-fn collect_polygon(p: &Polygon, out: &mut Vec<(f64, f64)>) {
-    out.extend(p.exterior().coords().iter().map(|c| (c.x, c.y)));
+fn collect_polygon(p: &Polygon, out: &mut Vec<Coord3d>) {
+    out.extend(p.exterior().coords().iter().map(flat_point));
     for hole in p.interiors() {
-        out.extend(hole.coords().iter().map(|c| (c.x, c.y)));
+        out.extend(hole.coords().iter().map(flat_point));
     }
 }
 

@@ -18,6 +18,7 @@ use geoplumb::elements::{
     stac::{STACK_VALUE_BUDGET, s3_to_https},
 };
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
+use projicio_core::Coord3d;
 use terrano_core::{
     BandedRaster, CogParams, GeoKeyDirectory, Raster, SampleFormat, write_cog, write_cog_bands,
 };
@@ -1578,7 +1579,13 @@ struct UtmGrid {
 impl UtmGrid {
     /// the grid whose top-left corner is this lon/lat
     fn at(epsg: u16, lon: f64, lat: f64, cols: usize, rows: usize) -> UtmGrid {
-        let (origin_x, origin_y) = from_lonlat(epsg).convert(lon, lat).unwrap();
+        let Coord3d {
+            x: origin_x,
+            y: origin_y,
+            ..
+        } = from_lonlat(epsg)
+            .convert(Coord3d::new(lon, lat, 0.0))
+            .unwrap();
         UtmGrid {
             epsg,
             origin_x,
@@ -1588,24 +1595,26 @@ impl UtmGrid {
         }
     }
 
-    fn pixel_center(&self, col: usize, row: usize) -> (f64, f64) {
-        (
+    fn pixel_center(&self, col: usize, row: usize) -> Coord3d {
+        Coord3d::new(
             self.origin_x + (col as f64 + 0.5) * UTM_CELL,
             self.origin_y - (row as f64 + 0.5) * UTM_CELL,
+            0.0,
         )
     }
 
     /// corners plus edge midpoints, the boundary points a rotated grid
     /// needs for an honest envelope in another crs
-    fn boundary(&self) -> Vec<(f64, f64)> {
+    fn boundary(&self) -> Vec<Coord3d> {
         let xs = [0.0, self.cols as f64 / 2.0, self.cols as f64];
         let ys = [0.0, self.rows as f64 / 2.0, self.rows as f64];
         let mut pts = Vec::with_capacity(9);
         for cols in xs {
             for rows in ys {
-                pts.push((
+                pts.push(Coord3d::new(
                     self.origin_x + cols * UTM_CELL,
                     self.origin_y - rows * UTM_CELL,
+                    0.0,
                 ));
             }
         }
@@ -1623,7 +1632,7 @@ impl UtmGrid {
             f64::NEG_INFINITY,
             f64::NEG_INFINITY,
         ];
-        for (lon, lat) in pts {
+        for Coord3d { x: lon, y: lat, .. } in pts {
             out = [
                 out[0].min(lon),
                 out[1].min(lat),
@@ -1642,10 +1651,10 @@ impl UtmGrid {
             projicio_core::Transform::new(&format!("EPSG:{}", self.epsg), &format!("EPSG:{epsg}"))
                 .unwrap();
         let pts = to.convert_batch(&self.boundary()).unwrap();
-        let min_x = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-        let max_x = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-        let min_y = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let max_y = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        let min_x = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let max_x = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        let min_y = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let max_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
         let margin_m = margin as f64 * UTM_CELL;
         UtmGrid {
             epsg,
@@ -1672,9 +1681,9 @@ impl UtmGrid {
             .iter()
             .enumerate()
             .map(
-                |(i, &(lon, lat))| match hole && (100..120).contains(&(i / self.cols)) {
+                |(i, lonlat)| match hole && (100..120).contains(&(i / self.cols)) {
                     true => f64::NAN,
-                    false => elevation(lon, lat) + shift,
+                    false => elevation(lonlat.x, lonlat.y) + shift,
                 },
             )
             .collect();
@@ -1724,9 +1733,9 @@ impl UtmGrid {
             .iter()
             .enumerate()
             .map(
-                |(i, &(lon, lat))| match hole && (100..120).contains(&(i / self.cols)) {
+                |(i, lonlat)| match hole && (100..120).contains(&(i / self.cols)) {
                     true => f64::NAN,
-                    false => class_at(lon, lat),
+                    false => class_at(lonlat.x, lonlat.y),
                 },
             )
             .collect();
@@ -1812,7 +1821,7 @@ async fn an_item_in_another_crs_fills_the_anchor_items_nodata() {
     let lonlat = to_lonlat(ZONE_32);
     let (mut plain, mut holed) = (0, 0);
     each_pixel(&chunk, |_, x, y, got| {
-        let (lon, lat) = lonlat.convert(x, y).unwrap();
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
         let in_hole = (100..120).contains(&anchor.row_at(y));
         match in_hole {
             true => holed += 1,
@@ -1840,7 +1849,7 @@ async fn a_window_straddling_two_crss_composites_both() {
     let lonlat = to_lonlat(ZONE_32);
     let (mut zone32, mut zone33) = (0, 0);
     each_pixel(&chunk, |_, x, y, got| {
-        let (lon, lat) = lonlat.convert(x, y).unwrap();
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
         let shift = match x < east_edge {
             true => {
                 zone32 += 1;
@@ -1860,8 +1869,12 @@ async fn a_window_straddling_two_crss_composites_both() {
 /// anchor crs, the way item footprints once converted
 fn two_corner_max_x(footprint: [f64; 4]) -> f64 {
     let to_native = from_lonlat(ZONE_32);
-    let (west, _) = to_native.convert(footprint[0], footprint[1]).unwrap();
-    let (east, _) = to_native.convert(footprint[2], footprint[3]).unwrap();
+    let Coord3d { x: west, .. } = to_native
+        .convert(Coord3d::new(footprint[0], footprint[1], 0.0))
+        .unwrap();
+    let Coord3d { x: east, .. } = to_native
+        .convert(Coord3d::new(footprint[2], footprint[3], 0.0))
+        .unwrap();
     west.max(east)
 }
 
@@ -1888,7 +1901,7 @@ async fn a_window_past_the_two_corner_footprint_still_finds_the_item() {
     let lonlat = to_lonlat(ZONE_32);
     let mut seen = 0;
     each_pixel(&chunk, |_, x, y, got| {
-        let (lon, lat) = lonlat.convert(x, y).unwrap();
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
         seen += 1;
         close_warped(got, elevation(lon, lat) + MIXED_SHIFT, (x, y));
     });
@@ -1930,8 +1943,8 @@ const BLOCK_EDGE_MIN_COVERED: usize = 1000;
 /// the window's south edge crosses the boundary at its midpoint, leaving
 /// half the tilt on either side
 fn block_edge_anchor() -> UtmGrid {
-    let (x, y) = from_lonlat(ZONE_32)
-        .convert(MIXED_LON, BLOCK_EDGE_LAT)
+    let Coord3d { x, y, .. } = from_lonlat(ZONE_32)
+        .convert(Coord3d::new(MIXED_LON, BLOCK_EDGE_LAT, 0.0))
         .unwrap();
     let to_south_edge = BLOCK_EDGE_ANCHOR_ROWS + BLOCK_EDGE_GAP_ROWS + BLOCK_EDGE_ROWS;
     UtmGrid {
@@ -1947,11 +1960,15 @@ fn block_edge_anchor() -> UtmGrid {
 /// north edge climbs eastward where the window's south edge falls, so
 /// they cross and leave a wedge of shared ground
 fn block_edge_cover(req: &WindowReq) -> UtmGrid {
-    let (lon, _) = to_lonlat(ZONE_32)
-        .convert(req.bbox.max_x, req.bbox.min_y)
+    let Coord3d { x: lon, .. } = to_lonlat(ZONE_32)
+        .convert(Coord3d::new(req.bbox.max_x, req.bbox.min_y, 0.0))
         .unwrap();
-    let (x, y) = from_lonlat(ZONE_33)
-        .convert(lon, BLOCK_EDGE_LAT - BLOCK_EDGE_COVER_CLEARANCE)
+    let Coord3d { x, y, .. } = from_lonlat(ZONE_33)
+        .convert(Coord3d::new(
+            lon,
+            BLOCK_EDGE_LAT - BLOCK_EDGE_COVER_CLEARANCE,
+            0.0,
+        ))
         .unwrap();
     UtmGrid {
         epsg: ZONE_33,
@@ -1979,17 +1996,17 @@ async fn a_window_tilted_past_a_block_boundary_searches_that_block() {
 
     let corners = to_lonlat(ZONE_32)
         .convert_batch(&[
-            (req.bbox.min_x, req.bbox.min_y),
-            (req.bbox.max_x, req.bbox.max_y),
-            (req.bbox.max_x, req.bbox.min_y),
+            Coord3d::new(req.bbox.min_x, req.bbox.min_y, 0.0),
+            Coord3d::new(req.bbox.max_x, req.bbox.max_y, 0.0),
+            Coord3d::new(req.bbox.max_x, req.bbox.min_y, 0.0),
         ])
         .unwrap();
-    let two_corner_min_lat = corners[0].1.min(corners[1].1);
+    let two_corner_min_lat = corners[0].y.min(corners[1].y);
     assert!(
-        corners[2].1 < BLOCK_EDGE_LAT && two_corner_min_lat > BLOCK_EDGE_LAT,
+        corners[2].y < BLOCK_EDGE_LAT && two_corner_min_lat > BLOCK_EDGE_LAT,
         "the window does not straddle the boundary the way the case needs: \
          corner {}, two-corner {two_corner_min_lat}",
-        corners[2].1
+        corners[2].y
     );
     assert!(
         cover.footprint()[3] < BLOCK_EDGE_LAT && anchor.footprint()[1] > BLOCK_EDGE_LAT,
@@ -2044,7 +2061,7 @@ async fn a_window_tilted_past_a_block_boundary_searches_that_block() {
     let to_cover = projicio_core::Transform::new("EPSG:32632", "EPSG:32633").unwrap();
     let mut covered = 0;
     each_pixel(&chunk, |_, x, y, got| {
-        let (cx, cy) = to_cover.convert(x, y).unwrap();
+        let Coord3d { x: cx, y: cy, .. } = to_cover.convert(Coord3d::new(x, y, 0.0)).unwrap();
         let col = (cx - cover.origin_x) / UTM_CELL;
         let row = (cover.origin_y - cy) / UTM_CELL;
         let inside = col > BLOCK_EDGE_INSET
@@ -2054,7 +2071,7 @@ async fn a_window_tilted_past_a_block_boundary_searches_that_block() {
         if !inside {
             return;
         }
-        let (lon, lat) = lonlat.convert(x, y).unwrap();
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
         covered += 1;
         close_warped(got, elevation(lon, lat) + MIXED_SHIFT, (x, y));
     });
@@ -2091,7 +2108,7 @@ async fn chunked_pull_equals_the_whole_window_across_crss() {
     let lonlat = to_lonlat(ZONE_32);
     let mut holed = 0;
     each_pixel(&chunked, |_, x, y, got| {
-        let (lon, lat) = lonlat.convert(x, y).unwrap();
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
         let in_hole = (100..120).contains(&anchor.row_at(y));
         holed += usize::from(in_hole);
         let shift = if in_hole { MIXED_SHIFT } else { 0.0 };
@@ -2170,7 +2187,7 @@ async fn per_asset_cogs_of_an_item_in_another_crs_stay_in_order() {
     let lonlat = to_lonlat(ZONE_32);
     let mut seen = 0;
     each_pixel(&chunk, |bi, x, y, got| {
-        let (lon, lat) = lonlat.convert(x, y).unwrap();
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
         let nir = if bi == 0 { 0.0 } else { NIR_SHIFT };
         seen += 1;
         close_warped(got, elevation(lon, lat) + MIXED_SHIFT + nir, (x, y));

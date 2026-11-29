@@ -20,7 +20,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use projicio_core::Transform;
+use projicio_core::{Coord3d, Transform};
 use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -453,8 +453,8 @@ fn check_degrees(longitude: f64, latitude: f64) -> Result<(), String> {
 
 fn project(transform: &Transform, longitude: f64, latitude: f64) -> Result<(f64, f64), String> {
     let onto_grid = |error| format!("lon {longitude} lat {latitude} does not project: {error}");
-    let (x, y) = transform
-        .convert(longitude, latitude)
+    let Coord3d { x, y, .. } = transform
+        .convert(Coord3d::new(longitude, latitude, 0.0))
         .map_err(|error| onto_grid(error.to_string()))?;
     if !x.is_finite() || !y.is_finite() {
         return Err(onto_grid("it leaves the grid".to_string()));

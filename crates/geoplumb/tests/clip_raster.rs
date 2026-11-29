@@ -7,6 +7,7 @@ use geoplumb::element::Source;
 use geoplumb::elements::{ClipRaster, VecSrc};
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterBands, RasterChunk, WindowReq};
+use projicio_core::Coord3d;
 use terrano_core::{SampleGrid, TypedBand};
 
 const SIDE: usize = 16;
@@ -442,8 +443,12 @@ async fn a_cutline_in_another_crs_is_reprojected_onto_the_raster() {
     };
     let (min_x, min_y, max_x, max_y) = (779_033.0, 5_942_071.0, 779_121.0, 5_942_157.0);
     let to_lonlat = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
-    let (west, south) = to_lonlat.convert(min_x, min_y).unwrap();
-    let (east, north) = to_lonlat.convert(max_x, max_y).unwrap();
+    let Coord3d {
+        x: west, y: south, ..
+    } = to_lonlat.convert(Coord3d::new(min_x, min_y, 0.0)).unwrap();
+    let Coord3d {
+        x: east, y: north, ..
+    } = to_lonlat.convert(Coord3d::new(max_x, max_y, 0.0)).unwrap();
     let cutline = polygon_layer(&[rectangle(west, south, east, north)], Crs::WGS84);
 
     let source = BandsSrc::new(&grid, vec![TypedBand::F32(samples(&grid, reflectance))], 16);

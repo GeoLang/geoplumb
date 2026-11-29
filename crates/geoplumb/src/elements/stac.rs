@@ -36,6 +36,7 @@ use crate::error::{Error, Result};
 use crate::resample::resample_to_grid;
 use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 use futures::future::BoxFuture;
+use projicio_core::Coord3d;
 use terrano_core::CogReader;
 
 /// lon/lat side of one search block. two degrees keeps a glo-30 block
@@ -57,13 +58,18 @@ const BBOX_EDGE_SEGMENTS: usize = 16;
 
 /// a bbox as points along its four edges, which is what a converted
 /// envelope needs to keep the ground the corners alone cut off
-fn densified_edges(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<(f64, f64)> {
+fn densified_edges(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<Coord3d> {
     let mut edges = Vec::with_capacity(4 * (BBOX_EDGE_SEGMENTS + 1));
     for step in 0..=BBOX_EDGE_SEGMENTS {
         let along = step as f64 / BBOX_EDGE_SEGMENTS as f64;
         let x = min_x + (max_x - min_x) * along;
         let y = min_y + (max_y - min_y) * along;
-        edges.extend([(x, min_y), (x, max_y), (min_x, y), (max_x, y)]);
+        edges.extend([
+            Coord3d::new(x, min_y, 0.0),
+            Coord3d::new(x, max_y, 0.0),
+            Coord3d::new(min_x, y, 0.0),
+            Coord3d::new(max_x, y, 0.0),
+        ]);
     }
     edges
 }
@@ -802,14 +808,12 @@ impl Inner {
             None => Ok(Bbox::new(b[0], b[1], b[2], b[3])),
             Some(t) => {
                 let edges = densified_edges(b[0], b[1], b[2], b[3]);
-                let converted = edges
-                    .iter()
-                    .map(|&(x, y)| t.convert_allowing_ballpark(x, y))
-                    .collect::<std::result::Result<Vec<_>, _>>()
+                let converted = t
+                    .convert_batch(&edges)
                     .map_err(|e| Error::Source(e.to_string()))?;
                 let mut min = (f64::INFINITY, f64::INFINITY);
                 let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-                for (x, y) in converted {
+                for Coord3d { x, y, .. } in converted {
                     min = (min.0.min(x), min.1.min(y));
                     max = (max.0.max(x), max.1.max(y));
                 }
@@ -823,10 +827,8 @@ impl Inner {
             None => Ok([b.min_x, b.min_y, b.max_x, b.max_y]),
             Some(t) => {
                 let edges = densified_edges(b.min_x, b.min_y, b.max_x, b.max_y);
-                let converted = edges
-                    .iter()
-                    .map(|&(x, y)| t.convert_allowing_ballpark(x, y))
-                    .collect::<std::result::Result<Vec<_>, _>>()
+                let converted = t
+                    .convert_batch(&edges)
                     .map_err(|e| Error::Source(e.to_string()))?;
                 let mut out = [
                     f64::INFINITY,
@@ -834,7 +836,7 @@ impl Inner {
                     f64::NEG_INFINITY,
                     f64::NEG_INFINITY,
                 ];
-                for (lon, lat) in converted {
+                for Coord3d { x: lon, y: lat, .. } in converted {
                     out = [
                         out[0].min(lon),
                         out[1].min(lat),

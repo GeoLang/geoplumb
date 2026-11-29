@@ -11,7 +11,7 @@ use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipsQuery, Sampling, write_chips};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
-use projicio_core::Transform;
+use projicio_core::{Coord3d, Transform};
 use terrano_core::{
     CogParams, CogReader, GeoKeyDirectory, RangeRead, Raster, SampleFormat, write_cog,
 };
@@ -129,7 +129,11 @@ async fn get(app: &Router, uri: &str) -> Answer {
 // a 10 km by 6 km utm 32n window around 7.3 e 46.8 n, its corners on whole 100 m
 fn utm_window() -> [f64; 4] {
     let to_utm = Transform::new("EPSG:4326", "EPSG:32632").unwrap();
-    let (easting, northing) = to_utm.convert(7.3, 46.8).unwrap();
+    let Coord3d {
+        x: easting,
+        y: northing,
+        ..
+    } = to_utm.convert(Coord3d::new(7.3, 46.8, 0.0)).unwrap();
     let (easting, northing) = (
         (easting / 100.0).round() * 100.0,
         (northing / 100.0).round() * 100.0,
@@ -183,7 +187,7 @@ fn assert_holds_the_dem_on_the_100_m_utm_grid<R: RangeRead>(reader: &CogReader<R
         for col in 0..100 {
             let x = min_x + (col as f64 + 0.5) * 100.0;
             let y = max_y - (row as f64 + 0.5) * 100.0;
-            let (lon, lat) = to_wgs84.convert(x, y).unwrap();
+            let Coord3d { x: lon, y: lat, .. } = to_wgs84.convert(Coord3d::new(x, y, 0.0)).unwrap();
             let got = pixels.get(row, col).unwrap();
             assert!(
                 (got - dem_at(lon, lat)).abs() < 0.05,
@@ -226,7 +230,7 @@ async fn a_categorical_export_samples_the_source_once_at_each_pixel_center() {
         for col in 0..cols {
             let x = min_x + (col as f64 + 0.5) * 50.0;
             let y = max_y - (row as f64 + 0.5) * 50.0;
-            let (lon, lat) = to_wgs84.convert(x, y).unwrap();
+            let Coord3d { x: lon, y: lat, .. } = to_wgs84.convert(Coord3d::new(x, y, 0.0)).unwrap();
             let source_col = ((lon - ORIGIN_X) / CELL).floor() as usize;
             let source_row = ((ORIGIN_Y - lat) / CELL).floor() as usize;
             if pixels.get(row, col).unwrap() != class_at(source_col, source_row) {
@@ -303,7 +307,7 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
         ),
         (
             format!("/export/dem?bbox={bbox}&crs=EPSG:5498&resolution=100"),
-            "is a compound CRS",
+            "neither geographic nor projected",
         ),
         (format!("/export/dem?bbox={bbox}&resolution=100"), "crs"),
         (
@@ -735,7 +739,11 @@ async fn geoplumb_run_writes_a_vector_layer_as_a_geopackage_in_the_crs_it_was_as
     let dir = tempfile::tempdir().unwrap();
     let layers = write_command_layers(dir.path());
     let to_utm = Transform::new("EPSG:4326", "EPSG:32610").unwrap();
-    let (easting, northing) = to_utm.convert(-122.4, 37.8).unwrap();
+    let Coord3d {
+        x: easting,
+        y: northing,
+        ..
+    } = to_utm.convert(Coord3d::new(-122.4, 37.8, 0.0)).unwrap();
     let (easting, northing) = (
         (easting / 100.0).round() * 100.0,
         (northing / 100.0).round() * 100.0,
@@ -793,7 +801,11 @@ async fn geoplumb_run_writes_a_vector_layer_as_a_geopackage_in_the_crs_it_was_as
     let FeatureGeometry::Point(pier) = geometry_of("pier") else {
         panic!("the pier is no longer a point");
     };
-    let (pier_easting, pier_northing) = to_utm.convert(-122.45, 37.75).unwrap();
+    let Coord3d {
+        x: pier_easting,
+        y: pier_northing,
+        ..
+    } = to_utm.convert(Coord3d::new(-122.45, 37.75, 0.0)).unwrap();
     assert!(
         (pier.0.x - pier_easting).abs() < 0.01 && (pier.0.y - pier_northing).abs() < 0.01,
         "the pier is at {},{}, utm 10n puts it at {pier_easting},{pier_northing}",

@@ -334,8 +334,10 @@ async fn reprojected_tile_matches_source_values() {
     let b = tile.bbox();
     let (cx, cy) = ((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0);
     let inv = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
-    let (clon, clat) = inv.convert(cx, cy).unwrap();
-    let expected = elevation(clon, clat);
+    let center_lonlat = inv
+        .convert(projicio_core::Coord3d::new(cx, cy, 0.0))
+        .unwrap();
+    let expected = elevation(center_lonlat.x, center_lonlat.y);
     assert!(
         (center - expected).abs() < 2.0,
         "tile center {center} vs analytic {expected}"

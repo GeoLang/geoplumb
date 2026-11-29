@@ -441,13 +441,15 @@ fn add_ops(
                 height,
                 radius,
             } => {
-                let (observer_x, observer_y) =
+                let observer =
                     projicio_core::Transform::new(&Crs::WGS84.authority(), &crs.authority())
-                        .and_then(|transform| transform.convert(*lon, *lat))
+                        .and_then(|transform| {
+                            transform.convert(projicio_core::Coord3d::new(*lon, *lat, 0.0))
+                        })
                         .map_err(|e| format!("viewshed observer {lon}, {lat} into {crs}: {e}"))?;
                 let viewshed = Viewshed {
-                    observer_x,
-                    observer_y,
+                    observer_x: observer.x,
+                    observer_y: observer.y,
                     observer_height: *height,
                     radius: *radius,
                 };

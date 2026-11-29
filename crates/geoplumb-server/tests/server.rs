@@ -2959,7 +2959,9 @@ fn hydrology_region() -> [f64; 4] {
     ];
     for lon in [HYDROLOGY_LON.0, HYDROLOGY_LON.1] {
         for lat in [HYDROLOGY_LAT.0, HYDROLOGY_LAT.1] {
-            let (x, y) = to_utm.convert(lon, lat).unwrap();
+            let projicio_core::Coord3d { x, y, .. } = to_utm
+                .convert(projicio_core::Coord3d::new(lon, lat, 0.0))
+                .unwrap();
             region = [
                 region[0].min(x),
                 region[1].min(y),

@@ -9,6 +9,7 @@ use geoplumb::caps::{
 use geoplumb::element::Transform;
 use geoplumb::elements::{RasterSrc, Reproject, VecClip, VecFilter, VecSchema, VecSrc};
 use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Graph, VectorChunk, WindowReq};
+use projicio_core::Coord3d;
 use serde_json::json;
 use std::collections::HashMap;
 use terrano_core::{BandedRaster, Raster};
@@ -776,8 +777,8 @@ async fn a_vector_crs_demand_autoplugs_a_reproject() {
     );
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
-    let (x0, y1) = fwd.convert(7.0, 47.0).unwrap();
-    let (x1, y0) = fwd.convert(7.5, 46.5).unwrap();
+    let Coord3d { x: x0, y: y1, .. } = fwd.convert(Coord3d::new(7.0, 47.0, 0.0)).unwrap();
+    let Coord3d { x: x1, y: y0, .. } = fwd.convert(Coord3d::new(7.5, 46.5, 0.0)).unwrap();
     let res = engine.grid(merc).base_resolution;
     let pulled = engine
         .pull(
@@ -846,8 +847,8 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         .unwrap();
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
-    let (x0, y0) = fwd.convert(7.0, 46.5).unwrap();
-    let (x1, y1) = fwd.convert(7.5, 47.0).unwrap();
+    let Coord3d { x: x0, y: y0, .. } = fwd.convert(Coord3d::new(7.0, 46.5, 0.0)).unwrap();
+    let Coord3d { x: x1, y: y1, .. } = fwd.convert(Coord3d::new(7.5, 47.0, 0.0)).unwrap();
     let out = WindowReq {
         bbox: Bbox::new(x0 - 1000.0, y0 - 1000.0, x1 + 1000.0, y1 + 1000.0),
         resolution: 100.0,
@@ -878,8 +879,8 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         .coords()
         .iter()
         .map(|c| {
-            let (x, y) = fwd.convert(c.x, c.y).unwrap();
-            Coord::new(x, y)
+            let projected = fwd.convert(Coord3d::new(c.x, c.y, 0.0)).unwrap();
+            Coord::new(projected.x, projected.y)
         })
         .collect();
     let FeatureGeometry::Polygon(p) = &got.features[0].geometry else {
@@ -934,8 +935,8 @@ async fn one_reproject_element_takes_a_raster_and_a_vector_chain() {
     assert_eq!(engine.caps(raster_tip).raster().crs, Crs::WEB_MERCATOR);
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
-    let (x0, y1) = fwd.convert(7.0, 47.0).unwrap();
-    let (x1, y0) = fwd.convert(7.5, 46.5).unwrap();
+    let Coord3d { x: x0, y: y1, .. } = fwd.convert(Coord3d::new(7.0, 47.0, 0.0)).unwrap();
+    let Coord3d { x: x1, y: y0, .. } = fwd.convert(Coord3d::new(7.5, 46.5, 0.0)).unwrap();
     let window = WindowReq {
         bbox: Bbox::new(x0 - 2000.0, y0 - 2000.0, x1 + 2000.0, y1 + 2000.0),
         resolution: 500.0,
@@ -1001,8 +1002,10 @@ async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     let fwd = projicio_core::Transform::new(&crs.authority(), "EPSG:3857").unwrap();
-    let (x0, north) = fwd.convert(-10.0, -60.0).unwrap();
-    let (x1, _) = fwd.convert(10.0, -60.0).unwrap();
+    let Coord3d {
+        x: x0, y: north, ..
+    } = fwd.convert(Coord3d::new(-10.0, -60.0, 0.0)).unwrap();
+    let Coord3d { x: x1, .. } = fwd.convert(Coord3d::new(10.0, -60.0, 0.0)).unwrap();
     // a window reaching far below the mercator square plans a lon/lat read
     // past the pole, which hands the reproject vertices at -90
     let window = WindowReq {

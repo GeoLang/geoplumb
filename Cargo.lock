@@ -2097,7 +2097,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "projicio-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#8d06c0e6851b1e38604934d99abdf11c9fe96e83"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#c55522adcc8c81649d5b742718fae421531ba194"
 dependencies = [
  "geotiff-reader",
  "projicio-epsg-format",
@@ -2108,7 +2108,7 @@ dependencies = [
 [[package]]
 name = "projicio-epsg-format"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#8d06c0e6851b1e38604934d99abdf11c9fe96e83"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#c55522adcc8c81649d5b742718fae421531ba194"
 
 [[package]]
 name = "quick-error"

@@ -7,6 +7,7 @@ use geoplumb::caps::{
 use geoplumb::element::{Adapter, Transform};
 use geoplumb::elements::{Hillshade, Mosaic, RasterSrc};
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, RasterBands, RasterChunk, Result, WindowReq};
+use projicio_core::Coord3d;
 use terrano_core::{BandedRaster, Raster};
 
 const W: usize = 600;
@@ -46,20 +47,26 @@ fn wgs84_src(cols: usize) -> RasterSrc {
 fn mercator_src() -> RasterSrc {
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
     let inv = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
-    let (x0, y0) = fwd.convert(7.3, 47.0).unwrap();
-    let (x1, y1) = fwd.convert(7.5, 46.8).unwrap();
+    let Coord3d { x: x0, y: y0, .. } = fwd.convert(Coord3d::new(7.3, 47.0, 0.0)).unwrap();
+    let Coord3d { x: x1, y: y1, .. } = fwd.convert(Coord3d::new(7.5, 46.8, 0.0)).unwrap();
     let cell = 100.0;
     let cols = ((x1 - x0) / cell).ceil() as usize;
     let rows = ((y0 - y1) / cell).ceil() as usize;
-    let centers: Vec<(f64, f64)> = (0..rows)
+    let centers: Vec<Coord3d> = (0..rows)
         .flat_map(|r| {
-            (0..cols).map(move |c| (x0 + (c as f64 + 0.5) * cell, y0 - (r as f64 + 0.5) * cell))
+            (0..cols).map(move |c| {
+                Coord3d::new(
+                    x0 + (c as f64 + 0.5) * cell,
+                    y0 - (r as f64 + 0.5) * cell,
+                    0.0,
+                )
+            })
         })
         .collect();
     let lonlat = inv.convert_batch(&centers).unwrap();
     let data: Vec<f64> = lonlat
         .iter()
-        .map(|&(lon, lat)| elevation(lon, lat))
+        .map(|point| elevation(point.x, point.y))
         .collect();
     RasterSrc::new(
         BandedRaster::new(vec![
@@ -167,8 +174,8 @@ async fn crs_demanding_transform_autoplugs_upstream() {
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
     let inv = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
-    let (x0, y0) = fwd.convert(7.1, 46.95).unwrap();
-    let (x1, y1) = fwd.convert(7.4, 46.75).unwrap();
+    let Coord3d { x: x0, y: y0, .. } = fwd.convert(Coord3d::new(7.1, 46.95, 0.0)).unwrap();
+    let Coord3d { x: x1, y: y1, .. } = fwd.convert(Coord3d::new(7.4, 46.75, 0.0)).unwrap();
     let req = WindowReq {
         bbox: Bbox {
             min_x: x0,
@@ -180,7 +187,15 @@ async fn crs_demanding_transform_autoplugs_upstream() {
         time: None,
     };
     let got = engine.pull(t, req).await.unwrap().into_raster().unwrap();
-    assert_matches_analytic(&got, &req.bbox, |x, y| inv.convert(x, y).unwrap(), 2.0);
+    assert_matches_analytic(
+        &got,
+        &req.bbox,
+        |x, y| {
+            let lonlat = inv.convert(Coord3d::new(x, y, 0.0)).unwrap();
+            (lonlat.x, lonlat.y)
+        },
+        2.0,
+    );
 }
 
 /// user-defined adapter: keeps only the first band. proves the solver is
@@ -340,8 +355,8 @@ async fn invalidation_crosses_the_spliced_plug() {
     let mut events = engine.subscribe();
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
-    let (x0, y0) = fwd.convert(7.35, 46.95).unwrap();
-    let (x1, y1) = fwd.convert(7.4, 46.9).unwrap();
+    let Coord3d { x: x0, y: y0, .. } = fwd.convert(Coord3d::new(7.35, 46.95, 0.0)).unwrap();
+    let Coord3d { x: x1, y: y1, .. } = fwd.convert(Coord3d::new(7.4, 46.9, 0.0)).unwrap();
     engine.invalidate(
         b,
         Bbox {
