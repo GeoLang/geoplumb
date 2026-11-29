@@ -2,6 +2,9 @@
 
 ## 2026-11-29
 
+- `geoplumb chips --count <n> --balanced` reads every cell's label first and takes each chip from the unused cell holding the most pixels of the class with the fewest pixels in the chips so far, so a rare class gets the cells richest in it
+- the `classifier` op saves its trained forest and accuracy report under `GEOPLUMB_DISK_CACHE` and reads it at the next start instead of training, keyed by the chain before the op, the label features and the op's settings. A chain with a time-varying source trains at every start. smartcore's `serde` feature adds typetag and erased-serde. `Engine::graph_identity` and `Engine::time_varying` are public
+
 - `CogSrc`, `StacSrc` and `GdalSrc` place an overview's pixels by that overview's own pixel width and height, as gdalwarp does. A GDAL overview whose size was rounded to whole pixels used to be read as an exact multiple of the base pixel, with columns and rows both stepped by its width, so tiles drew up to most of an overview pixel off toward the far edge of the image
 - `StacSrc` names the asset and its href when an item's cog fails to open, at open and on a pull
 - the `cog` layer source takes a `url` in place of `path`, read over HTTP range requests through `HttpRange`. A source naming both or neither fails at parse

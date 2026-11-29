@@ -3677,6 +3677,49 @@ async fn a_classifier_layer_serves_its_label_classes_as_a_tile() {
     assert!(grays.iter().all(|g| *g == 0 || *g == 255), "{grays:?}");
 }
 
+fn saved_forests(disk: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(disk)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("classifier-") && name.ends_with(".json")
+        })
+        .collect()
+}
+
+async fn cover_tile(text: &str, disk: &Path) -> Vec<u8> {
+    let layers = Layer::build_all(Config::parse(text).unwrap(), 64 << 20, Some(disk)).unwrap();
+    let (x, y) = tile_of(10, 7.2, 46.87);
+    get(
+        &router(layers, None),
+        &format!("/tiles/cover/10/{x}/{y}.png"),
+    )
+    .await
+    .1
+}
+
+#[tokio::test]
+async fn a_classifier_layer_reuses_the_forest_saved_in_the_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk");
+    let text = classifier_layer_file(&write_dem(dir.path()), &write_land_cover_labels(dir.path()));
+
+    let trained = cover_tile(&text, &disk).await;
+    let saved = saved_forests(&disk);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(cover_tile(&text, &disk).await, trained);
+
+    cover_tile(&text.replace("trees = 10", "trees = 11"), &disk).await;
+    assert_eq!(saved_forests(&disk).len(), 2);
+
+    std::fs::write(&saved[0], "not a forest").unwrap();
+    let error = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, Some(&disk))
+        .err()
+        .expect("the saved forest is read, not retrained over");
+    assert!(error.contains(&saved[0].display().to_string()), "{error}");
+}
+
 #[test]
 fn a_classifier_in_a_fanin_input_fails_to_parse() {
     let text = r#"

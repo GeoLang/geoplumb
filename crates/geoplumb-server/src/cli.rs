@@ -97,7 +97,7 @@ pub async fn write_layer(
 
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
     let job = tokio::task::spawn_blocking(move || {
-        let layer_graph = build_layer_graph(&layer_config, &layer_file)
+        let layer_graph = build_layer_graph(&layer_config, &layer_file, None)
             .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
         let plan = Plan::from_query(&query, layer_graph.chain_crs)?;
         let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;

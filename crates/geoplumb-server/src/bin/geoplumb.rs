@@ -113,6 +113,12 @@ enum Command {
             help = "the number of chips taken at random, every chip of the window when absent"
         )]
         count: Option<usize>,
+        #[arg(
+            long,
+            requires = "count",
+            help = "take each chip for the class with the fewest pixels in the chips so far"
+        )]
+        balanced: bool,
         #[arg(long, help = "seed of the random choices")]
         seed: u64,
         #[arg(long, help = "fraction of blocks that go to validation")]
@@ -180,6 +186,7 @@ async fn main() {
             t,
             size,
             count,
+            balanced,
             seed,
             validation,
             block,
@@ -195,9 +202,10 @@ async fn main() {
                     t,
                 },
                 size,
-                sampling: match count {
-                    Some(count) => Sampling::Random { count },
-                    None => Sampling::Grid,
+                sampling: match (count, balanced) {
+                    (Some(count), true) => Sampling::Balanced { count },
+                    (Some(count), false) => Sampling::Random { count },
+                    (None, _) => Sampling::Grid,
                 },
                 seed,
                 validation,

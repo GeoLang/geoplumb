@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::io::Write;
 
 use smartcore::ensemble::random_forest_classifier::{
     RandomForestClassifier, RandomForestClassifierParameters,
@@ -266,6 +267,22 @@ fn out_of_bag_accuracy(classes: &[u8], predicted: &[u8]) -> OutOfBagAccuracy {
     }
 }
 
+pub fn training_key(
+    chain_identity: u64,
+    labels: &[Label],
+    max_samples_per_class: usize,
+    trees: u16,
+    seed: u64,
+) -> u64 {
+    let mut key = Fnv1a::new();
+    let settings = format!("{chain_identity:016x} {max_samples_per_class} {trees} {seed}\n");
+    key.update(settings.as_bytes());
+    for label in labels {
+        writeln!(key, "{} {:?}", label.class, label.geometry).expect("hashing never fails");
+    }
+    key.finish()
+}
+
 pub fn train_forest(samples: TrainingSamples, trees: u16, seed: u64) -> Result<TrainedForest> {
     let mut digest = Fnv1a::new();
     for value in &samples.values {
@@ -295,6 +312,7 @@ pub fn train_forest(samples: TrainingSamples, trees: u16, seed: u64) -> Result<T
     })
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ForestClassifier {
     forest: Forest,
     bands: usize,

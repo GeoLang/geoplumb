@@ -255,7 +255,7 @@ impl Engine {
 
     /// hash of every node's index, kind, parents, element identity and
     /// fixated caps, after the solve so spliced adapters count
-    fn graph_identity(&self) -> u64 {
+    pub fn graph_identity(&self) -> u64 {
         let mut canonical = String::new();
         for &i in &self.topo {
             let node = &self.nodes[i];
@@ -324,6 +324,10 @@ impl Engine {
 
     pub fn palette(&self, node: NodeId) -> Option<&[[u16; 3]]> {
         self.nodes[node.0].palette.as_deref()
+    }
+
+    pub fn time_varying(&self, node: NodeId) -> bool {
+        self.nodes[node.0].time_varying
     }
 
     pub fn node_count(&self) -> usize {

@@ -73,6 +73,7 @@ pub struct Layer {
     layer_file: Arc<[LayerConfig]>,
     chain_crs: Crs,
     budget_bytes: usize,
+    disk: Option<PathBuf>,
 }
 
 enum LayerOutput {
@@ -132,7 +133,7 @@ impl Layer {
             node: chain_tip,
             info,
             chain_crs,
-        } = build_layer_graph(&cfg, &layer_file)?;
+        } = build_layer_graph(&cfg, &layer_file, disk)?;
         let node = graph.add_transform(chain_tip, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
         let engine = match disk {
             None => Engine::new(graph, budget_bytes),
@@ -170,6 +171,7 @@ impl Layer {
             layer_file,
             chain_crs,
             budget_bytes,
+            disk: disk.map(Path::to_path_buf),
         })
     }
 
@@ -188,13 +190,14 @@ pub struct LayerGraph {
 pub fn build_layer_graph(
     layer: &LayerConfig,
     layer_file: &[LayerConfig],
+    forest_dir: Option<&Path>,
 ) -> Result<LayerGraph, String> {
     let mut graph = Graph::new();
     let LayerChain {
         node,
         chain_crs,
         info,
-    } = add_layer_chain(&mut graph, layer, layer_file)?;
+    } = add_layer_chain(&mut graph, layer, layer_file, forest_dir)?;
     Ok(LayerGraph {
         graph,
         node,
@@ -213,6 +216,7 @@ fn add_layer_chain(
     graph: &mut Graph,
     layer: &LayerConfig,
     layer_file: &[LayerConfig],
+    forest_dir: Option<&Path>,
 ) -> Result<LayerChain, String> {
     let (node, crs, info) = match layer.shape()? {
         LayerShape::Single(source) => {
@@ -228,7 +232,8 @@ fn add_layer_chain(
                 let (source, info) = open_source(&layer.name, &input.source)?;
                 let crs = source_crs(source.as_ref())?;
                 let head = graph.add_source(source);
-                let (tip, tip_crs) = add_ops(graph, head, &input.ops, crs, layer_file, None)?;
+                let (tip, tip_crs) =
+                    add_ops(graph, head, &input.ops, crs, layer_file, None, forest_dir)?;
                 tips.push(tip);
                 infos.push(info);
                 input_crs.push(tip_crs);
@@ -243,7 +248,15 @@ fn add_layer_chain(
             (joined, input_crs[0], composite_info(&layer.name, infos))
         }
     };
-    let (node, chain_crs) = add_ops(graph, node, &layer.ops, crs, layer_file, Some(layer))?;
+    let (node, chain_crs) = add_ops(
+        graph,
+        node,
+        &layer.ops,
+        crs,
+        layer_file,
+        Some(layer),
+        forest_dir,
+    )?;
     Ok(LayerChain {
         node,
         chain_crs,
@@ -273,6 +286,7 @@ fn add_ops(
     crs: Crs,
     layer_file: &[LayerConfig],
     owning_layer: Option<&LayerConfig>,
+    forest_dir: Option<&Path>,
 ) -> Result<(NodeId, Crs), String> {
     let mut node = node;
     let mut crs = crs;
@@ -303,7 +317,8 @@ fn add_ops(
                     trees: *trees,
                     seed: *seed,
                 };
-                let trained = classifier::train_classifier(&image_layer, layer_file, &training)?;
+                let trained =
+                    classifier::train_classifier(&image_layer, layer_file, &training, forest_dir)?;
                 eprintln!("layer {}: {}", layer.name, trained.report);
                 graph.add_transform(node, Box::new(trained.classifier))
             }
@@ -377,7 +392,7 @@ fn add_ops(
             }
             OpConfig::ClipRaster { cutline, nodata } => {
                 let cutline_layer = config::cutline_layer(layer_file, cutline)?;
-                let polygons = add_layer_chain(graph, cutline_layer, layer_file)
+                let polygons = add_layer_chain(graph, cutline_layer, layer_file, forest_dir)
                     .map_err(|e| format!("cutline layer {cutline}: {e}"))?;
                 graph.add_fanin(&[node, polygons.node], Box::new(ClipRaster::new(*nodata)))
             }

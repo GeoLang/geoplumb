@@ -20,6 +20,7 @@ use crate::export::{ExportQuery, Plan, engine_onto_grid};
 pub enum Sampling {
     Grid,
     Random { count: usize },
+    Balanced { count: usize },
 }
 
 pub struct ChipsQuery {
@@ -95,14 +96,84 @@ fn shuffled(mut cells: Vec<(usize, usize)>, seed: u64) -> Vec<(usize, usize)> {
     cells
 }
 
+fn cell_grid(plan: &Plan, size: usize, (col, row): (usize, usize)) -> ExportGrid {
+    ExportGrid {
+        origin_x: plan.grid.origin_x + (col * size) as f64 * plan.grid.pixel_size,
+        origin_y: plan.grid.origin_y - (row * size) as f64 * plan.grid.pixel_size,
+        pixel_size: plan.grid.pixel_size,
+        cols: size,
+        rows: size,
+    }
+}
+
+fn class_pixels_of(codes: &[f64]) -> BTreeMap<i64, u64> {
+    let mut classes = BTreeMap::new();
+    for code in codes.iter().filter(|code| !code.is_nan()) {
+        *classes.entry(*code as i64).or_default() += 1;
+    }
+    classes
+}
+
+struct LabelledCell {
+    cell: (usize, usize),
+    class_pixels: BTreeMap<i64, u64>,
+}
+
+enum CellOrder {
+    Fixed(std::vec::IntoIter<(usize, usize)>),
+    RarestClassFirst(Vec<LabelledCell>),
+}
+
+impl CellOrder {
+    fn next(&mut self, written_class_pixels: &BTreeMap<i64, u64>) -> Option<(usize, usize)> {
+        match self {
+            CellOrder::Fixed(cells) => cells.next(),
+            CellOrder::RarestClassFirst(candidates) => {
+                let written = |code: &i64| written_class_pixels.get(code).copied().unwrap_or(0);
+                let rarest = candidates
+                    .iter()
+                    .flat_map(|candidate| candidate.class_pixels.keys())
+                    .min_by_key(|code| (written(code), **code))?;
+                let pixels_of_rarest =
+                    |candidate: &LabelledCell| candidate.class_pixels.get(rarest).copied();
+                let richest = candidates
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(index, candidate)| {
+                        (pixels_of_rarest(candidate), std::cmp::Reverse(*index))
+                    })
+                    .map(|(index, _)| index)?;
+                Some(candidates.remove(richest).cell)
+            }
+        }
+    }
+}
+
+async fn labelled_cells(
+    label: &LayerEngine,
+    plan: &Plan,
+    size: usize,
+    cells: Vec<(usize, usize)>,
+) -> Result<Vec<LabelledCell>, String> {
+    let mut labelled = Vec::new();
+    for cell in cells {
+        let labels = exact_bands(label, &cell_grid(plan, size, cell), plan.time).await?;
+        let class_pixels = class_pixels_of(labels[0].data());
+        if !class_pixels.is_empty() {
+            labelled.push(LabelledCell { cell, class_pixels });
+        }
+    }
+    Ok(labelled)
+}
+
 fn layer_engine(
     layers: &Path,
     name: &str,
     window: &ExportQuery,
 ) -> Result<(LayerEngine, Plan), String> {
     let (layer_config, layer_file) = read_layer_file(layers, name)?;
-    let layer_graph =
-        build_layer_graph(&layer_config, &layer_file).map_err(|e| format!("layer {name}: {e}"))?;
+    let layer_graph = build_layer_graph(&layer_config, &layer_file, None)
+        .map_err(|e| format!("layer {name}: {e}"))?;
     let plan = Plan::from_query(window, layer_graph.chain_crs)?;
     let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
     let Caps::Raster(caps) = engine.caps(node).clone() else {
@@ -231,32 +302,35 @@ pub async fn write_chips(
     let all_cells: Vec<(usize, usize)> = (0..cells_down)
         .flat_map(|row| (0..cells_across).map(move |col| (col, row)))
         .collect();
-    let (cells, wanted) = match query.sampling {
-        Sampling::Grid => (all_cells, usize::MAX),
-        Sampling::Random { count } => (shuffled(all_cells, query.seed), count),
+    let (mut cells, wanted) = match query.sampling {
+        Sampling::Grid => (CellOrder::Fixed(all_cells.into_iter()), usize::MAX),
+        Sampling::Random { count } => (
+            CellOrder::Fixed(shuffled(all_cells, query.seed).into_iter()),
+            count,
+        ),
+        Sampling::Balanced { count } => {
+            let candidates = shuffled(all_cells, query.seed);
+            let labelled = labelled_cells(&label, &plan, size, candidates).await?;
+            (CellOrder::RarestClassFirst(labelled), count)
+        }
     };
 
     let mut moments = vec![RunningMoments::default(); usize::from(image.caps.bands)];
     let mut class_pixels: BTreeMap<i64, u64> = BTreeMap::new();
+    let mut written_class_pixels: BTreeMap<i64, u64> = BTreeMap::new();
     let mut index_lines = String::new();
     let mut written = ChipsWritten {
         train: 0,
         validation: 0,
     };
-    for (col, row) in cells {
-        if written.train + written.validation == wanted {
+    while written.train + written.validation < wanted {
+        let Some((col, row)) = cells.next(&written_class_pixels) else {
             break;
-        }
-        let grid = ExportGrid {
-            origin_x: plan.grid.origin_x + (col * size) as f64 * plan.grid.pixel_size,
-            origin_y: plan.grid.origin_y - (row * size) as f64 * plan.grid.pixel_size,
-            pixel_size: plan.grid.pixel_size,
-            cols: size,
-            rows: size,
         };
+        let grid = cell_grid(&plan, size, (col, row));
         let labels = exact_bands(&label, &grid, plan.time).await?;
-        let codes = labels[0].data();
-        if codes.iter().all(|code| code.is_nan()) {
+        let chip_classes = class_pixels_of(labels[0].data());
+        if chip_classes.is_empty() {
             continue;
         }
         let bands = exact_bands(&image, &grid, plan.time).await?;
@@ -274,9 +348,8 @@ pub async fn write_chips(
             Split::Train
         };
 
-        let mut chip_classes: BTreeMap<i64, u64> = BTreeMap::new();
-        for code in codes.iter().filter(|code| !code.is_nan()) {
-            *chip_classes.entry(*code as i64).or_default() += 1;
+        for (code, count) in &chip_classes {
+            *written_class_pixels.entry(*code).or_default() += count;
         }
         if split == Split::Train {
             for (band, band_moments) in bands.iter().zip(moments.iter_mut()) {

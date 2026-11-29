@@ -20,15 +20,17 @@ artifacts generated in Python anyway.
 ```sh
 geoplumb chips layers.toml --image s2-median --label landcover \
   --bbox 380000,5150000,420000,5190000 --crs EPSG:32632 --resolution 10 \
-  --size 256 --sampling random --count 2000 --seed 7 \
+  --size 256 --count 2000 --balanced --seed 7 \
   --validation 0.2 --block 4 -o chips
 ```
 
 - The window `--bbox`, `--crs`, `--resolution` and `--t` mean what they do
   on `geoplumb run`. Chips are the cells of a grid of `--size` pixels from
   the window's north-west corner.
-- `--sampling grid` takes every cell, `--sampling random` takes `--count`
-  cells chosen by `--seed`.
+- Without `--count` every cell is taken, with it `--count` cells chosen by
+  `--seed`. `--balanced` reads every cell's label first and
+  takes each chip from the unused cell richest in the class with the fewest
+  pixels so far.
 - A cell is skipped when its label has no labelled pixel or its image has
   an absent pixel.
 - The label layer ends in one categorical band of an integer dtype, a
@@ -82,7 +84,9 @@ seed = 0
   rest at scikit-learn's defaults. Not behind a cargo feature.
 - Out-of-bag accuracy, overall and per class, goes to stderr at load. It
   reads high for polygon labels, whose pixels resemble their neighbours.
-- The forest lives in memory and retrains at every start.
+- With the server's disk cache, the forest is saved and read at the next
+  start, keyed by the chain, the labels and the settings. A time-varying
+  chain retrains at every start.
 - Output is one categorical u8 band. A pixel with any band nodata is
   nodata, and so is every pixel of a pull coarser than twice `resolution`.
 - The op goes in a layer's own chain, after any fanin.
@@ -96,8 +100,8 @@ A PyO3 module exposing a chip sampler as an iterable, so a PyTorch
 
 - [x] `geoplumb chips` with grid and random sampling, block split,
       `chips.jsonl` and `stats.json`.
-- [ ] Balanced sampling: cells accepted until each class reaches a pixel
-      share.
+- [x] Balanced sampling: each chip from the cell richest in the class with
+      the fewest pixels so far.
 - [x] `classifier` op with a random forest.
-- [ ] Cache a trained forest on disk across restarts.
+- [x] Cache a trained forest on disk across restarts.
 - [ ] Python chip iterable.

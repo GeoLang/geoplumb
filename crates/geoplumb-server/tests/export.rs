@@ -1064,7 +1064,7 @@ fn geoplumb_info_prints_what_the_cog_declares() {
 
 const CHIP_PX: usize = 100;
 
-fn chips_layer_file(dir: &Path) -> std::path::PathBuf {
+fn chips_layer_file(dir: &Path, class_2_from: f64) -> std::path::PathBuf {
     let dem = write_dem(dir);
     let text = format!(
         r#"
@@ -1080,8 +1080,8 @@ gray = {{ min = 0.0, max = 3.0 }}
 [[layer.op]]
 kind = "reclassify"
 classes = [
-    {{ min = 0.0, max = 500.0, value = 1.0 }},
-    {{ min = 500.0, max = 1000.0, value = 2.0 }},
+    {{ min = 0.0, max = {class_2_from:?}, value = 1.0 }},
+    {{ min = {class_2_from:?}, max = 1000.0, value = 2.0 }},
 ]
 "#
     );
@@ -1090,7 +1090,7 @@ classes = [
     path
 }
 
-fn chips_query(count: Option<usize>, seed: u64, validation: f64, block: usize) -> ChipsQuery {
+fn chips_query(sampling: Sampling, seed: u64, validation: f64, block: usize) -> ChipsQuery {
     ChipsQuery {
         image: "dem".into(),
         label: "classes".into(),
@@ -1101,10 +1101,7 @@ fn chips_query(count: Option<usize>, seed: u64, validation: f64, block: usize) -
             t: None,
         },
         size: CHIP_PX,
-        sampling: match count {
-            Some(count) => Sampling::Random { count },
-            None => Sampling::Grid,
-        },
+        sampling,
         seed,
         validation,
         block,
@@ -1138,9 +1135,9 @@ fn chip_pixels(output: &Path, chip: &serde_json::Value, kind: &str) -> Raster {
 #[tokio::test]
 async fn chips_cover_the_window_on_its_grid_and_keep_each_block_in_one_split() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = chips_layer_file(dir.path());
+    let layers = chips_layer_file(dir.path(), 500.0);
     let output = dir.path().join("chips");
-    let written = write_chips(&layers, chips_query(None, 3, 0.5, 2), &output)
+    let written = write_chips(&layers, chips_query(Sampling::Grid, 3, 0.5, 2), &output)
         .await
         .unwrap();
     assert_eq!(written.train + written.validation, 24);
@@ -1175,9 +1172,9 @@ async fn chips_cover_the_window_on_its_grid_and_keep_each_block_in_one_split() {
 #[tokio::test]
 async fn chip_stats_are_the_mean_and_deviation_of_the_training_images() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = chips_layer_file(dir.path());
+    let layers = chips_layer_file(dir.path(), 500.0);
     let output = dir.path().join("chips");
-    write_chips(&layers, chips_query(None, 5, 0.3, 1), &output)
+    write_chips(&layers, chips_query(Sampling::Grid, 5, 0.3, 1), &output)
         .await
         .unwrap();
 
@@ -1205,13 +1202,17 @@ async fn chip_stats_are_the_mean_and_deviation_of_the_training_images() {
 #[tokio::test]
 async fn random_chips_take_the_count_and_repeat_with_their_seed() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = chips_layer_file(dir.path());
+    let layers = chips_layer_file(dir.path(), 500.0);
     let mut chosen = Vec::new();
     for (run, seed) in [(0, 1), (1, 1), (2, 2)] {
         let output = dir.path().join(format!("chips-{run}"));
-        write_chips(&layers, chips_query(Some(5), seed, 0.0, 1), &output)
-            .await
-            .unwrap();
+        write_chips(
+            &layers,
+            chips_query(Sampling::Random { count: 5 }, seed, 0.0, 1),
+            &output,
+        )
+        .await
+        .unwrap();
         let mut cells: Vec<(usize, usize)> = chip_index(&output).iter().map(chip_cell).collect();
         cells.sort();
         assert_eq!(cells.len(), 5);
@@ -1222,10 +1223,34 @@ async fn random_chips_take_the_count_and_repeat_with_their_seed() {
 }
 
 #[tokio::test]
+async fn balanced_chips_take_the_cells_richest_in_the_rare_class() {
+    let dir = tempfile::tempdir().unwrap();
+    // heights from 600 m cover 6 percent of the window, in 7 of its 24 cells
+    let layers = chips_layer_file(dir.path(), 600.0);
+    let every_cell = dir.path().join("every-cell");
+    write_chips(&layers, chips_query(Sampling::Grid, 1, 0.0, 1), &every_cell)
+        .await
+        .unwrap();
+    let mut by_class_2 = chip_index(&every_cell);
+    by_class_2
+        .sort_by_key(|chip| std::cmp::Reverse(chip["class_pixels"]["2"].as_u64().unwrap_or(0)));
+    let richest: Vec<(usize, usize)> = by_class_2[..3].iter().map(chip_cell).collect();
+
+    let balanced = dir.path().join("balanced");
+    let query = chips_query(Sampling::Balanced { count: 4 }, 1, 0.0, 1);
+    let written = write_chips(&layers, query, &balanced).await.unwrap();
+    assert_eq!(written.train, 4);
+    let chosen: Vec<(usize, usize)> = chip_index(&balanced).iter().map(chip_cell).collect();
+    for cell in richest {
+        assert!(chosen.contains(&cell), "{cell:?} is not among {chosen:?}");
+    }
+}
+
+#[tokio::test]
 async fn chips_refuse_a_directory_that_holds_files() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = chips_layer_file(dir.path());
-    let message = write_chips(&layers, chips_query(None, 1, 0.2, 1), dir.path())
+    let layers = chips_layer_file(dir.path(), 500.0);
+    let message = write_chips(&layers, chips_query(Sampling::Grid, 1, 0.2, 1), dir.path())
         .await
         .err()
         .unwrap();
