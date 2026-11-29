@@ -212,6 +212,7 @@ pub enum TensorDtype {
 pub enum Domain {
     System,
     Wgpu,
+    Cuda,
 }
 
 /// preference-ordered set pattern for one caps field. `AtLeast` is an open

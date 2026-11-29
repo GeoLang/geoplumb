@@ -163,7 +163,7 @@ Phase 1, the element:
 Phase 2, the GPU domain:
 
 - [x] Adapter chains in the solver.
-- [ ] `Cuda` domain, `TensorData::Cuda`, upload and download adapters.
+- [x] `Cuda` domain, `TensorData::Cuda`, upload and download adapters.
 - [ ] Device pointer binding in `OnnxModel`.
 
 Phase 3, other model shapes:

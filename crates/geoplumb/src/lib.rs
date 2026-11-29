@@ -10,6 +10,8 @@ pub mod bands;
 pub mod caps;
 pub mod chunk;
 pub mod classifier;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod element;
 pub mod elements;
 pub mod encode;

@@ -2,14 +2,16 @@
 //! than trusting the request, since snapping may widen or align the window
 
 use std::collections::HashMap;
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
 use crate::bands::{RasterBands, picked};
 use crate::caps::{Crs, Domain};
+#[cfg(feature = "cuda")]
+use crate::cuda::CudaDevice;
 use crate::error::{Error, Result};
 #[cfg(feature = "wgpu")]
-use crate::gpu::{GpuContext, WindowCopy};
+use crate::gpu::GpuContext;
 use crate::window::Bbox;
 use nubis_core::{Point3, PointCloud};
 use topoi_core::geojson::FeatureGeometry;
@@ -78,6 +80,26 @@ pub enum TensorData {
         buffer: wgpu::Buffer,
         context: Arc<GpuContext>,
     },
+    #[cfg(feature = "cuda")]
+    Cuda {
+        values: Arc<cudarc::driver::CudaSlice<f32>>,
+        device: Arc<CudaDevice>,
+    },
+}
+
+#[cfg(any(feature = "wgpu", feature = "cuda"))]
+pub(crate) struct WindowCopy {
+    pub source_cols: usize,
+    pub source_rows: usize,
+    pub destination_cols: usize,
+    pub destination_rows: usize,
+    pub channels: usize,
+    pub source_col0: usize,
+    pub source_row0: usize,
+    pub destination_col0: usize,
+    pub destination_row0: usize,
+    pub cols: usize,
+    pub rows: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -640,6 +662,8 @@ impl TensorChunk {
             TensorData::System(values) => values.len() * size_of::<f32>(),
             #[cfg(feature = "wgpu")]
             TensorData::Wgpu { buffer, .. } => buffer.size() as usize,
+            #[cfg(feature = "cuda")]
+            TensorData::Cuda { values, .. } => values.num_bytes(),
         }
     }
 
@@ -648,6 +672,8 @@ impl TensorChunk {
             TensorData::System(_) => Domain::System,
             #[cfg(feature = "wgpu")]
             TensorData::Wgpu { .. } => Domain::Wgpu,
+            #[cfg(feature = "cuda")]
+            TensorData::Cuda { .. } => Domain::Cuda,
         }
     }
 
@@ -658,6 +684,10 @@ impl TensorChunk {
             TensorData::Wgpu { .. } => {
                 panic!("expected a system tensor, negotiation guarantees the domain")
             }
+            #[cfg(feature = "cuda")]
+            TensorData::Cuda { .. } => {
+                panic!("expected a system tensor, negotiation guarantees the domain")
+            }
         }
     }
 
@@ -665,9 +695,15 @@ impl TensorChunk {
     pub(crate) fn wgpu(&self) -> (&wgpu::Buffer, &Arc<GpuContext>) {
         match &self.data {
             TensorData::Wgpu { buffer, context } => (buffer, context),
-            TensorData::System(_) => {
-                panic!("expected a wgpu tensor, negotiation guarantees the domain")
-            }
+            _ => panic!("expected a wgpu tensor, negotiation guarantees the domain"),
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn cuda(&self) -> (&cudarc::driver::CudaSlice<f32>, &Arc<CudaDevice>) {
+        match &self.data {
+            TensorData::Cuda { values, device } => (values, device),
+            _ => panic!("expected a cuda tensor, negotiation guarantees the domain"),
         }
     }
 
@@ -686,6 +722,20 @@ impl TensorChunk {
         let cols = ((bbox.width() / res).round() as usize).min(width.saturating_sub(col0));
         let rows = ((bbox.height() / res).round() as usize).min(height.saturating_sub(row0));
         let channels = self.channels as usize;
+        #[cfg(any(feature = "wgpu", feature = "cuda"))]
+        let copy = WindowCopy {
+            source_cols: width,
+            source_rows: height,
+            destination_cols: cols,
+            destination_rows: rows,
+            channels,
+            source_col0: col0,
+            source_row0: row0,
+            destination_col0: 0,
+            destination_row0: 0,
+            cols,
+            rows,
+        };
         let data = match &self.data {
             TensorData::System(values) => {
                 let mut data = Vec::with_capacity(channels * cols * rows);
@@ -701,24 +751,19 @@ impl TensorChunk {
             #[cfg(feature = "wgpu")]
             TensorData::Wgpu { buffer, context } => {
                 let cropped = context.nan_buffer(channels * cols * rows)?;
-                context.copy_window(&WindowCopy {
-                    source: buffer,
-                    source_cols: width,
-                    source_rows: height,
-                    destination: &cropped,
-                    destination_cols: cols,
-                    destination_rows: rows,
-                    channels,
-                    source_col0: col0,
-                    source_row0: row0,
-                    destination_col0: 0,
-                    destination_row0: 0,
-                    cols,
-                    rows,
-                })?;
+                context.copy_window(buffer, &cropped, &copy)?;
                 TensorData::Wgpu {
                     buffer: cropped,
                     context: context.clone(),
+                }
+            }
+            #[cfg(feature = "cuda")]
+            TensorData::Cuda { values, device } => {
+                let mut cropped = device.nan_buffer(channels * cols * rows)?;
+                device.copy_window(values, &mut cropped, &copy)?;
+                TensorData::Cuda {
+                    values: Arc::new(cropped),
+                    device: device.clone(),
                 }
             }
         };

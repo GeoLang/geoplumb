@@ -24,8 +24,10 @@ const SCALES: [f32; CHANNELS] = [1.0, 2.0, 0.5];
 const OFFSETS: [f32; CHANNELS] = [0.0, -1.0, 0.25];
 const KERNEL: [[f32; 3]; 3] = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9]];
 
-fn context(budget_bytes: usize) -> Option<Arc<GpuContext>> {
-    match GpuContext::request(budget_bytes) {
+const GPU_BUDGET_BYTES: usize = 64 << 20;
+
+fn context() -> Option<Arc<GpuContext>> {
+    match GpuContext::request() {
         Ok(context) => Some(Arc::new(context)),
         Err(e) if std::env::var("GEOPLUMB_REQUIRE_GPU").is_ok_and(|value| value == "1") => {
             panic!("GEOPLUMB_REQUIRE_GPU is set: {e}")
@@ -176,10 +178,10 @@ fn seam_window_request() -> WindowReq {
 
 #[test]
 fn solve_splices_upload_and_download() {
-    let Some(context) = context(64 << 20) else {
+    let Some(context) = context() else {
         return;
     };
-    let mut g = Graph::with_gpu(context);
+    let mut g = Graph::with_gpu(context, GPU_BUDGET_BYTES);
     let nodes = chain(&mut g, src(), Box::new(WgpuConvolve { kernel: KERNEL }));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
@@ -195,13 +197,13 @@ fn solve_splices_upload_and_download() {
 
 #[tokio::test]
 async fn wgpu_convolve_matches_the_cpu_convolve() {
-    let Some(context) = context(64 << 20) else {
+    let Some(context) = context() else {
         return;
     };
     let mut g = Graph::new();
     let cpu_nodes = small_tile_chain(&mut g, holed_src(), Box::new(TensorConv { kernel: KERNEL }));
     let cpu = Engine::new(g, 64 << 20).unwrap();
-    let mut g = Graph::with_gpu(context);
+    let mut g = Graph::with_gpu(context, GPU_BUDGET_BYTES);
     let gpu_nodes = small_tile_chain(
         &mut g,
         holed_src(),
@@ -246,10 +248,10 @@ async fn wgpu_convolve_matches_the_cpu_convolve() {
 
 #[tokio::test]
 async fn a_raster_wired_into_a_wgpu_convolve_gets_a_to_tensor_and_upload_chain() {
-    let Some(context) = context(64 << 20) else {
+    let Some(context) = context() else {
         return;
     };
-    let mut g = Graph::with_gpu(context);
+    let mut g = Graph::with_gpu(context, GPU_BUDGET_BYTES);
     let raster_source = g.add_source(Box::new(src()));
     let convolve = g.add_transform(raster_source, Box::new(WgpuConvolve { kernel: KERNEL }));
     let gpu_raster = g.add_transform(convolve, Box::new(ToRaster));
@@ -296,10 +298,10 @@ async fn a_raster_wired_into_a_wgpu_convolve_gets_a_to_tensor_and_upload_chain()
 
 #[tokio::test]
 async fn a_pull_submits_once_per_batch() {
-    let Some(context) = context(64 << 20) else {
+    let Some(context) = context() else {
         return;
     };
-    let mut g = Graph::with_gpu(context.clone());
+    let mut g = Graph::with_gpu(context.clone(), GPU_BUDGET_BYTES);
     let nodes = small_tile_chain(&mut g, src(), Box::new(WgpuConvolve { kernel: KERNEL }));
     let engine = Engine::new(g, 64 << 20).unwrap();
     let (_, _, cols, rows) = SEAM_WINDOW;
@@ -359,13 +361,13 @@ impl Transform for OversizedCrop {
 
 #[tokio::test]
 async fn an_oversized_dispatch_fails_its_own_pull() {
-    let Some(context) = context(64 << 20) else {
+    let Some(context) = context() else {
         return;
     };
     let mut g = Graph::new();
     let cpu_nodes = small_tile_chain(&mut g, src(), Box::new(TensorConv { kernel: KERNEL }));
     let cpu = Engine::new(g, 64 << 20).unwrap();
-    let mut g = Graph::with_gpu(context);
+    let mut g = Graph::with_gpu(context, GPU_BUDGET_BYTES);
     let gpu_nodes = small_tile_chain(&mut g, src(), Box::new(WgpuConvolve { kernel: KERNEL }));
     let oversized = g.add_transform(gpu_nodes.convolve, Box::new(OversizedCrop));
     let gpu = Engine::new(g, 64 << 20).unwrap();
@@ -416,7 +418,7 @@ fn spilled_files(dir: &Path) -> usize {
 #[tokio::test]
 async fn gpu_chunks_count_against_their_own_budget_and_never_spill() {
     let chunk_bytes = CHANNELS * 256 * 256 * size_of::<f32>();
-    let Some(context) = context(chunk_bytes) else {
+    let Some(context) = context() else {
         return;
     };
     // the spill dir persists, so each run gets its own base and removes it
@@ -434,7 +436,7 @@ async fn gpu_chunks_count_against_their_own_budget_and_never_spill() {
     let cpu = Engine::with_disk_cache(g, 1 << 30, &cpu_dir, 1 << 30).unwrap();
     cpu.pull(cpu_nodes.raster, req).await.unwrap();
 
-    let mut g = Graph::with_gpu(context);
+    let mut g = Graph::with_gpu(context, chunk_bytes);
     let gpu_nodes = chain(&mut g, src(), Box::new(WgpuConvolve { kernel: KERNEL }));
     let gpu = Engine::with_disk_cache(g, 1 << 30, &gpu_dir, 1 << 30).unwrap();
     gpu.pull(gpu_nodes.raster, req).await.unwrap();

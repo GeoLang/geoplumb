@@ -6,6 +6,10 @@ pub mod cog;
 pub mod color_relief;
 pub mod copc;
 mod csv_reader;
+#[cfg(feature = "cuda")]
+pub mod cuda;
+#[cfg(any(feature = "wgpu", feature = "cuda"))]
+mod device_transfer;
 #[cfg(feature = "gdal")]
 pub mod gdal;
 pub mod gpkg;
@@ -31,6 +35,8 @@ pub mod viewshed;
 pub mod wgpu;
 pub mod zarr;
 
+#[cfg(feature = "cuda")]
+pub use self::cuda::{CudaDownload, CudaUpload};
 #[cfg(feature = "gdal")]
 pub use self::gdal::GdalSrc;
 #[cfg(feature = "onnx")]

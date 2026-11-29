@@ -4,6 +4,7 @@ use std::sync::{Mutex, mpsc};
 
 use futures::executor::block_on;
 
+use crate::chunk::WindowCopy;
 use crate::elements::tensor::ConvolutionWindow;
 use crate::error::{Error, Result};
 
@@ -16,7 +17,6 @@ const TENSOR_USAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
 pub struct GpuContext {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    budget_bytes: usize,
     copy_window_pipeline: wgpu::ComputePipeline,
     convolve_pipeline: wgpu::ComputePipeline,
     pending: Mutex<Pending>,
@@ -45,26 +45,8 @@ impl Pending {
 
 impl fmt::Debug for GpuContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GpuContext")
-            .field("budget_bytes", &self.budget_bytes)
-            .finish_non_exhaustive()
+        f.debug_struct("GpuContext").finish_non_exhaustive()
     }
-}
-
-pub(crate) struct WindowCopy<'a> {
-    pub source: &'a wgpu::Buffer,
-    pub source_cols: usize,
-    pub source_rows: usize,
-    pub destination: &'a wgpu::Buffer,
-    pub destination_cols: usize,
-    pub destination_rows: usize,
-    pub channels: usize,
-    pub source_col0: usize,
-    pub source_row0: usize,
-    pub destination_col0: usize,
-    pub destination_row0: usize,
-    pub cols: usize,
-    pub rows: usize,
 }
 
 pub(crate) struct Convolution<'a> {
@@ -75,7 +57,7 @@ pub(crate) struct Convolution<'a> {
 }
 
 impl GpuContext {
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, budget_bytes: usize) -> GpuContext {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> GpuContext {
         let copy_window_pipeline =
             compute_pipeline(&device, "copy_window", include_str!("copy_window.wgsl"));
         let convolve_pipeline =
@@ -83,7 +65,6 @@ impl GpuContext {
         GpuContext {
             device,
             queue,
-            budget_bytes,
             copy_window_pipeline,
             convolve_pipeline,
             pending: Mutex::default(),
@@ -92,7 +73,7 @@ impl GpuContext {
         }
     }
 
-    pub fn request(budget_bytes: usize) -> Result<GpuContext> {
+    pub fn request() -> Result<GpuContext> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         // libvulkan segfaults in vkSetDebugUtilsObjectNameEXT while several devices submit on mesa 26.0.8 lavapipe, and wgpu enables debug utils only with DEBUG
         descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
@@ -100,11 +81,7 @@ impl GpuContext {
         let adapter = block_on(choose_adapter(&instance))?;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .map_err(|e| Error::Gpu(format!("wgpu device: {e}")))?;
-        Ok(GpuContext::new(device, queue, budget_bytes))
-    }
-
-    pub fn budget_bytes(&self) -> usize {
-        self.budget_bytes
+        Ok(GpuContext::new(device, queue))
     }
 
     pub fn submissions(&self) -> u64 {
@@ -171,7 +148,12 @@ impl GpuContext {
         })
     }
 
-    pub(crate) fn copy_window(&self, copy: &WindowCopy<'_>) -> Result<()> {
+    pub(crate) fn copy_window(
+        &self,
+        source: &wgpu::Buffer,
+        destination: &wgpu::Buffer,
+        copy: &WindowCopy,
+    ) -> Result<()> {
         if copy.cols == 0 || copy.rows == 0 || copy.channels == 0 {
             return Ok(());
         }
@@ -195,8 +177,8 @@ impl GpuContext {
         self.dispatch(
             &self.copy_window_pipeline,
             &params,
-            copy.source,
-            copy.destination,
+            source,
+            destination,
             [copy.cols, copy.rows, copy.channels],
         )
     }
@@ -411,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_failed_submission_makes_the_context_unusable() {
-        let context = match GpuContext::request(64 << 20) {
+        let context = match GpuContext::request() {
             Ok(context) => context,
             Err(e) if std::env::var("GEOPLUMB_REQUIRE_GPU").is_ok_and(|value| value == "1") => {
                 panic!("GEOPLUMB_REQUIRE_GPU is set: {e}")
@@ -441,21 +423,23 @@ mod tests {
             context.upload(&[1.0]).map(|_| ()),
             context.nan_buffer(1).map(|_| ()),
             context.download(&buffer).map(|_| ()),
-            context.copy_window(&WindowCopy {
-                source: &buffer,
-                source_cols: 8,
-                source_rows: 8,
-                destination: &buffer,
-                destination_cols: 8,
-                destination_rows: 8,
-                channels: 1,
-                source_col0: 0,
-                source_row0: 0,
-                destination_col0: 0,
-                destination_row0: 0,
-                cols: 1,
-                rows: 1,
-            }),
+            context.copy_window(
+                &buffer,
+                &buffer,
+                &WindowCopy {
+                    source_cols: 8,
+                    source_rows: 8,
+                    destination_cols: 8,
+                    destination_rows: 8,
+                    channels: 1,
+                    source_col0: 0,
+                    source_row0: 0,
+                    destination_col0: 0,
+                    destination_row0: 0,
+                    cols: 1,
+                    rows: 1,
+                },
+            ),
         ];
         for result in later {
             let error = result.unwrap_err().to_string();

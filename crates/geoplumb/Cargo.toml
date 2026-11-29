@@ -36,6 +36,7 @@ wgpu = { version = "30", optional = true, default-features = false, features = [
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"] }
 # ort 2.0 release candidates break their api between candidates
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-20", "cuda"] }
+cudarc = { version = "0.19.10", optional = true, default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13000"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -44,6 +45,7 @@ libc = "0.2"
 gdal = ["dep:gdal"]
 wgpu = ["dep:wgpu"]
 onnx = ["dep:ort"]
+cuda = ["onnx", "dep:cudarc"]
 
 [dev-dependencies]
 projicio-core.workspace = true

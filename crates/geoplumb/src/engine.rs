@@ -12,6 +12,8 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::bands::{RasterBands, gathered, narrowed};
 use crate::caps::{Caps, Domain, TensorCaps};
+#[cfg(any(feature = "wgpu", feature = "cuda"))]
+use crate::chunk::WindowCopy;
 use crate::chunk::{
     Chunk, PointChunk, RasterChunk, TensorChunk, TensorData, VectorChunk, VectorFeature,
     clip_geometry, tile_contains,
@@ -127,10 +129,7 @@ impl Engine {
     /// consumers in index order, so construction walks the topo order
     pub fn new(graph: Graph, budget_bytes: usize) -> Result<Engine> {
         let mut graph = graph;
-        #[cfg(feature = "wgpu")]
-        let gpu_budget_bytes = graph.gpu.as_ref().map(|context| context.budget_bytes());
-        #[cfg(not(feature = "wgpu"))]
-        let gpu_budget_bytes = None;
+        let gpu_budget_bytes = graph.gpu_budget_bytes;
         let caps = solver::solve(&mut graph)?;
         let topo = graph.topo_order();
         let mut boxes: Vec<Option<Node>> = graph.nodes.into_iter().map(Some).collect();
@@ -421,9 +420,9 @@ impl Engine {
                             domain,
                             ..
                         } => {
-                            match domain {
-                                Domain::System => freed += *bytes,
-                                Domain::Wgpu => freed_gpu += *bytes,
+                            match cache_budget(*domain) {
+                                CacheBudget::System => freed += *bytes,
+                                CacheBudget::Gpu => freed_gpu += *bytes,
                             }
                             if *spilled {
                                 deletions.push((*n_idx, *key));
@@ -751,9 +750,9 @@ impl ChunkCache {
                 let _ = w.send(());
             }
         }
-        match domain {
-            Domain::System => state.bytes += bytes,
-            Domain::Wgpu => state.gpu_bytes += bytes,
+        match cache_budget(domain) {
+            CacheBudget::System => state.bytes += bytes,
+            CacheBudget::Gpu => state.gpu_bytes += bytes,
         }
         let deletions = evict_over_budget(
             &mut state,
@@ -822,7 +821,7 @@ fn evict_over_budget(
 ) -> Vec<(usize, ChunkKey)> {
     let mut deletions = Vec::new();
     while state.bytes > budget {
-        let Some(key) = least_recently_used_ready(state, Domain::System) else {
+        let Some(key) = least_recently_used_ready(state, CacheBudget::System) else {
             break;
         };
         let Some(Entry::Ready {
@@ -863,7 +862,7 @@ fn evict_over_budget(
     }
     if let Some(gpu_budget) = gpu_budget {
         while state.gpu_bytes > gpu_budget {
-            let Some(key) = least_recently_used_ready(state, Domain::Wgpu) else {
+            let Some(key) = least_recently_used_ready(state, CacheBudget::Gpu) else {
                 break;
             };
             if let Some(Entry::Ready { bytes, .. }) = state.entries.remove(&key) {
@@ -874,18 +873,34 @@ fn evict_over_budget(
     deletions
 }
 
-fn least_recently_used_ready(state: &CacheState, in_domain: Domain) -> Option<(usize, ChunkKey)> {
+fn least_recently_used_ready(
+    state: &CacheState,
+    in_budget: CacheBudget,
+) -> Option<(usize, ChunkKey)> {
     state
         .entries
         .iter()
         .filter_map(|(k, e)| match e {
             Entry::Ready {
                 last_used, domain, ..
-            } if *domain == in_domain => Some((*last_used, *k)),
+            } if cache_budget(*domain) == in_budget => Some((*last_used, *k)),
             Entry::Ready { .. } | Entry::Spilled { .. } | Entry::Pending { .. } => None,
         })
         .min()
         .map(|(_, key)| key)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheBudget {
+    System,
+    Gpu,
+}
+
+fn cache_budget(domain: Domain) -> CacheBudget {
+    match domain {
+        Domain::System => CacheBudget::System,
+        Domain::Wgpu | Domain::Cuda => CacheBudget::Gpu,
+    }
 }
 
 fn memory_domain(chunk: &Chunk) -> Domain {
@@ -947,13 +962,13 @@ async fn assemble_pulled(
     res: f64,
     caps: &Caps,
 ) -> Result<Chunk> {
-    let on_gpu = chunks
+    let on_device = chunks
         .first()
-        .is_some_and(|c| memory_domain(c) == Domain::Wgpu);
-    if !on_gpu {
+        .is_some_and(|c| cache_budget(memory_domain(c)) == CacheBudget::Gpu);
+    if !on_device {
         return assemble(&chunk_bboxes, &chunks, &window, res, caps);
     }
-    // gpu assembly blocks on device calls, which must not sit on a tokio worker
+    // device assembly blocks on device calls, which must not sit on a tokio worker
     let caps = caps.clone();
     offload(move || assemble(&chunk_bboxes, &chunks, &window, res, &caps)).await
 }
@@ -1132,30 +1147,42 @@ fn mosaic(
     cols: usize,
     rows: usize,
 ) -> Result<TensorData> {
+    #[cfg(any(feature = "wgpu", feature = "cuda"))]
+    let window_copy = |chunk: &TensorChunk, placement: &Placement| WindowCopy {
+        source_cols: chunk.width(),
+        source_rows: chunk.height(),
+        destination_cols: cols,
+        destination_rows: rows,
+        channels,
+        source_col0: placement.columns.source_start,
+        source_row0: placement.rows.source_start,
+        destination_col0: placement.columns.destination_start,
+        destination_row0: placement.rows.destination_start,
+        cols: placement.columns.length,
+        rows: placement.rows.length,
+    };
     #[cfg(feature = "wgpu")]
     if let Some(TensorData::Wgpu { context, .. }) = chunks.first().map(|c| &c.data) {
         let assembled = context.nan_buffer(channels * cols * rows)?;
         for (placement, chunk) in placements.iter().zip(chunks) {
             let (buffer, _) = chunk.wgpu();
-            context.copy_window(&crate::gpu::WindowCopy {
-                source: buffer,
-                source_cols: chunk.width(),
-                source_rows: chunk.height(),
-                destination: &assembled,
-                destination_cols: cols,
-                destination_rows: rows,
-                channels,
-                source_col0: placement.columns.source_start,
-                source_row0: placement.rows.source_start,
-                destination_col0: placement.columns.destination_start,
-                destination_row0: placement.rows.destination_start,
-                cols: placement.columns.length,
-                rows: placement.rows.length,
-            })?;
+            context.copy_window(buffer, &assembled, &window_copy(chunk, placement))?;
         }
         return Ok(TensorData::Wgpu {
             buffer: assembled,
             context: context.clone(),
+        });
+    }
+    #[cfg(feature = "cuda")]
+    if let Some(TensorData::Cuda { device, .. }) = chunks.first().map(|c| &c.data) {
+        let mut assembled = device.nan_buffer(channels * cols * rows)?;
+        for (placement, chunk) in placements.iter().zip(chunks) {
+            let (values, _) = chunk.cuda();
+            device.copy_window(values, &mut assembled, &window_copy(chunk, placement))?;
+        }
+        return Ok(TensorData::Cuda {
+            values: Arc::new(assembled),
+            device: device.clone(),
         });
     }
     let mut data = vec![f32::NAN; channels * cols * rows];

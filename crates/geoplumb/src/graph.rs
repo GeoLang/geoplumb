@@ -3,9 +3,11 @@
 //! auto-plugged reprojects are appended after their consumers, so walk in
 //! `topo_order`, not index order
 
-#[cfg(feature = "wgpu")]
+#[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
+#[cfg(feature = "cuda")]
+use crate::cuda::CudaDevice;
 use crate::element::{Adapter, Fanin, Source, Transform};
 #[cfg(feature = "wgpu")]
 use crate::gpu::GpuContext;
@@ -28,8 +30,7 @@ pub(crate) enum Node {
 pub struct Graph {
     pub(crate) nodes: Vec<Node>,
     pub(crate) adapters: Vec<Adapter>,
-    #[cfg(feature = "wgpu")]
-    pub(crate) gpu: Option<Arc<GpuContext>>,
+    pub(crate) gpu_budget_bytes: Option<usize>,
 }
 
 impl Default for Graph {
@@ -43,17 +44,25 @@ impl Graph {
         Graph {
             nodes: Vec::new(),
             adapters: crate::elements::default_adapters(),
-            #[cfg(feature = "wgpu")]
-            gpu: None,
+            gpu_budget_bytes: None,
         }
     }
 
     #[cfg(feature = "wgpu")]
-    pub fn with_gpu(context: Arc<GpuContext>) -> Graph {
+    pub fn with_gpu(context: Arc<GpuContext>, gpu_budget_bytes: usize) -> Graph {
         let mut graph = Graph::new();
-        graph.register_adapter(crate::elements::Upload::adapter(context.clone()));
+        graph.register_adapter(crate::elements::Upload::adapter(context));
         graph.register_adapter(crate::elements::Download::adapter());
-        graph.gpu = Some(context);
+        graph.gpu_budget_bytes = Some(gpu_budget_bytes);
+        graph
+    }
+
+    #[cfg(feature = "cuda")]
+    pub fn with_cuda(device: Arc<CudaDevice>, gpu_budget_bytes: usize) -> Graph {
+        let mut graph = Graph::new();
+        graph.register_adapter(crate::elements::CudaUpload::adapter(device));
+        graph.register_adapter(crate::elements::CudaDownload::adapter());
+        graph.gpu_budget_bytes = Some(gpu_budget_bytes);
         graph
     }
 
