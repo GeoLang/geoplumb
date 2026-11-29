@@ -175,6 +175,77 @@ fn read_window<R: RangeRead>(
         .collect())
 }
 
+pub(crate) struct LevelSampling {
+    pub(crate) factor: usize,
+    fine_cell: f64,
+    level_columns: Vec<i64>,
+    level_rows: Vec<i64>,
+    pub(crate) column_start: i64,
+    pub(crate) row_start: i64,
+    pub(crate) read_cols: usize,
+    pub(crate) read_rows: usize,
+}
+
+impl LevelSampling {
+    pub(crate) fn new(
+        req: &WindowReq,
+        (origin_x, origin_y): (f64, f64),
+        (pixel_width, pixel_height): (f64, f64),
+    ) -> Self {
+        let factor = (req.resolution / pixel_width).round().max(1.0) as usize;
+        let fine_cell = req.resolution / factor as f64;
+        let fcols = (req.bbox.width() / req.resolution).round() as usize * factor;
+        let frows = (req.bbox.height() / req.resolution).round() as usize * factor;
+
+        // gdal rounds an overview's size to whole pixels
+        let level_columns: Vec<i64> = (0..fcols)
+            .map(|col| {
+                let x = req.bbox.min_x + (col as f64 + 0.5) * fine_cell;
+                ((x - origin_x) / pixel_width).floor() as i64
+            })
+            .collect();
+        let level_rows: Vec<i64> = (0..frows)
+            .map(|row| {
+                let y = req.bbox.max_y - (row as f64 + 0.5) * fine_cell;
+                ((origin_y - y) / pixel_height).floor() as i64
+            })
+            .collect();
+
+        // terrano pads a window past the right and bottom edges itself but cannot start one left of or above the image
+        let span = |indices: &[i64]| {
+            let start = indices.first().map_or(0, |&first| first.max(0));
+            let end = indices.last().map_or(0, |&last| last + 1);
+            (start, (end - start).max(0) as usize)
+        };
+        let (column_start, read_cols) = span(&level_columns);
+        let (row_start, read_rows) = span(&level_rows);
+        LevelSampling {
+            factor,
+            fine_cell,
+            level_columns,
+            level_rows,
+            column_start,
+            row_start,
+            read_cols,
+            read_rows,
+        }
+    }
+
+    pub(crate) fn place(&self, window_band: &TypedBand) -> TypedBand {
+        let fcols = self.level_columns.len();
+        let frows = self.level_rows.len();
+        picked(window_band, fcols, frows, self.fine_cell, |index| {
+            let column = self.level_columns[index % fcols];
+            let row = self.level_rows[index / fcols];
+            if column < 0 || row < 0 {
+                return None;
+            }
+            let (column, row) = (column - self.column_start, row - self.row_start);
+            Some(row as usize * self.read_cols + column as usize)
+        })
+    }
+}
+
 pub(crate) fn read_chunk<R: RangeRead>(
     reader: &CogReader<R>,
     req: &WindowReq,
@@ -185,44 +256,34 @@ pub(crate) fn read_chunk<R: RangeRead>(
     nodata: Option<f64>,
 ) -> Result<RasterChunk> {
     let level = reader.select_level(req.resolution);
-    let lres = reader.levels()[level].pixel_width;
-    let factor = (req.resolution / lres).round().max(1.0) as usize;
-    let cols = (req.bbox.width() / req.resolution).round() as usize;
-    let rows = (req.bbox.height() / req.resolution).round() as usize;
-    let (fcols, frows) = (cols * factor, rows * factor);
-    let col0 = ((req.bbox.min_x - origin_x) / lres).round() as i64;
-    let row0 = ((origin_y - req.bbox.max_y) / lres).round() as i64;
-
-    // terrano pads a window past the right and bottom edges itself but cannot start one left of or above the image
-    let (skip_c, skip_r) = ((-col0).max(0) as usize, (-row0).max(0) as usize);
-    let (read_cols, read_rows) = (fcols.saturating_sub(skip_c), frows.saturating_sub(skip_r));
+    let cog_level = &reader.levels()[level];
+    let sampling = LevelSampling::new(
+        req,
+        (origin_x, origin_y),
+        (cog_level.pixel_width, cog_level.pixel_height),
+    );
     let window = read_window(
         reader,
         level,
-        (
-            (col0 + skip_c as i64) as usize,
-            (row0 + skip_r as i64) as usize,
-        ),
-        (read_cols, read_rows),
+        (sampling.column_start as usize, sampling.row_start as usize),
+        (sampling.read_cols, sampling.read_rows),
         nodata,
     )?;
 
-    let fine_cell = if factor == 1 { req.resolution } else { lres };
     let bands = window
         .iter()
         .enumerate()
         .map(|(bi, band)| {
-            let placed = picked(band, fcols, frows, fine_cell, |index| {
-                let (col, row) = (index % fcols, index / fcols);
-                if col < skip_c || row < skip_r {
-                    return None;
-                }
-                Some((row - skip_r) * read_cols + col - skip_c)
-            });
-            if factor == 1 {
+            let placed = sampling.place(band);
+            if sampling.factor == 1 {
                 return placed;
             }
-            decimate_band(&placed, factor, value_kinds.band(bi), req.resolution)
+            decimate_band(
+                &placed,
+                sampling.factor,
+                value_kinds.band(bi),
+                req.resolution,
+            )
         })
         .collect();
     Ok(RasterChunk {

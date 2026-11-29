@@ -13,7 +13,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::decimate_band;
+use crate::elements::cog::{LevelSampling, decimate_band};
 use crate::elements::file_stamp;
 use crate::error::{Error, Result};
 use crate::window::{GridSpec, WindowReq};
@@ -28,6 +28,12 @@ pub struct GdalSrc {
     file: Arc<GdalFile>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PixelSize {
+    width: f64,
+    height: f64,
+}
+
 struct GdalFile {
     path: PathBuf,
     driver: String,
@@ -36,8 +42,8 @@ struct GdalFile {
     nodata: Vec<Option<f64>>,
     dtypes: Vec<Dtype>,
     readers: Vec<BandReader>,
-    // pixel width of the base level, then of each overview in gdal order
-    level_resolutions: Vec<f64>,
+    // the base level, then each overview in gdal order
+    level_pixel_sizes: Vec<PixelSize>,
     origin_x: f64,
     origin_y: f64,
     crs: Crs,
@@ -129,8 +135,8 @@ impl GdalSrc {
         let mut nodata = Vec::with_capacity(bands.len());
         let mut dtypes = Vec::with_capacity(bands.len());
         let mut readers = Vec::with_capacity(bands.len());
-        let mut overview_widths: Option<Vec<usize>> = None;
-        let base_width = dataset.raster_size().0;
+        let mut overview_sizes: Option<Vec<(usize, usize)>> = None;
+        let (base_width, base_height) = dataset.raster_size();
         for &b in &bands {
             let raster_band = dataset.rasterband(b).map_err(|e| named(e.to_string()))?;
             let (format, reader) = band_reader(raster_band.band_type());
@@ -139,26 +145,31 @@ impl GdalSrc {
             nodata.push(raster_band.no_data_value());
             dtypes.push(dtype);
             readers.push(reader);
-            let widths = overview_widths_of(&raster_band).map_err(|e| named(e.to_string()))?;
-            match &overview_widths {
-                None => overview_widths = Some(widths),
-                Some(first) if *first != widths => {
+            let sizes = overview_sizes_of(&raster_band).map_err(|e| named(e.to_string()))?;
+            match &overview_sizes {
+                None => overview_sizes = Some(sizes),
+                Some(first) if *first != sizes => {
                     return Err(named(format!(
-                        "band {b} has overview widths {widths:?}, band {} has {first:?}",
+                        "band {b} has overview sizes {sizes:?}, band {} has {first:?}",
                         bands[0]
                     )));
                 }
                 Some(_) => {}
             }
         }
-        let level_resolutions = std::iter::once(pixel_width)
-            .chain(
-                overview_widths
-                    .expect("at least one band")
-                    .into_iter()
-                    .map(|w| pixel_width * base_width as f64 / w as f64),
-            )
-            .collect();
+        let base_pixel = PixelSize {
+            width: pixel_width,
+            height: -pixel_height,
+        };
+        let level_pixel_sizes =
+            std::iter::once(base_pixel)
+                .chain(overview_sizes.expect("at least one band").into_iter().map(
+                    |(width, height)| PixelSize {
+                        width: base_pixel.width * base_width as f64 / width as f64,
+                        height: base_pixel.height * base_height as f64 / height as f64,
+                    },
+                ))
+                .collect();
 
         Ok(GdalSrc {
             file: Arc::new(GdalFile {
@@ -168,7 +179,7 @@ impl GdalSrc {
                 nodata,
                 dtypes,
                 readers,
-                level_resolutions,
+                level_pixel_sizes,
                 origin_x,
                 origin_y,
                 crs: Crs(code),
@@ -254,9 +265,9 @@ fn read_native<T: Sample + GdalType>(
     ))
 }
 
-fn overview_widths_of(band: &RasterBand) -> gdal::errors::Result<Vec<usize>> {
+fn overview_sizes_of(band: &RasterBand) -> gdal::errors::Result<Vec<(usize, usize)>> {
     (0..band.overview_count()?)
-        .map(|i| Ok(band.overview(i as usize)?.x_size()))
+        .map(|i| Ok(band.overview(i as usize)?.size()))
         .collect()
 }
 
@@ -268,9 +279,9 @@ impl GdalFile {
     // same rule as terrano's CogReader::select_level
     fn select_level(&self, target_pixel_width: f64) -> usize {
         let mut best = 0;
-        for (i, &resolution) in self.level_resolutions.iter().enumerate() {
-            if resolution <= target_pixel_width * (1.0 + 1e-9)
-                && resolution > self.level_resolutions[best]
+        for (i, pixel) in self.level_pixel_sizes.iter().enumerate() {
+            if pixel.width <= target_pixel_width * (1.0 + 1e-9)
+                && pixel.width > self.level_pixel_sizes[best].width
             {
                 best = i;
             }
@@ -296,37 +307,39 @@ impl GdalFile {
 
     fn read_chunk(&self, req: &WindowReq) -> Result<RasterChunk> {
         let level = self.select_level(req.resolution);
-        let level_resolution = self.level_resolutions[level];
-        let factor = (req.resolution / level_resolution).round().max(1.0) as usize;
-        let cols = (req.bbox.width() / req.resolution).round() as usize;
-        let rows = (req.bbox.height() / req.resolution).round() as usize;
-        let col0 = ((req.bbox.min_x - self.origin_x) / level_resolution).round() as i64;
-        let row0 = ((self.origin_y - req.bbox.max_y) / level_resolution).round() as i64;
+        let pixel = self.level_pixel_sizes[level];
+        let sampling = LevelSampling::new(
+            req,
+            (self.origin_x, self.origin_y),
+            (pixel.width, pixel.height),
+        );
         let window = |nodata| BandWindow {
-            col0,
-            row0,
-            cols: cols * factor,
-            rows: rows * factor,
-            cell_size: if factor == 1 {
-                req.resolution
-            } else {
-                level_resolution
-            },
+            col0: sampling.column_start,
+            row0: sampling.row_start,
+            cols: sampling.read_cols,
+            rows: sampling.read_rows,
+            cell_size: pixel.width,
             nodata,
         };
 
         let dataset = self.take_dataset()?;
-        let fine = self.read_bands(&dataset, level, window);
+        let level_window = self.read_bands(&dataset, level, window);
         self.return_dataset(dataset);
 
-        let bands = fine?
-            .into_iter()
+        let bands = level_window?
+            .iter()
             .enumerate()
             .map(|(bi, band)| {
-                if factor == 1 {
-                    return band;
+                let placed = sampling.place(band);
+                if sampling.factor == 1 {
+                    return placed;
                 }
-                decimate_band(&band, factor, self.value_kinds.band(bi), req.resolution)
+                decimate_band(
+                    &placed,
+                    sampling.factor,
+                    self.value_kinds.band(bi),
+                    req.resolution,
+                )
             })
             .collect();
         Ok(RasterChunk {
@@ -362,12 +375,12 @@ impl Source for GdalSrc {
     fn identity(&self) -> String {
         let file = &self.file;
         format!(
-            "GdalSrc path={:?} driver={:?} bands={:?} nodata={:?} level_resolutions={:?} origin_x={:?} origin_y={:?} crs={} value_kinds={:?} {}",
+            "GdalSrc path={:?} driver={:?} bands={:?} nodata={:?} level_pixel_sizes={:?} origin_x={:?} origin_y={:?} crs={} value_kinds={:?} {}",
             file.path,
             file.driver,
             file.bands,
             file.nodata,
-            file.level_resolutions,
+            file.level_pixel_sizes,
             file.origin_x,
             file.origin_y,
             file.crs,
@@ -381,7 +394,7 @@ impl Source for GdalSrc {
             dtypes: SetField::one(BandDtypes::from_bands(self.file.dtypes.clone())),
             bands: SetField::one(self.file.served_band_count()),
             crs: SetField::one(self.file.crs),
-            resolution: ResRange::at_least(self.file.level_resolutions[0]),
+            resolution: ResRange::at_least(self.file.level_pixel_sizes[0].width),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.file.value_kinds.clone()),
         })))
@@ -391,7 +404,7 @@ impl Source for GdalSrc {
         GridSpec {
             origin_x: self.file.origin_x,
             origin_y: self.file.origin_y,
-            base_resolution: self.file.level_resolutions[0],
+            base_resolution: self.file.level_pixel_sizes[0].width,
             chunk_px: 256,
         }
     }

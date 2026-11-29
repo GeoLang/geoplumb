@@ -629,6 +629,11 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Option<Found> {
     })
 }
 
+fn open_asset(asset: &str, href: &str) -> Result<CogReader<HttpRange>> {
+    CogReader::open(HttpRange::new(href))
+        .map_err(|e| Error::Source(format!("stac item asset {asset} at {href}: {e}")))
+}
+
 impl StacSrc {
     /// searches the anchor bbox and opens the most recent item's cogs to
     /// anchor the grid. blocking http, call it off the async runtime
@@ -667,11 +672,12 @@ impl StacSrc {
 
         // the anchor cogs open before the filter runs, their band counts
         // are what the other items are held to
-        let readers = found[0]
-            .hrefs
+        let readers = search
+            .item_assets()
             .iter()
-            .map(|href| CogReader::open(HttpRange::new(href)))
-            .collect::<core::result::Result<Vec<_>, _>>()?;
+            .zip(&found[0].hrefs)
+            .map(|(asset, href)| open_asset(asset, href))
+            .collect::<Result<Vec<_>>>()?;
         let output_assets = search.assets.len();
         let finest = readers[..output_assets]
             .iter()
@@ -975,7 +981,7 @@ impl Inner {
         let reader = match slot.get() {
             Some(reader) => reader,
             None => {
-                let opened = CogReader::open(HttpRange::new(&item.hrefs[k]))?;
+                let opened = open_asset(&self.search.item_assets()[k], &item.hrefs[k])?;
                 // a concurrent read may have opened the asset first, its reader wins
                 slot.get_or_init(|| opened)
             }

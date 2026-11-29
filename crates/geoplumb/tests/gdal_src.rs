@@ -1,5 +1,7 @@
 #![cfg(feature = "gdal")]
 
+mod odd_overview_fixture;
+
 use std::path::{Path, PathBuf};
 
 use gdal::raster::Buffer;
@@ -301,6 +303,19 @@ async fn nodata_value_reads_as_nan() {
         } else {
             assert_eq!(got, written, "pixel {i}");
         }
+    }
+}
+
+#[tokio::test]
+async fn overviews_sized_off_the_ladder_place_pixels_as_gdalwarp_does() {
+    let src = GdalSrc::open(odd_overview_fixture::PATH, ValueKind::Continuous).unwrap();
+    for (first_column, first_row) in odd_overview_fixture::FIRST_CELLS {
+        let chunk = read(
+            &src,
+            &odd_overview_fixture::request(first_column, first_row),
+        )
+        .await;
+        odd_overview_fixture::assert_matches_gdalwarp(&chunk, first_column, first_row);
     }
 }
 

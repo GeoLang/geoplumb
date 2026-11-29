@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-29
+
+- `CogSrc`, `StacSrc` and `GdalSrc` place an overview's pixels by that overview's own pixel width and height, as gdalwarp does. A GDAL overview whose size was rounded to whole pixels used to be read as an exact multiple of the base pixel, with columns and rows both stepped by its width, so tiles drew up to most of an overview pixel off toward the far edge of the image
+- `StacSrc` names the asset and its href when an item's cog fails to open, at open and on a pull
+- the `cog` layer source takes a `url` in place of `path`, read over HTTP range requests through `HttpRange`. A source naming both or neither fails at parse
+
 ## 2026-11-28
 
 - projicio-core locked to 52bde28, whose `Transform::convert` takes and returns a `Coord3d` and answers as PROJ's `proj_trans`, ballpark operations and points outside every area of use included. `Reproject` and the STAC footprints and search boxes move from the removed `convert_allowing_ballpark` to `convert` at height 0 and keep their answers. Classifier labels, the viewshed observer and zonal zones outside the area of every non-ballpark operation now project through the ballpark operation, where they failed with projicio's no-operation error. `Reproject` builds between geographic 3D, geocentric, vertical and compound crs, which projicio used to refuse. `GET /export/{layer}` refuses a crs whose kind is neither geographic nor projected with 400 naming `Crs::geo_keys`'s reason, where projicio's refusal used to answer it

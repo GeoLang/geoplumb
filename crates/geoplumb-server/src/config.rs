@@ -147,7 +147,8 @@ pub enum SourceConfig {
         item_mask: Option<ItemMaskConfig>,
     },
     Cog {
-        path: PathBuf,
+        path: Option<PathBuf>,
+        url: Option<String>,
         #[serde(default)]
         value_kind: ValueKindConfig,
         nodata: Option<f64>,
@@ -674,6 +675,8 @@ fn is_color_relief(op: &OpConfig) -> bool {
     matches!(op, OpConfig::ColorRelief { .. })
 }
 
+pub(crate) const COG_NEEDS_ONE_LOCATION: &str = "the cog source names exactly one of path and url";
+
 pub(crate) const COPC_NEEDS_ONE_LOCATION: &str =
     "the copc source names exactly one of path and url";
 
@@ -702,6 +705,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
                 .expect("a stac source has a search")
                 .asset_value_kinds()
                 .map_err(|e| e.to_string())?;
+        }
+        SourceConfig::Cog { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(COG_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Las { .. } if !ops.iter().any(|op| matches!(op, OpConfig::Idw { .. })) => {
             return Err("the las source has no idw op, so the chain hands \

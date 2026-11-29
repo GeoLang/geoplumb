@@ -38,10 +38,10 @@ use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, FlowAccumulation,
-    FlowDirection, Focal, GpkgSrc, Hillshade, IdwGrid, LasSrc, MapAlgebra, Mosaic, NetcdfSrc,
-    Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
-    TensorConv, ToRaster, ToTensor, VecClip, VecFilter, VecSchema, VecSrc, Viewshed, Watershed,
-    ZarrLayer, ZarrSrc, ZarrStore,
+    FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc, MapAlgebra, Mosaic,
+    NetcdfSrc, Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc,
+    StreamOrder, TensorConv, ToRaster, ToTensor, VecClip, VecFilter, VecSchema, VecSrc, Viewshed,
+    Watershed, ZarrLayer, ZarrSrc, ZarrStore,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -536,15 +536,28 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
     match source {
         SourceConfig::Cog {
             path,
+            url,
             value_kind,
             nodata,
         } => {
-            let named = |e: String| format!("{}: {e}", path.display());
-            let file = std::fs::File::open(path).map_err(|e| named(e.to_string()))?;
-            let src = CogSrc::open(file, ValueKind::from(*value_kind), *nodata)
-                .map_err(|e| named(e.to_string()))?;
+            let value_kind = ValueKind::from(*value_kind);
+            let src: Box<dyn Source> = match (path, url) {
+                (Some(path), None) => {
+                    let named = |e: String| format!("{}: {e}", path.display());
+                    let file = std::fs::File::open(path).map_err(|e| named(e.to_string()))?;
+                    Box::new(
+                        CogSrc::open(file, value_kind, *nodata)
+                            .map_err(|e| named(e.to_string()))?,
+                    )
+                }
+                (None, Some(url)) => Box::new(
+                    CogSrc::open(HttpRange::new(url), value_kind, *nodata)
+                        .map_err(|e| format!("{url}: {e}"))?,
+                ),
+                _ => return Err(config::COG_NEEDS_ONE_LOCATION.into()),
+            };
             Ok((
-                Box::new(src),
+                src,
                 LayerInfo {
                     name,
                     source: "cog",

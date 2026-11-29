@@ -2,6 +2,8 @@
 //! nan padding outside the file, multi-band files, and the http range
 //! transport
 
+mod odd_overview_fixture;
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
@@ -330,6 +332,17 @@ async fn window_outside_the_file_pads_nan() {
     assert!(band.data()[45 * 80 + 45].is_finite(), "inside pixel nan");
     let expected = dem().data()[5 * W + 5];
     assert!((band.data()[45 * 80 + 45] - expected).abs() < 1e-12);
+}
+
+#[tokio::test]
+async fn overviews_sized_off_the_ladder_place_pixels_as_gdalwarp_does() {
+    let file = std::fs::File::open(odd_overview_fixture::PATH).unwrap();
+    let src = CogSrc::open(file, ValueKind::Continuous, None).unwrap();
+    for (first_column, first_row) in odd_overview_fixture::FIRST_CELLS {
+        let req = odd_overview_fixture::request(first_column, first_row);
+        let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
+        odd_overview_fixture::assert_matches_gdalwarp(&chunk, first_column, first_row);
+    }
 }
 
 async fn range_handler(

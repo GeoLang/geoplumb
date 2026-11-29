@@ -723,10 +723,12 @@ fn config_parses_sources_ops_and_their_order() {
     match source_of(dem) {
         SourceConfig::Cog {
             path,
+            url,
             value_kind,
             nodata,
         } => {
-            assert_eq!(path.to_str(), Some("/data/dem.tif"));
+            assert_eq!(path.as_deref(), Some(Path::new("/data/dem.tif")));
+            assert_eq!(*url, None);
             assert!(matches!(value_kind, ValueKindConfig::Continuous));
             assert_eq!(*nodata, None);
         }
@@ -2524,6 +2526,59 @@ gray = {{ min = {}, max = {} }}
         assert_eq!(*alpha, 255, "pixel {i}");
         let want = (((v - BANDED_GRAY.0) / span).clamp(0.0, 1.0) * 255.0).round() as u8;
         assert_eq!(*gray, want, "pixel {i} holds {v}");
+    }
+}
+
+async fn serve_dem_range(
+    axum::extract::State(bytes): axum::extract::State<std::sync::Arc<Vec<u8>>>,
+    headers: axum::http::HeaderMap,
+) -> (StatusCode, Vec<u8>) {
+    let range = headers[axum::http::header::RANGE].to_str().unwrap();
+    let (start, end) = range.trim_start_matches("bytes=").split_once('-').unwrap();
+    let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+    (
+        StatusCode::PARTIAL_CONTENT,
+        bytes[start..=end.min(bytes.len() - 1)].to_vec(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cog_layer_over_a_url_serves_the_tile_of_the_same_file_on_disk() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/dem.tif", listener.local_addr().unwrap());
+    let ranges = Router::new()
+        .route("/dem.tif", axum::routing::get(serve_dem_range))
+        .with_state(std::sync::Arc::new(dem_cog()));
+    tokio::spawn(async move { axum::serve(listener, ranges).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let on_disk = cog_layer_file(dir.path());
+    let over_url = on_disk.replace(
+        &format!("path = \"{}\"", write_dem(dir.path())),
+        &format!("url = \"{url}\""),
+    );
+    assert!(over_url.contains("url = "), "{over_url}");
+    // tokio panics when HttpRange blocks on its runtime from inside this one
+    let url_app = tokio::task::spawn_blocking(move || app(&over_url))
+        .await
+        .unwrap();
+    let path_app = app(&on_disk);
+
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let uri = format!("/tiles/dem/12/{x}/{y}.png");
+    let (status, from_url) = get(&url_app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(opaque_pixels(&from_url) > 0, "the tile rendered nothing");
+    assert_eq!(from_url, get(&path_app, &uri).await.1);
+}
+
+#[test]
+fn a_cog_source_names_exactly_one_of_path_and_url() {
+    let both = "[[layer]]\nname = \"dem\"\nsource = { kind = \"cog\", path = \"/data/dem.tif\", url = \"http://127.0.0.1:1/dem.tif\" }\n";
+    let neither = "[[layer]]\nname = \"dem\"\nsource = { kind = \"cog\" }\n";
+    for text in [both, neither] {
+        let error = Config::parse(text).expect_err("a cog source needs one location");
+        assert!(error.contains("exactly one of path and url"), "{error}");
     }
 }
 

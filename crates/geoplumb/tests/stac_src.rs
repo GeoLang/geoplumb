@@ -834,6 +834,35 @@ enum GatedCogEvent {
     RedAnswered,
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_asset_that_fails_to_open_is_named_with_its_href() {
+    let (base, _mock) = start_mock_with(|base| {
+        let mut cogs = std::collections::HashMap::new();
+        cogs.insert("red.tif".into(), cog(0, 600, 400, 0.0, false));
+        let features = vec![asset_item(
+            "missing_nir",
+            "2024-06-01T00:00:00Z",
+            &[
+                ("red", format!("{base}/cog/red.tif")),
+                ("nir", format!("{base}/cog/absent.tif")),
+            ],
+            [7.0, 46.6, 7.6, 47.0],
+            4326,
+        )];
+        (cogs, features)
+    })
+    .await;
+    let error = open_assets(&base, &["red", "nir"])
+        .await
+        .err()
+        .expect("the nir cog answers 404");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("asset nir at {base}/cog/absent.tif")),
+        "{message}"
+    );
+}
+
 /// cog server that, once armed, holds every red range until nir has been
 /// asked for, logging both in the order they happen
 struct AssetGate {
