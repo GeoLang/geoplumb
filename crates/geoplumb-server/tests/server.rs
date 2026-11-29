@@ -287,7 +287,7 @@ altitude = 45.0
 
 fn app(text: &str) -> Router {
     let config = Config::parse(text).expect("the layer file must parse");
-    let layers = Layer::build_all(config, 64 << 20, None).expect("the layers must build");
+    let layers = Layer::build_all(config, 64 << 20, None, None).expect("the layers must build");
     router(layers, None)
 }
 
@@ -2352,7 +2352,7 @@ fn an_onnx_layer_fails_to_parse_without_the_feature() {
 async fn an_onnx_layer_serves_its_classes_as_a_tile() {
     let dir = tempfile::tempdir().unwrap();
     let config = Config::parse(&onnx_layer_file(&write_dem(dir.path()))).unwrap();
-    let layers = match Layer::build_all(config, 64 << 20, None) {
+    let layers = match Layer::build_all(config, 64 << 20, None, None) {
         Ok(layers) => layers,
         Err(e) if std::env::var("GEOPLUMB_REQUIRE_ONNX").is_ok_and(|value| value == "1") => {
             panic!("GEOPLUMB_REQUIRE_ONNX is set: {e}")
@@ -2367,6 +2367,60 @@ async fn an_onnx_layer_serves_its_classes_as_a_tile() {
     let grays = opaque_grays(&body);
     assert!(!grays.is_empty());
     assert!(grays.iter().all(|g| *g == 0 || *g == 255), "{grays:?}");
+}
+
+#[cfg(all(feature = "onnx", not(feature = "cuda")))]
+#[test]
+fn a_cuda_onnx_layer_fails_to_parse_without_the_feature() {
+    let text =
+        onnx_layer_file("/data/dem.tif").replace("provider = \"cpu\"", "provider = \"cuda\"");
+    let message = Config::parse(&text).unwrap_err();
+    assert!(message.contains("layer ridges"), "{message}");
+    assert!(message.contains("cuda feature"), "{message}");
+}
+
+#[cfg(feature = "cuda")]
+#[tokio::test]
+async fn a_cuda_onnx_layer_serves_the_tile_the_cpu_layer_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    // box sums of nine values normalized to plus or minus 2
+    let cpu_text = onnx_layer_file(&write_dem(dir.path()))
+        .replace(
+            "gray = { min = 0.0, max = 1.0 }",
+            "gray = { min = -18.0, max = 18.0 }",
+        )
+        .replace("output = \"classes\"", "output = \"values\"")
+        .replace("threshold = 0.5\n", "");
+    let cuda_text = cpu_text.replace("provider = \"cpu\"", "provider = \"cuda\"");
+    let cuda_config = Config::parse(&cuda_text).unwrap();
+    let opened =
+        geoplumb_server::open_cuda_graphs(&cuda_config.layers, 64 << 20).and_then(|cuda_graphs| {
+            Layer::build_all(cuda_config, 64 << 20, None, cuda_graphs.as_ref())
+        });
+    let cuda_layers = match opened {
+        Ok(layers) => layers,
+        Err(e) if std::env::var("GEOPLUMB_REQUIRE_CUDA").is_ok_and(|value| value == "1") => {
+            panic!("GEOPLUMB_REQUIRE_CUDA is set: {e}")
+        }
+        Err(_) => return,
+    };
+    let cpu_layers =
+        Layer::build_all(Config::parse(&cpu_text).unwrap(), 64 << 20, None, None).unwrap();
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let path = format!("/tiles/ridges/12/{x}/{y}.png");
+    let (cuda_status, cuda_body) = get(&router(cuda_layers, None), &path).await;
+    let (cpu_status, cpu_body) = get(&router(cpu_layers, None), &path).await;
+    assert_eq!((cuda_status, cpu_status), (StatusCode::OK, StatusCode::OK));
+    let (on_cuda, on_cpu) = (opaque_grays(&cuda_body), opaque_grays(&cpu_body));
+    assert_eq!(on_cuda.len(), on_cpu.len());
+    let distinct: std::collections::BTreeSet<u8> = on_cpu.iter().copied().collect();
+    assert!(distinct.len() > 10, "the tile has only grays {distinct:?}");
+    for (i, (a, b)) in on_cuda.iter().zip(&on_cpu).enumerate() {
+        assert!(
+            a.abs_diff(*b) <= 1,
+            "pixel {i}: cuda gray {a} against cpu {b}"
+        );
+    }
 }
 
 #[test]
@@ -2936,7 +2990,7 @@ fn a_vector_layer_takes_no_gray_and_a_burned_one_still_needs_one() {
     let dir = tempfile::tempdir().unwrap();
     let vector = vector_layer_file(dir.path());
     let config = Config::parse(&vector).expect("a vector layer needs no gray");
-    Layer::build_all(config, 64 << 20, None).expect("a vector layer builds without gray");
+    Layer::build_all(config, 64 << 20, None, None).expect("a vector layer builds without gray");
 
     let with_gray = vector.replacen(
         "name = \"parcel-features\"",
@@ -2944,7 +2998,7 @@ fn a_vector_layer_takes_no_gray_and_a_burned_one_still_needs_one() {
         1,
     );
     let config = Config::parse(&with_gray).unwrap();
-    let error = match Layer::build_all(config, 64 << 20, None) {
+    let error = match Layer::build_all(config, 64 << 20, None, None) {
         Ok(_) => panic!("a vector layer took a gray range"),
         Err(error) => error,
     };
@@ -3179,7 +3233,7 @@ async fn a_region_over_the_pixel_cap_answers_400_on_tiles_and_exports() {
     let dir = tempfile::tempdir().unwrap();
     let config = Config::parse(&hydrology_layer_file(&write_dem(dir.path()))).unwrap();
     // about 3000 region cells at level 0 against a cap of a few hundred
-    let layers = Layer::build_all(config, 16 << 10, None).expect("the layers must build");
+    let layers = Layer::build_all(config, 16 << 10, None, None).expect("the layers must build");
     let app = router(layers, Some(dir.path().to_path_buf()));
 
     let (x, y) = hydrology_tile();
@@ -3287,7 +3341,7 @@ fn a_cast_to_an_integer_without_nodata_refuses_a_band_with_absent_cells() {
             .replace("NODATA", ""),
     )
     .expect("the layer file parses");
-    let Err(error) = Layer::build_all(config, 64 << 20, None) else {
+    let Err(error) = Layer::build_all(config, 64 << 20, None, None) else {
         panic!("a cast with no nodata built over a band with NaN cells");
     };
     assert!(error.contains("no nodata to mark absent cells"), "{error}");
@@ -3666,7 +3720,7 @@ trees = 10
 async fn a_classifier_layer_serves_its_label_classes_as_a_tile() {
     let dir = tempfile::tempdir().unwrap();
     let text = classifier_layer_file(&write_dem(dir.path()), &write_land_cover_labels(dir.path()));
-    let layers = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, None).unwrap();
+    let layers = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, None, None).unwrap();
     let app = router(layers, None);
     // a zoom 10 tile spans lon 7.03 to 7.38, both label squares
     let (x, y) = tile_of(10, 7.2, 46.87);
@@ -3689,7 +3743,8 @@ fn saved_forests(disk: &Path) -> Vec<std::path::PathBuf> {
 }
 
 async fn cover_tile(text: &str, disk: &Path) -> Vec<u8> {
-    let layers = Layer::build_all(Config::parse(text).unwrap(), 64 << 20, Some(disk)).unwrap();
+    let layers =
+        Layer::build_all(Config::parse(text).unwrap(), 64 << 20, Some(disk), None).unwrap();
     let (x, y) = tile_of(10, 7.2, 46.87);
     get(
         &router(layers, None),
@@ -3714,7 +3769,7 @@ async fn a_classifier_layer_reuses_the_forest_saved_in_the_disk_cache() {
     assert_eq!(saved_forests(&disk).len(), 2);
 
     std::fs::write(&saved[0], "not a forest").unwrap();
-    let error = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, Some(&disk))
+    let error = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, Some(&disk), None)
         .err()
         .expect("the saved forest is read, not retrained over");
     assert!(error.contains(&saved[0].display().to_string()), "{error}");

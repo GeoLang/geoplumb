@@ -1,8 +1,14 @@
 #![cfg(feature = "onnx")]
 
 use std::path::PathBuf;
+#[cfg(feature = "cuda")]
+use std::sync::Arc;
 
+#[cfg(feature = "cuda")]
+use geoplumb::caps::Domain;
 use geoplumb::caps::ValueKind;
+#[cfg(feature = "cuda")]
+use geoplumb::cuda::CudaDevice;
 use geoplumb::elements::{OnnxModel, OnnxModelConfig, Provider, RasterSrc, ToRaster};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, WindowReq};
 use terrano_core::{BandedRaster, Raster};
@@ -23,9 +29,14 @@ fn value(col: usize, row: usize) -> f64 {
 }
 
 fn src() -> RasterSrc {
-    let data = (0..H)
-        .flat_map(|row| (0..W).map(move |col| value(col, row)))
-        .collect();
+    raster_src(
+        (0..H)
+            .flat_map(|row| (0..W).map(move |col| value(col, row)))
+            .collect(),
+    )
+}
+
+fn raster_src(data: Vec<f64>) -> RasterSrc {
     let band = Raster::from_vec(W, H, data, CELL, f64::NAN).unwrap();
     RasterSrc::new(
         BandedRaster::new(vec![band]).unwrap(),
@@ -224,22 +235,75 @@ async fn pulls_coarser_than_twice_the_model_resolution_are_nodata() {
     }
 }
 
-#[tokio::test]
-async fn the_cuda_provider_matches_the_cpu_provider() {
-    let cuda = match OnnxModel::open(config("box_sum.onnx", 1, 4, Provider::Cuda)) {
-        Ok(model) => model,
+#[cfg(feature = "cuda")]
+fn cuda_model(name: &str, halo: u32, overlap: u32) -> Option<(OnnxModel, Arc<CudaDevice>)> {
+    let opened = CudaDevice::open(0).map(Arc::new).and_then(|device| {
+        let provider = Provider::Cuda(device.clone());
+        OnnxModel::open(config(name, halo, overlap, provider)).map(|model| (model, device))
+    });
+    match opened {
+        Ok(opened) => Some(opened),
         Err(e) if std::env::var("GEOPLUMB_REQUIRE_CUDA").is_ok_and(|value| value == "1") => {
             panic!("GEOPLUMB_REQUIRE_CUDA is set: {e}")
         }
-        Err(_) => return,
+        Err(_) => None,
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[tokio::test]
+async fn models_on_the_cuda_device_match_the_cpu_provider() {
+    let holed = || {
+        raster_src(
+            (0..H)
+                .flat_map(|row| {
+                    (0..W).map(move |col| match (col + 3 * row) % 23 {
+                        0 => f64::NAN,
+                        _ => value(col, row),
+                    })
+                })
+                .collect(),
+        )
     };
-    let cpu = model("box_sum.onnx", 1, 4).unwrap();
-    let bbox = window(4, 4, 60, 44);
-    let (cuda_engine, cuda_out) = engine(cuda);
-    let on_cuda = pull(&cuda_engine, cuda_out, bbox, CELL).await;
-    let (cpu_engine, cpu_out) = engine(cpu);
-    let on_cpu = pull(&cpu_engine, cpu_out, bbox, CELL).await;
-    for (i, (a, b)) in on_cuda.iter().zip(&on_cpu).enumerate() {
-        assert!((a - b).abs() < 1e-4, "pixel {i}: cuda {a} against cpu {b}");
+    for (name, halo, overlap) in [
+        ("box_sum.onnx", 2, 0),
+        ("box_sum.onnx", 1, 4),
+        ("window_column.onnx", 1, 4),
+        ("class_codes.onnx", 1, 0),
+    ] {
+        let Some((on_device, device)) = cuda_model(name, halo, overlap) else {
+            return;
+        };
+        let mut g = Graph::with_cuda(device, 64 << 20);
+        let raster = g.add_source(Box::new(holed()));
+        let scores = on_device.add_to(&mut g, raster);
+        let cuda_out = g.add_transform(scores, Box::new(ToRaster));
+        let cuda_engine = Engine::new(g, 64 << 20).unwrap();
+        assert_eq!(cuda_engine.caps(scores).tensor().domain, Domain::Cuda);
+
+        let mut g = Graph::new();
+        let raster = g.add_source(Box::new(holed()));
+        let scores = model(name, halo, overlap).unwrap().add_to(&mut g, raster);
+        let cpu_out = g.add_transform(scores, Box::new(ToRaster));
+        let cpu_engine = Engine::new(g, 64 << 20).unwrap();
+
+        for (bbox, resolution) in [
+            (window(4, 4, 60, 44), CELL),
+            (window(0, 0, W, H), 4.0 * CELL),
+        ] {
+            let on_cuda = pull(&cuda_engine, cuda_out, bbox, resolution).await;
+            let on_cpu = pull(&cpu_engine, cpu_out, bbox, resolution).await;
+            for (i, (a, b)) in on_cuda.iter().zip(&on_cpu).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-4 || (a.is_nan() && b.is_nan()),
+                    "{name} overlap {overlap} pixel {i}: cuda {a} against cpu {b}"
+                );
+            }
+        }
+        let fine = pull(&cpu_engine, cpu_out, window(4, 4, 60, 44), CELL).await;
+        assert!(
+            fine.iter().any(|v| v.is_nan()) && fine.iter().any(|v| v.is_finite()),
+            "{name}: the holes never reached the window"
+        );
     }
 }

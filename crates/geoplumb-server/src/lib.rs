@@ -53,6 +53,69 @@ use config::{Config, FaninConfig, LayerConfig, LayerShape, OpConfig, PngEncoding
 pub use export::ExportQuery;
 
 pub const DEFAULT_CACHE_BYTES: usize = 256 << 20;
+pub const DEFAULT_GPU_CACHE_BYTES: usize = 1 << 30;
+
+#[cfg(feature = "cuda")]
+#[derive(Debug, Clone)]
+pub struct CudaGraphs {
+    device: Arc<geoplumb::cuda::CudaDevice>,
+    gpu_budget_bytes: usize,
+}
+
+#[cfg(not(feature = "cuda"))]
+#[derive(Debug, Clone)]
+pub enum CudaGraphs {}
+
+#[cfg(feature = "cuda")]
+pub fn open_cuda_graphs(
+    layer_file: &[LayerConfig],
+    gpu_budget_bytes: usize,
+) -> Result<Option<CudaGraphs>, String> {
+    if !config::uses_cuda(layer_file) {
+        return Ok(None);
+    }
+    let device = geoplumb::cuda::CudaDevice::open(0).map_err(|e| e.to_string())?;
+    Ok(Some(CudaGraphs {
+        device: Arc::new(device),
+        gpu_budget_bytes,
+    }))
+}
+
+#[cfg(not(feature = "cuda"))]
+pub fn open_cuda_graphs(
+    layer_file: &[LayerConfig],
+    _gpu_budget_bytes: usize,
+) -> Result<Option<CudaGraphs>, String> {
+    match config::uses_cuda(layer_file) {
+        false => Ok(None),
+        true => Err(config::CUDA_NOT_BUILT.into()),
+    }
+}
+
+fn new_graph(cuda_graphs: Option<&CudaGraphs>) -> Graph {
+    match cuda_graphs {
+        None => Graph::new(),
+        #[cfg(feature = "cuda")]
+        Some(cuda) => Graph::with_cuda(cuda.device.clone(), cuda.gpu_budget_bytes),
+        #[cfg(not(feature = "cuda"))]
+        Some(never) => match *never {},
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn graph_on_the_same_device(graph: &Graph) -> Graph {
+    match (graph.cuda_device(), graph.gpu_budget_bytes()) {
+        (Some(device), Some(gpu_budget_bytes)) => {
+            Graph::with_cuda(device.clone(), gpu_budget_bytes)
+        }
+        _ => Graph::new(),
+    }
+}
+
+#[cfg(not(feature = "cuda"))]
+fn graph_on_the_same_device(_graph: &Graph) -> Graph {
+    Graph::new()
+}
 
 /// past this a tile index stops fitting the zoom arithmetic, and no
 /// viewer asks for it
@@ -74,6 +137,7 @@ pub struct Layer {
     chain_crs: Crs,
     budget_bytes: usize,
     disk: Option<PathBuf>,
+    cuda_graphs: Option<CudaGraphs>,
 }
 
 enum LayerOutput {
@@ -109,6 +173,7 @@ impl Layer {
         config: Config,
         budget_bytes: usize,
         disk: Option<&Path>,
+        cuda_graphs: Option<&CudaGraphs>,
     ) -> Result<Vec<Layer>, String> {
         let layer_file: Arc<[LayerConfig]> = config.layers.clone().into();
         config
@@ -116,8 +181,14 @@ impl Layer {
             .into_iter()
             .map(|layer| {
                 let name = layer.name.clone();
-                Layer::build(layer, Arc::clone(&layer_file), budget_bytes, disk)
-                    .map_err(|e| format!("layer {name}: {e}"))
+                Layer::build(
+                    layer,
+                    Arc::clone(&layer_file),
+                    budget_bytes,
+                    disk,
+                    cuda_graphs.cloned(),
+                )
+                .map_err(|e| format!("layer {name}: {e}"))
             })
             .collect()
     }
@@ -127,13 +198,14 @@ impl Layer {
         layer_file: Arc<[LayerConfig]>,
         budget_bytes: usize,
         disk: Option<&Path>,
+        cuda_graphs: Option<CudaGraphs>,
     ) -> Result<Layer, String> {
         let LayerGraph {
             mut graph,
             node: chain_tip,
             info,
             chain_crs,
-        } = build_layer_graph(&cfg, &layer_file, disk)?;
+        } = build_layer_graph(&cfg, &layer_file, disk, cuda_graphs.as_ref())?;
         let node = graph.add_transform(chain_tip, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
         let engine = match disk {
             None => Engine::new(graph, budget_bytes),
@@ -172,6 +244,7 @@ impl Layer {
             chain_crs,
             budget_bytes,
             disk: disk.map(Path::to_path_buf),
+            cuda_graphs,
         })
     }
 
@@ -191,8 +264,9 @@ pub fn build_layer_graph(
     layer: &LayerConfig,
     layer_file: &[LayerConfig],
     forest_dir: Option<&Path>,
+    cuda_graphs: Option<&CudaGraphs>,
 ) -> Result<LayerGraph, String> {
-    let mut graph = Graph::new();
+    let mut graph = new_graph(cuda_graphs);
     let LayerChain {
         node,
         chain_crs,
@@ -317,8 +391,13 @@ fn add_ops(
                     trees: *trees,
                     seed: *seed,
                 };
-                let trained =
-                    classifier::train_classifier(&image_layer, layer_file, &training, forest_dir)?;
+                let trained = classifier::train_classifier(
+                    graph_on_the_same_device(graph),
+                    &image_layer,
+                    layer_file,
+                    &training,
+                    forest_dir,
+                )?;
                 eprintln!("layer {}: {}", layer.name, trained.report);
                 graph.add_transform(node, Box::new(trained.classifier))
             }
@@ -338,7 +417,15 @@ fn add_ops(
                     path: model.clone(),
                     provider: match provider {
                         config::ProviderConfig::Cpu => Provider::Cpu,
-                        config::ProviderConfig::Cuda => Provider::Cuda,
+                        #[cfg(feature = "cuda")]
+                        config::ProviderConfig::Cuda => Provider::Cuda(
+                            graph
+                                .cuda_device()
+                                .ok_or("provider = \"cuda\" needs a graph opened on a CUDA device")?
+                                .clone(),
+                        ),
+                        #[cfg(not(feature = "cuda"))]
+                        config::ProviderConfig::Cuda => return Err(config::CUDA_NOT_BUILT.into()),
                     },
                     mean: mean.clone(),
                     standard_deviation: standard_deviation.clone(),

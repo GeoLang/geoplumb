@@ -1,14 +1,21 @@
 use std::path::PathBuf;
+#[cfg(feature = "cuda")]
+use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
+
+#[cfg(feature = "cuda")]
+use cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr};
 
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::{TensorElementType, TensorRef, ValueType};
 
 use crate::caps::{
-    CapsPattern, CapsSet, Constraint, FieldMask, SetField, TensorDtype, TensorPattern,
+    CapsPattern, CapsSet, Constraint, Domain, FieldMask, SetField, TensorDtype, TensorPattern,
 };
 use crate::chunk::{Chunk, TensorChunk, TensorData};
+#[cfg(feature = "cuda")]
+use crate::cuda::CudaDevice;
 use crate::element::Transform;
 use crate::elements::file_stamp;
 use crate::elements::tensor::ClassRule;
@@ -44,10 +51,11 @@ fn onnx_error(detail: impl std::fmt::Display) -> Error {
     Error::Source(format!("onnx: {detail}"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Provider {
     Cpu,
-    Cuda,
+    #[cfg(feature = "cuda")]
+    Cuda(Arc<CudaDevice>),
 }
 
 #[derive(Debug, Clone)]
@@ -62,10 +70,27 @@ pub struct OnnxModelConfig {
 }
 
 struct ModelShape {
+    #[cfg(feature = "cuda")]
+    output_name: String,
     input_size: usize,
     input_channels: usize,
     output_channels: usize,
-    output_codes: bool,
+    output_element: TensorElementType,
+    #[cfg(feature = "cuda")]
+    output_rank: usize,
+}
+
+impl ModelShape {
+    fn output_codes(&self) -> bool {
+        is_integer(self.output_element)
+    }
+}
+
+#[cfg(feature = "cuda")]
+struct CudaRun {
+    device: Arc<CudaDevice>,
+    mean: CudaSlice<f32>,
+    standard_deviation: CudaSlice<f32>,
 }
 
 const THREADS_PER_SESSION: usize = 4;
@@ -82,11 +107,14 @@ struct PoolState {
 }
 
 pub struct OnnxModel {
+    // onnxruntime sessions on cuda must close before the stream they run on
+    pool: SessionPool,
+    #[cfg(feature = "cuda")]
+    cuda: Option<CudaRun>,
     config: OnnxModelConfig,
     environment: Environment,
     shape: ModelShape,
     threads_per_session: usize,
-    pool: SessionPool,
 }
 
 impl OnnxModel {
@@ -112,7 +140,8 @@ impl OnnxModel {
         let threads_per_session = THREADS_PER_SESSION.min(cores);
         let capacity = match config.provider {
             Provider::Cpu => (cores / THREADS_PER_SESSION).max(1),
-            Provider::Cuda => 1,
+            #[cfg(feature = "cuda")]
+            Provider::Cuda(_) => 1,
         };
         let first = open_session(&environment, &config, threads_per_session)?;
         let shape = model_shape(&first)?;
@@ -139,16 +168,21 @@ impl OnnxModel {
                 config.overlap
             )));
         }
-        if config.overlap > 0 && shape.output_codes {
+        if config.overlap > 0 && shape.output_codes() {
             return Err(onnx_error(
                 "the model outputs class codes, which cannot be blended, so overlap must be 0",
             ));
         }
+        #[cfg(feature = "cuda")]
+        let cuda = match &config.provider {
+            Provider::Cpu => None,
+            Provider::Cuda(device) => Some(CudaRun {
+                device: device.clone(),
+                mean: device.upload(&config.mean)?,
+                standard_deviation: device.upload(&config.standard_deviation)?,
+            }),
+        };
         Ok(OnnxModel {
-            config,
-            environment,
-            shape,
-            threads_per_session,
             pool: SessionPool {
                 idle: Mutex::new(PoolState {
                     sessions: vec![first],
@@ -157,12 +191,26 @@ impl OnnxModel {
                 returned: Condvar::new(),
                 capacity,
             },
+            #[cfg(feature = "cuda")]
+            cuda,
+            config,
+            environment,
+            shape,
+            threads_per_session,
         })
+    }
+
+    fn domain(&self) -> Domain {
+        #[cfg(feature = "cuda")]
+        if self.cuda.is_some() {
+            return Domain::Cuda;
+        }
+        Domain::System
     }
 
     pub fn class_rule(&self, threshold: Option<f32>) -> Result<ClassRule> {
         match (
-            self.shape.output_codes,
+            self.shape.output_codes(),
             self.shape.output_channels,
             threshold,
         ) {
@@ -174,7 +222,7 @@ impl OnnxModel {
             (false, _, None) => Ok(ClassRule::Argmax),
             (_, channels, Some(_)) => Err(onnx_error(format!(
                 "a threshold applies to one float output channel, the model outputs {channels} {}",
-                if self.shape.output_codes {
+                if self.shape.output_codes() {
                     "channel of class codes"
                 } else {
                     "channels"
@@ -195,6 +243,95 @@ impl OnnxModel {
             .and_then(|outputs| output_values(&outputs[0], &self.shape));
         self.return_session(session);
         result
+    }
+
+    #[cfg(feature = "cuda")]
+    fn run_on_device(&self, cuda: &CudaRun, input: &CudaSlice<f32>) -> Result<CudaSlice<f32>> {
+        let mut session = self.take_session()?;
+        let result = match self.shape.output_element {
+            TensorElementType::Float32 => self.bound_run::<f32>(&mut session, cuda, input),
+            TensorElementType::Int64 => self
+                .bound_run::<i64>(&mut session, cuda, input)
+                .and_then(|codes| cuda.device.codes_to_float(&codes)),
+            TensorElementType::Int32 => self
+                .bound_run::<i32>(&mut session, cuda, input)
+                .and_then(|codes| cuda.device.codes_to_float(&codes)),
+            TensorElementType::Uint8 => self
+                .bound_run::<u8>(&mut session, cuda, input)
+                .and_then(|codes| cuda.device.codes_to_float(&codes)),
+            element => unreachable!("model_shape accepts no {element:?} output"),
+        };
+        self.return_session(session);
+        result
+    }
+
+    #[cfg(feature = "cuda")]
+    fn bound_run<T: ort::value::PrimitiveTensorElementType + DeviceRepr + std::fmt::Debug>(
+        &self,
+        session: &mut Session,
+        cuda: &CudaRun,
+        input: &CudaSlice<f32>,
+    ) -> Result<CudaSlice<T>> {
+        use ort::memory::{AllocationDevice, Allocator, AllocatorType, MemoryInfo, MemoryType};
+        use ort::session::{OutputSelector, RunOptions};
+        use ort::value::{DynTensorValueType, Shape, Tensor, TensorRefMut};
+
+        let stream = cuda.device.stream();
+        let size = self.shape.input_size;
+        let output_dims: Vec<i64> = match self.shape.output_rank {
+            4 => vec![
+                1,
+                self.shape.output_channels as i64,
+                size as i64,
+                size as i64,
+            ],
+            3 => vec![1, size as i64, size as i64],
+            rank => unreachable!("model_shape accepts no rank {rank} output"),
+        };
+        let ordinal = i32::try_from(stream.context().ordinal()).map_err(onnx_error)?;
+        let memory = MemoryInfo::new(
+            AllocationDevice::CUDA,
+            ordinal,
+            AllocatorType::Device,
+            MemoryType::Default,
+        )
+        .map_err(onnx_error)?;
+        // ort 2.0.0-rc.15 deadlocks binding a borrowed device tensor to an IoBinding, a plain run takes it as is
+        let allocator = Allocator::new(session, memory.clone()).map_err(onnx_error)?;
+        let output = Tensor::<T>::new(&allocator, output_dims).map_err(onnx_error)?;
+        let options = RunOptions::new().map_err(onnx_error)?.with_outputs(
+            OutputSelector::default().preallocate(self.shape.output_name.clone(), output),
+        );
+        let (input_pointer, _input_sync) = input.device_ptr(stream);
+        // the input pointer stays valid until the run returns, which is after the device finishes with it
+        let input_tensor = unsafe {
+            TensorRefMut::<f32>::from_raw(
+                memory,
+                input_pointer as *mut _,
+                Shape::new([
+                    1,
+                    self.shape.input_channels as i64,
+                    size as i64,
+                    size as i64,
+                ]),
+            )
+        }
+        .map_err(onnx_error)?;
+        let mut outputs = session
+            .run_with_options(ort::inputs![input_tensor], &options)
+            .map_err(onnx_error)?;
+        let output = outputs
+            .remove(&self.shape.output_name)
+            .expect("the run fills the output it was given")
+            .downcast::<DynTensorValueType>()
+            .map_err(onnx_error)?;
+        // the copy runs on the stream the model ran on, ahead of any later reuse of ort's output memory
+        unsafe {
+            cuda.device.copied_from_raw::<T>(
+                output.data_ptr() as u64,
+                self.shape.output_channels * size * size,
+            )
+        }
     }
 
     fn take_session(&self) -> Result<Session> {
@@ -233,9 +370,18 @@ fn open_session(
         .map_err(onnx_error)?
         .with_intra_threads(threads)
         .map_err(onnx_error)?;
-    if config.provider == Provider::Cuda {
+    #[cfg(feature = "cuda")]
+    if let Provider::Cuda(device) = &config.provider {
+        let stream = device.stream();
+        let ordinal = i32::try_from(stream.context().ordinal()).map_err(onnx_error)?;
+        // sessions drop before the stream, by the field order of OnnxModel
+        let cuda = unsafe {
+            ort::ep::CUDA::default()
+                .with_device_id(ordinal)
+                .with_compute_stream(stream.cu_stream() as *mut ())
+        };
         builder = builder
-            .with_execution_providers([ort::ep::CUDA::default().build().error_on_failure()])
+            .with_execution_providers([cuda.build().error_on_failure()])
             .map_err(onnx_error)?;
     }
     builder
@@ -310,23 +456,26 @@ fn model_shape(session: &Session) -> Result<ModelShape> {
             output.name()
         )));
     }
-    let output_codes = is_integer(element);
-    if output_codes && output_channels != 1 {
+    if is_integer(element) && output_channels != 1 {
         return Err(onnx_error(format!(
             "output {} has {output_channels} channels of integers, one channel of class codes is supported",
             output.name()
         )));
     }
     Ok(ModelShape {
+        #[cfg(feature = "cuda")]
+        output_name: output.name().to_string(),
         input_size: height as usize,
         input_channels: channels as usize,
         output_channels,
-        output_codes,
+        output_element: element,
+        #[cfg(feature = "cuda")]
+        output_rank: dims.len(),
     })
 }
 
 fn output_values(output: &ort::value::DynValue, shape: &ModelShape) -> Result<Vec<f32>> {
-    let (dims, values): (Vec<i64>, Vec<f32>) = if shape.output_codes {
+    let (dims, values): (Vec<i64>, Vec<f32>) = if shape.output_codes() {
         if let Ok((dims, values)) = output.try_extract_tensor::<i64>() {
             (dims.to_vec(), values.iter().map(|&v| v as f32).collect())
         } else if let Ok((dims, values)) = output.try_extract_tensor::<i32>() {
@@ -353,18 +502,18 @@ fn output_values(output: &ort::value::DynValue, shape: &ModelShape) -> Result<Ve
 }
 
 #[derive(Debug, Clone, Copy)]
-struct WindowGrid {
-    model_px: usize,
-    halo: usize,
-    overlap: usize,
+pub(crate) struct WindowGrid {
+    pub model_px: usize,
+    pub halo: usize,
+    pub overlap: usize,
 }
 
 impl WindowGrid {
-    fn kept_px(&self) -> usize {
+    pub(crate) fn kept_px(&self) -> usize {
         self.model_px - 2 * self.halo
     }
 
-    fn stride_px(&self) -> usize {
+    pub(crate) fn stride_px(&self) -> usize {
         self.kept_px() - self.overlap
     }
 
@@ -402,6 +551,7 @@ impl OnnxModel {
     pub fn add_to(self, graph: &mut Graph, parent: NodeId) -> NodeId {
         let grid = self.window_grid();
         let output_channels = self.shape.output_channels;
+        let domain = self.domain();
         let windows = graph.add_transform(parent, Box::new(ModelWindows { model: self }));
         if grid.overlap == 0 {
             return windows;
@@ -411,22 +561,25 @@ impl OnnxModel {
             Box::new(BlendWindows {
                 output_channels,
                 stride_px: grid.stride_px(),
+                domain,
             }),
         )
     }
 }
 
-fn tensor_pattern(channels: usize) -> TensorPattern {
+fn tensor_pattern(channels: usize, domain: Domain) -> TensorPattern {
     TensorPattern {
         dtype: SetField::one(TensorDtype::F32),
         channels: SetField::one(channels as u16),
+        domain: SetField::one(domain),
         ..TensorPattern::default()
     }
 }
 
+// this block order is repeated in the cuda kernels pack_prediction and blend
 const EAST_SOUTH_BLOCKS: [(usize, usize); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
-fn packed_channels(output_channels: usize) -> usize {
+pub(crate) fn packed_channels(output_channels: usize) -> usize {
     EAST_SOUTH_BLOCKS.len() * (output_channels + 1)
 }
 
@@ -514,6 +667,7 @@ impl Transform for ModelWindows {
         Constraint::Derived {
             input: CapsSet::one(CapsPattern::Tensor(tensor_pattern(
                 self.model.shape.input_channels,
+                self.model.domain(),
             ))),
             passthrough: FieldMask {
                 crs: true,
@@ -525,7 +679,7 @@ impl Transform for ModelWindows {
             },
             output: CapsPattern::Tensor(TensorPattern {
                 chunk_px: SetField::one(self.model.window_grid().stride_px() as u32),
-                ..tensor_pattern(self.channels())
+                ..tensor_pattern(self.channels(), self.model.domain())
             }),
         }
     }
@@ -546,27 +700,64 @@ impl Transform for ModelWindows {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.tensor()?;
         let grid = self.model.window_grid();
-        let stride = grid.stride_px();
-        if out.resolution > 2.0 * self.model.config.resolution {
+        let data = if out.resolution > 2.0 * self.model.config.resolution {
             let absent_value = if grid.overlap == 0 { f32::NAN } else { 0.0 };
-            return Ok(Chunk::Tensor(TensorChunk {
-                data: TensorData::System(vec![absent_value; self.channels() * stride * stride]),
-                channels: self.channels() as u16,
-                bbox: out.bbox,
-                resolution: out.resolution,
-                crs: input.crs,
-            }));
+            let len = self.channels() * grid.stride_px() * grid.stride_px();
+            self.filled(len, absent_value)?
+        } else {
+            let size = grid.model_px;
+            let window = input.crop_to(&grid.input_window(&out.bbox, out.resolution))?;
+            if window.width() != size || window.height() != size {
+                return Err(onnx_error(format!(
+                    "the input window is {} by {} px, the model takes {size} by {size}",
+                    window.width(),
+                    window.height()
+                )));
+            }
+            self.predict(&window)?
+        };
+        Ok(Chunk::Tensor(TensorChunk {
+            data,
+            channels: self.channels() as u16,
+            bbox: out.bbox,
+            resolution: out.resolution,
+            crs: input.crs,
+        }))
+    }
+}
+
+impl ModelWindows {
+    fn filled(&self, len: usize, value: f32) -> Result<TensorData> {
+        #[cfg(feature = "cuda")]
+        if let Some(cuda) = &self.model.cuda {
+            return Ok(TensorData::Cuda {
+                values: Arc::new(cuda.device.filled_buffer(len, value)?),
+                device: cuda.device.clone(),
+            });
         }
-        let size = grid.model_px;
-        let window = input.crop_to(&grid.input_window(&out.bbox, out.resolution))?;
-        if window.width() != size || window.height() != size {
-            return Err(onnx_error(format!(
-                "the input window is {} by {} px, the model takes {size} by {size}",
-                window.width(),
-                window.height()
-            )));
+        Ok(TensorData::System(vec![value; len]))
+    }
+
+    fn predict(&self, window: &TensorChunk) -> Result<TensorData> {
+        let grid = self.model.window_grid();
+        #[cfg(feature = "cuda")]
+        if let Some(cuda) = &self.model.cuda {
+            let (values, _) = window.cuda();
+            let device = &cuda.device;
+            let normalized = device.normalize(values, &cuda.mean, &cuda.standard_deviation)?;
+            let prediction = self.model.run_on_device(cuda, &normalized.values)?;
+            let output_channels = self.model.shape.output_channels;
+            let data = if grid.overlap == 0 {
+                device.crop_prediction(&prediction, &normalized.absent, output_channels, &grid)?
+            } else {
+                device.pack_prediction(&prediction, &normalized.absent, output_channels, &grid)?
+            };
+            return Ok(TensorData::Cuda {
+                values: Arc::new(data),
+                device: device.clone(),
+            });
         }
-        let plane = size * size;
+        let plane = grid.model_px * grid.model_px;
         let values = window.system();
         let mut absent = vec![false; plane];
         let mut normalized = vec![0.0f32; values.len()];
@@ -585,17 +776,10 @@ impl Transform for ModelWindows {
             }
         }
         let prediction = self.model.run(&normalized)?;
-        let data = if grid.overlap == 0 {
+        Ok(TensorData::System(if grid.overlap == 0 {
             self.crop(&prediction, &absent)
         } else {
             self.pack(&prediction, &absent)
-        };
-        Ok(Chunk::Tensor(TensorChunk {
-            data: TensorData::System(data),
-            channels: self.channels() as u16,
-            bbox: out.bbox,
-            resolution: out.resolution,
-            crs: input.crs,
         }))
     }
 }
@@ -603,6 +787,7 @@ impl Transform for ModelWindows {
 struct BlendWindows {
     output_channels: usize,
     stride_px: usize,
+    domain: Domain,
 }
 
 impl Transform for BlendWindows {
@@ -615,9 +800,10 @@ impl Transform for BlendWindows {
 
     fn constraint(&self) -> Constraint {
         Constraint::Derived {
-            input: CapsSet::one(CapsPattern::Tensor(tensor_pattern(packed_channels(
-                self.output_channels,
-            )))),
+            input: CapsSet::one(CapsPattern::Tensor(tensor_pattern(
+                packed_channels(self.output_channels),
+                self.domain,
+            ))),
             passthrough: FieldMask {
                 crs: true,
                 resolution: true,
@@ -626,7 +812,7 @@ impl Transform for BlendWindows {
                 dtypes: false,
                 value_kinds: false,
             },
-            output: CapsPattern::Tensor(tensor_pattern(self.output_channels)),
+            output: CapsPattern::Tensor(tensor_pattern(self.output_channels, self.domain)),
         }
     }
 
@@ -654,6 +840,19 @@ impl Transform for BlendWindows {
                 input.width(),
                 input.height()
             )));
+        }
+        #[cfg(feature = "cuda")]
+        if let TensorData::Cuda { values, device } = &input.data {
+            return Ok(Chunk::Tensor(TensorChunk {
+                data: TensorData::Cuda {
+                    values: Arc::new(device.blend(values, self.output_channels, stride)?),
+                    device: device.clone(),
+                },
+                channels: self.output_channels as u16,
+                bbox: out.bbox,
+                resolution: out.resolution,
+                crs: input.crs,
+            }));
         }
         let values = input.system();
         let output_channels = self.output_channels;

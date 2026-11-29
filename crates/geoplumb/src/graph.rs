@@ -31,6 +31,8 @@ pub struct Graph {
     pub(crate) nodes: Vec<Node>,
     pub(crate) adapters: Vec<Adapter>,
     pub(crate) gpu_budget_bytes: Option<usize>,
+    #[cfg(feature = "cuda")]
+    cuda_device: Option<Arc<CudaDevice>>,
 }
 
 impl Default for Graph {
@@ -45,6 +47,8 @@ impl Graph {
             nodes: Vec::new(),
             adapters: crate::elements::default_adapters(),
             gpu_budget_bytes: None,
+            #[cfg(feature = "cuda")]
+            cuda_device: None,
         }
     }
 
@@ -60,10 +64,20 @@ impl Graph {
     #[cfg(feature = "cuda")]
     pub fn with_cuda(device: Arc<CudaDevice>, gpu_budget_bytes: usize) -> Graph {
         let mut graph = Graph::new();
-        graph.register_adapter(crate::elements::CudaUpload::adapter(device));
+        graph.register_adapter(crate::elements::CudaUpload::adapter(device.clone()));
         graph.register_adapter(crate::elements::CudaDownload::adapter());
         graph.gpu_budget_bytes = Some(gpu_budget_bytes);
+        graph.cuda_device = Some(device);
         graph
+    }
+
+    #[cfg(feature = "cuda")]
+    pub fn cuda_device(&self) -> Option<&Arc<CudaDevice>> {
+        self.cuda_device.as_ref()
+    }
+
+    pub fn gpu_budget_bytes(&self) -> Option<usize> {
+        self.gpu_budget_bytes
     }
 
     /// offer another transform to the solver for auto-plugging

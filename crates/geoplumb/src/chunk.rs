@@ -759,7 +759,7 @@ impl TensorChunk {
             }
             #[cfg(feature = "cuda")]
             TensorData::Cuda { values, device } => {
-                let mut cropped = device.nan_buffer(channels * cols * rows)?;
+                let mut cropped = device.filled_buffer(channels * cols * rows, f32::NAN)?;
                 device.copy_window(values, &mut cropped, &copy)?;
                 TensorData::Cuda {
                     values: Arc::new(cropped),

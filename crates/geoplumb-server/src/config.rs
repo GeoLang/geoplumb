@@ -692,6 +692,29 @@ pub(crate) const CLASSIFIER_IN_INPUT: &str =
 pub(crate) const ONNX_NOT_BUILT: &str =
     "the onnx op needs a server built with the onnx feature, this one was built without it";
 
+pub(crate) const CUDA_NOT_BUILT: &str =
+    "provider = \"cuda\" needs a server built with the cuda feature, this one was built without it";
+
+pub(crate) fn uses_cuda(layers: &[LayerConfig]) -> bool {
+    layers
+        .iter()
+        .flat_map(|layer| {
+            layer
+                .ops
+                .iter()
+                .chain(layer.inputs.iter().flat_map(|input| &input.ops))
+        })
+        .any(|op| {
+            matches!(
+                op,
+                OpConfig::Onnx {
+                    provider: ProviderConfig::Cuda,
+                    ..
+                }
+            )
+        })
+}
+
 /// what one source and the chain over it have to satisfy before the layer
 /// can serve tiles
 fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
@@ -760,6 +783,12 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             }
             OpConfig::Onnx { .. } if cfg!(not(feature = "onnx")) => {
                 return Err(ONNX_NOT_BUILT.into());
+            }
+            OpConfig::Onnx {
+                provider: ProviderConfig::Cuda,
+                ..
+            } if cfg!(not(feature = "cuda")) => {
+                return Err(CUDA_NOT_BUILT.into());
             }
             OpConfig::Classifier { resolution, .. }
                 if !(resolution.is_finite() && *resolution > 0.0) =>

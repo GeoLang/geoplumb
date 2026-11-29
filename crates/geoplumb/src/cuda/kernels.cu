@@ -31,3 +31,148 @@ extern "C" __global__ void fill(float* values, float value, unsigned int len)
         values[i] = value;
     }
 }
+
+extern "C" __global__ void normalize(
+    const float* window,
+    const float* mean,
+    const float* standard_deviation,
+    float* normalized,
+    unsigned char* absent,
+    unsigned int channels,
+    unsigned int plane)
+{
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= plane) {
+        return;
+    }
+    unsigned char missing = 0;
+    for (unsigned int c = 0; c < channels; c++) {
+        float value = window[(size_t)c * plane + i];
+        if (isnan(value)) {
+            missing = 1;
+            normalized[(size_t)c * plane + i] = 0.0f;
+        } else {
+            normalized[(size_t)c * plane + i] = (value - mean[c]) / standard_deviation[c];
+        }
+    }
+    absent[i] = missing;
+}
+
+extern "C" __global__ void crop_prediction(
+    const float* prediction,
+    const unsigned char* absent,
+    float* cropped,
+    unsigned int channels,
+    unsigned int size,
+    unsigned int halo)
+{
+    unsigned int kept = size - 2 * halo;
+    unsigned int col = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (col >= kept || row >= kept) {
+        return;
+    }
+    size_t window_index = (size_t)(row + halo) * size + col + halo;
+    for (unsigned int c = 0; c < channels; c++) {
+        cropped[(size_t)c * kept * kept + (size_t)row * kept + col] = absent[window_index]
+            ? __int_as_float(0x7fc00000)
+            : prediction[(size_t)c * size * size + window_index];
+    }
+}
+
+__device__ float edge_weight(unsigned int offset, unsigned int kept, unsigned int overlap)
+{
+    if (overlap == 0) {
+        return 1.0f;
+    }
+    float rising = ((float)offset + 0.5f) / (float)overlap;
+    float falling = ((float)(kept - offset) - 0.5f) / (float)overlap;
+    return fminf(fminf(rising, falling), 1.0f);
+}
+
+extern "C" __global__ void pack_prediction(
+    const float* prediction,
+    const unsigned char* absent,
+    float* packed,
+    unsigned int channels,
+    unsigned int size,
+    unsigned int halo,
+    unsigned int overlap,
+    unsigned int stride)
+{
+    unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= stride || y >= stride) {
+        return;
+    }
+    unsigned int kept = size - 2 * halo;
+    size_t block_plane = (size_t)stride * stride;
+    size_t cell = (size_t)y * stride + x;
+    for (unsigned int block = 0; block < 4; block++) {
+        unsigned int east = block % 2;
+        unsigned int south = block / 2;
+        unsigned int u = east * stride + x;
+        unsigned int v = south * stride + y;
+        size_t first_channel = (size_t)block * (channels + 1);
+        size_t window_index = (size_t)(halo + v) * size + halo + u;
+        bool outside = u >= kept || v >= kept || absent[window_index];
+        float weight = outside ? 0.0f : edge_weight(u, kept, overlap) * edge_weight(v, kept, overlap);
+        for (unsigned int c = 0; c < channels; c++) {
+            packed[(first_channel + c) * block_plane + cell] = outside
+                ? 0.0f
+                : prediction[(size_t)c * size * size + window_index] * weight;
+        }
+        packed[(first_channel + channels) * block_plane + cell] = weight;
+    }
+}
+
+extern "C" __global__ void blend(
+    const float* packed,
+    float* blended,
+    unsigned int channels,
+    unsigned int stride)
+{
+    unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= stride || y >= stride) {
+        return;
+    }
+    unsigned int span = 2 * stride;
+    size_t input_plane = (size_t)span * span;
+    for (unsigned int c = 0; c < channels; c++) {
+        float sum = 0.0f;
+        float weight = 0.0f;
+        for (unsigned int block = 0; block < 4; block++) {
+            unsigned int east = block % 2;
+            unsigned int south = block / 2;
+            size_t pixel = (size_t)((1 - south) * stride + y) * span + (1 - east) * stride + x;
+            size_t first_channel = (size_t)block * (channels + 1);
+            sum += packed[(first_channel + c) * input_plane + pixel];
+            weight += packed[(first_channel + channels) * input_plane + pixel];
+        }
+        blended[(size_t)c * stride * stride + (size_t)y * stride + x] = weight > 0.0f ? sum / weight : __int_as_float(0x7fc00000);
+    }
+}
+
+template <typename T>
+__device__ void codes_to_float(const T* codes, float* values, unsigned int len)
+{
+    for (unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; i < len; i += blockDim.x * gridDim.x) {
+        values[i] = (float)codes[i];
+    }
+}
+
+extern "C" __global__ void codes_i64_to_float(const long long* codes, float* values, unsigned int len)
+{
+    codes_to_float(codes, values, len);
+}
+
+extern "C" __global__ void codes_i32_to_float(const int* codes, float* values, unsigned int len)
+{
+    codes_to_float(codes, values, len);
+}
+
+extern "C" __global__ void codes_u8_to_float(const unsigned char* codes, float* values, unsigned int len)
+{
+    codes_to_float(codes, values, len);
+}

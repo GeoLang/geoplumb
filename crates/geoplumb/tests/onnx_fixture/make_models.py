@@ -5,9 +5,9 @@ from onnx import TensorProto, helper, numpy_helper
 SIZE = 16
 
 
-def save(name, nodes, initializers):
+def save(name, nodes, initializers, scores_type=TensorProto.FLOAT):
     image = helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 1, SIZE, SIZE])
-    scores = helper.make_tensor_value_info("scores", TensorProto.FLOAT, [1, 1, SIZE, SIZE])
+    scores = helper.make_tensor_value_info("scores", scores_type, [1, 1, SIZE, SIZE])
     graph = helper.make_graph(nodes, name, [image], [scores], initializers)
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
     model.ir_version = 8
@@ -32,4 +32,14 @@ save(
         numpy_helper.from_array(np.zeros((1,), np.float32), "zero"),
         numpy_helper.from_array(column, "column"),
     ],
+)
+
+save(
+    "class_codes",
+    [
+        helper.make_node("Greater", ["image", "zero"], ["positive"]),
+        helper.make_node("Cast", ["positive"], ["scores"], to=TensorProto.INT64),
+    ],
+    [numpy_helper.from_array(np.zeros((1,), np.float32), "zero")],
+    scores_type=TensorProto.INT64,
 )

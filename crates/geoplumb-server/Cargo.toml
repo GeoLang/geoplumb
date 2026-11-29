@@ -38,6 +38,7 @@ clap = { version = "4", features = ["derive"] }
 [features]
 gdal = ["geoplumb/gdal"]
 onnx = ["geoplumb/onnx"]
+cuda = ["onnx", "geoplumb/cuda"]
 
 [dev-dependencies]
 nubis-core.workspace = true

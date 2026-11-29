@@ -1175,7 +1175,7 @@ fn mosaic(
     }
     #[cfg(feature = "cuda")]
     if let Some(TensorData::Cuda { device, .. }) = chunks.first().map(|c| &c.data) {
-        let mut assembled = device.nan_buffer(channels * cols * rows)?;
+        let mut assembled = device.filled_buffer(channels * cols * rows, f32::NAN)?;
         for (placement, chunk) in placements.iter().zip(chunks) {
             let (values, _) = chunk.cuda();
             device.copy_window(values, &mut assembled, &window_copy(chunk, placement))?;

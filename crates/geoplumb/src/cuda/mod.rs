@@ -2,10 +2,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use cudarc::driver::{
-    CudaContext, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
+    CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtrMut, DeviceRepr, LaunchConfig,
+    PushKernelArg,
 };
 
 use crate::chunk::WindowCopy;
+use crate::elements::onnx::{WindowGrid, packed_channels};
 use crate::error::{Error, Result};
 
 const BLOCK_SIDE: u32 = 16;
@@ -14,6 +16,40 @@ pub struct CudaDevice {
     stream: Arc<CudaStream>,
     copy_window: CudaFunction,
     fill: CudaFunction,
+    normalize: CudaFunction,
+    crop_prediction: CudaFunction,
+    pack_prediction: CudaFunction,
+    blend: CudaFunction,
+    codes_i64_to_float: CudaFunction,
+    codes_i32_to_float: CudaFunction,
+    codes_u8_to_float: CudaFunction,
+}
+
+pub(crate) struct NormalizedWindow {
+    pub values: CudaSlice<f32>,
+    pub absent: CudaSlice<u8>,
+}
+
+pub(crate) trait ClassCode: DeviceRepr {
+    fn conversion(device: &CudaDevice) -> &CudaFunction;
+}
+
+impl ClassCode for i64 {
+    fn conversion(device: &CudaDevice) -> &CudaFunction {
+        &device.codes_i64_to_float
+    }
+}
+
+impl ClassCode for i32 {
+    fn conversion(device: &CudaDevice) -> &CudaFunction {
+        &device.codes_i32_to_float
+    }
+}
+
+impl ClassCode for u8 {
+    fn conversion(device: &CudaDevice) -> &CudaFunction {
+        &device.codes_u8_to_float
+    }
 }
 
 impl fmt::Debug for CudaDevice {
@@ -33,6 +69,14 @@ fn kernel_word(value: usize) -> Result<u32> {
         .map_err(|_| Error::Gpu(format!("cuda: {value} exceeds the 32 bit kernel indices")))
 }
 
+fn square_grid(side: u32) -> LaunchConfig {
+    LaunchConfig {
+        grid_dim: (side.div_ceil(BLOCK_SIDE), side.div_ceil(BLOCK_SIDE), 1),
+        block_dim: (BLOCK_SIDE, BLOCK_SIDE, 1),
+        shared_mem_bytes: 0,
+    }
+}
+
 impl CudaDevice {
     pub fn open(ordinal: usize) -> Result<CudaDevice> {
         // cudarc panics on its first call into a missing libcuda or libnvrtc
@@ -48,11 +92,28 @@ impl CudaDevice {
         let stream = context.new_stream().map_err(cuda_error)?;
         let ptx = cudarc::nvrtc::compile_ptx(include_str!("kernels.cu")).map_err(cuda_error)?;
         let module = context.load_module(ptx).map_err(cuda_error)?;
+        let function = |name: &str| module.load_function(name).map_err(cuda_error);
         Ok(CudaDevice {
+            copy_window: function("copy_window")?,
+            fill: function("fill")?,
+            normalize: function("normalize")?,
+            crop_prediction: function("crop_prediction")?,
+            pack_prediction: function("pack_prediction")?,
+            blend: function("blend")?,
+            codes_i64_to_float: function("codes_i64_to_float")?,
+            codes_i32_to_float: function("codes_i32_to_float")?,
+            codes_u8_to_float: function("codes_u8_to_float")?,
             stream,
-            copy_window: module.load_function("copy_window").map_err(cuda_error)?,
-            fill: module.load_function("fill").map_err(cuda_error)?,
         })
+    }
+
+    pub(crate) fn stream(&self) -> &Arc<CudaStream> {
+        &self.stream
+    }
+
+    // every caller writes each element before anything reads it
+    pub(crate) fn unwritten<T: DeviceRepr>(&self, len: usize) -> Result<CudaSlice<T>> {
+        unsafe { self.stream.alloc::<T>(len) }.map_err(cuda_error)
     }
 
     pub(crate) fn upload(&self, values: &[f32]) -> Result<CudaSlice<f32>> {
@@ -63,15 +124,35 @@ impl CudaDevice {
         self.stream.clone_dtoh(values).map_err(cuda_error)
     }
 
-    pub(crate) fn nan_buffer(&self, len: usize) -> Result<CudaSlice<f32>> {
+    pub(crate) unsafe fn copied_from_raw<T: DeviceRepr>(
+        &self,
+        source: u64,
+        len: usize,
+    ) -> Result<CudaSlice<T>> {
+        let mut copy = self.unwritten::<T>(len)?;
+        {
+            let (destination, _destination_sync) = copy.device_ptr_mut(&self.stream);
+            unsafe {
+                cudarc::driver::result::memcpy_dtod_async(
+                    destination,
+                    source,
+                    len * size_of::<T>(),
+                    self.stream.cu_stream(),
+                )
+            }
+            .map_err(cuda_error)?;
+        }
+        Ok(copy)
+    }
+
+    pub(crate) fn filled_buffer(&self, len: usize, value: f32) -> Result<CudaSlice<f32>> {
         if len == 0 {
             return self.stream.null().map_err(cuda_error);
         }
         let len_word = kernel_word(len)?;
-        let mut values = unsafe { self.stream.alloc::<f32>(len) }.map_err(cuda_error)?;
-        let nan = f32::NAN;
+        let mut values = self.unwritten(len)?;
         let mut launch = self.stream.launch_builder(&self.fill);
-        launch.arg(&mut values).arg(&nan).arg(&len_word);
+        launch.arg(&mut values).arg(&value).arg(&len_word);
         unsafe { launch.launch(LaunchConfig::for_num_elems(len_word)) }.map_err(cuda_error)?;
         Ok(values)
     }
@@ -126,5 +207,115 @@ impl CudaDevice {
         }
         unsafe { launch.launch(config) }.map_err(cuda_error)?;
         Ok(())
+    }
+
+    pub(crate) fn normalize(
+        &self,
+        window: &CudaSlice<f32>,
+        mean: &CudaSlice<f32>,
+        standard_deviation: &CudaSlice<f32>,
+    ) -> Result<NormalizedWindow> {
+        let channels = mean.len();
+        let plane = window.len() / channels;
+        let mut values = self.unwritten(window.len())?;
+        let mut absent = self.unwritten(plane)?;
+        let (channels_word, plane_word) = (kernel_word(channels)?, kernel_word(plane)?);
+        let mut launch = self.stream.launch_builder(&self.normalize);
+        launch
+            .arg(window)
+            .arg(mean)
+            .arg(standard_deviation)
+            .arg(&mut values)
+            .arg(&mut absent)
+            .arg(&channels_word)
+            .arg(&plane_word);
+        unsafe { launch.launch(LaunchConfig::for_num_elems(plane_word)) }.map_err(cuda_error)?;
+        Ok(NormalizedWindow { values, absent })
+    }
+
+    pub(crate) fn crop_prediction(
+        &self,
+        prediction: &CudaSlice<f32>,
+        absent: &CudaSlice<u8>,
+        channels: usize,
+        grid: &WindowGrid,
+    ) -> Result<CudaSlice<f32>> {
+        let kept = grid.kept_px();
+        let mut cropped = self.unwritten(channels * kept * kept)?;
+        let (channels, size, halo) = (
+            kernel_word(channels)?,
+            kernel_word(grid.model_px)?,
+            kernel_word(grid.halo)?,
+        );
+        let mut launch = self.stream.launch_builder(&self.crop_prediction);
+        launch
+            .arg(prediction)
+            .arg(absent)
+            .arg(&mut cropped)
+            .arg(&channels)
+            .arg(&size)
+            .arg(&halo);
+        unsafe { launch.launch(square_grid(kernel_word(kept)?)) }.map_err(cuda_error)?;
+        Ok(cropped)
+    }
+
+    pub(crate) fn pack_prediction(
+        &self,
+        prediction: &CudaSlice<f32>,
+        absent: &CudaSlice<u8>,
+        channels: usize,
+        grid: &WindowGrid,
+    ) -> Result<CudaSlice<f32>> {
+        let stride = grid.stride_px();
+        let mut packed = self.unwritten(packed_channels(channels) * stride * stride)?;
+        let (channels, size, halo, overlap, stride) = (
+            kernel_word(channels)?,
+            kernel_word(grid.model_px)?,
+            kernel_word(grid.halo)?,
+            kernel_word(grid.overlap)?,
+            kernel_word(stride)?,
+        );
+        let mut launch = self.stream.launch_builder(&self.pack_prediction);
+        launch
+            .arg(prediction)
+            .arg(absent)
+            .arg(&mut packed)
+            .arg(&channels)
+            .arg(&size)
+            .arg(&halo)
+            .arg(&overlap)
+            .arg(&stride);
+        unsafe { launch.launch(square_grid(stride)) }.map_err(cuda_error)?;
+        Ok(packed)
+    }
+
+    pub(crate) fn blend(
+        &self,
+        packed: &CudaSlice<f32>,
+        channels: usize,
+        stride: usize,
+    ) -> Result<CudaSlice<f32>> {
+        let mut blended = self.unwritten(channels * stride * stride)?;
+        let (channels, stride) = (kernel_word(channels)?, kernel_word(stride)?);
+        let mut launch = self.stream.launch_builder(&self.blend);
+        launch
+            .arg(packed)
+            .arg(&mut blended)
+            .arg(&channels)
+            .arg(&stride);
+        unsafe { launch.launch(square_grid(stride)) }.map_err(cuda_error)?;
+        Ok(blended)
+    }
+
+    pub(crate) fn codes_to_float<T: ClassCode>(
+        &self,
+        codes: &CudaSlice<T>,
+    ) -> Result<CudaSlice<f32>> {
+        let mut values = self.unwritten(codes.len())?;
+        let len = kernel_word(codes.len())?;
+        let mut launch = self.stream.launch_builder(T::conversion(self));
+        launch.arg(codes).arg(&mut values).arg(&len);
+        unsafe { launch.launch(LaunchConfig::for_num_elems(len)) }.map_err(cuda_error)?;
+        Ok(values)
     }
 }

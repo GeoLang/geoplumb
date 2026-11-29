@@ -87,7 +87,7 @@ source = {{ kind = "cog", path = "{}", value_kind = "categorical" }}
         write_cog_of(dir, "classes.tif", class_at)
     );
     let config = Config::parse(&text).expect("the layer file must parse");
-    let layers = Layer::build_all(config, 64 << 20, None).expect("the layers must build");
+    let layers = Layer::build_all(config, 64 << 20, None, None).expect("the layers must build");
     router(layers, export_dir.map(Path::to_path_buf))
 }
 
@@ -418,7 +418,7 @@ cutline = "cutline"
         write_dem(dir.path()),
     );
     let config = Config::parse(&text).expect("the layer file must parse");
-    let layers = Layer::build_all(config, 64 << 20, None).expect("the layers must build");
+    let layers = Layer::build_all(config, 64 << 20, None, None).expect("the layers must build");
     let app = router(layers, Some(dir.path().to_path_buf()));
 
     let answer = get(

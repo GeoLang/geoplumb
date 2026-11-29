@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use geoplumb_server::config::Config;
-use geoplumb_server::{DEFAULT_CACHE_BYTES, Layer, router};
+use geoplumb_server::{
+    DEFAULT_CACHE_BYTES, DEFAULT_GPU_CACHE_BYTES, Layer, open_cuda_graphs, router,
+};
 
 const DEFAULT_PORT: u16 = 3000;
 
@@ -19,16 +21,19 @@ async fn run() -> Result<(), String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let config = Config::parse(&text).map_err(|e| format!("{path}: {e}"))?;
     let budget = env_number("GEOPLUMB_CACHE_BYTES", DEFAULT_CACHE_BYTES)?;
+    let gpu_budget = env_number("GEOPLUMB_GPU_CACHE_BYTES", DEFAULT_GPU_CACHE_BYTES)?;
     let port = env_number("PORT", DEFAULT_PORT)?;
     let disk = std::env::var_os("GEOPLUMB_DISK_CACHE").map(PathBuf::from);
     let export_dir = std::env::var_os("GEOPLUMB_EXPORT_DIR").map(PathBuf::from);
 
     // opening sources is blocking: a stac layer searches its anchor bbox
     // and a cog layer reads a file header
-    let layers =
-        tokio::task::spawn_blocking(move || Layer::build_all(config, budget, disk.as_deref()))
-            .await
-            .expect("layer build panicked")?;
+    let layers = tokio::task::spawn_blocking(move || {
+        let cuda_graphs = open_cuda_graphs(&config.layers, gpu_budget)?;
+        Layer::build_all(config, budget, disk.as_deref(), cuda_graphs.as_ref())
+    })
+    .await
+    .expect("layer build panicked")?;
 
     let bind = format!("0.0.0.0:{port}");
     let names: Vec<&str> = layers.iter().map(|l| l.info().name.as_str()).collect();

@@ -102,6 +102,7 @@ fn save_forest(path: &Path, trained: &TrainedClassifier) -> Result<(), String> {
 }
 
 pub(crate) fn train_classifier(
+    graph: Graph,
     image_layer: &LayerConfig,
     layer_file: &[LayerConfig],
     training: &ClassifierTraining<'_>,
@@ -116,7 +117,7 @@ pub(crate) fn train_classifier(
             FeatureGeometry::Polygon(_) | FeatureGeometry::MultiPolygon(_)
         )
     });
-    let mut graph = Graph::new();
+    let mut graph = graph;
     let image = add_layer_chain(&mut graph, image_layer, layer_file, forest_dir)?;
     let onto_grid = Reproject::onto_grid(training.crs, 0.0, 0.0, training.resolution);
     let node = graph.add_transform(image.node, Box::new(onto_grid));

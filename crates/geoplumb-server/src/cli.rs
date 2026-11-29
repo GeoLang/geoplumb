@@ -13,8 +13,8 @@ use topoi_core::geojson::{Feature, FeatureCollection, write_geojson};
 use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox};
 use crate::{
-    DEFAULT_CACHE_BYTES, Layer, LayerOutput, MAX_ZOOM, TileError, TileFormat, build_layer_graph,
-    encode_tile, parse_time,
+    DEFAULT_CACHE_BYTES, DEFAULT_GPU_CACHE_BYTES, Layer, LayerOutput, MAX_ZOOM, TileError,
+    TileFormat, build_layer_graph, encode_tile, open_cuda_graphs, parse_time,
 };
 
 #[derive(Clone, Copy)]
@@ -97,7 +97,8 @@ pub async fn write_layer(
 
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
     let job = tokio::task::spawn_blocking(move || {
-        let layer_graph = build_layer_graph(&layer_config, &layer_file, None)
+        let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
+        let layer_graph = build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
             .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
         let plan = Plan::from_query(&query, layer_graph.chain_crs)?;
         let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
@@ -205,8 +206,15 @@ pub async fn write_pyramid(
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
     let served = tokio::task::spawn_blocking(move || {
         let name = layer_config.name.clone();
-        Layer::build(layer_config, layer_file, DEFAULT_CACHE_BYTES, None)
-            .map_err(|e| format!("layer {name}: {e}"))
+        let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
+        Layer::build(
+            layer_config,
+            layer_file,
+            DEFAULT_CACHE_BYTES,
+            None,
+            cuda_graphs,
+        )
+        .map_err(|e| format!("layer {name}: {e}"))
     })
     .await
     .map_err(|e| e.to_string())??;

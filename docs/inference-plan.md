@@ -102,11 +102,16 @@ reaches geoplumb from CPU-decoded COGs, so phase 1 keeps tensors in system
 memory.
 
 Phase 2 adds a `Cuda` domain beside `System` and `Wgpu`: a `TensorData`
-variant, upload and download adapters, the GPU byte budget, and input and
-output bound by device pointer, as `g2g-ml`'s `ortinfer.rs` does.
-`OnnxModel` on CUDA then accepts `Cuda` or `System`, `Cuda` first. It pays
-when several GPU steps run in a row: normalization, model and argmax on the
-device, one model feeding another, or wide embedding outputs. A wgpu to
+variant, upload and download adapters, and one GPU byte budget for wgpu and
+CUDA chunks. `OnnxModel` on CUDA takes and gives `Cuda` tensors. The window
+stitch and crop, normalization with the NaN mask, the model, the crop or
+pack of its output and `BlendWindows` run on the device, in NVRTC kernels on
+one stream that onnxruntime also runs on. The input is passed by device
+pointer. onnxruntime writes the output into its own device memory, copied
+once into a cudarc buffer, because ort 2.0.0-rc.15 deadlocks binding a
+borrowed device tensor to an `IoBinding`. `ToClasses` and `ToRaster` run
+after a download. It pays when several GPU steps run in a row: argmax on
+the device, one model feeding another, or wide embedding outputs. A wgpu to
 CUDA adapter later ports `CudaExternalBuffer` from g2g-plugins.
 
 `ort` loads onnxruntime at run time (`load-dynamic`), so builds need
@@ -164,7 +169,7 @@ Phase 2, the GPU domain:
 
 - [x] Adapter chains in the solver.
 - [x] `Cuda` domain, `TensorData::Cuda`, upload and download adapters.
-- [ ] Device pointer binding in `OnnxModel`.
+- [x] Device pointer binding in `OnnxModel`.
 
 Phase 3, other model shapes:
 
