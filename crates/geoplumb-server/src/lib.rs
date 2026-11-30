@@ -707,10 +707,13 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             let nodata = *nodata;
             let src: Box<dyn Source> = match (path.clone(), url.clone(), poll_seconds) {
                 (Some(path), None, None) => Box::new(open_cog_file(&path, value_kind, nodata)?),
-                (None, Some(url), None) => Box::new(
-                    CogSrc::open(HttpRange::new(&url), value_kind, nodata)
-                        .map_err(|e| format!("{url}: {e}"))?,
-                ),
+                (None, Some(url), None) => {
+                    let range = HttpRange::pinned(&url).map_err(|e| e.to_string())?;
+                    Box::new(
+                        CogSrc::open(range, value_kind, nodata)
+                            .map_err(|e| format!("{url}: {e}"))?,
+                    )
+                }
                 (Some(path), None, Some(_)) => {
                     let watched = path.clone();
                     let live = LiveSource::open(

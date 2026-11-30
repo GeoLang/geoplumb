@@ -2833,27 +2833,18 @@ gray = {{ min = {}, max = {} }}
     }
 }
 
-async fn serve_dem_range(
-    axum::extract::State(bytes): axum::extract::State<std::sync::Arc<Vec<u8>>>,
-    headers: axum::http::HeaderMap,
-) -> (StatusCode, Vec<u8>) {
-    let range = headers[axum::http::header::RANGE].to_str().unwrap();
-    let (start, end) = range.trim_start_matches("bytes=").split_once('-').unwrap();
-    let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
-    (
-        StatusCode::PARTIAL_CONTENT,
-        bytes[start..=end.min(bytes.len() - 1)].to_vec(),
-    )
+fn hosted_dem(bytes: Vec<u8>, etag: &str) -> hosted_file::HostedFile {
+    hosted_file::HostedFile {
+        bytes,
+        etag: etag.into(),
+        honors_if_match: true,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cog_layer_over_a_url_serves_the_tile_of_the_same_file_on_disk() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/dem.tif", listener.local_addr().unwrap());
-    let ranges = Router::new()
-        .route("/dem.tif", axum::routing::get(serve_dem_range))
-        .with_state(std::sync::Arc::new(dem_cog()));
-    tokio::spawn(async move { axum::serve(listener, ranges).await.unwrap() });
+    let hosted = std::sync::Arc::new(std::sync::RwLock::new(hosted_dem(dem_cog(), "\"dem\"")));
+    let url = hosted_file::host(hosted).await;
 
     let dir = tempfile::tempdir().unwrap();
     let on_disk = cog_layer_file(dir.path());
@@ -2874,6 +2865,39 @@ async fn a_cog_layer_over_a_url_serves_the_tile_of_the_same_file_on_disk() {
     assert_eq!(status, StatusCode::OK);
     assert!(opaque_pixels(&from_url) > 0, "the tile rendered nothing");
     assert_eq!(from_url, get(&path_app, &uri).await.1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cog_layer_over_a_url_fails_tiles_once_the_file_is_replaced() {
+    let hosted = std::sync::Arc::new(std::sync::RwLock::new(hosted_dem(
+        lifted_dem_cog(0.0),
+        "\"first\"",
+    )));
+    let url = hosted_file::host(hosted.clone()).await;
+    let text = format!(
+        r#"
+[[layer]]
+name = "dem"
+source = {{ kind = "cog", url = "{url}" }}
+gray = {{ min = 0.0, max = 2000.0 }}
+"#
+    );
+    // tokio panics when HttpRange blocks on its runtime from inside this one
+    let app = tokio::task::spawn_blocking(move || app(&text))
+        .await
+        .unwrap();
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    assert_eq!(
+        get(&app, &format!("/tiles/dem/12/{x}/{y}.png")).await.0,
+        StatusCode::OK
+    );
+
+    *hosted.write().unwrap() = hosted_dem(lifted_dem_cog(1000.0), "\"second\"");
+    let (x, y) = tile_of(12, 7.55, 46.65);
+    let (status, body) = get(&app, &format!("/tiles/dem/12/{x}/{y}.png")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let message = String::from_utf8_lossy(&body);
+    assert!(message.contains("changed since it was opened"), "{message}");
 }
 
 #[test]
