@@ -2,6 +2,7 @@
 
 ## 2026-11-30
 
+- `write_geopackage` writes the `gpkg_spatial_ref_sys` definition with `AXIS`, through projicio's `to_wkt_with_axes`, so a geographic, northing-first or polar CRS and the EPSG:4326 row equal ogr2ogr's definition byte for byte. projicio moves to 0fa55ca, which pins geotiff-reader 34b82a5 beside terrano's 743a653
 - rusqlite moves from 0.40 to 0.43 in both crates, so geodukt can take Renovate's 0.43 bump and link one sqlite. Its libsqlite3-sys 0.40 is inside the `<0.41` that sqlx-sqlite 0.9.1 accepts, so tiletopia still links one sqlite
 - a shapefile `.prj` with no EPSG authority, as ESRI and GDAL write them, takes the EPSG code projicio's `identify` gives it when exactly one match has confidence 90 or more, as GDAL's shapefile driver does through `FindBestMatch`, where it used to fail asking for a crs. A `.prj` matching no single code still fails, naming that
 - `write_geopackage`, and so `geoplumb run` to a `.gpkg`, builds the `gpkg_spatial_ref_sys` definition from projicio's EPSG registry as single-line WKT1 GDAL, and sets `srs_name` to the CRS name as ogr2ogr does, where it used to be `EPSG:<code>`. The definition equals ogr2ogr's for a projected CRS with easting then northing axes. ogr2ogr also writes `AXIS` for a geographic CRS, a northing-first or polar CRS and the EPSG:4326 row, which projicio's WKT1 GDAL leaves out, as crs-definitions did. Any EPSG CRS projicio builds is accepted, where a code missing from crs-definitions 0.5.0 used to be refused. crs-definitions is no longer a dependency

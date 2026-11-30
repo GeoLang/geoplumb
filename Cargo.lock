@@ -992,6 +992,19 @@ dependencies = [
 [[package]]
 name = "geotiff-reader"
 version = "0.1.0"
+source = "git+https://github.com/GeoLang/geotiff-reader?rev=34b82a5b7ca6157de261cb46dcb6389613ab0a09#34b82a5b7ca6157de261cb46dcb6389613ab0a09"
+dependencies = [
+ "flate2",
+ "image-webp",
+ "ruzstd",
+ "thiserror 2.0.21",
+ "weezl",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "geotiff-reader"
+version = "0.1.0"
 source = "git+https://github.com/GeoLang/geotiff-reader?rev=743a653d37aa04699984b32018cdecb4d695da4e#743a653d37aa04699984b32018cdecb4d695da4e"
 dependencies = [
  "flate2",
@@ -2139,9 +2152,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "projicio-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#c55522adcc8c81649d5b742718fae421531ba194"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#0fa55cac1413e29d3adc519393e504734dbcc49a"
 dependencies = [
- "geotiff-reader",
+ "geotiff-reader 0.1.0 (git+https://github.com/GeoLang/geotiff-reader?rev=34b82a5b7ca6157de261cb46dcb6389613ab0a09)",
  "projicio-epsg-format",
  "serde_json",
  "thiserror 2.0.21",
@@ -2150,7 +2163,7 @@ dependencies = [
 [[package]]
 name = "projicio-epsg-format"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#c55522adcc8c81649d5b742718fae421531ba194"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#0fa55cac1413e29d3adc519393e504734dbcc49a"
 
 [[package]]
 name = "pyo3"
@@ -2902,7 +2915,7 @@ version = "0.3.0"
 source = "git+https://github.com/GeoLang/terrano.git?branch=master#81d9f758e29d0bfe6e763ef141616f7c17f7d65c"
 dependencies = [
  "flate2",
- "geotiff-reader",
+ "geotiff-reader 0.1.0 (git+https://github.com/GeoLang/geotiff-reader?rev=743a653d37aa04699984b32018cdecb4d695da4e)",
  "thiserror 2.0.21",
 ]
 

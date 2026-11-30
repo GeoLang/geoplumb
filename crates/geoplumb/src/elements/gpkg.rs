@@ -750,10 +750,10 @@ pub fn write_geopackage(
     };
     let reference_system = create_coordinate_reference_system(crs.0).map_err(missing_definition)?;
     let definition = reference_system
-        .to_wkt(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
+        .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
         .map_err(missing_definition)?;
     let wgs84_definition = create_coordinate_reference_system(Crs::WGS84.0)
-        .and_then(|wgs84| wgs84.to_wkt(WktDialect::Wkt1Gdal, WktLayout::SingleLine))
+        .and_then(|wgs84| wgs84.to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine))
         .map_err(|e| write_error(format!("no well-known text for {}: {e}", Crs::WGS84)))?;
     let mut kinds = features.iter().map(|f| geometry_type_name(&f.geometry));
     let geometry_type = match kinds.next() {
