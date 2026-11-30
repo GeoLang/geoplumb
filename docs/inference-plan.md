@@ -28,9 +28,10 @@ be built.
 `OnnxModel::open` reads the model and `OnnxModel::add_to` adds it to a
 graph as `ModelWindows`, then `BlendWindows` when windows overlap. Its parts:
 
-- Shapes come from the model file. The input is `[N, C, H, W]` with `N`
-  1 or dynamic and `H` equal to `W`. `C` is the channel count the input link
-  must carry.
+- Shapes come from the model file. Each input is `[N, C, H, W]` with `N`
+  1 or dynamic, or `[C, H, W]`, with `H` equal to `W` and the same for every
+  input. `C` is the channel count its input link must carry. A model with
+  several inputs is a fan-in, its links in the model's input order.
 - The model runs on a global grid of windows. `halo` input pixels are
   dropped at each window edge, and the `H - 2 * halo` kept pixels step by
   `H - 2 * halo - overlap`, the node's chunk size. Each window runs once and
@@ -49,13 +50,15 @@ graph as `ModelWindows`, then `BlendWindows` when windows overlap. Its parts:
 - `provider` is `cpu` or `cuda`. Sessions are pooled and grow on demand,
   up to the core count over four on the CPU with four intra-op threads each,
   and to one on a GPU.
-- The output is one ONNX output, `[N, K, H, W]` or `[N, H, W]`, f32 or an
-  integer type. An integer output is class codes, which exported models
-  with a final `ArgMax` give. It arrives as a K-channel tensor at the input
-  grid.
+- The raster output is the model's only output or the one named,
+  `[N, K, S, S]`, `[N, S, S]` or `[N, K]`, f32 or an integer type. An
+  integer output is class codes, which exported models with a final
+  `ArgMax` give. It arrives as a K-channel tensor on a grid `H / S` times
+  the input's pixel size, `[N, K]` being one pixel per window.
 
 Two transforms turn the output tensor into a raster, and the layer file's
-`output` key picks one:
+`output` key picks one, or `boxes`, which reads three outputs (corners,
+scores, labels) and makes features:
 
 - `values`: the existing `ToRaster`, continuous F32, for regression.
 - `classes`: `ToClasses`, one categorical U8 band with 255 as nodata. An
@@ -173,11 +176,11 @@ Phase 2, the GPU domain:
 
 Phase 3, other model shapes:
 
-- [ ] Several inputs: `OnnxModel` as a `Fanin`.
-- [ ] Output scale from the shapes, through `output_grid`.
-- [ ] A `boxes` head to vector features, a box kept by the chunk holding
+- [x] Several inputs: `OnnxModel` as a `Fanin`.
+- [x] Output scale from the shapes, through `output_grid`.
+- [x] A `boxes` head to vector features, a box kept by the chunk holding
       its centre.
-- [ ] One ONNX output chosen by name.
+- [x] One ONNX output chosen by name.
 
 Phase 4, time:
 

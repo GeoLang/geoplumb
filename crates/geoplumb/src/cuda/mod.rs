@@ -17,17 +17,13 @@ pub struct CudaDevice {
     copy_window: CudaFunction,
     fill: CudaFunction,
     normalize: CudaFunction,
+    absent_at_output: CudaFunction,
     crop_prediction: CudaFunction,
     pack_prediction: CudaFunction,
     blend: CudaFunction,
     codes_i64_to_float: CudaFunction,
     codes_i32_to_float: CudaFunction,
     codes_u8_to_float: CudaFunction,
-}
-
-pub(crate) struct NormalizedWindow {
-    pub values: CudaSlice<f32>,
-    pub absent: CudaSlice<u8>,
 }
 
 pub(crate) trait ClassCode: DeviceRepr {
@@ -97,6 +93,7 @@ impl CudaDevice {
             copy_window: function("copy_window")?,
             fill: function("fill")?,
             normalize: function("normalize")?,
+            absent_at_output: function("absent_at_output")?,
             crop_prediction: function("crop_prediction")?,
             pack_prediction: function("pack_prediction")?,
             blend: function("blend")?,
@@ -116,11 +113,15 @@ impl CudaDevice {
         unsafe { self.stream.alloc::<T>(len) }.map_err(cuda_error)
     }
 
+    pub(crate) fn zeroed_mask(&self, len: usize) -> Result<CudaSlice<u8>> {
+        self.stream.alloc_zeros(len).map_err(cuda_error)
+    }
+
     pub(crate) fn upload(&self, values: &[f32]) -> Result<CudaSlice<f32>> {
         self.stream.clone_htod(values).map_err(cuda_error)
     }
 
-    pub(crate) fn download(&self, values: &CudaSlice<f32>) -> Result<Vec<f32>> {
+    pub(crate) fn download<T: DeviceRepr>(&self, values: &CudaSlice<T>) -> Result<Vec<T>> {
         self.stream.clone_dtoh(values).map_err(cuda_error)
     }
 
@@ -214,11 +215,16 @@ impl CudaDevice {
         window: &CudaSlice<f32>,
         mean: &CudaSlice<f32>,
         standard_deviation: &CudaSlice<f32>,
-    ) -> Result<NormalizedWindow> {
+        absent: &mut CudaSlice<u8>,
+    ) -> Result<CudaSlice<f32>> {
         let channels = mean.len();
-        let plane = window.len() / channels;
+        let plane = absent.len();
+        assert_eq!(
+            window.len(),
+            channels * plane,
+            "window and mask disagree in size"
+        );
         let mut values = self.unwritten(window.len())?;
-        let mut absent = self.unwritten(plane)?;
         let (channels_word, plane_word) = (kernel_word(channels)?, kernel_word(plane)?);
         let mut launch = self.stream.launch_builder(&self.normalize);
         launch
@@ -226,11 +232,29 @@ impl CudaDevice {
             .arg(mean)
             .arg(standard_deviation)
             .arg(&mut values)
-            .arg(&mut absent)
+            .arg(absent)
             .arg(&channels_word)
             .arg(&plane_word);
         unsafe { launch.launch(LaunchConfig::for_num_elems(plane_word)) }.map_err(cuda_error)?;
-        Ok(NormalizedWindow { values, absent })
+        Ok(values)
+    }
+
+    pub(crate) fn absent_at_output(
+        &self,
+        absent: &CudaSlice<u8>,
+        input_size: usize,
+        output_size: usize,
+    ) -> Result<CudaSlice<u8>> {
+        let mut output_absent = self.unwritten(output_size * output_size)?;
+        let (input_word, output_word) = (kernel_word(input_size)?, kernel_word(output_size)?);
+        let mut launch = self.stream.launch_builder(&self.absent_at_output);
+        launch
+            .arg(absent)
+            .arg(&mut output_absent)
+            .arg(&input_word)
+            .arg(&output_word);
+        unsafe { launch.launch(square_grid(output_word)) }.map_err(cuda_error)?;
+        Ok(output_absent)
     }
 
     pub(crate) fn crop_prediction(

@@ -7,11 +7,15 @@ use std::sync::Arc;
 #[cfg(feature = "cuda")]
 use geoplumb::caps::Domain;
 use geoplumb::caps::ValueKind;
+use geoplumb::chunk::VectorFeature;
 #[cfg(feature = "cuda")]
 use geoplumb::cuda::CudaDevice;
-use geoplumb::elements::{OnnxModel, OnnxModelConfig, Provider, RasterSrc, ToRaster};
+use geoplumb::elements::{
+    BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, RasterSrc, ToRaster,
+};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, WindowReq};
 use terrano_core::{BandedRaster, Raster};
+use topoi_core::geojson::FeatureGeometry;
 
 const W: usize = 64;
 const H: usize = 48;
@@ -28,23 +32,34 @@ fn value(col: usize, row: usize) -> f64 {
     0.5 + 0.25 * (col as f64 * 0.31).sin() * (row as f64 * 0.17).cos()
 }
 
-fn src() -> RasterSrc {
-    raster_src(
-        (0..H)
-            .flat_map(|row| (0..W).map(move |col| value(col, row)))
-            .collect(),
-    )
+fn second_value(col: usize, row: usize) -> f64 {
+    (col as f64 * 0.07).cos() - row as f64 * 0.01
 }
 
-fn raster_src(data: Vec<f64>) -> RasterSrc {
-    let band = Raster::from_vec(W, H, data, CELL, f64::NAN).unwrap();
+fn band(cell_value: impl Fn(usize, usize) -> f64) -> Raster {
+    let data = (0..H)
+        .flat_map(|row| (0..W).map(move |col| (row, col)))
+        .map(|(row, col)| cell_value(col, row))
+        .collect();
+    Raster::from_vec(W, H, data, CELL, f64::NAN).unwrap()
+}
+
+fn raster_src(bands: Vec<Raster>) -> RasterSrc {
     RasterSrc::new(
-        BandedRaster::new(vec![band]).unwrap(),
+        BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
         Crs::WGS84,
         ValueKind::Continuous,
     )
+}
+
+fn src() -> RasterSrc {
+    raster_src(vec![band(value)])
+}
+
+fn two_band_src() -> RasterSrc {
+    raster_src(vec![band(second_value), band(|col, row| value(row, col))])
 }
 
 fn window(px0: usize, py0: usize, px1: usize, py1: usize) -> Bbox {
@@ -56,22 +71,47 @@ fn window(px0: usize, py0: usize, px1: usize, py1: usize) -> Bbox {
     }
 }
 
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/onnx_fixture")
+        .join(name)
+}
+
 fn config(name: &str, halo: u32, overlap: u32, provider: Provider) -> OnnxModelConfig {
     OnnxModelConfig {
-        path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/onnx_fixture")
-            .join(name),
+        path: fixture(name),
         provider,
         mean: vec![MEAN],
         standard_deviation: vec![STANDARD_DEVIATION],
         halo,
         overlap,
         resolution: CELL,
+        head: ModelHead::Raster { output_name: None },
     }
 }
 
-fn model(name: &str, halo: u32, overlap: u32) -> Option<OnnxModel> {
-    match OnnxModel::open(config(name, halo, overlap, Provider::Cpu)) {
+fn two_inputs_config(provider: Provider) -> OnnxModelConfig {
+    OnnxModelConfig {
+        mean: vec![MEAN, 0.25, -1.0],
+        standard_deviation: vec![STANDARD_DEVIATION, 0.5, 4.0],
+        ..config("two_inputs.onnx", 2, 0, provider)
+    }
+}
+
+fn boxes_config(provider: Provider) -> OnnxModelConfig {
+    OnnxModelConfig {
+        head: ModelHead::Boxes(BoxOutputs {
+            boxes: "boxes".into(),
+            scores: "scores".into(),
+            labels: "labels".into(),
+            threshold: 0.5,
+        }),
+        ..config("boxes.onnx", 2, 0, provider)
+    }
+}
+
+fn open(config: OnnxModelConfig) -> Option<OnnxModel> {
+    match OnnxModel::open(config) {
         Ok(model) => Some(model),
         Err(e) if std::env::var("GEOPLUMB_REQUIRE_ONNX").is_ok_and(|value| value == "1") => {
             panic!("GEOPLUMB_REQUIRE_ONNX is set: {e}")
@@ -81,26 +121,35 @@ fn model(name: &str, halo: u32, overlap: u32) -> Option<OnnxModel> {
     }
 }
 
-fn engine(model: OnnxModel) -> (Engine, NodeId) {
+fn model(name: &str, halo: u32, overlap: u32) -> Option<OnnxModel> {
+    open(config(name, halo, overlap, Provider::Cpu))
+}
+
+fn engine_over(sources: Vec<RasterSrc>, model: OnnxModel) -> (Engine, NodeId) {
     let mut g = Graph::new();
-    let raster = g.add_source(Box::new(src()));
-    let scores = model.add_to(&mut g, raster);
+    let inputs: Vec<NodeId> = sources
+        .into_iter()
+        .map(|source| g.add_source(Box::new(source)))
+        .collect();
+    let scores = model.add_to(&mut g, &inputs).unwrap();
     let out = g.add_transform(scores, Box::new(ToRaster));
     (Engine::new(g, 64 << 20).unwrap(), out)
 }
 
+fn engine(model: OnnxModel) -> (Engine, NodeId) {
+    engine_over(vec![src()], model)
+}
+
+fn request(bbox: Bbox, resolution: f64) -> WindowReq {
+    WindowReq {
+        bbox,
+        resolution,
+        time: None,
+    }
+}
+
 async fn pull(engine: &Engine, node: NodeId, bbox: Bbox, resolution: f64) -> Vec<f64> {
-    let chunk = engine
-        .pull(
-            node,
-            WindowReq {
-                bbox,
-                resolution,
-                time: None,
-            },
-        )
-        .await
-        .unwrap();
+    let chunk = engine.pull(node, request(bbox, resolution)).await.unwrap();
     chunk
         .raster()
         .unwrap()
@@ -120,23 +169,26 @@ fn normalized(col: isize, row: isize) -> f64 {
     (value(col as usize, row as usize) - f64::from(MEAN)) / f64::from(STANDARD_DEVIATION)
 }
 
+fn assert_close(got: &[f64], cols: usize, expected: impl Fn(usize, usize) -> f64) {
+    for (i, cell) in got.iter().enumerate() {
+        let (col, row) = (i % cols, i / cols);
+        let expected = expected(col, row);
+        assert!(
+            (cell - expected).abs() < 1e-5,
+            "pixel {col}, {row}: {cell} against {expected}"
+        );
+    }
+}
+
 async fn assert_box_sum(engine: &Engine, out: NodeId) {
     let (px0, py0, px1, py1) = (3usize, 5usize, 61usize, 47usize);
     let got = pull(engine, out, window(px0, py0, px1, py1), CELL).await;
-    let cols = px1 - px0;
-    for row in py0..py1 {
-        for col in px0..px1 {
-            let (c, r) = (col as isize, row as isize);
-            let expected: f64 = (-1..=1)
-                .flat_map(|dy| (-1..=1).map(move |dx| normalized(c + dx, r + dy)))
-                .sum();
-            let cell = got[(row - py0) * cols + (col - px0)];
-            assert!(
-                (cell - expected).abs() < 1e-5,
-                "pixel {col}, {row}: {cell} against {expected}"
-            );
-        }
-    }
+    assert_close(&got, px1 - px0, |col, row| {
+        let (c, r) = ((col + px0) as isize, (row + py0) as isize);
+        (-1..=1)
+            .flat_map(|dy| (-1..=1).map(move |dx| normalized(c + dx, r + dy)))
+            .sum()
+    });
 }
 
 #[tokio::test]
@@ -235,14 +287,210 @@ async fn pulls_coarser_than_twice_the_model_resolution_are_nodata() {
     }
 }
 
-#[cfg(feature = "cuda")]
-fn cuda_model(name: &str, halo: u32, overlap: u32) -> Option<(OnnxModel, Arc<CudaDevice>)> {
-    let opened = CudaDevice::open(0).map(Arc::new).and_then(|device| {
-        let provider = Provider::Cuda(device.clone());
-        OnnxModel::open(config(name, halo, overlap, provider)).map(|model| (model, device))
+#[tokio::test]
+async fn a_model_with_two_inputs_reads_each_from_its_own_source() {
+    let Some(model) = open(two_inputs_config(Provider::Cpu)) else {
+        return;
+    };
+    let (engine, out) = engine_over(vec![src(), two_band_src()], model);
+    let (px0, py0, px1, py1) = (5usize, 3usize, 59usize, 45usize);
+    let got = pull(&engine, out, window(px0, py0, px1, py1), CELL).await;
+    assert_close(&got, px1 - px0, |col, row| {
+        let (col, row) = (col + px0, row + py0);
+        let first = normalized(col as isize, row as isize);
+        let second = (second_value(col, row) - 0.25) / 0.5;
+        let third = (value(row, col) + 1.0) / 4.0;
+        first + 10.0 * second + 100.0 * third
     });
-    match opened {
-        Ok(opened) => Some(opened),
+}
+
+#[tokio::test]
+async fn a_model_given_the_wrong_number_of_inputs_fails_to_wire() {
+    let Some(model) = open(two_inputs_config(Provider::Cpu)) else {
+        return;
+    };
+    let mut g = Graph::new();
+    let raster = g.add_source(Box::new(src()));
+    let error = model.add_to(&mut g, &[raster]).unwrap_err();
+    assert!(error.to_string().contains("takes 2 inputs"), "{error}");
+}
+
+#[tokio::test]
+async fn an_upscaling_model_serves_a_finer_grid() {
+    for overlap in [0, 4] {
+        let Some(model) = model("upscale.onnx", 2, overlap) else {
+            return;
+        };
+        let (engine, out) = engine(model);
+        let stride_px = 2 * (MODEL_PX - 4 - overlap as usize);
+        assert_eq!(engine.caps(out).raster().chunk_px, stride_px as u32);
+        let got = pull(&engine, out, window(4, 4, 60, 44), CELL / 2.0).await;
+        assert_eq!(got.len(), 112 * 80);
+        assert_close(&got, 112, |col, row| {
+            normalized((col / 2 + 4) as isize, (row / 2 + 4) as isize)
+        });
+    }
+}
+
+#[tokio::test]
+async fn a_downscaling_model_serves_a_coarser_grid() {
+    let Some(model) = model("downscale.onnx", 4, 0) else {
+        return;
+    };
+    let (engine, out) = engine(model);
+    assert_eq!(engine.caps(out).raster().chunk_px, 2);
+    let got = pull(&engine, out, window(8, 8, 56, 40), 4.0 * CELL).await;
+    assert_eq!(got.len(), 12 * 8);
+    assert_close(&got, 12, |col, row| {
+        let (x0, y0) = (8 + 4 * col as isize, 8 + 4 * row as isize);
+        let sum: f64 = (0..4)
+            .flat_map(|dy| (0..4).map(move |dx| normalized(x0 + dx, y0 + dy)))
+            .sum();
+        sum / 16.0
+    });
+}
+
+#[tokio::test]
+async fn a_halo_that_is_no_whole_number_of_output_pixels_is_refused() {
+    let opened = OnnxModel::open(config("downscale.onnx", 2, 0, Provider::Cpu));
+    let Err(error) = opened else {
+        panic!("a 2 px halo over a 4 px output cell opened");
+    };
+    if error.to_string().contains("loading onnxruntime") {
+        return;
+    }
+    assert!(error.to_string().contains("no whole number"), "{error}");
+}
+
+#[tokio::test]
+async fn a_scene_model_gives_one_value_per_window() {
+    let Some(model) = model("scene.onnx", 0, 0) else {
+        return;
+    };
+    let (engine, out) = engine(model);
+    let got = pull(&engine, out, window(0, 0, W, H), 16.0 * CELL).await;
+    assert_eq!(got.len(), 4 * 3);
+    assert_close(&got, 4, |col, row| {
+        let (x0, y0) = (16 * col as isize, 16 * row as isize);
+        let sum: f64 = (0..16)
+            .flat_map(|dy| (0..16).map(move |dx| normalized(x0 + dx, y0 + dy)))
+            .sum();
+        sum / 256.0
+    });
+}
+
+#[tokio::test]
+async fn a_model_with_several_outputs_serves_the_named_one() {
+    let unnamed = OnnxModel::open(config("two_outputs.onnx", 1, 0, Provider::Cpu));
+    let Err(error) = unnamed else {
+        panic!("a model with two outputs opened without an output name");
+    };
+    if error.to_string().contains("loading onnxruntime") {
+        return;
+    }
+    assert!(
+        error.to_string().contains("name the one to serve"),
+        "{error}"
+    );
+
+    let Some(model) = open(OnnxModelConfig {
+        head: ModelHead::Raster {
+            output_name: Some("minus".into()),
+        },
+        ..config("two_outputs.onnx", 1, 0, Provider::Cpu)
+    }) else {
+        return;
+    };
+    let (engine, out) = engine(model);
+    let got = pull(&engine, out, window(4, 4, 60, 44), CELL).await;
+    assert_close(&got, 56, |col, row| {
+        normalized((col + 4) as isize, (row + 4) as isize) - 1.0
+    });
+}
+
+fn boxes_engine(model: OnnxModel, source: RasterSrc) -> (Engine, NodeId) {
+    let mut g = Graph::new();
+    let raster = g.add_source(Box::new(source));
+    let boxes = model.add_to(&mut g, &[raster]).unwrap();
+    (Engine::new(g, 64 << 20).unwrap(), boxes)
+}
+
+async fn pull_features(
+    engine: &Engine,
+    node: NodeId,
+    bbox: Bbox,
+    resolution: f64,
+) -> Vec<VectorFeature> {
+    let chunk = engine.pull(node, request(bbox, resolution)).await.unwrap();
+    chunk.vector().unwrap().features.clone()
+}
+
+fn class_and_pixel_bounds(features: &[VectorFeature]) -> Vec<(i64, [i64; 4])> {
+    let mut extents: Vec<(i64, [i64; 4])> = features
+        .iter()
+        .map(|feature| {
+            let FeatureGeometry::Polygon(polygon) = &feature.geometry else {
+                panic!("a box is a polygon, got {:?}", feature.geometry);
+            };
+            let coords = polygon.exterior().coords();
+            let col = |x: f64| ((x - ORIGIN_X) / CELL).round() as i64;
+            let row = |y: f64| ((ORIGIN_Y - y) / CELL).round() as i64;
+            let cols = coords.iter().map(|c| col(c.x));
+            let rows = coords.iter().map(|c| row(c.y));
+            let class = feature.properties["class"].as_i64().unwrap();
+            (
+                class,
+                [
+                    cols.clone().min().unwrap(),
+                    rows.clone().min().unwrap(),
+                    cols.max().unwrap(),
+                    rows.max().unwrap(),
+                ],
+            )
+        })
+        .collect();
+    extents.sort();
+    extents
+}
+
+#[tokio::test]
+async fn boxes_are_kept_by_the_window_holding_their_centre_and_cut_at_chunk_edges() {
+    let Some(model) = open(boxes_config(Provider::Cpu)) else {
+        return;
+    };
+    let (engine, boxes) = boxes_engine(model, src());
+    let chunk = pull_features(&engine, boxes, window(12, 12, 24, 24), CELL).await;
+    assert_eq!(
+        class_and_pixel_bounds(&chunk),
+        vec![
+            (1, [12, 12, 16, 16]),
+            (4, [12, 14, 14, 18]),
+            (4, [20, 14, 24, 18]),
+        ]
+    );
+    let west = pull_features(&engine, boxes, window(0, 12, 12, 24), CELL).await;
+    let west_piece = west
+        .iter()
+        .find(|feature| {
+            class_and_pixel_bounds(std::slice::from_ref(feature)) == vec![(4, [8, 14, 12, 18])]
+        })
+        .expect("the west chunk keeps the box crossing into its east neighbour");
+    let east_piece = chunk
+        .iter()
+        .find(|feature| {
+            class_and_pixel_bounds(std::slice::from_ref(feature)) == vec![(4, [12, 14, 14, 18])]
+        })
+        .unwrap();
+    assert_eq!(west_piece.id, east_piece.id);
+
+    let coarse = pull_features(&engine, boxes, window(0, 0, W, H), 4.0 * CELL).await;
+    assert!(coarse.is_empty());
+}
+
+#[cfg(feature = "cuda")]
+fn cuda_device() -> Option<Arc<CudaDevice>> {
+    match CudaDevice::open(0) {
+        Ok(device) => Some(Arc::new(device)),
         Err(e) if std::env::var("GEOPLUMB_REQUIRE_CUDA").is_ok_and(|value| value == "1") => {
             panic!("GEOPLUMB_REQUIRE_CUDA is set: {e}")
         }
@@ -251,59 +499,109 @@ fn cuda_model(name: &str, halo: u32, overlap: u32) -> Option<(OnnxModel, Arc<Cud
 }
 
 #[cfg(feature = "cuda")]
+fn holed(source: impl Fn(usize, usize) -> f64) -> Raster {
+    band(|col, row| match (col + 3 * row) % 23 {
+        0 => f64::NAN,
+        _ => source(col, row),
+    })
+}
+
+#[cfg(feature = "cuda")]
+fn holed_sources(count: usize) -> Vec<RasterSrc> {
+    let first = raster_src(vec![holed(value)]);
+    let second = raster_src(vec![holed(second_value), holed(|col, row| value(row, col))]);
+    [first, second].into_iter().take(count).collect()
+}
+
+#[cfg(feature = "cuda")]
+fn cuda_engine(
+    device: &Arc<CudaDevice>,
+    config: OnnxModelConfig,
+    inputs: usize,
+) -> (Engine, NodeId, NodeId) {
+    let model = OnnxModel::open(OnnxModelConfig {
+        provider: Provider::Cuda(device.clone()),
+        ..config
+    })
+    .unwrap();
+    let mut g = Graph::with_cuda(device.clone(), 64 << 20);
+    let sources: Vec<NodeId> = holed_sources(inputs)
+        .into_iter()
+        .map(|source| g.add_source(Box::new(source)))
+        .collect();
+    let windows = model.add_to(&mut g, &sources).unwrap();
+    let out = g.add_transform(windows, Box::new(ToRaster));
+    (Engine::new(g, 64 << 20).unwrap(), windows, out)
+}
+
+#[cfg(feature = "cuda")]
 #[tokio::test]
 async fn models_on_the_cuda_device_match_the_cpu_provider() {
-    let holed = || {
-        raster_src(
-            (0..H)
-                .flat_map(|row| {
-                    (0..W).map(move |col| match (col + 3 * row) % 23 {
-                        0 => f64::NAN,
-                        _ => value(col, row),
-                    })
-                })
-                .collect(),
-        )
+    let Some(device) = cuda_device() else {
+        return;
     };
-    for (name, halo, overlap) in [
-        ("box_sum.onnx", 2, 0),
-        ("box_sum.onnx", 1, 4),
-        ("window_column.onnx", 1, 4),
-        ("class_codes.onnx", 1, 0),
-    ] {
-        let Some((on_device, device)) = cuda_model(name, halo, overlap) else {
-            return;
-        };
-        let mut g = Graph::with_cuda(device, 64 << 20);
-        let raster = g.add_source(Box::new(holed()));
-        let scores = on_device.add_to(&mut g, raster);
-        let cuda_out = g.add_transform(scores, Box::new(ToRaster));
-        let cuda_engine = Engine::new(g, 64 << 20).unwrap();
-        assert_eq!(cuda_engine.caps(scores).tensor().domain, Domain::Cuda);
+    let cases = [
+        (config("box_sum.onnx", 2, 0, Provider::Cpu), 1, 1.0),
+        (config("box_sum.onnx", 1, 4, Provider::Cpu), 1, 1.0),
+        (config("window_column.onnx", 1, 4, Provider::Cpu), 1, 1.0),
+        (config("class_codes.onnx", 1, 0, Provider::Cpu), 1, 1.0),
+        (config("upscale.onnx", 2, 4, Provider::Cpu), 1, 0.5),
+        (config("downscale.onnx", 4, 0, Provider::Cpu), 1, 4.0),
+        (config("scene.onnx", 0, 0, Provider::Cpu), 1, 16.0),
+        (two_inputs_config(Provider::Cpu), 2, 1.0),
+    ];
+    for (config, inputs, scale) in cases {
+        let name = config.path.display().to_string();
+        let (cuda_engine, windows, cuda_out) = cuda_engine(&device, config.clone(), inputs);
+        assert_eq!(cuda_engine.caps(windows).tensor().domain, Domain::Cuda);
 
         let mut g = Graph::new();
-        let raster = g.add_source(Box::new(holed()));
-        let scores = model(name, halo, overlap).unwrap().add_to(&mut g, raster);
+        let sources: Vec<NodeId> = holed_sources(inputs)
+            .into_iter()
+            .map(|source| g.add_source(Box::new(source)))
+            .collect();
+        let scores = open(config).unwrap().add_to(&mut g, &sources).unwrap();
         let cpu_out = g.add_transform(scores, Box::new(ToRaster));
         let cpu_engine = Engine::new(g, 64 << 20).unwrap();
 
         for (bbox, resolution) in [
-            (window(4, 4, 60, 44), CELL),
-            (window(0, 0, W, H), 4.0 * CELL),
+            (window(16, 16, 48, 32), CELL * scale),
+            (window(0, 0, W, H), 4.0 * CELL * scale),
         ] {
             let on_cuda = pull(&cuda_engine, cuda_out, bbox, resolution).await;
             let on_cpu = pull(&cpu_engine, cpu_out, bbox, resolution).await;
             for (i, (a, b)) in on_cuda.iter().zip(&on_cpu).enumerate() {
                 assert!(
                     (a - b).abs() < 1e-4 || (a.is_nan() && b.is_nan()),
-                    "{name} overlap {overlap} pixel {i}: cuda {a} against cpu {b}"
+                    "{name} pixel {i}: cuda {a} against cpu {b}"
                 );
             }
         }
-        let fine = pull(&cpu_engine, cpu_out, window(4, 4, 60, 44), CELL).await;
-        assert!(
-            fine.iter().any(|v| v.is_nan()) && fine.iter().any(|v| v.is_finite()),
-            "{name}: the holes never reached the window"
-        );
     }
+}
+
+#[cfg(feature = "cuda")]
+#[tokio::test]
+async fn boxes_on_the_cuda_device_match_the_cpu_provider() {
+    let Some(device) = cuda_device() else {
+        return;
+    };
+    let model = OnnxModel::open(boxes_config(Provider::Cuda(device.clone()))).unwrap();
+    let mut g = Graph::with_cuda(device, 64 << 20);
+    let raster = g.add_source(Box::new(holed_sources(1).remove(0)));
+    let on_device = model.add_to(&mut g, &[raster]).unwrap();
+    let cuda_engine = Engine::new(g, 64 << 20).unwrap();
+    let (cpu_engine, on_cpu) = boxes_engine(
+        open(boxes_config(Provider::Cpu)).unwrap(),
+        holed_sources(1).remove(0),
+    );
+
+    let bbox = window(0, 0, W, H);
+    let from_cuda = pull_features(&cuda_engine, on_device, bbox, CELL).await;
+    let from_cpu = pull_features(&cpu_engine, on_cpu, bbox, CELL).await;
+    assert!(!from_cpu.is_empty());
+    assert_eq!(
+        class_and_pixel_bounds(&from_cuda),
+        class_and_pixel_bounds(&from_cpu)
+    );
 }

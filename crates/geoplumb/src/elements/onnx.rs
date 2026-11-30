@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
@@ -7,21 +9,28 @@ use std::sync::{Condvar, Mutex};
 use cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr};
 
 use ort::environment::Environment;
-use ort::session::Session;
-use ort::value::{TensorElementType, TensorRef, ValueType};
+use ort::session::{
+    HasSelectedOutputs, OutputSelector, RunOptions, Session, SessionInputValue, SessionOutputs,
+};
+use ort::value::{DynValue, TensorElementType, TensorRef, ValueType};
+use serde_json::Value;
+use topoi_core::geojson::FeatureGeometry;
+use topoi_core::{Coord, Polygon, Ring};
 
 use crate::caps::{
-    CapsPattern, CapsSet, Constraint, Domain, FieldMask, SetField, TensorDtype, TensorPattern,
+    Caps, CapsPattern, CapsSet, Constraint, Domain, FieldMask, SetField, TensorDtype,
+    TensorPattern, VectorPattern,
 };
-use crate::chunk::{Chunk, TensorChunk, TensorData};
+use crate::chunk::{Chunk, TensorChunk, TensorData, VectorChunk, VectorFeature};
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
-use crate::element::Transform;
+use crate::element::{Fanin, Transform};
 use crate::elements::file_stamp;
 use crate::elements::tensor::ClassRule;
 use crate::error::{Error, Result};
 use crate::graph::{Graph, NodeId};
-use crate::window::{Bbox, WindowReq};
+use crate::spill::Fnv1a;
+use crate::window::{Bbox, GridSpec, WindowReq};
 
 // ort refuses a second environment in a process, even once the first is dropped
 static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -59,6 +68,20 @@ pub enum Provider {
 }
 
 #[derive(Debug, Clone)]
+pub struct BoxOutputs {
+    pub boxes: String,
+    pub scores: String,
+    pub labels: String,
+    pub threshold: f32,
+}
+
+#[derive(Debug, Clone)]
+pub enum ModelHead {
+    Raster { output_name: Option<String> },
+    Boxes(BoxOutputs),
+}
+
+#[derive(Debug, Clone)]
 pub struct OnnxModelConfig {
     pub path: PathBuf,
     pub provider: Provider,
@@ -67,30 +90,89 @@ pub struct OnnxModelConfig {
     pub halo: u32,
     pub overlap: u32,
     pub resolution: f64,
+    pub head: ModelHead,
+}
+
+struct ModelInput {
+    name: String,
+    channels: usize,
+}
+
+struct RasterOutput {
+    name: String,
+    channels: usize,
+    element: TensorElementType,
+    #[cfg(feature = "cuda")]
+    rank: usize,
+    size: usize,
+}
+
+impl RasterOutput {
+    fn codes(&self) -> bool {
+        is_integer(self.element)
+    }
+
+    fn len(&self) -> usize {
+        self.channels * self.size * self.size
+    }
+
+    #[cfg(feature = "cuda")]
+    fn dims(&self) -> Vec<i64> {
+        let (channels, size) = (self.channels as i64, self.size as i64);
+        match self.rank {
+            4 => vec![1, channels, size, size],
+            3 => vec![1, size, size],
+            2 => vec![1, channels],
+            rank => unreachable!("model_shape accepts no rank {rank} output"),
+        }
+    }
+}
+
+enum Head {
+    Raster(RasterOutput),
+    Boxes(BoxOutputs),
 }
 
 struct ModelShape {
-    #[cfg(feature = "cuda")]
-    output_name: String,
+    inputs: Vec<ModelInput>,
+    batched: bool,
     input_size: usize,
-    input_channels: usize,
-    output_channels: usize,
-    output_element: TensorElementType,
-    #[cfg(feature = "cuda")]
-    output_rank: usize,
+    head: Head,
 }
 
 impl ModelShape {
-    fn output_codes(&self) -> bool {
-        is_integer(self.output_element)
+    fn input_dims(&self, channels: usize) -> Vec<i64> {
+        let size = self.input_size as i64;
+        if self.batched {
+            vec![1, channels as i64, size, size]
+        } else {
+            vec![channels as i64, size, size]
+        }
     }
+
+    fn input_channels(&self) -> usize {
+        self.inputs.iter().map(|input| input.channels).sum()
+    }
+
+    fn output_size(&self) -> usize {
+        match &self.head {
+            Head::Raster(output) => output.size,
+            Head::Boxes(_) => self.input_size,
+        }
+    }
+}
+
+struct Detection {
+    corners: [f32; 4],
+    score: f32,
+    label: i64,
 }
 
 #[cfg(feature = "cuda")]
 struct CudaRun {
     device: Arc<CudaDevice>,
-    mean: CudaSlice<f32>,
-    standard_deviation: CudaSlice<f32>,
+    mean: Vec<CudaSlice<f32>>,
+    standard_deviation: Vec<CudaSlice<f32>>,
 }
 
 const THREADS_PER_SESSION: usize = 4;
@@ -144,13 +226,12 @@ impl OnnxModel {
             Provider::Cuda(_) => 1,
         };
         let first = open_session(&environment, &config, threads_per_session)?;
-        let shape = model_shape(&first)?;
-        if config.mean.len() != shape.input_channels
-            || config.standard_deviation.len() != shape.input_channels
+        let shape = model_shape(&first, &config.head)?;
+        let input_channels = shape.input_channels();
+        if config.mean.len() != input_channels || config.standard_deviation.len() != input_channels
         {
             return Err(onnx_error(format!(
-                "the model takes {} channels, got {} mean and {} std values",
-                shape.input_channels,
+                "the model takes {input_channels} channels, got {} mean and {} std values",
                 config.mean.len(),
                 config.standard_deviation.len()
             )));
@@ -168,19 +249,49 @@ impl OnnxModel {
                 config.overlap
             )));
         }
-        if config.overlap > 0 && shape.output_codes() {
-            return Err(onnx_error(
-                "the model outputs class codes, which cannot be blended, so overlap must be 0",
-            ));
+        match &shape.head {
+            Head::Raster(output) if config.overlap > 0 && output.codes() => {
+                return Err(onnx_error(
+                    "the model outputs class codes, which cannot be blended, so overlap must be 0",
+                ));
+            }
+            Head::Raster(output) => {
+                for (key, px) in [("halo", config.halo), ("overlap", config.overlap)] {
+                    if !(px as usize * output.size).is_multiple_of(shape.input_size) {
+                        return Err(onnx_error(format!(
+                            "a {key} of {px} input px is no whole number of output px, the model \
+                             outputs {} px for {} px in",
+                            output.size, shape.input_size
+                        )));
+                    }
+                }
+            }
+            Head::Boxes(_) if config.overlap > 0 => {
+                return Err(onnx_error(
+                    "boxes take no overlap, the halo gives each window its context",
+                ));
+            }
+            Head::Boxes(_) => {}
         }
         #[cfg(feature = "cuda")]
         let cuda = match &config.provider {
             Provider::Cpu => None,
-            Provider::Cuda(device) => Some(CudaRun {
-                device: device.clone(),
-                mean: device.upload(&config.mean)?,
-                standard_deviation: device.upload(&config.standard_deviation)?,
-            }),
+            Provider::Cuda(device) => {
+                let mut mean = Vec::with_capacity(shape.inputs.len());
+                let mut standard_deviation = Vec::with_capacity(shape.inputs.len());
+                let mut first_channel = 0;
+                for input in &shape.inputs {
+                    let channels = first_channel..first_channel + input.channels;
+                    mean.push(device.upload(&config.mean[channels.clone()])?);
+                    standard_deviation.push(device.upload(&config.standard_deviation[channels])?);
+                    first_channel += input.channels;
+                }
+                Some(CudaRun {
+                    device: device.clone(),
+                    mean,
+                    standard_deviation,
+                })
+            }
         };
         Ok(OnnxModel {
             pool: SessionPool {
@@ -209,11 +320,10 @@ impl OnnxModel {
     }
 
     pub fn class_rule(&self, threshold: Option<f32>) -> Result<ClassRule> {
-        match (
-            self.shape.output_codes(),
-            self.shape.output_channels,
-            threshold,
-        ) {
+        let Head::Raster(output) = &self.shape.head else {
+            return Err(onnx_error("a boxes model has no class raster"));
+        };
+        match (output.codes(), output.channels, threshold) {
             (true, _, None) => Ok(ClassRule::Codes),
             (false, 1, Some(threshold)) => Ok(ClassRule::SigmoidThreshold(threshold)),
             (false, 1, None) => Err(onnx_error(
@@ -222,7 +332,7 @@ impl OnnxModel {
             (false, _, None) => Ok(ClassRule::Argmax),
             (_, channels, Some(_)) => Err(onnx_error(format!(
                 "a threshold applies to one float output channel, the model outputs {channels} {}",
-                if self.shape.output_codes() {
+                if output.codes() {
                     "channel of class codes"
                 } else {
                     "channels"
@@ -231,38 +341,73 @@ impl OnnxModel {
         }
     }
 
-    fn run(&self, input: &[f32]) -> Result<Vec<f32>> {
+    fn with_session<T>(&self, run: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let mut session = self.take_session()?;
-        let size = self.shape.input_size;
-        let tensor =
-            TensorRef::from_array_view(([1, self.shape.input_channels, size, size], input))
-                .map_err(onnx_error)?;
-        let result = session
-            .run(ort::inputs![tensor])
-            .map_err(onnx_error)
-            .and_then(|outputs| output_values(&outputs[0], &self.shape));
+        let result = run(&mut session);
         self.return_session(session);
         result
     }
 
+    fn host_inputs<'a>(
+        &'a self,
+        inputs: &'a [Vec<f32>],
+    ) -> Result<Vec<(Cow<'a, str>, SessionInputValue<'a>)>> {
+        self.shape
+            .inputs
+            .iter()
+            .zip(inputs)
+            .map(|(input, values)| {
+                let tensor = TensorRef::from_array_view((
+                    self.shape.input_dims(input.channels),
+                    values.as_slice(),
+                ))
+                .map_err(onnx_error)?;
+                Ok((Cow::from(input.name.as_str()), tensor.into()))
+            })
+            .collect()
+    }
+
+    fn run_raster(&self, output: &RasterOutput, inputs: &[Vec<f32>]) -> Result<Vec<f32>> {
+        let options = selected_outputs(&[&output.name])?;
+        self.with_session(|session| {
+            let outputs = session
+                .run_with_options(self.host_inputs(inputs)?, &options)
+                .map_err(onnx_error)?;
+            raster_values(&outputs[output.name.as_str()], output)
+        })
+    }
+
+    fn run_boxes(&self, names: &BoxOutputs, inputs: &[Vec<f32>]) -> Result<Vec<Detection>> {
+        let options = selected_outputs(&[&names.boxes, &names.scores, &names.labels])?;
+        self.with_session(|session| {
+            let outputs = session
+                .run_with_options(self.host_inputs(inputs)?, &options)
+                .map_err(onnx_error)?;
+            detections(&outputs, names)
+        })
+    }
+
     #[cfg(feature = "cuda")]
-    fn run_on_device(&self, cuda: &CudaRun, input: &CudaSlice<f32>) -> Result<CudaSlice<f32>> {
-        let mut session = self.take_session()?;
-        let result = match self.shape.output_element {
-            TensorElementType::Float32 => self.bound_run::<f32>(&mut session, cuda, input),
+    fn run_raster_on_device(
+        &self,
+        cuda: &CudaRun,
+        output: &RasterOutput,
+        inputs: &[CudaSlice<f32>],
+    ) -> Result<CudaSlice<f32>> {
+        let device = &cuda.device;
+        self.with_session(|session| match output.element {
+            TensorElementType::Float32 => self.bound_run::<f32>(session, cuda, output, inputs),
             TensorElementType::Int64 => self
-                .bound_run::<i64>(&mut session, cuda, input)
-                .and_then(|codes| cuda.device.codes_to_float(&codes)),
+                .bound_run::<i64>(session, cuda, output, inputs)
+                .and_then(|codes| device.codes_to_float(&codes)),
             TensorElementType::Int32 => self
-                .bound_run::<i32>(&mut session, cuda, input)
-                .and_then(|codes| cuda.device.codes_to_float(&codes)),
+                .bound_run::<i32>(session, cuda, output, inputs)
+                .and_then(|codes| device.codes_to_float(&codes)),
             TensorElementType::Uint8 => self
-                .bound_run::<u8>(&mut session, cuda, input)
-                .and_then(|codes| cuda.device.codes_to_float(&codes)),
+                .bound_run::<u8>(session, cuda, output, inputs)
+                .and_then(|codes| device.codes_to_float(&codes)),
             element => unreachable!("model_shape accepts no {element:?} output"),
-        };
-        self.return_session(session);
-        result
+        })
     }
 
     #[cfg(feature = "cuda")]
@@ -270,68 +415,90 @@ impl OnnxModel {
         &self,
         session: &mut Session,
         cuda: &CudaRun,
-        input: &CudaSlice<f32>,
+        output: &RasterOutput,
+        inputs: &[CudaSlice<f32>],
     ) -> Result<CudaSlice<T>> {
-        use ort::memory::{AllocationDevice, Allocator, AllocatorType, MemoryInfo, MemoryType};
-        use ort::session::{OutputSelector, RunOptions};
-        use ort::value::{DynTensorValueType, Shape, Tensor, TensorRefMut};
+        use ort::memory::Allocator;
+        use ort::value::{DynTensorValueType, Tensor};
 
-        let stream = cuda.device.stream();
-        let size = self.shape.input_size;
-        let output_dims: Vec<i64> = match self.shape.output_rank {
-            4 => vec![
-                1,
-                self.shape.output_channels as i64,
-                size as i64,
-                size as i64,
-            ],
-            3 => vec![1, size as i64, size as i64],
-            rank => unreachable!("model_shape accepts no rank {rank} output"),
-        };
-        let ordinal = i32::try_from(stream.context().ordinal()).map_err(onnx_error)?;
-        let memory = MemoryInfo::new(
-            AllocationDevice::CUDA,
-            ordinal,
-            AllocatorType::Device,
-            MemoryType::Default,
-        )
-        .map_err(onnx_error)?;
+        let memory = device_memory(&cuda.device)?;
         // ort 2.0.0-rc.15 deadlocks binding a borrowed device tensor to an IoBinding, a plain run takes it as is
         let allocator = Allocator::new(session, memory.clone()).map_err(onnx_error)?;
-        let output = Tensor::<T>::new(&allocator, output_dims).map_err(onnx_error)?;
+        let preallocated = Tensor::<T>::new(&allocator, output.dims()).map_err(onnx_error)?;
         let options = RunOptions::new().map_err(onnx_error)?.with_outputs(
-            OutputSelector::default().preallocate(self.shape.output_name.clone(), output),
+            OutputSelector::no_default()
+                .with(output.name.clone())
+                .preallocate(output.name.clone(), preallocated),
         );
-        let (input_pointer, _input_sync) = input.device_ptr(stream);
-        // the input pointer stays valid until the run returns, which is after the device finishes with it
-        let input_tensor = unsafe {
-            TensorRefMut::<f32>::from_raw(
-                memory,
-                input_pointer as *mut _,
-                Shape::new([
-                    1,
-                    self.shape.input_channels as i64,
-                    size as i64,
-                    size as i64,
-                ]),
-            )
-        }
-        .map_err(onnx_error)?;
+        let stream = cuda.device.stream();
+        let pointers: Vec<_> = inputs
+            .iter()
+            .map(|input| input.device_ptr(stream))
+            .collect();
         let mut outputs = session
-            .run_with_options(ort::inputs![input_tensor], &options)
+            .run_with_options(self.device_inputs(&memory, &pointers)?, &options)
             .map_err(onnx_error)?;
-        let output = outputs
-            .remove(&self.shape.output_name)
+        drop(pointers);
+        let result = outputs
+            .remove(&output.name)
             .expect("the run fills the output it was given")
             .downcast::<DynTensorValueType>()
             .map_err(onnx_error)?;
         // the copy runs on the stream the model ran on, ahead of any later reuse of ort's output memory
         unsafe {
-            cuda.device.copied_from_raw::<T>(
-                output.data_ptr() as u64,
-                self.shape.output_channels * size * size,
-            )
+            cuda.device
+                .copied_from_raw::<T>(result.data_ptr() as u64, output.len())
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn run_boxes_on_device(
+        &self,
+        cuda: &CudaRun,
+        names: &BoxOutputs,
+        inputs: &[CudaSlice<f32>],
+    ) -> Result<Vec<Detection>> {
+        let memory = device_memory(&cuda.device)?;
+        let options = selected_outputs(&[&names.boxes, &names.scores, &names.labels])?;
+        let stream = cuda.device.stream();
+        self.with_session(|session| {
+            let pointers: Vec<_> = inputs
+                .iter()
+                .map(|input| input.device_ptr(stream))
+                .collect();
+            // onnxruntime copies outputs it allocates itself back to host memory
+            let outputs = session
+                .run_with_options(self.device_inputs(&memory, &pointers)?, &options)
+                .map_err(onnx_error)?;
+            detections(&outputs, names)
+        })
+    }
+
+    #[cfg(feature = "cuda")]
+    fn device_inputs<'a, Guard>(
+        &'a self,
+        memory: &ort::memory::MemoryInfo,
+        pointers: &[(u64, Guard)],
+    ) -> Result<Vec<(Cow<'a, str>, SessionInputValue<'a>)>> {
+        use ort::value::{Shape, TensorRefMut};
+
+        self.shape
+            .inputs
+            .iter()
+            .zip(pointers)
+            .map(|(input, (pointer, _))| {
+                // the pointer stays valid until the run returns, which is after the device finishes with it
+                let tensor = unsafe {
+                    TensorRefMut::<f32>::from_raw(
+                        memory.clone(),
+                        *pointer as *mut _,
+                        Shape::new(self.shape.input_dims(input.channels)),
+                    )
+                }
+                .map_err(onnx_error)?;
+                Ok((Cow::from(input.name.as_str()), tensor.into()))
+            })
+            .collect()
     }
 
     fn take_session(&self) -> Result<Session> {
@@ -359,6 +526,31 @@ impl OnnxModel {
         self.pool.idle.lock().unwrap().sessions.push(session);
         self.pool.returned.notify_one();
     }
+}
+
+#[cfg(feature = "cuda")]
+fn device_memory(device: &CudaDevice) -> Result<ort::memory::MemoryInfo<'static>> {
+    use ort::memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType};
+
+    let ordinal = i32::try_from(device.stream().context().ordinal()).map_err(onnx_error)?;
+    MemoryInfo::new(
+        AllocationDevice::CUDA,
+        ordinal,
+        AllocatorType::Device,
+        MemoryType::Default,
+    )
+    .map_err(onnx_error)
+}
+
+fn selected_outputs(names: &[&String]) -> Result<RunOptions<HasSelectedOutputs>> {
+    let selector = names
+        .iter()
+        .fold(OutputSelector::no_default(), |selector, name| {
+            selector.with(name.as_str())
+        });
+    Ok(RunOptions::new()
+        .map_err(onnx_error)?
+        .with_outputs(selector))
 }
 
 fn open_session(
@@ -400,34 +592,110 @@ fn is_integer(element: TensorElementType) -> bool {
     )
 }
 
-fn model_shape(session: &Session) -> Result<ModelShape> {
-    let [input] = session.inputs() else {
-        return Err(onnx_error(format!(
-            "the model has {} inputs, one is supported",
-            session.inputs().len()
-        )));
+fn model_input(input: &ort::value::Outlet) -> Result<(ModelInput, bool, usize)> {
+    let shape = tensor_outlet(input.dtype());
+    let (batched, channels, height, width) = match shape {
+        Some((TensorElementType::Float32, &[1 | -1, channels, height, width])) => {
+            (true, channels, height, width)
+        }
+        Some((TensorElementType::Float32, &[channels, height, width])) => {
+            (false, channels, height, width)
+        }
+        _ => {
+            return Err(onnx_error(format!(
+                "input {} is {:?}, an f32 [1, C, H, H] or [C, H, H] tensor is supported",
+                input.name(),
+                input.dtype()
+            )));
+        }
     };
-    let [output] = session.outputs() else {
+    if channels < 1 || height < 1 || height != width {
         return Err(onnx_error(format!(
-            "the model has {} outputs, one is supported",
-            session.outputs().len()
-        )));
-    };
-    let Some((TensorElementType::Float32, &[batch, channels, height, width])) =
-        tensor_outlet(input.dtype())
-    else {
-        return Err(onnx_error(format!(
-            "input {} is {:?}, an f32 [N, C, H, W] tensor is supported",
+            "input {} is {:?}, a fixed square [1, C, H, H] or [C, H, H] is supported",
             input.name(),
-            input.dtype()
-        )));
-    };
-    if !matches!(batch, 1 | -1) || channels < 1 || height < 1 || height != width {
-        return Err(onnx_error(format!(
-            "input {} is [{batch}, {channels}, {height}, {width}], a fixed square [1, C, H, H] is supported",
-            input.name()
+            shape.map(|(_, dims)| dims)
         )));
     }
+    let input = ModelInput {
+        name: input.name().to_string(),
+        channels: channels as usize,
+    };
+    Ok((input, batched, height as usize))
+}
+
+fn model_shape(session: &Session, head: &ModelHead) -> Result<ModelShape> {
+    let mut inputs = Vec::with_capacity(session.inputs().len());
+    let mut layout = None;
+    for outlet in session.inputs() {
+        let (input, batched, size) = model_input(outlet)?;
+        match layout {
+            None => layout = Some((batched, size)),
+            Some(first) if first != (batched, size) => {
+                return Err(onnx_error(format!(
+                    "input {} differs from the first input in its size or batch dimension",
+                    input.name
+                )));
+            }
+            Some(_) => {}
+        }
+        inputs.push(input);
+    }
+    let Some((batched, input_size)) = layout else {
+        return Err(onnx_error("the model has no inputs"));
+    };
+    let head = match head {
+        ModelHead::Raster { output_name } => {
+            Head::Raster(raster_output(session, output_name.as_deref(), input_size)?)
+        }
+        ModelHead::Boxes(names) => {
+            box_outputs(session, names)?;
+            Head::Boxes(names.clone())
+        }
+    };
+    Ok(ModelShape {
+        inputs,
+        batched,
+        input_size,
+        head,
+    })
+}
+
+fn output_names(session: &Session) -> Vec<&str> {
+    session
+        .outputs()
+        .iter()
+        .map(|output| output.name())
+        .collect()
+}
+
+fn named_output<'a>(session: &'a Session, name: &str) -> Result<&'a ort::value::Outlet> {
+    session
+        .outputs()
+        .iter()
+        .find(|output| output.name() == name)
+        .ok_or_else(|| {
+            onnx_error(format!(
+                "the model has no output {name}, its outputs are {:?}",
+                output_names(session)
+            ))
+        })
+}
+
+fn raster_output(
+    session: &Session,
+    output_name: Option<&str>,
+    input_size: usize,
+) -> Result<RasterOutput> {
+    let output = match (output_name, session.outputs()) {
+        (Some(name), _) => named_output(session, name)?,
+        (None, [output]) => output,
+        (None, _) => {
+            return Err(onnx_error(format!(
+                "the model has outputs {:?}, name the one to serve",
+                output_names(session)
+            )));
+        }
+    };
     let Some((element, dims)) = tensor_outlet(output.dtype()) else {
         return Err(onnx_error(format!(
             "output {} is not a tensor",
@@ -440,42 +708,72 @@ fn model_shape(session: &Session) -> Result<ModelShape> {
             output.name()
         )));
     }
-    let (output_channels, spatial) = match *dims {
-        [_, k, h, w] if k >= 1 => (k as usize, [h, w]),
-        [_, h, w] => (1, [h, w]),
+    let input = input_size as i64;
+    let (channels, size) = match *dims {
+        [_, k, h, w] if k >= 1 && h == w => (k as usize, h),
+        [_, h, w] if h == w => (1, h),
+        [_, k] if k >= 1 => (k as usize, 1),
         _ => {
             return Err(onnx_error(format!(
-                "output {} has shape {dims:?}, [N, K, H, W] or [N, H, W] is supported",
+                "output {} has shape {dims:?}, [N, K, H, H], [N, H, H] or [N, K] is supported",
                 output.name()
             )));
         }
     };
-    if spatial.iter().any(|&d| d != -1 && d != height) {
+    let size = if size == -1 { input } else { size };
+    if size < 1 || (size % input != 0 && input % size != 0) {
         return Err(onnx_error(format!(
-            "output {} is {spatial:?} pixels against a {height} px input, a different output size is not supported",
+            "output {} is {size} px against a {input_size} px input, a whole multiple or \
+             fraction of the input is supported",
             output.name()
         )));
     }
-    if is_integer(element) && output_channels != 1 {
+    if is_integer(element) && channels != 1 {
         return Err(onnx_error(format!(
-            "output {} has {output_channels} channels of integers, one channel of class codes is supported",
+            "output {} has {channels} channels of integers, one channel of class codes is supported",
             output.name()
         )));
     }
-    Ok(ModelShape {
+    Ok(RasterOutput {
+        name: output.name().to_string(),
+        channels,
+        element,
         #[cfg(feature = "cuda")]
-        output_name: output.name().to_string(),
-        input_size: height as usize,
-        input_channels: channels as usize,
-        output_channels,
-        output_element: element,
-        #[cfg(feature = "cuda")]
-        output_rank: dims.len(),
+        rank: dims.len(),
+        size: size as usize,
     })
 }
 
-fn output_values(output: &ort::value::DynValue, shape: &ModelShape) -> Result<Vec<f32>> {
-    let (dims, values): (Vec<i64>, Vec<f32>) = if shape.output_codes() {
+fn box_outputs(session: &Session, names: &BoxOutputs) -> Result<()> {
+    let outlet = |name: &str| -> Result<(TensorElementType, Vec<i64>)> {
+        let output = named_output(session, name)?;
+        let (element, dims) = tensor_outlet(output.dtype())
+            .ok_or_else(|| onnx_error(format!("output {name} is not a tensor")))?;
+        Ok((element, dims.to_vec()))
+    };
+    let (boxes, scores, labels) = (
+        outlet(&names.boxes)?,
+        outlet(&names.scores)?,
+        outlet(&names.labels)?,
+    );
+    let boxes_fit = boxes.0 == TensorElementType::Float32 && matches!(boxes.1[..], [_, 4]);
+    let scores_fit = scores.0 == TensorElementType::Float32 && scores.1.len() == 1;
+    let labels_fit = matches!(
+        labels.0,
+        TensorElementType::Int64 | TensorElementType::Int32
+    ) && labels.1.len() == 1;
+    if !(boxes_fit && scores_fit && labels_fit) {
+        return Err(onnx_error(format!(
+            "outputs {} {boxes:?}, {} {scores:?} and {} {labels:?} must be f32 [N, 4] boxes, \
+             f32 [N] scores and integer [N] labels",
+            names.boxes, names.scores, names.labels
+        )));
+    }
+    Ok(())
+}
+
+fn raster_values(output: &DynValue, shape: &RasterOutput) -> Result<Vec<f32>> {
+    let (dims, values): (Vec<i64>, Vec<f32>) = if shape.codes() {
         if let Ok((dims, values)) = output.try_extract_tensor::<i64>() {
             (dims.to_vec(), values.iter().map(|&v| v as f32).collect())
         } else if let Ok((dims, values)) = output.try_extract_tensor::<i32>() {
@@ -491,14 +789,50 @@ fn output_values(output: &ort::value::DynValue, shape: &ModelShape) -> Result<Ve
         let (dims, values) = output.try_extract_tensor::<f32>().map_err(onnx_error)?;
         (dims.to_vec(), values.to_vec())
     };
-    let size = shape.input_size;
-    if values.len() != shape.output_channels * size * size {
+    if values.len() != shape.len() {
         return Err(onnx_error(format!(
-            "the model returned shape {dims:?}, expected {} channels of {size} by {size}",
-            shape.output_channels
+            "the model returned shape {dims:?}, expected {} channels of {} by {}",
+            shape.channels, shape.size, shape.size
         )));
     }
     Ok(values)
+}
+
+fn integers(output: &DynValue) -> Result<Vec<i64>> {
+    if let Ok((_, values)) = output.try_extract_tensor::<i64>() {
+        return Ok(values.to_vec());
+    }
+    let (_, values) = output.try_extract_tensor::<i32>().map_err(onnx_error)?;
+    Ok(values.iter().map(|&v| i64::from(v)).collect())
+}
+
+fn detections(outputs: &SessionOutputs, names: &BoxOutputs) -> Result<Vec<Detection>> {
+    let (box_dims, corners) = outputs[names.boxes.as_str()]
+        .try_extract_tensor::<f32>()
+        .map_err(onnx_error)?;
+    let (_, scores) = outputs[names.scores.as_str()]
+        .try_extract_tensor::<f32>()
+        .map_err(onnx_error)?;
+    let labels = integers(&outputs[names.labels.as_str()])?;
+    if corners.len() != 4 * scores.len() || labels.len() != scores.len() {
+        return Err(onnx_error(format!(
+            "the model returned boxes {box_dims:?} against {} scores and {} labels",
+            scores.len(),
+            labels.len()
+        )));
+    }
+    Ok(corners
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(scores)
+        .zip(labels)
+        .map(|((&corners, &score), label)| Detection {
+            corners,
+            score,
+            label,
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -540,37 +874,41 @@ impl WindowGrid {
 }
 
 impl OnnxModel {
-    fn window_grid(&self) -> WindowGrid {
-        WindowGrid {
-            model_px: self.shape.input_size,
-            halo: self.config.halo as usize,
-            overlap: self.config.overlap as usize,
+    pub fn add_to(self, graph: &mut Graph, inputs: &[NodeId]) -> Result<NodeId> {
+        if inputs.len() != self.shape.inputs.len() {
+            return Err(onnx_error(format!(
+                "the model takes {} inputs, the graph gives it {}",
+                self.shape.inputs.len(),
+                inputs.len()
+            )));
         }
-    }
-
-    pub fn add_to(self, graph: &mut Graph, parent: NodeId) -> NodeId {
-        let grid = self.window_grid();
-        let output_channels = self.shape.output_channels;
-        let domain = self.domain();
-        let windows = graph.add_transform(parent, Box::new(ModelWindows { model: self }));
-        if grid.overlap == 0 {
-            return windows;
-        }
-        graph.add_transform(
-            windows,
-            Box::new(BlendWindows {
-                output_channels,
-                stride_px: grid.stride_px(),
-                domain,
-            }),
-        )
+        let windows = ModelWindows { model: self };
+        let next: Option<Box<dyn Transform>> = match &windows.model.shape.head {
+            Head::Raster(_) if windows.model.config.overlap == 0 => None,
+            Head::Raster(output) => Some(Box::new(BlendWindows {
+                output_channels: output.channels,
+                stride_px: windows.output_window_grid().stride_px(),
+                domain: windows.model.domain(),
+            })),
+            Head::Boxes(_) => Some(Box::new(GatherBoxes {
+                halo_px: windows.model.config.halo as usize,
+            })),
+        };
+        let node = match inputs {
+            [input] => graph.add_transform(*input, Box::new(windows)),
+            _ => graph.add_fanin(inputs, Box::new(windows)),
+        };
+        Ok(match next {
+            Some(element) => graph.add_transform(node, element),
+            None => node,
+        })
     }
 }
 
-fn tensor_pattern(channels: usize, domain: Domain) -> TensorPattern {
+fn tensor_pattern(channels: SetField<u16>, domain: Domain) -> TensorPattern {
     TensorPattern {
         dtype: SetField::one(TensorDtype::F32),
-        channels: SetField::one(channels as u16),
+        channels,
         domain: SetField::one(domain),
         ..TensorPattern::default()
     }
@@ -583,75 +921,120 @@ pub(crate) fn packed_channels(output_channels: usize) -> usize {
     EAST_SOUTH_BLOCKS.len() * (output_channels + 1)
 }
 
+fn output_absent(absent: &[bool], input_size: usize, output_size: usize) -> Vec<bool> {
+    (0..output_size * output_size)
+        .map(|cell| {
+            let (row, col) = (cell / output_size, cell % output_size);
+            if output_size >= input_size {
+                let factor = output_size / input_size;
+                return absent[(row / factor) * input_size + col / factor];
+            }
+            let factor = input_size / output_size;
+            (0..factor).all(|dy| {
+                (0..factor).all(|dx| absent[(row * factor + dy) * input_size + col * factor + dx])
+            })
+        })
+        .collect()
+}
+
+fn pack_window(
+    prediction: &[f32],
+    absent: &[bool],
+    channels: usize,
+    grid: &WindowGrid,
+) -> Vec<f32> {
+    let (size, halo, kept, stride) = (grid.model_px, grid.halo, grid.kept_px(), grid.stride_px());
+    let block_plane = stride * stride;
+    let mut data = vec![0.0f32; packed_channels(channels) * block_plane];
+    for (block, (east, south)) in EAST_SOUTH_BLOCKS.iter().enumerate() {
+        let first_channel = block * (channels + 1);
+        for y in 0..stride {
+            for x in 0..stride {
+                let (u, v) = (east * stride + x, south * stride + y);
+                if u >= kept || v >= kept {
+                    continue;
+                }
+                let window_index = (halo + v) * size + halo + u;
+                if absent[window_index] {
+                    continue;
+                }
+                let weight = grid.weight(u) * grid.weight(v);
+                let cell = y * stride + x;
+                for c in 0..channels {
+                    data[(first_channel + c) * block_plane + cell] =
+                        prediction[c * size * size + window_index] * weight;
+                }
+                data[(first_channel + channels) * block_plane + cell] = weight;
+            }
+        }
+    }
+    data
+}
+
+fn crop_window(
+    prediction: &[f32],
+    absent: &[bool],
+    channels: usize,
+    grid: &WindowGrid,
+) -> Vec<f32> {
+    let (size, halo) = (grid.model_px, grid.halo);
+    let mut data = Vec::with_capacity(channels * grid.kept_px() * grid.kept_px());
+    for c in 0..channels {
+        for row in halo..size - halo {
+            for col in halo..size - halo {
+                let i = row * size + col;
+                data.push(if absent[i] {
+                    f32::NAN
+                } else {
+                    prediction[c * size * size + i]
+                });
+            }
+        }
+    }
+    data
+}
+
 struct ModelWindows {
     model: OnnxModel,
 }
 
 impl ModelWindows {
-    fn channels(&self) -> usize {
-        let output_channels = self.model.shape.output_channels;
+    fn input_window_grid(&self) -> WindowGrid {
+        WindowGrid {
+            model_px: self.model.shape.input_size,
+            halo: self.model.config.halo as usize,
+            overlap: self.model.config.overlap as usize,
+        }
+    }
+
+    fn output_window_grid(&self) -> WindowGrid {
+        let (input_size, output_size) =
+            (self.model.shape.input_size, self.model.shape.output_size());
+        let to_output = |px: u32| px as usize * output_size / input_size;
+        WindowGrid {
+            model_px: output_size,
+            halo: to_output(self.model.config.halo),
+            overlap: to_output(self.model.config.overlap),
+        }
+    }
+
+    fn input_resolution(&self, output_resolution: f64) -> f64 {
+        output_resolution * self.model.shape.output_size() as f64
+            / self.model.shape.input_size as f64
+    }
+
+    fn raster_channels(&self, output: &RasterOutput) -> usize {
         if self.model.config.overlap == 0 {
-            output_channels
+            output.channels
         } else {
-            packed_channels(output_channels)
+            packed_channels(output.channels)
         }
     }
 
-    fn pack(&self, prediction: &[f32], absent: &[bool]) -> Vec<f32> {
-        let grid = self.model.window_grid();
-        let (size, halo, kept, stride) =
-            (grid.model_px, grid.halo, grid.kept_px(), grid.stride_px());
-        let output_channels = self.model.shape.output_channels;
-        let block_plane = stride * stride;
-        let mut data = vec![0.0f32; packed_channels(output_channels) * block_plane];
-        for (block, (east, south)) in EAST_SOUTH_BLOCKS.iter().enumerate() {
-            let first_channel = block * (output_channels + 1);
-            for y in 0..stride {
-                for x in 0..stride {
-                    let (u, v) = (east * stride + x, south * stride + y);
-                    let window_index = (halo + v) * size + halo + u;
-                    if u >= kept || v >= kept || absent[window_index] {
-                        continue;
-                    }
-                    let weight = grid.weight(u) * grid.weight(v);
-                    let cell = y * stride + x;
-                    for c in 0..output_channels {
-                        data[(first_channel + c) * block_plane + cell] =
-                            prediction[c * size * size + window_index] * weight;
-                    }
-                    data[(first_channel + output_channels) * block_plane + cell] = weight;
-                }
-            }
-        }
-        data
-    }
-
-    fn crop(&self, prediction: &[f32], absent: &[bool]) -> Vec<f32> {
-        let grid = self.model.window_grid();
-        let (size, halo) = (grid.model_px, grid.halo);
-        let output_channels = self.model.shape.output_channels;
-        let mut data = Vec::with_capacity(output_channels * grid.kept_px() * grid.kept_px());
-        for c in 0..output_channels {
-            for row in halo..size - halo {
-                for col in halo..size - halo {
-                    let i = row * size + col;
-                    data.push(if absent[i] {
-                        f32::NAN
-                    } else {
-                        prediction[c * size * size + i]
-                    });
-                }
-            }
-        }
-        data
-    }
-}
-
-impl Transform for ModelWindows {
-    fn identity(&self) -> String {
+    fn windows_identity(&self) -> String {
         let c = &self.model.config;
         format!(
-            "OnnxModel path={} {} provider={:?} mean={:?} standard_deviation={:?} halo={} overlap={} resolution={:?}",
+            "OnnxModel path={} {} provider={:?} mean={:?} standard_deviation={:?} halo={} overlap={} resolution={:?} head={:?}",
             c.path.display(),
             file_stamp(&c.path),
             c.provider,
@@ -659,74 +1042,128 @@ impl Transform for ModelWindows {
             c.standard_deviation,
             c.halo,
             c.overlap,
-            c.resolution
+            c.resolution,
+            c.head
         )
     }
 
-    fn constraint(&self) -> Constraint {
-        Constraint::Derived {
-            input: CapsSet::one(CapsPattern::Tensor(tensor_pattern(
-                self.model.shape.input_channels,
-                self.model.domain(),
-            ))),
-            passthrough: FieldMask {
-                crs: true,
-                resolution: true,
-                chunk_px: false,
-                bands: false,
-                dtypes: false,
-                value_kinds: false,
+    fn windows_constraint(&self, input_channels: SetField<u16>) -> Constraint {
+        let domain = self.model.domain();
+        let input = CapsSet::one(CapsPattern::Tensor(tensor_pattern(input_channels, domain)));
+        match &self.model.shape.head {
+            Head::Raster(output) => Constraint::Derived {
+                input,
+                passthrough: FieldMask {
+                    crs: true,
+                    resolution: output.size == self.model.shape.input_size,
+                    ..FieldMask::default()
+                },
+                output: CapsPattern::Tensor(TensorPattern {
+                    chunk_px: SetField::one(self.output_window_grid().stride_px() as u32),
+                    ..tensor_pattern(SetField::one(self.raster_channels(output) as u16), domain)
+                }),
             },
-            output: CapsPattern::Tensor(TensorPattern {
-                chunk_px: SetField::one(self.model.window_grid().stride_px() as u32),
-                ..tensor_pattern(self.channels(), self.model.domain())
-            }),
+            Head::Boxes(_) => Constraint::Derived {
+                input,
+                passthrough: FieldMask {
+                    crs: true,
+                    resolution: true,
+                    ..FieldMask::default()
+                },
+                output: CapsPattern::Vector(VectorPattern {
+                    chunk_px: SetField::one(self.input_window_grid().kept_px() as u32),
+                    ..VectorPattern::default()
+                }),
+            },
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        let window = self
-            .model
-            .window_grid()
-            .input_window(&out.bbox, out.resolution);
-        out.with_window(window, out.resolution)
+    fn scaled_grid(&self, input: &GridSpec) -> GridSpec {
+        GridSpec {
+            base_resolution: input.base_resolution * self.model.shape.input_size as f64
+                / self.model.shape.output_size() as f64,
+            ..*input
+        }
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        let grid = self.model.window_grid();
-        dirty.expand((grid.kept_px() + grid.halo) as f64 * resolution)
+    fn input_request(&self, out: &WindowReq) -> WindowReq {
+        let resolution = self.input_resolution(out.resolution);
+        let window = self.input_window_grid().input_window(&out.bbox, resolution);
+        out.with_window(window, resolution)
     }
 
-    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let input = input.tensor()?;
-        let grid = self.model.window_grid();
-        let data = if out.resolution > 2.0 * self.model.config.resolution {
-            let absent_value = if grid.overlap == 0 { f32::NAN } else { 0.0 };
-            let len = self.channels() * grid.stride_px() * grid.stride_px();
-            self.filled(len, absent_value)?
-        } else {
-            let size = grid.model_px;
-            let window = input.crop_to(&grid.input_window(&out.bbox, out.resolution))?;
-            if window.width() != size || window.height() != size {
-                return Err(onnx_error(format!(
-                    "the input window is {} by {} px, the model takes {size} by {size}",
-                    window.width(),
-                    window.height()
-                )));
+    fn input_spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
+        let grid = self.input_window_grid();
+        dirty.expand((grid.kept_px() + grid.halo) as f64 * self.input_resolution(resolution))
+    }
+
+    fn compute_windows(&self, out: &WindowReq, inputs: &[&Chunk]) -> Result<Chunk> {
+        let tensors: Vec<&TensorChunk> = inputs
+            .iter()
+            .map(|input| input.tensor())
+            .collect::<Result<_>>()?;
+        let crs = tensors[0].crs;
+        let resolution = self.input_resolution(out.resolution);
+        let coarse = resolution > 2.0 * self.model.config.resolution;
+        let window = self.input_window_grid().input_window(&out.bbox, resolution);
+        match &self.model.shape.head {
+            Head::Raster(output) => {
+                let channels = self.raster_channels(output);
+                let data = if coarse {
+                    let absent_value = if self.model.config.overlap == 0 {
+                        f32::NAN
+                    } else {
+                        0.0
+                    };
+                    let stride = self.output_window_grid().stride_px();
+                    self.filled(channels * stride * stride, absent_value)?
+                } else {
+                    self.predict_raster(output, &self.windows(&tensors, &window)?)?
+                };
+                Ok(Chunk::Tensor(TensorChunk {
+                    data,
+                    channels: channels as u16,
+                    bbox: out.bbox,
+                    resolution: out.resolution,
+                    crs,
+                }))
             }
-            self.predict(&window)?
-        };
-        Ok(Chunk::Tensor(TensorChunk {
-            data,
-            channels: self.channels() as u16,
-            bbox: out.bbox,
-            resolution: out.resolution,
-            crs: input.crs,
-        }))
+            Head::Boxes(names) => {
+                let features = if coarse {
+                    Vec::new()
+                } else {
+                    let windows = self.windows(&tensors, &window)?;
+                    let (detections, absent) = self.detect(names, &windows)?;
+                    self.box_features(names, &detections, &absent, &window, resolution)
+                };
+                Ok(Chunk::Vector(VectorChunk::new(
+                    features,
+                    out.bbox,
+                    out.resolution,
+                    crs,
+                )))
+            }
+        }
     }
-}
 
-impl ModelWindows {
+    fn windows(&self, tensors: &[&TensorChunk], window: &Bbox) -> Result<Vec<TensorChunk>> {
+        let size = self.model.shape.input_size;
+        tensors
+            .iter()
+            .map(|tensor| {
+                let cropped = tensor.crop_to(window)?;
+                if cropped.width() != size || cropped.height() != size {
+                    return Err(onnx_error(format!(
+                        "the input window is {} by {} px, the model takes {size} by {size}",
+                        cropped.width(),
+                        cropped.height()
+                    )));
+                }
+                Ok(cropped)
+            })
+            .collect()
+    }
+
     fn filled(&self, len: usize, value: f32) -> Result<TensorData> {
         #[cfg(feature = "cuda")]
         if let Some(cuda) = &self.model.cuda {
@@ -738,49 +1175,217 @@ impl ModelWindows {
         Ok(TensorData::System(vec![value; len]))
     }
 
-    fn predict(&self, window: &TensorChunk) -> Result<TensorData> {
-        let grid = self.model.window_grid();
+    fn normalize(&self, windows: &[TensorChunk]) -> (Vec<Vec<f32>>, Vec<bool>) {
+        let plane = self.model.shape.input_size * self.model.shape.input_size;
+        let mut absent = vec![false; plane];
+        let mut normalized = Vec::with_capacity(windows.len());
+        let mut first_channel = 0;
+        for (input, window) in self.model.shape.inputs.iter().zip(windows) {
+            let values = window.system();
+            let mut scaled = vec![0.0f32; values.len()];
+            for c in 0..input.channels {
+                let (mean, standard_deviation) = (
+                    self.model.config.mean[first_channel + c],
+                    self.model.config.standard_deviation[first_channel + c],
+                );
+                for i in 0..plane {
+                    let value = values[c * plane + i];
+                    if value.is_nan() {
+                        absent[i] = true;
+                    } else {
+                        scaled[c * plane + i] = (value - mean) / standard_deviation;
+                    }
+                }
+            }
+            first_channel += input.channels;
+            normalized.push(scaled);
+        }
+        (normalized, absent)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn normalize_on_device(
+        &self,
+        cuda: &CudaRun,
+        windows: &[TensorChunk],
+    ) -> Result<(Vec<CudaSlice<f32>>, CudaSlice<u8>)> {
+        let plane = self.model.shape.input_size * self.model.shape.input_size;
+        let mut absent = cuda.device.zeroed_mask(plane)?;
+        let normalized = windows
+            .iter()
+            .zip(&cuda.mean)
+            .zip(&cuda.standard_deviation)
+            .map(|((window, mean), standard_deviation)| {
+                cuda.device
+                    .normalize(window.cuda().0, mean, standard_deviation, &mut absent)
+            })
+            .collect::<Result<_>>()?;
+        Ok((normalized, absent))
+    }
+
+    fn predict_raster(&self, output: &RasterOutput, windows: &[TensorChunk]) -> Result<TensorData> {
+        let grid = self.output_window_grid();
+        let input_size = self.model.shape.input_size;
         #[cfg(feature = "cuda")]
         if let Some(cuda) = &self.model.cuda {
-            let (values, _) = window.cuda();
             let device = &cuda.device;
-            let normalized = device.normalize(values, &cuda.mean, &cuda.standard_deviation)?;
-            let prediction = self.model.run_on_device(cuda, &normalized.values)?;
-            let output_channels = self.model.shape.output_channels;
+            let (normalized, absent) = self.normalize_on_device(cuda, windows)?;
+            let prediction = self.model.run_raster_on_device(cuda, output, &normalized)?;
+            let absent = device.absent_at_output(&absent, input_size, output.size)?;
             let data = if grid.overlap == 0 {
-                device.crop_prediction(&prediction, &normalized.absent, output_channels, &grid)?
+                device.crop_prediction(&prediction, &absent, output.channels, &grid)?
             } else {
-                device.pack_prediction(&prediction, &normalized.absent, output_channels, &grid)?
+                device.pack_prediction(&prediction, &absent, output.channels, &grid)?
             };
             return Ok(TensorData::Cuda {
                 values: Arc::new(data),
                 device: device.clone(),
             });
         }
-        let plane = grid.model_px * grid.model_px;
-        let values = window.system();
-        let mut absent = vec![false; plane];
-        let mut normalized = vec![0.0f32; values.len()];
-        for c in 0..self.model.shape.input_channels {
-            let (mean, standard_deviation) = (
-                self.model.config.mean[c],
-                self.model.config.standard_deviation[c],
-            );
-            for i in 0..plane {
-                let value = values[c * plane + i];
-                if value.is_nan() {
-                    absent[i] = true;
-                } else {
-                    normalized[c * plane + i] = (value - mean) / standard_deviation;
+        let (normalized, absent) = self.normalize(windows);
+        let prediction = self.model.run_raster(output, &normalized)?;
+        let absent = output_absent(&absent, input_size, output.size);
+        Ok(TensorData::System(if grid.overlap == 0 {
+            crop_window(&prediction, &absent, output.channels, &grid)
+        } else {
+            pack_window(&prediction, &absent, output.channels, &grid)
+        }))
+    }
+
+    fn detect(
+        &self,
+        names: &BoxOutputs,
+        windows: &[TensorChunk],
+    ) -> Result<(Vec<Detection>, Vec<bool>)> {
+        #[cfg(feature = "cuda")]
+        if let Some(cuda) = &self.model.cuda {
+            let (normalized, absent) = self.normalize_on_device(cuda, windows)?;
+            let detections = self.model.run_boxes_on_device(cuda, names, &normalized)?;
+            let absent = cuda.device.download(&absent)?;
+            return Ok((detections, absent.into_iter().map(|a| a != 0).collect()));
+        }
+        let (normalized, absent) = self.normalize(windows);
+        Ok((self.model.run_boxes(names, &normalized)?, absent))
+    }
+
+    fn box_features(
+        &self,
+        names: &BoxOutputs,
+        detections: &[Detection],
+        absent: &[bool],
+        window: &Bbox,
+        resolution: f64,
+    ) -> Vec<VectorFeature> {
+        let grid = self.input_window_grid();
+        let size = grid.model_px;
+        let kept = grid.halo as f32..(grid.halo + grid.kept_px()) as f32;
+        let x = |px: f32| window.min_x + f64::from(px) * resolution;
+        let y = |px: f32| window.max_y - f64::from(px) * resolution;
+        detections
+            .iter()
+            .enumerate()
+            .filter_map(|(index, detection)| {
+                let [x1, y1, x2, y2] = detection.corners;
+                let (centre_x, centre_y) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+                let in_this_window = kept.contains(&centre_x) && kept.contains(&centre_y);
+                if detection.score < names.threshold
+                    || !in_this_window
+                    || absent[centre_y as usize * size + centre_x as usize]
+                {
+                    return None;
                 }
+                let ring = Ring::new(vec![
+                    Coord::new(x(x1), y(y2)),
+                    Coord::new(x(x2), y(y2)),
+                    Coord::new(x(x2), y(y1)),
+                    Coord::new(x(x1), y(y1)),
+                    Coord::new(x(x1), y(y2)),
+                ]);
+                let mut id = Fnv1a::new();
+                for word in [
+                    window.min_x.to_bits(),
+                    window.max_y.to_bits(),
+                    resolution.to_bits(),
+                    index as u64,
+                ] {
+                    id.update(&word.to_le_bytes());
+                }
+                Some(VectorFeature {
+                    id: id.finish(),
+                    geometry: FeatureGeometry::Polygon(Polygon::new(ring, Vec::new())),
+                    properties: HashMap::from([
+                        ("class".to_string(), Value::from(detection.label)),
+                        ("score".to_string(), Value::from(f64::from(detection.score))),
+                    ]),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Transform for ModelWindows {
+    fn identity(&self) -> String {
+        self.windows_identity()
+    }
+
+    fn constraint(&self) -> Constraint {
+        self.windows_constraint(SetField::one(self.model.shape.inputs[0].channels as u16))
+    }
+
+    fn output_grid(&self, input: &GridSpec) -> GridSpec {
+        self.scaled_grid(input)
+    }
+
+    fn plan(&self, out: &WindowReq) -> WindowReq {
+        self.input_request(out)
+    }
+
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
+        self.input_spread(dirty, resolution)
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        self.compute_windows(out, &[input])
+    }
+}
+
+impl Fanin for ModelWindows {
+    fn identity(&self) -> String {
+        self.windows_identity()
+    }
+
+    fn constraint(&self) -> Constraint {
+        // fan-in constraints apply to every input link, and the model's inputs differ in channel count
+        self.windows_constraint(SetField::Any)
+    }
+
+    fn configure(&mut self, inputs: &[Caps], _output: &Caps) -> Result<()> {
+        for (caps, input) in inputs.iter().zip(&self.model.shape.inputs) {
+            let channels = usize::from(caps.tensor().channels);
+            if channels != input.channels {
+                return Err(onnx_error(format!(
+                    "model input {} takes {} channels, the graph gives it {channels}",
+                    input.name, input.channels
+                )));
             }
         }
-        let prediction = self.model.run(&normalized)?;
-        Ok(TensorData::System(if grid.overlap == 0 {
-            self.crop(&prediction, &absent)
-        } else {
-            self.pack(&prediction, &absent)
-        }))
+        Ok(())
+    }
+
+    fn output_grid(&self, inputs: &[GridSpec]) -> GridSpec {
+        self.scaled_grid(&inputs[0])
+    }
+
+    fn plan(&self, out: &WindowReq, _k: usize) -> WindowReq {
+        self.input_request(out)
+    }
+
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
+        self.input_spread(dirty, resolution)
+    }
+
+    fn compute(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
+        self.compute_windows(out, &inputs.iter().collect::<Vec<_>>())
     }
 }
 
@@ -801,7 +1406,7 @@ impl Transform for BlendWindows {
     fn constraint(&self) -> Constraint {
         Constraint::Derived {
             input: CapsSet::one(CapsPattern::Tensor(tensor_pattern(
-                packed_channels(self.output_channels),
+                SetField::one(packed_channels(self.output_channels) as u16),
                 self.domain,
             ))),
             passthrough: FieldMask {
@@ -812,7 +1417,10 @@ impl Transform for BlendWindows {
                 dtypes: false,
                 value_kinds: false,
             },
-            output: CapsPattern::Tensor(tensor_pattern(self.output_channels, self.domain)),
+            output: CapsPattern::Tensor(tensor_pattern(
+                SetField::one(self.output_channels as u16),
+                self.domain,
+            )),
         }
     }
 
@@ -887,5 +1495,34 @@ impl Transform for BlendWindows {
             resolution: out.resolution,
             crs: input.crs,
         }))
+    }
+}
+
+struct GatherBoxes {
+    halo_px: usize,
+}
+
+impl Transform for GatherBoxes {
+    fn identity(&self) -> String {
+        format!("GatherBoxes halo_px={}", self.halo_px)
+    }
+
+    fn constraint(&self) -> Constraint {
+        Constraint::Identity(CapsSet::any_vector())
+    }
+
+    fn plan(&self, out: &WindowReq) -> WindowReq {
+        out.with_window(
+            out.bbox.expand(self.halo_px as f64 * out.resolution),
+            out.resolution,
+        )
+    }
+
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
+        dirty.expand(self.halo_px as f64 * resolution)
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        Ok(Chunk::Vector(input.vector()?.crop_to(&out.bbox)))
     }
 }

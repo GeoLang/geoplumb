@@ -74,12 +74,13 @@ pub enum LayerShape<'a> {
 
 /// how a fan-in layer joins its inputs. `mosaic` takes the first input
 /// with a value at a pixel, `combine` runs a per-cell binary op across
-/// exactly two
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// exactly two, `onnx` feeds them to a model's inputs in the model's order
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum FaninConfig {
     Mosaic,
     Combine { op: BinaryOpConfig },
+    Onnx(OnnxConfig),
 }
 
 /// the per-cell operation a `combine` runs over its two inputs, none of
@@ -293,24 +294,44 @@ pub enum ProviderConfig {
 pub enum ModelOutputConfig {
     Classes,
     Values,
+    Boxes,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoxOutputsConfig {
+    pub boxes: String,
+    pub scores: String,
+    pub labels: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnnxConfig {
+    pub model: PathBuf,
+    pub provider: ProviderConfig,
+    pub output: ModelOutputConfig,
+    pub model_output: Option<String>,
+    pub box_outputs: Option<BoxOutputsConfig>,
+    pub threshold: Option<f32>,
+    pub mean: Vec<f32>,
+    #[serde(rename = "std")]
+    pub standard_deviation: Vec<f32>,
+    pub halo: u32,
+    pub overlap: u32,
+    pub resolution: f64,
+}
+
+impl OnnxConfig {
+    fn gray_range(&self) -> Option<(f64, f64)> {
+        (self.output == ModelOutputConfig::Boxes).then_some(DEFAULT_GRAY)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpConfig {
-    // an onnx model, in a server built with the `onnx` feature
-    Onnx {
-        model: PathBuf,
-        provider: ProviderConfig,
-        output: ModelOutputConfig,
-        threshold: Option<f32>,
-        mean: Vec<f32>,
-        #[serde(rename = "std")]
-        standard_deviation: Vec<f32>,
-        halo: u32,
-        overlap: u32,
-        resolution: f64,
-    },
+    Onnx(OnnxConfig),
     // a random forest trained at load on the pixels under the labels
     Classifier {
         labels: Box<SourceConfig>,
@@ -632,7 +653,10 @@ impl Config {
                 LayerShape::Single(source) => {
                     check_branch(source, &layer.ops).map_err(named)?;
                 }
-                LayerShape::Fanin(_, inputs) => {
+                LayerShape::Fanin(fanin, inputs) => {
+                    if let FaninConfig::Onnx(onnx) = fanin {
+                        check_onnx(onnx).map_err(named)?;
+                    }
                     let input_classifies = inputs.iter().any(|input| {
                         input
                             .ops
@@ -690,29 +714,65 @@ pub(crate) const CLASSIFIER_IN_INPUT: &str =
     "a classifier trains on the layer's chain, so it goes in the layer's own ops, after the fanin";
 
 pub(crate) const ONNX_NOT_BUILT: &str =
-    "the onnx op needs a server built with the onnx feature, this one was built without it";
+    "an onnx model needs a server built with the onnx feature, this one was built without it";
+
+pub(crate) const BOXES_NEED_OUTPUTS: &str =
+    "output = \"boxes\" needs box_outputs = { boxes = .., scores = .., labels = .. }";
+
+pub(crate) const BOXES_NEED_A_THRESHOLD: &str =
+    "output = \"boxes\" needs a threshold, the lowest score a box is kept at";
 
 pub(crate) const CUDA_NOT_BUILT: &str =
     "provider = \"cuda\" needs a server built with the cuda feature, this one was built without it";
 
 pub(crate) fn uses_cuda(layers: &[LayerConfig]) -> bool {
-    layers
-        .iter()
-        .flat_map(|layer| {
-            layer
-                .ops
-                .iter()
-                .chain(layer.inputs.iter().flat_map(|input| &input.ops))
-        })
-        .any(|op| {
-            matches!(
-                op,
-                OpConfig::Onnx {
-                    provider: ProviderConfig::Cuda,
-                    ..
-                }
-            )
-        })
+    let mut models = layers.iter().flat_map(|layer| {
+        let fanin_model = match &layer.fanin {
+            Some(FaninConfig::Onnx(onnx)) => Some(onnx),
+            _ => None,
+        };
+        let op_models = layer
+            .ops
+            .iter()
+            .chain(layer.inputs.iter().flat_map(|input| &input.ops))
+            .filter_map(|op| match op {
+                OpConfig::Onnx(onnx) => Some(onnx),
+                _ => None,
+            });
+        fanin_model.into_iter().chain(op_models)
+    });
+    models.any(|onnx| matches!(onnx.provider, ProviderConfig::Cuda))
+}
+
+fn check_onnx(onnx: &OnnxConfig) -> Result<(), String> {
+    match (
+        onnx.output,
+        &onnx.box_outputs,
+        onnx.threshold,
+        &onnx.model_output,
+    ) {
+        (ModelOutputConfig::Values, _, Some(_), _) => {
+            return Err("an onnx threshold applies to output = \"classes\" or \"boxes\"".into());
+        }
+        (ModelOutputConfig::Boxes, None, _, _) => return Err(BOXES_NEED_OUTPUTS.into()),
+        (ModelOutputConfig::Boxes, _, None, _) => return Err(BOXES_NEED_A_THRESHOLD.into()),
+        (ModelOutputConfig::Boxes, _, _, Some(_)) => {
+            return Err(
+                "model_output names the output a raster comes from, boxes take box_outputs".into(),
+            );
+        }
+        (ModelOutputConfig::Classes | ModelOutputConfig::Values, Some(_), _, _) => {
+            return Err("box_outputs applies to output = \"boxes\"".into());
+        }
+        _ => {}
+    }
+    if cfg!(not(feature = "onnx")) {
+        return Err(ONNX_NOT_BUILT.into());
+    }
+    if matches!(onnx.provider, ProviderConfig::Cuda) && cfg!(not(feature = "cuda")) {
+        return Err(CUDA_NOT_BUILT.into());
+    }
+    Ok(())
 }
 
 /// what one source and the chain over it have to satisfy before the layer
@@ -774,22 +834,7 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
 fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
     for op in ops {
         match op {
-            OpConfig::Onnx {
-                output: ModelOutputConfig::Values,
-                threshold: Some(_),
-                ..
-            } => {
-                return Err("an onnx threshold applies to output = \"classes\"".into());
-            }
-            OpConfig::Onnx { .. } if cfg!(not(feature = "onnx")) => {
-                return Err(ONNX_NOT_BUILT.into());
-            }
-            OpConfig::Onnx {
-                provider: ProviderConfig::Cuda,
-                ..
-            } if cfg!(not(feature = "cuda")) => {
-                return Err(CUDA_NOT_BUILT.into());
-            }
+            OpConfig::Onnx(onnx) => check_onnx(onnx)?,
             OpConfig::Classifier { resolution, .. }
                 if !(resolution.is_finite() && *resolution > 0.0) =>
             {
@@ -960,7 +1005,11 @@ impl LayerConfig {
         if let Some(gray) = self.gray {
             return Ok((gray.min, gray.max));
         }
-        let mut range = self.source.as_ref().map(|_| DEFAULT_GRAY);
+        let mut range = match (&self.source, &self.fanin) {
+            (Some(_), _) => Some(DEFAULT_GRAY),
+            (None, Some(FaninConfig::Onnx(onnx))) => onnx.gray_range(),
+            (None, _) => None,
+        };
         for op in &self.ops {
             range = match op {
                 OpConfig::Bandmath { min, max, .. } => Some((*min, *max)),
@@ -968,8 +1017,8 @@ impl LayerConfig {
                 OpConfig::Aspect => Some(ASPECT_GRAY),
                 OpConfig::Viewshed { .. } => Some(VIEWSHED_GRAY),
                 OpConfig::Contours { .. } | OpConfig::Polygonize => Some(DEFAULT_GRAY),
+                OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
-                | OpConfig::Onnx { .. }
                 | OpConfig::Classifier { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
@@ -1043,6 +1092,10 @@ impl FaninConfig {
             )),
             FaninConfig::Combine { .. } if count != 2 => Err(format!(
                 "combine joins exactly two inputs, the layer names {count}"
+            )),
+            FaninConfig::Onnx(_) if count < 2 => Err(format!(
+                "an onnx fanin joins two or more inputs, the layer names {count}, \
+                 and a model with one input goes in the chain as an op"
             )),
             _ => Ok(()),
         }

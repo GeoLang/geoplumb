@@ -45,7 +45,7 @@ extern "C" __global__ void normalize(
     if (i >= plane) {
         return;
     }
-    unsigned char missing = 0;
+    unsigned char missing = absent[i];
     for (unsigned int c = 0; c < channels; c++) {
         float value = window[(size_t)c * plane + i];
         if (isnan(value)) {
@@ -56,6 +56,32 @@ extern "C" __global__ void normalize(
         }
     }
     absent[i] = missing;
+}
+
+extern "C" __global__ void absent_at_output(
+    const unsigned char* absent,
+    unsigned char* output_absent,
+    unsigned int input_size,
+    unsigned int output_size)
+{
+    unsigned int col = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (col >= output_size || row >= output_size) {
+        return;
+    }
+    unsigned char missing = 1;
+    if (output_size >= input_size) {
+        unsigned int factor = output_size / input_size;
+        missing = absent[(size_t)(row / factor) * input_size + col / factor];
+    } else {
+        unsigned int factor = input_size / output_size;
+        for (unsigned int dy = 0; dy < factor; dy++) {
+            for (unsigned int dx = 0; dx < factor; dx++) {
+                missing &= absent[(size_t)(row * factor + dy) * input_size + col * factor + dx];
+            }
+        }
+    }
+    output_absent[(size_t)row * output_size + col] = missing;
 }
 
 extern "C" __global__ void crop_prediction(

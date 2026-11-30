@@ -44,7 +44,7 @@ use geoplumb::elements::{
     Watershed, ZarrLayer, ZarrSrc, ZarrStore,
 };
 #[cfg(feature = "onnx")]
-use geoplumb::elements::{OnnxModel, OnnxModelConfig, Provider, ToClasses};
+use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 
@@ -280,6 +280,69 @@ pub fn build_layer_graph(
     })
 }
 
+#[cfg(feature = "onnx")]
+fn add_onnx(
+    graph: &mut Graph,
+    onnx: &config::OnnxConfig,
+    inputs: &[NodeId],
+) -> Result<NodeId, String> {
+    use config::ModelOutputConfig;
+
+    let head = match onnx.output {
+        ModelOutputConfig::Boxes => {
+            let names = onnx
+                .box_outputs
+                .as_ref()
+                .ok_or(config::BOXES_NEED_OUTPUTS)?;
+            ModelHead::Boxes(BoxOutputs {
+                boxes: names.boxes.clone(),
+                scores: names.scores.clone(),
+                labels: names.labels.clone(),
+                threshold: onnx.threshold.ok_or(config::BOXES_NEED_A_THRESHOLD)?,
+            })
+        }
+        ModelOutputConfig::Classes | ModelOutputConfig::Values => ModelHead::Raster {
+            output_name: onnx.model_output.clone(),
+        },
+    };
+    let model = OnnxModel::open(OnnxModelConfig {
+        path: onnx.model.clone(),
+        provider: match onnx.provider {
+            config::ProviderConfig::Cpu => Provider::Cpu,
+            #[cfg(feature = "cuda")]
+            config::ProviderConfig::Cuda => Provider::Cuda(
+                graph
+                    .cuda_device()
+                    .ok_or("provider = \"cuda\" needs a graph opened on a CUDA device")?
+                    .clone(),
+            ),
+            #[cfg(not(feature = "cuda"))]
+            config::ProviderConfig::Cuda => return Err(config::CUDA_NOT_BUILT.into()),
+        },
+        mean: onnx.mean.clone(),
+        standard_deviation: onnx.standard_deviation.clone(),
+        halo: onnx.halo,
+        overlap: onnx.overlap,
+        resolution: onnx.resolution,
+        head,
+    })
+    .map_err(|e| e.to_string())?;
+    let to_raster: Option<Box<dyn geoplumb::Transform>> = match onnx.output {
+        ModelOutputConfig::Classes => Some(Box::new(ToClasses {
+            rule: model
+                .class_rule(onnx.threshold)
+                .map_err(|e| e.to_string())?,
+        })),
+        ModelOutputConfig::Values => Some(Box::new(ToRaster)),
+        ModelOutputConfig::Boxes => None,
+    };
+    let output = model.add_to(graph, inputs).map_err(|e| e.to_string())?;
+    Ok(match to_raster {
+        Some(element) => graph.add_transform(output, element),
+        None => output,
+    })
+}
+
 struct LayerChain {
     node: NodeId,
     chain_crs: Crs,
@@ -317,6 +380,10 @@ fn add_layer_chain(
                 FaninConfig::Combine { op } => {
                     graph.add_fanin(&tips, Box::new(Combine::new((*op).into())))
                 }
+                #[cfg(feature = "onnx")]
+                FaninConfig::Onnx(onnx) => add_onnx(graph, onnx, &tips)?,
+                #[cfg(not(feature = "onnx"))]
+                FaninConfig::Onnx(_) => return Err(config::ONNX_NOT_BUILT.into()),
             };
             // the solver reprojects every later fan-in input onto the first one's crs
             (joined, input_crs[0], composite_info(&layer.name, infos))
@@ -402,52 +469,9 @@ fn add_ops(
                 graph.add_transform(node, Box::new(trained.classifier))
             }
             #[cfg(feature = "onnx")]
-            OpConfig::Onnx {
-                model,
-                provider,
-                output,
-                threshold,
-                mean,
-                standard_deviation,
-                halo,
-                overlap,
-                resolution,
-            } => {
-                let model = OnnxModel::open(OnnxModelConfig {
-                    path: model.clone(),
-                    provider: match provider {
-                        config::ProviderConfig::Cpu => Provider::Cpu,
-                        #[cfg(feature = "cuda")]
-                        config::ProviderConfig::Cuda => Provider::Cuda(
-                            graph
-                                .cuda_device()
-                                .ok_or("provider = \"cuda\" needs a graph opened on a CUDA device")?
-                                .clone(),
-                        ),
-                        #[cfg(not(feature = "cuda"))]
-                        config::ProviderConfig::Cuda => return Err(config::CUDA_NOT_BUILT.into()),
-                    },
-                    mean: mean.clone(),
-                    standard_deviation: standard_deviation.clone(),
-                    halo: *halo,
-                    overlap: *overlap,
-                    resolution: *resolution,
-                })
-                .map_err(|e| e.to_string())?;
-                let class_rule = match output {
-                    config::ModelOutputConfig::Classes => {
-                        Some(model.class_rule(*threshold).map_err(|e| e.to_string())?)
-                    }
-                    config::ModelOutputConfig::Values => None,
-                };
-                let scores = model.add_to(graph, node);
-                match class_rule {
-                    Some(rule) => graph.add_transform(scores, Box::new(ToClasses { rule })),
-                    None => graph.add_transform(scores, Box::new(ToRaster)),
-                }
-            }
+            OpConfig::Onnx(onnx) => add_onnx(graph, onnx, &[node])?,
             #[cfg(not(feature = "onnx"))]
-            OpConfig::Onnx { .. } => return Err(config::ONNX_NOT_BUILT.into()),
+            OpConfig::Onnx(_) => return Err(config::ONNX_NOT_BUILT.into()),
             OpConfig::Hillshade { azimuth, altitude } => {
                 graph.add_transform(node, Box::new(Hillshade::new(*azimuth, *altitude)))
             }

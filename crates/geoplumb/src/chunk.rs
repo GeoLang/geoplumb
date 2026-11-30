@@ -418,19 +418,18 @@ fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
     let clip = |coords: &[Coord]| {
         clip_polygon_rect(coords, bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y)
     };
-    let exterior = clip(p.exterior().coords());
-    if exterior.len() < 3 {
-        return None;
-    }
+    // sutherland-hodgman leaves a zero-area ring along the window edge for a polygon that only touches it
+    let enclosing = |coords: Vec<Coord>| {
+        let ring = Ring::new(coords);
+        (ring.area() > 0.0).then_some(ring)
+    };
+    let exterior = enclosing(clip(p.exterior().coords()))?;
     let holes = p
         .interiors()
         .iter()
-        .filter_map(|h| {
-            let c = clip(h.coords());
-            (c.len() >= 3).then(|| Ring::new(c))
-        })
+        .filter_map(|h| enclosing(clip(h.coords())))
         .collect();
-    Some(Polygon::new(Ring::new(exterior), holes))
+    Some(Polygon::new(exterior, holes))
 }
 
 #[derive(PartialEq, Clone, Copy)]

@@ -40,7 +40,7 @@ pub use self::cuda::{CudaDownload, CudaUpload};
 #[cfg(feature = "gdal")]
 pub use self::gdal::GdalSrc;
 #[cfg(feature = "onnx")]
-pub use self::onnx::{OnnxModel, OnnxModelConfig, Provider};
+pub use self::onnx::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider};
 #[cfg(feature = "wgpu")]
 pub use self::wgpu::{Download, Upload, WgpuConvolve};
 pub use algebra::{Combine, MapAlgebra};

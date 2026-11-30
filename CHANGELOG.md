@@ -2,6 +2,10 @@
 
 ## 2026-11-29
 
+- `OnnxModel` takes models with several inputs, as a fan-in whose links feed the model's inputs in order, `fanin = { kind = "onnx", ... }` in a layer file. Its output may be a whole multiple or fraction of the input's size or `[N, K]`, one value per window, served on a grid scaled to match. `ModelHead` picks the output: `Raster` serves the model's only output or the one `model_output` names, and `Boxes` reads three named outputs, corners, scores and integer labels, and serves each box above `threshold` whose centre falls in a window's kept pixels as a polygon in a vector layer, `output = "boxes"` with `box_outputs` in a layer file. All of it runs on `cuda` as well. `OnnxModel::add_to` takes a slice of input nodes and returns a `Result`
+- the solver checks every fan-in input against the fan-in's input set and splices an adapter chain into a later input that fails it, where only the first input used to get one
+- clipping a polygon to a window drops a ring the clip leaves with no area, so a polygon touching the window edge from outside gives no zero-width sliver
+
 - `geoplumb chips --count <n> --balanced` reads every cell's label first and takes each chip from the unused cell holding the most pixels of the class with the fewest pixels in the chips so far, so a rare class gets the cells richest in it
 - the `classifier` op saves its trained forest and accuracy report under `GEOPLUMB_DISK_CACHE` and reads it at the next start instead of training, keyed by the chain before the op, the label features and the op's settings. A chain with a time-varying source trains at every start. smartcore's `serde` feature adds typetag and erased-serde. `Engine::graph_identity` and `Engine::time_varying` are public
 

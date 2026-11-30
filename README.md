@@ -25,7 +25,7 @@ A served layer file can name these:
 - Point op: `idw`, which grids LAS or COPC points into one raster band.
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, and `classifier`, a random forest trained on labelled points or polygons when the layer starts. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed` and `stream_order`, each over a one-band DEM. See below.
-- Fan-in: several `input` entries, each with its own op chain, joined by `mosaic` or a two-input `combine`, with an optional chain after the join.
+- Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine` or an `onnx` model with several inputs, with an optional chain after the join.
 
 Source behaviour:
 
@@ -70,7 +70,28 @@ region = [381990.0, 5145210.0, 419010.0, 5183190.0]
 threshold = 1000350.0
 ```
 
-`onnx` runs a model on a grid of windows the size of its input and serves its output as classes or values. `mean` and `std` normalize each band, `(value - mean) / std`, and the band count must equal the model's input channels. `halo` drops that many pixels at each window edge, and `overlap` blends neighbouring windows over that many pixels with linear weights, the roles of Raster Vision's `crop_sz` and `stride`. `resolution` is the ground resolution the model was trained at, in the layer's crs units, and a request coarser than twice that is nodata. `output = "classes"` gives one band of class codes, through `threshold` on the sigmoid of a one-channel model or the argmax of a multi-channel one, and a model that outputs class codes passes them through. `output = "values"` gives the scores as f32 bands. `provider` is `cpu` or `cuda`. onnxruntime 1.20 or later is loaded when the layer starts, from `ORT_DYLIB_PATH` or the system library path. `cuda` needs a server built with the `cuda` feature and an onnxruntime built with the CUDA provider, and keeps the windows, the normalization and the blending on the GPU, with the layer's chunks counted against `GEOPLUMB_GPU_CACHE_BYTES`. Like `reclassify`, the layer names its own `gray` or `ramp`.
+`onnx` runs a model on a grid of windows the size of its input and serves its output as classes or values. `mean` and `std` normalize each band, `(value - mean) / std`, and the band count must equal the model's input channels. `halo` drops that many pixels at each window edge, and `overlap` blends neighbouring windows over that many pixels with linear weights, the roles of Raster Vision's `crop_sz` and `stride`. `resolution` is the ground resolution the model was trained at, in the layer's crs units, and a request coarser than twice that is nodata. `output = "classes"` gives one band of class codes, through `threshold` on the sigmoid of a one-channel model or the argmax of a multi-channel one, and a model that outputs class codes passes them through. `output = "values"` gives the scores as f32 bands. `provider` is `cpu` or `cuda`. onnxruntime 1.20 or later is loaded when the layer starts, from `ORT_DYLIB_PATH` or the system library path. `cuda` needs a server built with the `cuda` feature and an onnxruntime built with the CUDA provider, and keeps the windows, the normalization and the blending on the GPU, with the layer's chunks counted against `GEOPLUMB_GPU_CACHE_BYTES`. Like `reclassify`, a layer serving classes or values names its own `gray` or `ramp`.
+
+The model's inputs are f32 `[1, C, H, H]` or `[C, H, H]`. Its output is `[N, K, S, S]`, `[N, S, S]` or `[N, K]`, where `S` is a whole multiple or fraction of `H` and `[N, K]` is one value per window. The layer serves the output on a grid `H / S` times the input's pixel size, so a 4x super-resolution model serves pixels a quarter of the input's and an embedding model coarser ones. `halo` and `overlap` count input pixels and must each come to a whole number of output pixels. An output pixel covering several input pixels is nodata only when all of them are. A model with several outputs serves the one `model_output` names, and a model with one output takes no `model_output`.
+
+`output = "boxes"` serves object detections as polygons in a vector layer, from a model with three outputs named by `box_outputs`: f32 `[N, 4]` boxes as `x1, y1, x2, y2` in input pixels, f32 `[N]` scores and integer `[N]` labels, the outputs torchvision's detection models export. Non-maximum suppression has to be in the model. A box is kept when its score reaches `threshold` and its centre lies inside the window's kept pixels, past the halo, on a pixel with data. The window holding a box's centre is the only one that keeps it, so `overlap` must be 0 and `halo` gives each window the context to see the boxes reaching into it. Each box carries `class` and `score` properties, and a box crossing a tile edge is cut there with one feature id on both sides.
+
+```toml
+[[layer.op]]
+kind = "onnx"
+model = "/models/cars.onnx"
+provider = "cpu"
+output = "boxes"
+box_outputs = { boxes = "boxes", scores = "scores", labels = "labels" }
+threshold = 0.5
+mean = [123.7, 116.3, 103.5]
+std = [58.4, 57.1, 57.4]
+halo = 64
+overlap = 0
+resolution = 0.3
+```
+
+A model with several inputs is a fanin, `fanin = { kind = "onnx", ... }` with the op's keys, joining two or more `input` entries in the order of the model's inputs. `mean` and `std` list the channels of every input in that order, and each input's band count must equal its model input's channels. The inputs share the model's window grid, so every input's window covers the same ground.
 
 ```toml
 [[layer.op]]

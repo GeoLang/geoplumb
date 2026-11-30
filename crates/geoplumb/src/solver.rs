@@ -104,6 +104,20 @@ fn try_solve(graph: &Graph) -> Result<Outcome> {
                 [] => constraints[i].output_set(&CapsSet::any()),
                 ps => {
                     let coupling = constraints[i].coupled_fields();
+                    let input_set = constraints[i].input_set();
+                    // meet projects only the coupled fields of later inputs
+                    for &p in &ps[1..] {
+                        if links[p].intersect(&input_set).is_empty() {
+                            return plug_or_fail(
+                                &graph.adapters,
+                                &input_set,
+                                &links[p],
+                                None,
+                                p,
+                                i,
+                            );
+                        }
+                    }
                     let mut upstream = links[ps[0]].clone();
                     for &p in &ps[1..] {
                         let joined = meet(&upstream, &links[p], coupling);
@@ -119,11 +133,11 @@ fn try_solve(graph: &Graph) -> Result<Outcome> {
                         }
                         upstream = joined;
                     }
-                    let accepted = upstream.intersect(&constraints[i].input_set());
+                    let accepted = upstream.intersect(&input_set);
                     if accepted.is_empty() {
                         return plug_or_fail(
                             &graph.adapters,
-                            &constraints[i].input_set(),
+                            &input_set,
                             &upstream,
                             None,
                             ps[0],

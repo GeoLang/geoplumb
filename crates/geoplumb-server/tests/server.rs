@@ -2311,12 +2311,17 @@ fn config_parses_a_gdal_layers_value_kind() {
     ));
 }
 
-fn onnx_layer_file(dem: &str) -> String {
-    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../geoplumb/tests/onnx_fixture/box_sum.onnx")
+fn onnx_fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../geoplumb/tests/onnx_fixture")
+        .join(name)
         .display()
         .to_string()
-        .replace('\\', "/");
+        .replace('\\', "/")
+}
+
+fn onnx_layer_file(dem: &str) -> String {
+    let model = onnx_fixture("box_sum.onnx");
     format!(
         r#"
 [[layer]]
@@ -2428,6 +2433,114 @@ fn an_onnx_threshold_needs_classes_output() {
     let text =
         onnx_layer_file("/data/dem.tif").replace("output = \"classes\"", "output = \"values\"");
     let message = Config::parse(&text).unwrap_err();
+    assert!(message.contains("threshold"), "{message}");
+}
+
+fn boxes_layer_file(dem: &str) -> String {
+    let model = onnx_fixture("boxes.onnx");
+    format!(
+        r#"
+[[layer]]
+name = "boxes"
+source = {{ kind = "cog", path = "{dem}" }}
+
+[[layer.op]]
+kind = "onnx"
+model = "{model}"
+provider = "cpu"
+output = "boxes"
+box_outputs = {{ boxes = "boxes", scores = "scores", labels = "labels" }}
+threshold = 0.5
+mean = [500.0]
+std = [100.0]
+halo = 2
+overlap = 0
+resolution = {CELL}
+"#
+    )
+}
+
+#[cfg(feature = "onnx")]
+fn built_or_skipped(text: &str) -> Option<Router> {
+    let config = Config::parse(text).unwrap();
+    match Layer::build_all(config, 64 << 20, None, None) {
+        Ok(layers) => Some(router(layers, None)),
+        Err(e) if std::env::var("GEOPLUMB_REQUIRE_ONNX").is_ok_and(|value| value == "1") => {
+            panic!("GEOPLUMB_REQUIRE_ONNX is set: {e}")
+        }
+        Err(e) if e.to_string().contains("loading onnxruntime") => None,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[cfg(feature = "onnx")]
+#[tokio::test]
+async fn an_onnx_fanin_feeds_each_input_to_its_model_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let bands = dir.path().join("bands.tif");
+    std::fs::write(&bands, banded_dem_cog()).unwrap();
+    let bands = bands.display().to_string().replace('\\', "/");
+    let dem = write_dem(dir.path());
+    let model = onnx_fixture("two_inputs.onnx");
+    let text = format!(
+        r#"
+[[layer]]
+name = "pair"
+gray = {{ min = -300.0, max = 300.0 }}
+fanin = {{ kind = "onnx", model = "{model}", provider = "cpu", output = "values", mean = [500.0, 500.0, 1500.0], std = [100.0, 100.0, 100.0], halo = 2, overlap = 0, resolution = {CELL} }}
+
+[[layer.input]]
+source = {{ kind = "cog", path = "{dem}" }}
+
+[[layer.input]]
+source = {{ kind = "cog", path = "{bands}" }}
+"#
+    );
+    let Some(app) = built_or_skipped(&text) else {
+        return;
+    };
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let (status, body) = get(&app, &format!("/tiles/pair/12/{x}/{y}.png")).await;
+    assert_eq!(status, StatusCode::OK);
+    let distinct: std::collections::BTreeSet<u8> = opaque_grays(&body).into_iter().collect();
+    assert!(distinct.len() > 10, "the tile has only grays {distinct:?}");
+}
+
+#[cfg(feature = "onnx")]
+#[tokio::test]
+async fn an_onnx_boxes_layer_serves_the_kept_boxes_as_vector_tiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(app) = built_or_skipped(&boxes_layer_file(&write_dem(dir.path()))) else {
+        return;
+    };
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let (status, body) = get(&app, &format!("/tiles/boxes/12/{x}/{y}.mvt")).await;
+    assert_eq!(status, StatusCode::OK);
+    let layer = decoded_layer(&body, "boxes");
+    assert!(!layer.features.is_empty());
+    for feature in &layer.features {
+        let class = feature.attributes.get("class");
+        assert!(
+            matches!(
+                class,
+                Some(AttributeValue::Integer(1)) | Some(AttributeValue::Integer(4))
+            ),
+            "{class:?}"
+        );
+    }
+}
+
+#[test]
+fn onnx_boxes_need_their_outputs_and_a_threshold() {
+    let text = boxes_layer_file("/data/dem.tif");
+    let without_outputs = text.replace(
+        "box_outputs = { boxes = \"boxes\", scores = \"scores\", labels = \"labels\" }\n",
+        "",
+    );
+    let message = Config::parse(&without_outputs).unwrap_err();
+    assert!(message.contains("box_outputs"), "{message}");
+    let without_threshold = text.replace("threshold = 0.5\n", "");
+    let message = Config::parse(&without_threshold).unwrap_err();
     assert!(message.contains("threshold"), "{message}");
 }
 
