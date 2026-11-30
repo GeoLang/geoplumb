@@ -175,11 +175,18 @@ pub enum Expression {
     GeometryType,
     Property(String),
     Arithmetic {
-        field: String,
+        left: Box<Expression>,
         operator: ArithmeticOperator,
         operand: f64,
     },
     Literal(String),
+}
+
+fn arithmetic_left(text: &str) -> Expression {
+    match Expression::parse(text) {
+        left @ (Expression::Area | Expression::Length | Expression::VertexCount) => left,
+        _ => Expression::Property(text.to_string()),
+    }
 }
 
 fn arithmetic(text: &str) -> Option<Expression> {
@@ -192,7 +199,7 @@ fn arithmetic(text: &str) -> Option<Expression> {
         if let Some(position) = text.rfind(symbol) {
             let operand = text[position + 1..].trim().parse().ok()?;
             return Some(Expression::Arithmetic {
-                field: text[..position].trim().to_string(),
+                left: Box::new(arithmetic_left(text[..position].trim())),
                 operator,
                 operand,
             });
@@ -262,13 +269,14 @@ impl Expression {
     }
 
     pub fn reads_geometry(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Expression::Area
-                | Expression::Length
-                | Expression::VertexCount
-                | Expression::GeometryType
-        )
+            | Expression::Length
+            | Expression::VertexCount
+            | Expression::GeometryType => true,
+            Expression::Arithmetic { left, .. } => left.reads_geometry(),
+            Expression::Property(_) | Expression::Literal(_) => false,
+        }
     }
 
     pub fn evaluate(
@@ -293,10 +301,10 @@ impl Expression {
                 Ok(properties.get(field).cloned().unwrap_or(Value::Null))
             }
             Expression::Arithmetic {
-                field,
+                left,
                 operator,
                 operand,
-            } => match properties.get(field).and_then(Value::as_f64) {
+            } => match left.evaluate(geometry, properties)?.as_f64() {
                 Some(value) => json_number(operator.apply(value, *operand)),
                 None => Ok(Value::Null),
             },

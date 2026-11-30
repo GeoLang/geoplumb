@@ -2,6 +2,7 @@
 
 ## 2026-11-30
 
+- an `Expression` like `$area / 4047` applies the arithmetic to `$area`, `$length` or `$num_vertices`, where it used to look up a property named `$area` and give null. `VecExpression` refuses such a column, as it does `$area` alone
 - `vec_expression` layer op and `VecExpression`: computed columns, `expressions = { scaled = "depth * 2" }`, from `$prop.<column>`, a column with `*`, `/`, `+` or `-` and a number, or a literal string. `$area`, `$length`, `$num_vertices` and `$geom_type` fail at startup, since a tile fragment holds part of the feature. `Expression` parses and evaluates all seven forms on a whole feature, the same rules geodukt's `expression` transform uses
 
 ## 2026-11-29

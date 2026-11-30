@@ -637,7 +637,13 @@ async fn expression_adds_columns_chunk_by_chunk() {
 
 #[test]
 fn expression_refuses_geometry_measures_on_fragments() {
-    for text in ["$area", "$length", "$num_vertices", "$geom_type"] {
+    for text in [
+        "$area",
+        "$length",
+        "$num_vertices",
+        "$geom_type",
+        "$area / 4047",
+    ] {
         let error = VecExpression::new(vec![("m".to_string(), Expression::parse(text))])
             .err()
             .unwrap_or_else(|| panic!("{text} ran per fragment"));
@@ -661,6 +667,9 @@ fn expression_evaluates_each_form_on_a_whole_feature() {
     assert_eq!(value("$prop.name"), json!("x"));
     assert_eq!(value("$prop.missing"), serde_json::Value::Null);
     assert_eq!(value("population / 1000"), json!(1.0));
+    assert_eq!(value("$area / 2"), json!(3.0));
+    assert_eq!(value("$num_vertices + 1"), json!(12.0));
+    assert_eq!(value("$geom_type * 2"), serde_json::Value::Null);
     assert_eq!(value("population / 0"), json!(0.0));
     assert_eq!(value("name * 2"), serde_json::Value::Null, "not a number");
     assert_eq!(value(" just text "), json!("just text"));
