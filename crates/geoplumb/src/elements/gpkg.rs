@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::iso19111::{WktDialect, WktLayout};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
@@ -618,6 +620,7 @@ fn register_epsg_srs(
     connection: &Connection,
     crs: Crs,
     srs_id: i32,
+    srs_name: &str,
     definition: &str,
 ) -> std::result::Result<(), String> {
     let registered: Option<(String, i64)> = connection
@@ -634,7 +637,7 @@ fn register_epsg_srs(
             .execute(
                 "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
                  organization_coordsys_id, definition) VALUES (?1, ?2, 'EPSG', ?2, ?3)",
-                rusqlite::params![crs.to_string(), srs_id, definition],
+                rusqlite::params![srs_name, srs_id, definition],
             )
             .map(drop)
             .map_err(|e| e.to_string()),
@@ -740,15 +743,18 @@ pub fn write_geopackage(
     let columns = property_columns(features).map_err(write_error)?;
     let srs_id = i32::try_from(crs.0)
         .map_err(|_| write_error(format!("{crs} does not fit a geopackage srs_id")))?;
-    let definition = u16::try_from(crs.0)
-        .ok()
-        .and_then(crs_definitions::from_code)
-        .ok_or_else(|| {
-            write_error(format!(
-                "no well-known text for {crs}, which gpkg_spatial_ref_sys needs"
-            ))
-        })?
-        .wkt;
+    let missing_definition = |e: projicio_core::Error| {
+        write_error(format!(
+            "no well-known text for {crs}, which gpkg_spatial_ref_sys needs: {e}"
+        ))
+    };
+    let reference_system = create_coordinate_reference_system(crs.0).map_err(missing_definition)?;
+    let definition = reference_system
+        .to_wkt(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
+        .map_err(missing_definition)?;
+    let wgs84_definition = create_coordinate_reference_system(Crs::WGS84.0)
+        .and_then(|wgs84| wgs84.to_wkt(WktDialect::Wkt1Gdal, WktLayout::SingleLine))
+        .map_err(|e| write_error(format!("no well-known text for {}: {e}", Crs::WGS84)))?;
     let mut kinds = features.iter().map(|f| geometry_type_name(&f.geometry));
     let geometry_type = match kinds.next() {
         Some(first) if kinds.all(|kind| kind == first) => first,
@@ -818,7 +824,7 @@ pub fn write_geopackage(
             .execute(
                 "INSERT INTO gpkg_spatial_ref_sys VALUES ('WGS 84 geodetic', 4326, 'EPSG', 4326, ?1, \
                  'longitude/latitude coordinates in decimal degrees on the WGS 84 spheroid')",
-                [crs_definitions::EPSG_4326.wkt],
+                [&wgs84_definition],
             )
             .map_err(sql_error)?;
     } else {
@@ -828,7 +834,14 @@ pub fn write_geopackage(
     transaction
         .execute_batch(EXTENSIONS_TABLE)
         .map_err(sql_error)?;
-    register_epsg_srs(&transaction, crs, srs_id, definition).map_err(write_error)?;
+    register_epsg_srs(
+        &transaction,
+        crs,
+        srs_id,
+        reference_system.name(),
+        &definition,
+    )
+    .map_err(write_error)?;
     transaction
         .execute_batch(&format!(
             "CREATE TABLE {quoted_table} (\"{PRIMARY_KEY}\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \

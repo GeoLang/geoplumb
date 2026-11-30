@@ -2,6 +2,8 @@
 
 ## 2026-11-30
 
+- a shapefile `.prj` with no EPSG authority, as ESRI and GDAL write them, takes the EPSG code projicio's `identify` gives it when exactly one match has confidence 90 or more, as GDAL's shapefile driver does through `FindBestMatch`, where it used to fail asking for a crs. A `.prj` matching no single code still fails, naming that
+- `write_geopackage`, and so `geoplumb run` to a `.gpkg`, builds the `gpkg_spatial_ref_sys` definition from projicio's EPSG registry as single-line WKT1 GDAL, and sets `srs_name` to the CRS name as ogr2ogr does, where it used to be `EPSG:<code>`. The definition equals ogr2ogr's for a projected CRS with easting then northing axes. ogr2ogr also writes `AXIS` for a geographic CRS, a northing-first or polar CRS and the EPSG:4326 row, which projicio's WKT1 GDAL leaves out, as crs-definitions did. Any EPSG CRS projicio builds is accepted, where a code missing from crs-definitions 0.5.0 used to be refused. crs-definitions is no longer a dependency
 - an `Expression` like `$area / 4047` applies the arithmetic to `$area`, `$length` or `$num_vertices`, where it used to look up a property named `$area` and give null. `VecExpression` refuses such a column, as it does `$area` alone
 - `vec_expression` layer op and `VecExpression`: computed columns, `expressions = { scaled = "depth * 2" }`, from `$prop.<column>`, a column with `*`, `/`, `+` or `-` and a number, or a literal string. `$area`, `$length`, `$num_vertices` and `$geom_type` fail at startup, since a tile fragment holds part of the feature. `Expression` parses and evaluates all seven forms on a whole feature, the same rules geodukt's `expression` transform uses
 

@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use geoplumb::element::Source;
 use geoplumb::elements::{GpkgSrc, VecSrc, read_csv, read_shapefile, write_geopackage};
 use geoplumb::{Bbox, Crs, VectorChunk, VectorFeature, WindowReq};
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::iso19111::{WktDialect, WktLayout};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use shapefile::dbase::{FieldName, FieldValue, Record, TableWriterBuilder};
@@ -86,11 +88,18 @@ fn write_shapefile(dir: &Path) -> PathBuf {
     path
 }
 
+fn epsg_well_known_text(code: u32) -> String {
+    create_coordinate_reference_system(code)
+        .unwrap()
+        .to_wkt(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_shapefile_reads_its_prj_crs_holes_parts_and_typed_attributes() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_shapefile(dir.path());
-    std::fs::write(path.with_extension("prj"), crs_definitions::EPSG_32633.wkt).unwrap();
+    std::fs::write(path.with_extension("prj"), epsg_well_known_text(32633)).unwrap();
 
     let chunk = every_feature(&VecSrc::from_shapefile(&path, None).unwrap()).await;
     assert_eq!(chunk.crs, Crs(32633));
@@ -132,21 +141,35 @@ async fn a_shapefile_without_an_epsg_prj_takes_the_crs_it_is_given() {
         .to_string();
     assert!(missing.contains("pass a crs"), "{missing}");
 
-    // esri writes .prj files with no epsg authority
+    // `gdalsrsinfo -e` matches no epsg code for this transverse mercator
     std::fs::write(
         path.with_extension("prj"),
-        r#"PROJCS["WGS_1984_UTM_Zone_33N",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",15.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#,
+        r#"PROJCS["Custom_TM",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",123456.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",15.3],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#,
     )
     .unwrap();
     let unnamed = VecSrc::from_shapefile(&path, None)
         .err()
         .unwrap()
         .to_string();
-    assert!(unnamed.contains("names no epsg code"), "{unnamed}");
+    assert!(unnamed.contains("matches no single epsg code"), "{unnamed}");
 
     let chunk = every_feature(&VecSrc::from_shapefile(&path, Some(Crs(32633))).unwrap()).await;
     assert_eq!(chunk.crs, Crs(32633));
     assert_eq!(chunk.features.len(), 2);
+}
+
+#[tokio::test]
+async fn a_shapefile_with_an_esri_prj_takes_the_epsg_code_it_identifies_as() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_shapefile(dir.path());
+    // esri writes .prj files with no epsg authority, and `gdalsrsinfo -e` matches this one to EPSG:32633
+    std::fs::write(
+        path.with_extension("prj"),
+        r#"PROJCS["WGS_1984_UTM_Zone_33N",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",15.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#,
+    )
+    .unwrap();
+    let chunk = every_feature(&VecSrc::from_shapefile(&path, None).unwrap()).await;
+    assert_eq!(chunk.crs, Crs(32633));
 }
 
 fn write_named_point(dir: &Path, name: &str) -> PathBuf {
@@ -234,7 +257,7 @@ fn read_shapefile_returns_every_vertex_as_stored_and_the_prj_crs() {
     // VecSrc's window clip returns 0.3 as 0.30000000000000004 and drops the repeated vertex
     let stored = [(-0.1, 0.0), (0.3, 1.0), (0.3, 1.0), (0.7, 2.0)];
     let path = write_ferry(dir.path(), &stored);
-    std::fs::write(path.with_extension("prj"), crs_definitions::EPSG_32633.wkt).unwrap();
+    std::fs::write(path.with_extension("prj"), epsg_well_known_text(32633)).unwrap();
 
     let (collection, crs) = read_shapefile(&path, None).unwrap();
     assert_eq!(crs, Crs(32633));
@@ -288,7 +311,7 @@ fn a_symlinked_shapefile_file_is_refused_with_or_without_a_target() {
     for extension in ["shp", "shx", "dbf", "prj", "cpg"] {
         let dir = tempfile::tempdir().unwrap();
         let path = write_named_point(dir.path(), "Abidjan");
-        std::fs::write(path.with_extension("prj"), crs_definitions::EPSG_4326.wkt).unwrap();
+        std::fs::write(path.with_extension("prj"), epsg_well_known_text(4326)).unwrap();
         std::fs::write(path.with_extension("cpg"), "UTF-8").unwrap();
         let linked = path.with_extension(extension);
         let moved = dir.path().join(format!("moved.{extension}"));

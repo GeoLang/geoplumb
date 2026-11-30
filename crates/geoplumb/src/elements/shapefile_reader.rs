@@ -144,14 +144,31 @@ fn prj_crs(shp: &Path) -> Result<Crs> {
         }
         Err(e) => return Err(Error::Source(format!("{}: {e}", prj.display()))),
     }
-    projicio_core::epsg::parse_wkt_epsg(&wkt)
-        .map(Crs)
-        .ok_or_else(|| {
-            Error::Source(format!(
-                "{}: the well-known text names no epsg code, pass a crs",
-                prj.display()
-            ))
-        })
+    if let Some(code) = projicio_core::epsg::parse_wkt_epsg(&wkt) {
+        return Ok(Crs(code));
+    }
+    let projicio_error = |e: projicio_core::Error| Error::Source(format!("{}: {e}", prj.display()));
+    let identified = projicio_core::iso19111::Crs::from_wkt(&wkt)
+        .map_err(projicio_error)?
+        .identify()
+        .map_err(projicio_error)?;
+    // gdal's FindBestMatch takes the only match at confidence 90 or more
+    let confident: Vec<_> = identified.iter().filter(|m| m.confidence >= 90).collect();
+    let code = match confident.as_slice() {
+        [only] => only
+            .crs
+            .identifiers()
+            .iter()
+            .find(|identifier| identifier.code_space == "EPSG")
+            .and_then(|identifier| identifier.code.parse().ok()),
+        _ => None,
+    };
+    code.map(Crs).ok_or_else(|| {
+        Error::Source(format!(
+            "{}: the well-known text matches no single epsg code, pass a crs",
+            prj.display()
+        ))
+    })
 }
 
 // gdal's GetEncodingFromLDIDNumber, the code page each dbf language driver id names
