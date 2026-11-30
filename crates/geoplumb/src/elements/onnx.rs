@@ -27,6 +27,7 @@ use crate::cuda::CudaDevice;
 use crate::element::{Fanin, Transform};
 use crate::elements::file_stamp;
 use crate::elements::tensor::ClassRule;
+use crate::elements::time_stack::TimeStack;
 use crate::error::{Error, Result};
 use crate::graph::{Graph, NodeId};
 use crate::spill::Fnv1a;
@@ -96,6 +97,13 @@ pub struct OnnxModelConfig {
 struct ModelInput {
     name: String,
     channels: usize,
+    dates: Option<usize>,
+}
+
+impl ModelInput {
+    fn link_channels(&self) -> usize {
+        self.dates.unwrap_or(1) * self.channels
+    }
 }
 
 struct RasterOutput {
@@ -141,12 +149,12 @@ struct ModelShape {
 }
 
 impl ModelShape {
-    fn input_dims(&self, channels: usize) -> Vec<i64> {
-        let size = self.input_size as i64;
-        if self.batched {
-            vec![1, channels as i64, size, size]
-        } else {
-            vec![channels as i64, size, size]
+    fn input_dims(&self, input: &ModelInput) -> Vec<i64> {
+        let (size, channels) = (self.input_size as i64, input.channels as i64);
+        match (input.dates, self.batched) {
+            (Some(dates), _) => vec![1, dates as i64, channels, size, size],
+            (None, true) => vec![1, channels, size, size],
+            (None, false) => vec![channels, size, size],
         }
     }
 
@@ -357,11 +365,9 @@ impl OnnxModel {
             .iter()
             .zip(inputs)
             .map(|(input, values)| {
-                let tensor = TensorRef::from_array_view((
-                    self.shape.input_dims(input.channels),
-                    values.as_slice(),
-                ))
-                .map_err(onnx_error)?;
+                let tensor =
+                    TensorRef::from_array_view((self.shape.input_dims(input), values.as_slice()))
+                        .map_err(onnx_error)?;
                 Ok((Cow::from(input.name.as_str()), tensor.into()))
             })
             .collect()
@@ -492,7 +498,7 @@ impl OnnxModel {
                     TensorRefMut::<f32>::from_raw(
                         memory.clone(),
                         *pointer as *mut _,
-                        Shape::new(self.shape.input_dims(input.channels)),
+                        Shape::new(self.shape.input_dims(input)),
                     )
                 }
                 .map_err(onnx_error)?;
@@ -594,24 +600,27 @@ fn is_integer(element: TensorElementType) -> bool {
 
 fn model_input(input: &ort::value::Outlet) -> Result<(ModelInput, bool, usize)> {
     let shape = tensor_outlet(input.dtype());
-    let (batched, channels, height, width) = match shape {
+    let (batched, dates, channels, height, width) = match shape {
+        Some((TensorElementType::Float32, &[1 | -1, dates, channels, height, width])) => {
+            (true, Some(dates), channels, height, width)
+        }
         Some((TensorElementType::Float32, &[1 | -1, channels, height, width])) => {
-            (true, channels, height, width)
+            (true, None, channels, height, width)
         }
         Some((TensorElementType::Float32, &[channels, height, width])) => {
-            (false, channels, height, width)
+            (false, None, channels, height, width)
         }
         _ => {
             return Err(onnx_error(format!(
-                "input {} is {:?}, an f32 [1, C, H, H] or [C, H, H] tensor is supported",
+                "input {} is {:?}, an f32 [1, T, C, H, H], [1, C, H, H] or [C, H, H] tensor is supported",
                 input.name(),
                 input.dtype()
             )));
         }
     };
-    if channels < 1 || height < 1 || height != width {
+    if channels < 1 || height < 1 || height != width || dates.is_some_and(|dates| dates < 1) {
         return Err(onnx_error(format!(
-            "input {} is {:?}, a fixed square [1, C, H, H] or [C, H, H] is supported",
+            "input {} is {:?}, a fixed square [1, T, C, H, H], [1, C, H, H] or [C, H, H] is supported",
             input.name(),
             shape.map(|(_, dims)| dims)
         )));
@@ -619,6 +628,7 @@ fn model_input(input: &ort::value::Outlet) -> Result<(ModelInput, bool, usize)> 
     let input = ModelInput {
         name: input.name().to_string(),
         channels: channels as usize,
+        dates: dates.map(|dates| dates as usize),
     };
     Ok((input, batched, height as usize))
 }
@@ -894,9 +904,23 @@ impl OnnxModel {
                 halo_px: windows.model.config.halo as usize,
             })),
         };
-        let node = match inputs {
+        let stacked: Vec<NodeId> = inputs
+            .iter()
+            .zip(&windows.model.shape.inputs)
+            .map(|(node, input)| match input.dates {
+                Some(dates) if dates > 1 => graph.add_fanin(
+                    &vec![*node; dates],
+                    Box::new(TimeStack {
+                        steps: dates,
+                        channels: input.channels,
+                    }),
+                ),
+                _ => *node,
+            })
+            .collect();
+        let node = match stacked.as_slice() {
             [input] => graph.add_transform(*input, Box::new(windows)),
-            _ => graph.add_fanin(inputs, Box::new(windows)),
+            _ => graph.add_fanin(&stacked, Box::new(windows)),
         };
         Ok(match next {
             Some(element) => graph.add_transform(node, element),
@@ -1183,10 +1207,10 @@ impl ModelWindows {
         for (input, window) in self.model.shape.inputs.iter().zip(windows) {
             let values = window.system();
             let mut scaled = vec![0.0f32; values.len()];
-            for c in 0..input.channels {
+            for c in 0..input.link_channels() {
                 let (mean, standard_deviation) = (
-                    self.model.config.mean[first_channel + c],
-                    self.model.config.standard_deviation[first_channel + c],
+                    self.model.config.mean[first_channel + c % input.channels],
+                    self.model.config.standard_deviation[first_channel + c % input.channels],
                 );
                 for i in 0..plane {
                     let value = values[c * plane + i];
@@ -1329,7 +1353,9 @@ impl Transform for ModelWindows {
     }
 
     fn constraint(&self) -> Constraint {
-        self.windows_constraint(SetField::one(self.model.shape.inputs[0].channels as u16))
+        self.windows_constraint(SetField::one(
+            self.model.shape.inputs[0].link_channels() as u16
+        ))
     }
 
     fn output_grid(&self, input: &GridSpec) -> GridSpec {
@@ -1362,10 +1388,11 @@ impl Fanin for ModelWindows {
     fn configure(&mut self, inputs: &[Caps], _output: &Caps) -> Result<()> {
         for (caps, input) in inputs.iter().zip(&self.model.shape.inputs) {
             let channels = usize::from(caps.tensor().channels);
-            if channels != input.channels {
+            if channels != input.link_channels() {
                 return Err(onnx_error(format!(
                     "model input {} takes {} channels, the graph gives it {channels}",
-                    input.name, input.channels
+                    input.name,
+                    input.link_channels()
                 )));
             }
         }

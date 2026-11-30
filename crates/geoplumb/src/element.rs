@@ -51,6 +51,10 @@ pub trait Source: Send + Sync {
     /// req is chunk-aligned to `grid()` by the engine, the response must
     /// cover exactly that grid window
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>>;
+
+    fn refresh(&self) -> BoxFuture<'_, Result<Option<Bbox>>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub trait Transform: Send + Sync {
@@ -126,6 +130,10 @@ pub trait Fanin: Send + Sync {
 
     /// like `Source::time_varying`, ored with every input's
     fn time_varying(&self) -> bool {
+        false
+    }
+
+    fn plans_own_time(&self) -> bool {
         false
     }
 

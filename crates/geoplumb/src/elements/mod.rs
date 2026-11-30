@@ -15,6 +15,7 @@ pub mod gdal;
 pub mod gpkg;
 mod grib;
 pub mod hydrology;
+pub mod live;
 pub mod mosaic;
 pub mod netcdf;
 #[cfg(feature = "onnx")]
@@ -28,6 +29,7 @@ pub mod stac;
 mod stored_grid;
 pub mod tensor;
 pub mod terrain;
+pub mod time_stack;
 pub mod vec_ops;
 pub mod vector;
 pub mod viewshed;
@@ -53,6 +55,7 @@ pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
 pub use gpkg::{GpkgSrc, write_geopackage};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
+pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::NetcdfSrc;
 pub use points::{IdwGrid, LasSrc};
@@ -62,6 +65,7 @@ pub use shapefile_reader::read_shapefile;
 pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
+pub use time_stack::TimeStack;
 pub use vec_ops::{VecClip, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
 pub use viewshed::Viewshed;
@@ -78,7 +82,7 @@ pub use focal::{Focal, FocalOp};
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity
-pub(crate) fn file_stamp(path: &std::path::Path) -> String {
+pub fn file_stamp(path: &std::path::Path) -> String {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(e) => return format!("file_error={:?}", e.to_string()),

@@ -13,7 +13,7 @@ use geoplumb::caps::{
 };
 use geoplumb::element::{Source, Transform};
 use geoplumb::elements::stac::{format_rfc3339, parse_rfc3339};
-use geoplumb::elements::{Hillshade, Reproject};
+use geoplumb::elements::{Hillshade, Reproject, TimeStack, ToRaster};
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterChunk, TimeInterval, WindowReq};
 use terrano_core::Raster;
@@ -389,4 +389,61 @@ async fn timed_chunks_spill_and_reload_apart() {
     );
     drop(engine);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+fn time_stack_engine(steps: usize) -> (Engine, NodeId, Arc<Mutex<Vec<Option<TimeInterval>>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut g = Graph::new();
+    let clock = g.add_source(Box::new(ClockSrc {
+        varying: true,
+        reads: Arc::new(AtomicUsize::new(0)),
+        seen: seen.clone(),
+    }));
+    let stack = g.add_fanin(
+        &vec![clock; steps],
+        Box::new(TimeStack { steps, channels: 1 }),
+    );
+    let out = g.add_transform(stack, Box::new(ToRaster));
+    (Engine::new(g, 64 << 20).unwrap(), out, seen)
+}
+
+#[tokio::test]
+async fn a_time_stack_pulls_each_step_at_its_share_of_the_interval() {
+    let (engine, out, seen) = time_stack_engine(3);
+    let chunk = engine
+        .pull(out, req(window(0, 0, 16, 16), Some(june())))
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    let june = june();
+    let step_ms = (june.end_ms - june.start_ms) / 3;
+    let starts: Vec<i64> = (0..3).map(|k| june.start_ms + k * step_ms).collect();
+    for (k, start) in starts.iter().enumerate() {
+        let band = chunk.bands.band(k).unwrap().to_raster();
+        // f32 rounds millisecond stamps
+        let expected = f64::from(*start as f32);
+        assert!(band.data().iter().all(|v| *v == expected), "step {k}");
+    }
+    let mut times: Vec<TimeInterval> = seen.lock().unwrap().iter().map(|t| t.unwrap()).collect();
+    times.sort();
+    times.dedup();
+    let mut ends: Vec<i64> = starts[1..].to_vec();
+    ends.push(june.end_ms);
+    let expected: Vec<TimeInterval> = starts
+        .iter()
+        .zip(ends)
+        .map(|(start, end)| TimeInterval::new(*start, end))
+        .collect();
+    assert_eq!(times, expected);
+}
+
+#[tokio::test]
+async fn a_time_stack_pull_without_a_time_fails() {
+    let (engine, out, _) = time_stack_engine(2);
+    let error = engine
+        .pull(out, req(window(0, 0, 16, 16), None))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("pull time"), "{error}");
 }

@@ -12,7 +12,7 @@ use crate::element::Source;
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
-use crate::window::{GridSpec, WindowReq};
+use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use terrano_core::{CogReader, RangeRead, TypedBand};
 
@@ -55,6 +55,16 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
 
     pub fn bands(&self) -> u16 {
         self.bands
+    }
+
+    pub fn extent(&self) -> Bbox {
+        let base = &self.reader.levels()[0];
+        Bbox {
+            min_x: self.origin_x,
+            max_x: self.origin_x + base.width as f64 * base.pixel_width,
+            max_y: self.origin_y,
+            min_y: self.origin_y - base.height as f64 * base.pixel_height,
+        }
     }
 }
 
@@ -343,6 +353,14 @@ fn decimate(
 /// backoff
 pub struct HttpRange {
     url: String,
+    pinned: Option<PinnedVersion>,
+}
+
+struct PinnedVersion {
+    request_header: reqwest::header::HeaderName,
+    response_header: reqwest::header::HeaderName,
+    value: reqwest::header::HeaderValue,
+    length: u64,
 }
 
 const RANGE_ATTEMPTS: u32 = 3;
@@ -366,20 +384,59 @@ static FETCH_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::
 static TRANSFER_PERMITS: LazyLock<tokio::sync::Semaphore> =
     LazyLock::new(|| tokio::sync::Semaphore::new(MAX_PARALLEL_TRANSFERS));
 
+fn check_pinned_version(
+    pinned: &PinnedVersion,
+    headers: &reqwest::header::HeaderMap,
+) -> core::result::Result<(), String> {
+    let value = headers.get(&pinned.response_header);
+    if value != Some(&pinned.value) {
+        return Err(format!(
+            "{} is {value:?}, the file opened had {:?}",
+            pinned.response_header, pinned.value
+        ));
+    }
+    // http Content-Range has the form "bytes first-last/total"
+    let length = headers
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|range| range.to_str().ok())
+        .and_then(|range| range.rsplit_once('/'))
+        .and_then(|(_, total)| total.parse::<u64>().ok());
+    if length != Some(pinned.length) {
+        return Err(format!(
+            "the file is {length:?} bytes, the file opened was {}",
+            pinned.length
+        ));
+    }
+    Ok(())
+}
+
 /// one fetch attempt, the bool says whether the failure is transient
 async fn fetch_once(
-    url: &str,
+    range: &HttpRange,
     offset: u64,
     len: u64,
 ) -> core::result::Result<Vec<u8>, (bool, String)> {
     let end = offset + len - 1;
-    let resp = FETCH_CLIENT
-        .get(url)
-        .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"))
+    let mut request = FETCH_CLIENT
+        .get(&range.url)
+        .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
+    if let Some(pinned) = &range.pinned {
+        request = request.header(&pinned.request_header, &pinned.value);
+    }
+    let resp = request
         .send()
         .await
         .map_err(|e| (true, format!("range request failed: {e}")))?;
     let status = resp.status();
+    if status == reqwest::StatusCode::PRECONDITION_FAILED {
+        return Err((
+            false,
+            format!(
+                "{} changed since it was opened (status {status})",
+                range.url
+            ),
+        ));
+    }
     if status.is_client_error() || status.is_server_error() {
         let transient =
             status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
@@ -390,6 +447,14 @@ async fn fetch_once(
             false,
             format!("server ignored the range header (status {status})"),
         ));
+    }
+    if let Some(pinned) = &range.pinned {
+        check_pinned_version(pinned, resp.headers()).map_err(|detail| {
+            (
+                false,
+                format!("{} changed since it was opened, {detail}", range.url),
+            )
+        })?;
     }
     let bytes = resp
         .bytes()
@@ -453,11 +518,11 @@ where
 }
 
 async fn fetch_range(
-    url: &str,
+    range: &HttpRange,
     offset: u64,
     len: u64,
 ) -> core::result::Result<Vec<u8>, terrano_core::Error> {
-    retried(|| fetch_once(url, offset, len)).await
+    retried(|| fetch_once(range, offset, len)).await
 }
 
 /// process-wide budget for cached range bytes, compressed as fetched
@@ -585,14 +650,89 @@ impl RangeCache {
     }
 }
 
+fn head_headers(url: &str) -> Result<reqwest::header::HeaderMap> {
+    let named = |detail: String| Error::Source(format!("{url}: {detail}"));
+    FETCH_RT.block_on(async {
+        let resp = FETCH_CLIENT
+            .head(url)
+            .send()
+            .await
+            .map_err(|e| named(format!("head request failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(named(format!(
+                "head request failed: status {}",
+                resp.status()
+            )));
+        }
+        Ok(resp.headers().clone())
+    })
+}
+
 impl HttpRange {
     pub fn new(url: impl Into<String>) -> Self {
-        HttpRange { url: url.into() }
+        HttpRange {
+            url: url.into(),
+            pinned: None,
+        }
+    }
+
+    pub fn pinned(url: impl Into<String>) -> Result<Self> {
+        let url = url.into();
+        let headers = head_headers(&url)?;
+        // http If-Match never matches weak etags
+        let strong_etag = headers
+            .get(reqwest::header::ETAG)
+            .filter(|tag| !tag.as_bytes().starts_with(b"W/"));
+        let length = headers
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|length| length.to_str().ok())
+            .and_then(|length| length.parse().ok())
+            .ok_or_else(|| {
+                Error::Source(format!(
+                    "{url}: head response has no content length to pin reads to"
+                ))
+            })?;
+        let pinned = match (strong_etag, headers.get(reqwest::header::LAST_MODIFIED)) {
+            (Some(tag), _) => PinnedVersion {
+                request_header: reqwest::header::IF_MATCH,
+                response_header: reqwest::header::ETAG,
+                value: tag.clone(),
+                length,
+            },
+            (None, Some(modified)) => PinnedVersion {
+                request_header: reqwest::header::IF_UNMODIFIED_SINCE,
+                response_header: reqwest::header::LAST_MODIFIED,
+                value: modified.clone(),
+                length,
+            },
+            (None, None) => {
+                return Err(Error::Source(format!(
+                    "{url}: head response has no strong etag or last-modified to pin reads to"
+                )));
+            }
+        };
+        Ok(HttpRange {
+            url,
+            pinned: Some(pinned),
+        })
+    }
+
+    fn range_key(&self, offset: u64, len: u64) -> RangeKey {
+        let cached_as = match &self.pinned {
+            None => self.url.clone(),
+            Some(pinned) => format!(
+                "{} {} {}",
+                self.url,
+                String::from_utf8_lossy(pinned.value.as_bytes()),
+                pinned.length
+            ),
+        };
+        (cached_as, offset, len)
     }
 
     /// fetch one claimed range on the fetch runtime and publish it
     fn fetch_claimed(&self, key: &RangeKey) -> core::result::Result<Vec<u8>, terrano_core::Error> {
-        match FETCH_RT.block_on(fetch_range(&self.url, key.1, key.2)) {
+        match FETCH_RT.block_on(fetch_range(self, key.1, key.2)) {
             Ok(bytes) => {
                 let bytes = Arc::new(bytes);
                 RANGE_CACHE.publish(key, Some(bytes.clone()));
@@ -614,6 +754,26 @@ impl HttpRange {
                 reqwest::StatusCode::NOT_FOUND
             ))
         })
+    }
+
+    pub fn version(&self) -> Result<String> {
+        let headers = head_headers(&self.url)?;
+        let version: Vec<String> = [
+            reqwest::header::ETAG,
+            reqwest::header::LAST_MODIFIED,
+            reqwest::header::CONTENT_LENGTH,
+        ]
+        .iter()
+        .filter_map(|name| headers.get(name))
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect();
+        if version.is_empty() {
+            return Err(Error::Source(format!(
+                "{}: head response has no etag, last-modified or content length to watch",
+                self.url
+            )));
+        }
+        Ok(version.join(" "))
     }
 
     pub(crate) fn length_if_found(&self) -> Result<Option<u64>> {
@@ -690,7 +850,7 @@ impl RangeRead for HttpRange {
         let mut mine = Vec::new();
         let mut theirs = Vec::new();
         for (i, &(offset, len)) in ranges.iter().enumerate() {
-            let key = (self.url.clone(), offset, len);
+            let key = self.range_key(offset, len);
             match RANGE_CACHE.probe(&key) {
                 Probe::Ready(bytes) => out[i] = Some((*bytes).clone()),
                 Probe::Claimed => mine.push(i),
@@ -700,14 +860,13 @@ impl RangeRead for HttpRange {
 
         let mut first_err = None;
         if !mine.is_empty() {
-            let url = &self.url;
             let fetched = FETCH_RT.block_on(futures::future::join_all(mine.iter().map(|&i| {
                 let (offset, len) = ranges[i];
-                async move { (i, fetch_range(url, offset, len).await) }
+                async move { (i, fetch_range(self, offset, len).await) }
             })));
             for (i, result) in fetched {
                 let (offset, len) = ranges[i];
-                let key = (self.url.clone(), offset, len);
+                let key = self.range_key(offset, len);
                 match result {
                     Ok(bytes) => {
                         let bytes = Arc::new(bytes);
@@ -727,7 +886,7 @@ impl RangeRead for HttpRange {
 
         for i in theirs {
             let (offset, len) = ranges[i];
-            let key = (self.url.clone(), offset, len);
+            let key = self.range_key(offset, len);
             out[i] = Some(match RANGE_CACHE.get_or_claim(&key) {
                 Some(bytes) => (*bytes).clone(),
                 // the fetch that was in flight failed, this caller takes over

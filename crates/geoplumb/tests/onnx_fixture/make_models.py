@@ -144,3 +144,18 @@ save_graph(
         numpy_helper.from_array(np.array([1, 2, 3, 4], np.int64), "fixed_labels"),
     ],
 )
+
+# three dates of one channel weighted 1, 10 and 100 and summed
+save_graph(
+    "dates",
+    [tensor("image", [1, 3, 1, SIZE, SIZE])],
+    [tensor("scores", [1, 1, SIZE, SIZE])],
+    [
+        helper.make_node("Mul", ["image", "weights"], ["weighted"]),
+        helper.make_node("ReduceSum", ["weighted", "axes"], ["scores"], keepdims=0),
+    ],
+    [
+        numpy_helper.from_array(np.array([1, 10, 100], np.float32).reshape(1, 3, 1, 1, 1), "weights"),
+        numpy_helper.from_array(np.array([1], np.int64), "axes"),
+    ],
+)

@@ -35,6 +35,9 @@ async fn run() -> Result<(), String> {
     .await
     .expect("layer build panicked")?;
 
+    for refresh in layers.iter().filter_map(Layer::source_refresh) {
+        tokio::spawn(refresh);
+    }
     let bind = format!("0.0.0.0:{port}");
     let names: Vec<&str> = layers.iter().map(|l| l.info().name.as_str()).collect();
     println!(

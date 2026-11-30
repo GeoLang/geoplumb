@@ -29,6 +29,15 @@ impl Bbox {
         self.max_y - self.min_y
     }
 
+    pub fn union(&self, other: &Bbox) -> Bbox {
+        Bbox {
+            min_x: self.min_x.min(other.min_x),
+            min_y: self.min_y.min(other.min_y),
+            max_x: self.max_x.max(other.max_x),
+            max_y: self.max_y.max(other.max_y),
+        }
+    }
+
     pub fn expand(&self, margin: f64) -> Bbox {
         Bbox {
             min_x: self.min_x - margin,

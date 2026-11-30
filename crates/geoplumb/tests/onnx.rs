@@ -4,16 +4,22 @@ use std::path::PathBuf;
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
+use geoplumb::caps::Constraint;
 #[cfg(feature = "cuda")]
 use geoplumb::caps::Domain;
 use geoplumb::caps::ValueKind;
 use geoplumb::chunk::VectorFeature;
 #[cfg(feature = "cuda")]
 use geoplumb::cuda::CudaDevice;
+use geoplumb::element::Source;
 use geoplumb::elements::{
     BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, RasterSrc, ToRaster,
 };
-use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, WindowReq};
+use geoplumb::window::GridSpec;
+use geoplumb::{
+    Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterBands, RasterChunk, TimeInterval, WindowReq,
+};
 use terrano_core::{BandedRaster, Raster};
 use topoi_core::geojson::FeatureGeometry;
 
@@ -149,7 +155,10 @@ fn request(bbox: Bbox, resolution: f64) -> WindowReq {
 }
 
 async fn pull(engine: &Engine, node: NodeId, bbox: Bbox, resolution: f64) -> Vec<f64> {
-    let chunk = engine.pull(node, request(bbox, resolution)).await.unwrap();
+    first_band(engine.pull(node, request(bbox, resolution)).await.unwrap())
+}
+
+fn first_band(chunk: Chunk) -> Vec<f64> {
     chunk
         .raster()
         .unwrap()
@@ -604,4 +613,104 @@ async fn boxes_on_the_cuda_device_match_the_cpu_provider() {
         class_and_pixel_bounds(&from_cuda),
         class_and_pixel_bounds(&from_cpu)
     );
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn dated_value(col: usize, row: usize, day: i64) -> f64 {
+    value(col, row) + 0.25 * day as f64
+}
+
+struct PullDayOffsetSrc(RasterSrc);
+
+impl Source for PullDayOffsetSrc {
+    fn identity(&self) -> String {
+        format!("PullDayOffsetSrc {}", self.0.identity())
+    }
+
+    fn constraint(&self) -> Constraint {
+        self.0.constraint()
+    }
+
+    fn grid(&self) -> GridSpec {
+        self.0.grid()
+    }
+
+    fn time_varying(&self) -> bool {
+        true
+    }
+
+    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, geoplumb::Result<Chunk>> {
+        Box::pin(async move {
+            let day = req.time.expect("a dated pull has a time").start_ms / DAY_MS;
+            let chunk = self.0.read(req).await?.into_raster()?;
+            let mut band = chunk.bands.band(0).unwrap().to_raster().into_owned();
+            for v in band.data_mut() {
+                *v += 0.25 * day as f64;
+            }
+            Ok(Chunk::Raster(RasterChunk {
+                bands: RasterBands::from_rasters(vec![band])?,
+                ..chunk
+            }))
+        })
+    }
+}
+
+fn dates_engine(graph: Graph, model: OnnxModel, source: RasterSrc) -> (Engine, NodeId) {
+    let mut graph = graph;
+    let dated = graph.add_source(Box::new(PullDayOffsetSrc(source)));
+    let scores = model.add_to(&mut graph, &[dated]).unwrap();
+    let out = graph.add_transform(scores, Box::new(ToRaster));
+    (Engine::new(graph, 64 << 20).unwrap(), out)
+}
+
+async fn pull_three_days(engine: &Engine, node: NodeId) -> Vec<f64> {
+    let req = WindowReq {
+        time: Some(TimeInterval::new(0, 3 * DAY_MS)),
+        ..request(window(4, 4, 60, 44), CELL)
+    };
+    first_band(engine.pull(node, req).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_model_over_dates_gets_one_pull_per_date() {
+    let Some(model) = model("dates.onnx", 2, 0) else {
+        return;
+    };
+    let (engine, out) = dates_engine(Graph::new(), model, src());
+    let got = pull_three_days(&engine, out).await;
+    assert_close(&got, 56, |col, row| {
+        let (col, row) = (col + 4, row + 4);
+        let normalized = |day: i64| {
+            (dated_value(col, row, day) - f64::from(MEAN)) / f64::from(STANDARD_DEVIATION)
+        };
+        normalized(0) + 10.0 * normalized(1) + 100.0 * normalized(2)
+    });
+}
+
+#[cfg(feature = "cuda")]
+#[tokio::test]
+async fn a_model_over_dates_on_the_cuda_device_matches_the_cpu_provider() {
+    let Some(device) = cuda_device() else {
+        return;
+    };
+    let on_device =
+        OnnxModel::open(config("dates.onnx", 2, 0, Provider::Cuda(device.clone()))).unwrap();
+    let source = || holed_sources(1).remove(0);
+    let (cuda_engine, cuda_out) =
+        dates_engine(Graph::with_cuda(device, 64 << 20), on_device, source());
+    let (cpu_engine, cpu_out) = dates_engine(
+        Graph::new(),
+        open(config("dates.onnx", 2, 0, Provider::Cpu)).unwrap(),
+        source(),
+    );
+    let on_cuda = pull_three_days(&cuda_engine, cuda_out).await;
+    let on_cpu = pull_three_days(&cpu_engine, cpu_out).await;
+    assert!(on_cpu.iter().any(|v| v.is_nan()) && on_cpu.iter().any(|v| v.is_finite()));
+    for (i, (a, b)) in on_cuda.iter().zip(&on_cpu).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-4 || (a.is_nan() && b.is_nan()),
+            "pixel {i}: cuda {a} against cpu {b}"
+        );
+    }
 }

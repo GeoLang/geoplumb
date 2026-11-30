@@ -362,6 +362,18 @@ impl Engine {
             .unwrap_or(0)
     }
 
+    pub async fn refresh_sources(&self) -> Result<()> {
+        for (index, node) in self.nodes.iter().enumerate() {
+            let RtElem::Source(source) = &node.elem else {
+                continue;
+            };
+            if let Some(changed) = source.refresh().await? {
+                self.invalidate(NodeId(index), changed);
+            }
+        }
+        Ok(())
+    }
+
     /// declare a window of a node dirty: drop overlapping cache entries at
     /// the node and its descendants, publish one event per affected node
     pub fn invalidate(&self, node: NodeId, bbox: Bbox) {
@@ -386,7 +398,7 @@ impl Engine {
                     };
                     dirty[j] = Some(match dirty[j] {
                         None => spread,
-                        Some(prev) => union(prev, spread),
+                        Some(prev) => prev.union(&spread),
                     });
                 }
             }
@@ -649,7 +661,13 @@ impl Engine {
             RtElem::Fanin { parents, element } => {
                 let inputs =
                     futures::future::try_join_all(parents.iter().enumerate().map(|(k, p)| {
-                        self.pull_assembled(*p, element.plan(&out, k).with_time(out.time))
+                        let planned = element.plan(&out, k);
+                        let request = if element.plans_own_time() {
+                            planned
+                        } else {
+                            planned.with_time(out.time)
+                        };
+                        self.pull_assembled(*p, request)
                     }))
                     .await?;
                 let element = element.clone();
@@ -912,15 +930,6 @@ fn memory_domain(chunk: &Chunk) -> Domain {
 
 fn state_bytes_sub(total: &mut usize, bytes: usize) {
     *total = total.saturating_sub(bytes);
-}
-
-fn union(a: Bbox, b: Bbox) -> Bbox {
-    Bbox {
-        min_x: a.min_x.min(b.min_x),
-        min_y: a.min_y.min(b.min_y),
-        max_x: a.max_x.max(b.max_x),
-        max_y: a.max_y.max(b.max_y),
-    }
 }
 
 /// widen a bbox outward onto the pixel grid this origin and resolution

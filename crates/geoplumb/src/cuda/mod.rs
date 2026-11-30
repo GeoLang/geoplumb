@@ -8,6 +8,7 @@ use cudarc::driver::{
 
 use crate::chunk::WindowCopy;
 use crate::elements::onnx::{WindowGrid, packed_channels};
+use crate::elements::tensor::ClassRule;
 use crate::error::{Error, Result};
 
 const BLOCK_SIDE: u32 = 16;
@@ -21,6 +22,7 @@ pub struct CudaDevice {
     crop_prediction: CudaFunction,
     pack_prediction: CudaFunction,
     blend: CudaFunction,
+    classes: CudaFunction,
     codes_i64_to_float: CudaFunction,
     codes_i32_to_float: CudaFunction,
     codes_u8_to_float: CudaFunction,
@@ -97,6 +99,7 @@ impl CudaDevice {
             crop_prediction: function("crop_prediction")?,
             pack_prediction: function("pack_prediction")?,
             blend: function("blend")?,
+            classes: function("classes")?,
             codes_i64_to_float: function("codes_i64_to_float")?,
             codes_i32_to_float: function("codes_i32_to_float")?,
             codes_u8_to_float: function("codes_u8_to_float")?,
@@ -217,15 +220,18 @@ impl CudaDevice {
         standard_deviation: &CudaSlice<f32>,
         absent: &mut CudaSlice<u8>,
     ) -> Result<CudaSlice<f32>> {
-        let channels = mean.len();
         let plane = absent.len();
-        assert_eq!(
-            window.len(),
-            channels * plane,
-            "window and mask disagree in size"
+        let planes = window.len() / plane;
+        assert!(
+            window.len() == planes * plane && planes.is_multiple_of(mean.len()),
+            "window, mask and mean disagree in size"
         );
         let mut values = self.unwritten(window.len())?;
-        let (channels_word, plane_word) = (kernel_word(channels)?, kernel_word(plane)?);
+        let (channels_word, planes_word, plane_word) = (
+            kernel_word(mean.len())?,
+            kernel_word(planes)?,
+            kernel_word(plane)?,
+        );
         let mut launch = self.stream.launch_builder(&self.normalize);
         launch
             .arg(window)
@@ -234,6 +240,7 @@ impl CudaDevice {
             .arg(&mut values)
             .arg(absent)
             .arg(&channels_word)
+            .arg(&planes_word)
             .arg(&plane_word);
         unsafe { launch.launch(LaunchConfig::for_num_elems(plane_word)) }.map_err(cuda_error)?;
         Ok(values)
@@ -329,6 +336,32 @@ impl CudaDevice {
             .arg(&stride);
         unsafe { launch.launch(square_grid(stride)) }.map_err(cuda_error)?;
         Ok(blended)
+    }
+
+    pub(crate) fn classes(
+        &self,
+        scores: &CudaSlice<f32>,
+        channels: usize,
+        rule: ClassRule,
+    ) -> Result<CudaSlice<f32>> {
+        let plane = scores.len() / channels;
+        let mut classes = self.unwritten(plane)?;
+        let (rule, threshold): (u32, f32) = match rule {
+            ClassRule::SigmoidThreshold(threshold) => (0, threshold),
+            ClassRule::Argmax => (1, 0.0),
+            ClassRule::Codes => (2, 0.0),
+        };
+        let (channels, plane) = (kernel_word(channels)?, kernel_word(plane)?);
+        let mut launch = self.stream.launch_builder(&self.classes);
+        launch
+            .arg(scores)
+            .arg(&mut classes)
+            .arg(&channels)
+            .arg(&plane)
+            .arg(&rule)
+            .arg(&threshold);
+        unsafe { launch.launch(LaunchConfig::for_num_elems(plane)) }.map_err(cuda_error)?;
+        Ok(classes)
     }
 
     pub(crate) fn codes_to_float<T: ClassCode>(

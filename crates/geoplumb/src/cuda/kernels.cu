@@ -39,6 +39,7 @@ extern "C" __global__ void normalize(
     float* normalized,
     unsigned char* absent,
     unsigned int channels,
+    unsigned int planes,
     unsigned int plane)
 {
     unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -46,13 +47,13 @@ extern "C" __global__ void normalize(
         return;
     }
     unsigned char missing = absent[i];
-    for (unsigned int c = 0; c < channels; c++) {
+    for (unsigned int c = 0; c < planes; c++) {
         float value = window[(size_t)c * plane + i];
         if (isnan(value)) {
             missing = 1;
             normalized[(size_t)c * plane + i] = 0.0f;
         } else {
-            normalized[(size_t)c * plane + i] = (value - mean[c]) / standard_deviation[c];
+            normalized[(size_t)c * plane + i] = (value - mean[c % channels]) / standard_deviation[c % channels];
         }
     }
     absent[i] = missing;
@@ -178,6 +179,44 @@ extern "C" __global__ void blend(
         }
         blended[(size_t)c * stride * stride + (size_t)y * stride + x] = weight > 0.0f ? sum / weight : __int_as_float(0x7fc00000);
     }
+}
+
+extern "C" __global__ void classes(
+    const float* scores,
+    float* classes,
+    unsigned int channels,
+    unsigned int plane,
+    unsigned int rule,
+    float threshold)
+{
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= plane) {
+        return;
+    }
+    unsigned int best = 0;
+    float best_score = scores[i];
+    bool missing = isnan(best_score);
+    for (unsigned int c = 1; c < channels; c++) {
+        float score = scores[(size_t)c * plane + i];
+        missing = missing || isnan(score);
+        if (score > best_score) {
+            best = c;
+            best_score = score;
+        }
+    }
+    float first = scores[i];
+    float value;
+    // CudaDevice::classes passes rule 0 for a sigmoid threshold, 1 for the argmax, 2 for class codes
+    if (missing) {
+        value = __int_as_float(0x7fc00000);
+    } else if (rule == 0) {
+        value = 1.0f / (1.0f + expf(-first)) >= threshold ? 1.0f : 0.0f;
+    } else if (rule == 1) {
+        value = (float)best;
+    } else {
+        value = first;
+    }
+    classes[i] = value;
 }
 
 template <typename T>

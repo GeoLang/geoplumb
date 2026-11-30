@@ -80,7 +80,7 @@ pub enum LayerShape<'a> {
 pub enum FaninConfig {
     Mosaic,
     Combine { op: BinaryOpConfig },
-    Onnx(OnnxConfig),
+    Onnx(Box<OnnxConfig>),
 }
 
 /// the per-cell operation a `combine` runs over its two inputs, none of
@@ -153,6 +153,7 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
         nodata: Option<f64>,
+        poll_seconds: Option<u64>,
     },
     /// any raster gdal opens, in a server built with the `gdal` feature
     Gdal {
@@ -728,7 +729,7 @@ pub(crate) const CUDA_NOT_BUILT: &str =
 pub(crate) fn uses_cuda(layers: &[LayerConfig]) -> bool {
     let mut models = layers.iter().flat_map(|layer| {
         let fanin_model = match &layer.fanin {
-            Some(FaninConfig::Onnx(onnx)) => Some(onnx),
+            Some(FaninConfig::Onnx(onnx)) => Some(onnx.as_ref()),
             _ => None,
         };
         let op_models = layer
@@ -791,6 +792,12 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Cog { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(COG_NEEDS_ONE_LOCATION.into());
+        }
+        SourceConfig::Cog {
+            poll_seconds: Some(0),
+            ..
+        } => {
+            return Err("a cog polls at least every second, poll_seconds = 0 never waits".into());
         }
         SourceConfig::Las { .. } if !ops.iter().any(|op| matches!(op, OpConfig::Idw { .. })) => {
             return Err("the las source has no idw op, so the chain hands \
@@ -966,6 +973,24 @@ fn geometry_kind(geometry: &Option<FeatureGeometry>) -> &'static str {
 }
 
 impl LayerConfig {
+    pub fn poll_seconds(&self, layer_file: &[LayerConfig]) -> Option<u64> {
+        let cutlines = self.chain_ops().filter_map(|op| match op {
+            OpConfig::ClipRaster { cutline, .. } => cutline_layer(layer_file, cutline).ok(),
+            _ => None,
+        });
+        std::iter::once(self)
+            .chain(cutlines)
+            .flat_map(|layer| {
+                let inputs = layer.inputs.iter().map(|input| &input.source);
+                layer.source.iter().chain(inputs)
+            })
+            .filter_map(|source| match source {
+                SourceConfig::Cog { poll_seconds, .. } => *poll_seconds,
+                _ => None,
+            })
+            .min()
+    }
+
     fn chain_ops(&self) -> impl Iterator<Item = &OpConfig> {
         self.inputs
             .iter()

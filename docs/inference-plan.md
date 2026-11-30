@@ -112,9 +112,10 @@ pack of its output and `BlendWindows` run on the device, in NVRTC kernels on
 one stream that onnxruntime also runs on. The input is passed by device
 pointer. onnxruntime writes the output into its own device memory, copied
 once into a cudarc buffer, because ort 2.0.0-rc.15 deadlocks binding a
-borrowed device tensor to an `IoBinding`. `ToClasses` and `ToRaster` run
-after a download. It pays when several GPU steps run in a row: argmax on
-the device, one model feeding another, or wide embedding outputs. A wgpu to
+borrowed device tensor to an `IoBinding`. `ToClasses` takes the scores on
+the device and downloads only the class channel, and `ToRaster` runs after a
+download. It pays when several GPU steps run in a row: one model feeding
+another, or wide embedding outputs. A wgpu to
 CUDA adapter later ports `CudaExternalBuffer` from g2g-plugins.
 
 `ort` loads onnxruntime at run time (`load-dynamic`), so builds need
@@ -126,27 +127,33 @@ named by `ORT_DYLIB_PATH`. Fedora's package carries MIGraphX, not CUDA.
 A pull carries one interval, and the engine sets it on every input of a
 transform or fan-in. A time-series model needs T sub-intervals of it.
 
-`TimeStack` is a fan-in over T copies of one parent, `add_fanin(&[p; T])`.
-`plan(out, k)` returns input `k`'s window with sub-interval `k` of the pull
-interval, and the stacked output has T times C channels, date-major.
-`OnnxModel` reshapes the channels into a rank 5 input `[N, T, C, H, W]` when
-the model asks for one. Each date is a pull time at the parent, cached under
-its own key, so a sliding season reuses the months it shares. A `stac`
-parent turns each sub-interval into its composite, a monthly median say.
+A model input `[1, T, C, H, W]` takes T dates of C channels. `add_to` puts
+a `TimeStack` fan-in over T copies of the input node in front of it.
+`plan(out, k)` gives input `k` sub-interval `k` of T equal parts of the
+pull interval, and the stacked link has T times C channels, date-major,
+the memory layout of the rank 5 input, so the model reads it unchanged.
+`mean` and `std` are per C and repeat over the dates. Each date is a pull
+time at the parent, cached under its own key, so a sliding season reuses
+the parts it shares. A `stac` parent turns each part into its composite, a
+median say. Parts are equal splits of the interval, not calendar months.
+A pull with no time fails.
 
-The engine change is a `Fanin` method that marks its plans as setting their
-own time, so `compute_and_cache` stops overwriting it with the pull's.
-Change detection over a pull time needs the same thing: two inputs at two
-offsets from the pull interval.
+`Fanin::plans_own_time` marks a fan-in whose plans set their own time, so
+the engine keeps it in place of the pull's. Change detection over a pull
+time can use it too: two inputs at two offsets from the pull interval.
 
 ## Live data
 
 Periodic sources fit the pull engine: geostationary imagery every few
 minutes, radar every five, Sentinel every few days. A new acquisition is a
-dirty window, `Engine::invalidate` drops the model output over it, and
-subscribers pull again. The missing piece is a raster source that takes a
-new raster and calls `invalidate` itself. Frame-rate video belongs in
-glass2glass, whose detections can arrive here as a vector source.
+dirty window, `Engine::invalidate` drops the model output over it, and the
+next pull computes it again. `Source::refresh` returns the window a source
+changed, and `Engine::refresh_sources` invalidates it at every source node.
+`LiveSource` wraps a source with a version and an open function and opens
+it again when the version changes. The server's `cog` takes
+`poll_seconds` and polls a file's stamp or a url's HEAD headers. There is
+no push endpoint, and clients are not notified. Frame-rate video belongs
+in glass2glass, whose detections can arrive here as a vector source.
 
 ## Phases
 
@@ -184,6 +191,7 @@ Phase 3, other model shapes:
 
 Phase 4, time:
 
-- [ ] Fan-in plans that set their own time.
-- [ ] `TimeStack` and the rank 5 reshape.
-- [ ] A live raster source that invalidates on update.
+- [x] Fan-in plans that set their own time.
+- [x] `TimeStack` and the rank 5 input.
+- [x] A live raster source that invalidates on update, `poll_seconds` on
+      `cog` in the layer file.

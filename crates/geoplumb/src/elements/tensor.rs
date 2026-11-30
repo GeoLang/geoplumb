@@ -4,8 +4,8 @@
 
 use crate::bands::{RasterBands, narrowed_raster};
 use crate::caps::{
-    BandDtypes, BandKinds, Caps, CapsPattern, CapsSet, Constraint, Dtype, FieldMask, RasterPattern,
-    SetField, TensorDtype, TensorPattern, ValueKind,
+    BandDtypes, BandKinds, Caps, CapsPattern, CapsSet, Constraint, Domain, Dtype, FieldMask,
+    RasterPattern, SetField, TensorDtype, TensorPattern, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk, TensorChunk, TensorData};
 use crate::element::{Adapter, Transform};
@@ -275,6 +275,15 @@ pub struct ToClasses {
     pub rule: ClassRule,
 }
 
+fn checked_code(code: f32) -> Result<f64> {
+    if code.fract() != 0.0 || !(0.0..255.0).contains(&code) {
+        return Err(Error::Source(format!(
+            "to classes: {code} is not a class code from 0 to 254"
+        )));
+    }
+    Ok(f64::from(code))
+}
+
 impl ToClasses {
     fn class_of(&self, scores: &[f32]) -> Result<f64> {
         if scores.iter().any(|v| v.is_nan()) {
@@ -294,16 +303,39 @@ impl ToClasses {
                 }
                 Ok(best as f64)
             }
-            ClassRule::Codes => {
-                let code = scores[0];
-                if code.fract() != 0.0 || !(0.0..255.0).contains(&code) {
-                    return Err(Error::Source(format!(
-                        "to classes: {code} is not a class code from 0 to 254"
-                    )));
-                }
-                Ok(f64::from(code))
-            }
+            ClassRule::Codes => checked_code(scores[0]),
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    fn classes_on_device(
+        &self,
+        scores: &cudarc::driver::CudaSlice<f32>,
+        device: &crate::cuda::CudaDevice,
+        channels: usize,
+    ) -> Result<Vec<f64>> {
+        let classes = device.download(&device.classes(scores, channels, self.rule)?)?;
+        classes
+            .into_iter()
+            .map(|class| match self.rule {
+                ClassRule::Codes if !class.is_nan() => checked_code(class),
+                _ => Ok(f64::from(class)),
+            })
+            .collect()
+    }
+
+    fn classes_on_host(&self, input: &TensorChunk) -> Result<Vec<f64>> {
+        let plane = input.width() * input.height();
+        let values = input.system();
+        let mut scores = vec![0.0f32; input.channels as usize];
+        let mut classes = Vec::with_capacity(plane);
+        for i in 0..plane {
+            for (c, score) in scores.iter_mut().enumerate() {
+                *score = values[c * plane + i];
+            }
+            classes.push(self.class_of(&scores)?);
+        }
+        Ok(classes)
     }
 }
 
@@ -317,9 +349,14 @@ impl Transform for ToClasses {
             ClassRule::SigmoidThreshold(_) | ClassRule::Codes => SetField::one(1),
             ClassRule::Argmax => SetField::AtLeast(2),
         };
+        #[cfg(feature = "cuda")]
+        let domain = SetField::OneOf(vec![Domain::System, Domain::Cuda]);
+        #[cfg(not(feature = "cuda"))]
+        let domain = SetField::one(Domain::System);
         Constraint::Derived {
             input: CapsSet::one(CapsPattern::Tensor(TensorPattern {
                 channels,
+                domain,
                 ..TensorPattern::default()
             })),
             passthrough: FieldMask {
@@ -342,16 +379,13 @@ impl Transform for ToClasses {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.tensor()?.crop_to(&out.bbox)?;
         let (cols, rows) = (input.width(), input.height());
-        let plane = cols * rows;
-        let values = input.system();
-        let mut scores = vec![0.0f32; input.channels as usize];
-        let mut classes = Vec::with_capacity(plane);
-        for i in 0..plane {
-            for (c, score) in scores.iter_mut().enumerate() {
-                *score = values[c * plane + i];
+        let classes = match &input.data {
+            #[cfg(feature = "cuda")]
+            TensorData::Cuda { values, device } => {
+                self.classes_on_device(values, device, input.channels as usize)?
             }
-            classes.push(self.class_of(&scores)?);
-        }
+            _ => self.classes_on_host(&input)?,
+        };
         let classes = Raster::from_vec(cols, rows, classes, input.resolution, f64::NAN)?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,

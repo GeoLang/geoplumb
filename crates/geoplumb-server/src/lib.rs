@@ -38,10 +38,10 @@ use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, FlowAccumulation,
-    FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc, MapAlgebra, Mosaic,
-    NetcdfSrc, Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc,
-    StreamOrder, TensorConv, ToRaster, ToTensor, VecClip, VecFilter, VecSchema, VecSrc, Viewshed,
-    Watershed, ZarrLayer, ZarrSrc, ZarrStore,
+    FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc, LiveSource, MapAlgebra,
+    Mosaic, NetcdfSrc, OpenedSource, Polygonize, QualityMask, RasterSrc, Rasterize, Reproject,
+    Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor, VecClip, VecFilter, VecSchema,
+    VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -128,7 +128,7 @@ const DISK_BUDGET_FACTOR: usize = 8;
 /// one served layer: the graph is solved once at startup and the engine
 /// caches every chunk it computes for the process's life
 pub struct Layer {
-    engine: Engine,
+    engine: Arc<Engine>,
     node: NodeId,
     output: LayerOutput,
     info: LayerInfo,
@@ -235,7 +235,7 @@ impl Layer {
             }
         };
         Ok(Layer {
-            engine,
+            engine: Arc::new(engine),
             node,
             output,
             info,
@@ -250,6 +250,20 @@ impl Layer {
 
     pub fn info(&self) -> &LayerInfo {
         &self.info
+    }
+
+    pub fn source_refresh(&self) -> Option<impl Future<Output = ()> + Send + 'static> {
+        let interval = Duration::from_secs(self.config.poll_seconds(&self.layer_file)?);
+        let engine = Arc::clone(&self.engine);
+        let name = self.info.name.clone();
+        Some(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                if let Err(e) = engine.refresh_sources().await {
+                    eprintln!("layer {name}: {e}");
+                }
+            }
+        })
     }
 }
 
@@ -657,6 +671,16 @@ fn step_extent(steps: &[i64]) -> Option<TemporalExtent> {
         })
 }
 
+fn open_cog_file(
+    path: &Path,
+    value_kind: ValueKind,
+    nodata: Option<f64>,
+) -> Result<CogSrc<std::fs::File>, String> {
+    let named = |e: String| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| named(e.to_string()))?;
+    CogSrc::open(file, value_kind, nodata).map_err(|e| named(e.to_string()))
+}
+
 fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, LayerInfo), String> {
     let name = layer.to_string();
     match source {
@@ -665,21 +689,46 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             url,
             value_kind,
             nodata,
+            poll_seconds,
         } => {
             let value_kind = ValueKind::from(*value_kind);
-            let src: Box<dyn Source> = match (path, url) {
-                (Some(path), None) => {
-                    let named = |e: String| format!("{}: {e}", path.display());
-                    let file = std::fs::File::open(path).map_err(|e| named(e.to_string()))?;
-                    Box::new(
-                        CogSrc::open(file, value_kind, *nodata)
-                            .map_err(|e| named(e.to_string()))?,
-                    )
-                }
-                (None, Some(url)) => Box::new(
-                    CogSrc::open(HttpRange::new(url), value_kind, *nodata)
+            let nodata = *nodata;
+            let src: Box<dyn Source> = match (path.clone(), url.clone(), poll_seconds) {
+                (Some(path), None, None) => Box::new(open_cog_file(&path, value_kind, nodata)?),
+                (None, Some(url), None) => Box::new(
+                    CogSrc::open(HttpRange::new(&url), value_kind, nodata)
                         .map_err(|e| format!("{url}: {e}"))?,
                 ),
+                (Some(path), None, Some(_)) => {
+                    let watched = path.clone();
+                    let live = LiveSource::open(
+                        move || Ok(file_stamp(&watched)),
+                        move || {
+                            let source = open_cog_file(&path, value_kind, nodata)
+                                .map_err(geoplumb::Error::Source)?;
+                            Ok(OpenedSource {
+                                extent: source.extent(),
+                                source: Box::new(source),
+                            })
+                        },
+                    );
+                    Box::new(live.map_err(|e| e.to_string())?)
+                }
+                (None, Some(url), Some(_)) => {
+                    let watched = HttpRange::new(&url);
+                    let live = LiveSource::open(
+                        move || watched.version(),
+                        move || {
+                            let source =
+                                CogSrc::open(HttpRange::pinned(&url)?, value_kind, nodata)?;
+                            Ok(OpenedSource {
+                                extent: source.extent(),
+                                source: Box::new(source),
+                            })
+                        },
+                    );
+                    Box::new(live.map_err(|e| e.to_string())?)
+                }
                 _ => return Err(config::COG_NEEDS_ONE_LOCATION.into()),
             };
             Ok((

@@ -4,6 +4,8 @@
 
 #[path = "../../geoplumb/tests/gpkg_fixture/mod.rs"]
 mod gpkg_fixture;
+#[path = "../../geoplumb/tests/hosted_file/mod.rs"]
+mod hosted_file;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -726,8 +728,10 @@ fn config_parses_sources_ops_and_their_order() {
             url,
             value_kind,
             nodata,
+            poll_seconds,
         } => {
             assert_eq!(path.as_deref(), Some(Path::new("/data/dem.tif")));
+            assert_eq!(*poll_seconds, None);
             assert_eq!(*url, None);
             assert!(matches!(value_kind, ValueKindConfig::Continuous));
             assert_eq!(*nodata, None);
@@ -2542,6 +2546,113 @@ fn onnx_boxes_need_their_outputs_and_a_threshold() {
     let without_threshold = text.replace("threshold = 0.5\n", "");
     let message = Config::parse(&without_threshold).unwrap_err();
     assert!(message.contains("threshold"), "{message}");
+}
+
+fn lifted_dem_cog(lift: f64) -> Vec<u8> {
+    let values = dem_values().iter().map(|v| v + lift).collect();
+    let raster = Raster::from_vec(W, H, values, CELL, f64::NAN).unwrap();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    write_cog(&raster, &cog_params(), &mut buf).unwrap();
+    buf.into_inner()
+}
+
+fn write_lifted_dem(path: &Path, lift: f64) {
+    let staged = path.with_extension("staged");
+    std::fs::write(&staged, lifted_dem_cog(lift)).unwrap();
+    // reloads that read a file in the middle of a write get half a cog
+    std::fs::rename(&staged, path).unwrap();
+}
+
+#[tokio::test]
+async fn a_polled_cog_layer_serves_the_rewritten_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("radar.tif");
+    write_lifted_dem(&path, 0.0);
+    let text = format!(
+        r#"
+[[layer]]
+name = "radar"
+source = {{ kind = "cog", path = "{}", poll_seconds = 1 }}
+gray = {{ min = 0.0, max = 2000.0 }}
+"#,
+        path.display().to_string().replace('\\', "/")
+    );
+    let layers = Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, None, None).unwrap();
+    for refresh in layers.iter().filter_map(Layer::source_refresh) {
+        tokio::spawn(refresh);
+    }
+    let app = router(layers, None);
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let uri = format!("/tiles/radar/12/{x}/{y}.png");
+    let mean_gray = |body: &[u8]| {
+        let grays = opaque_grays(body);
+        grays.iter().map(|g| f64::from(*g)).sum::<f64>() / grays.len() as f64
+    };
+    let (_, before) = get(&app, &uri).await;
+    write_lifted_dem(&path, 1000.0);
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let (status, after) = get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let lift = mean_gray(&after) - mean_gray(&before);
+    assert!((lift - 127.5).abs() < 2.0, "the mean gray moved by {lift}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_polled_cog_url_layer_serves_the_replaced_file() {
+    let hosted = std::sync::Arc::new(std::sync::RwLock::new(hosted_file::HostedFile {
+        bytes: lifted_dem_cog(0.0),
+        etag: "\"first\"".into(),
+        honors_if_match: true,
+    }));
+    let url = hosted_file::host(hosted.clone()).await;
+    let text = format!(
+        r#"
+[[layer]]
+name = "radar"
+source = {{ kind = "cog", url = "{url}", poll_seconds = 1 }}
+gray = {{ min = 0.0, max = 2000.0 }}
+"#
+    );
+    // tokio panics when HttpRange blocks on its runtime from inside this one
+    let layers = tokio::task::spawn_blocking(move || {
+        Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, None, None).unwrap()
+    })
+    .await
+    .unwrap();
+    for refresh in layers.iter().filter_map(Layer::source_refresh) {
+        tokio::spawn(refresh);
+    }
+    let app = router(layers, None);
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let uri = format!("/tiles/radar/12/{x}/{y}.png");
+    let mean_gray = |body: &[u8]| {
+        let grays = opaque_grays(body);
+        grays.iter().map(|g| f64::from(*g)).sum::<f64>() / grays.len() as f64
+    };
+    let (_, before) = get(&app, &uri).await;
+    *hosted.write().unwrap() = hosted_file::HostedFile {
+        bytes: lifted_dem_cog(1000.0),
+        etag: "\"second\"".into(),
+        honors_if_match: true,
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let (status, after) = get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let lift = mean_gray(&after) - mean_gray(&before);
+    assert!((lift - 127.5).abs() < 2.0, "the mean gray moved by {lift}");
+}
+
+#[test]
+fn a_cog_polled_every_zero_seconds_fails_to_parse() {
+    let message = Config::parse(
+        r#"
+[[layer]]
+name = "radar"
+source = { kind = "cog", path = "/data/radar.tif", poll_seconds = 0 }
+"#,
+    )
+    .unwrap_err();
+    assert!(message.contains("poll_seconds"), "{message}");
 }
 
 #[cfg(not(feature = "gdal"))]

@@ -7,7 +7,7 @@ use geoplumb::caps::{
 };
 use geoplumb::cuda::CudaDevice;
 use geoplumb::element::Transform;
-use geoplumb::elements::{RasterSrc, ToRaster, ToTensor};
+use geoplumb::elements::{ClassRule, RasterSrc, ToClasses, ToRaster, ToTensor};
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
@@ -29,8 +29,8 @@ fn device() -> Option<Arc<CudaDevice>> {
     }
 }
 
-fn holed_src() -> RasterSrc {
-    let bands: Vec<Raster> = (0..CHANNELS)
+fn holed_src(band_count: usize) -> RasterSrc {
+    let bands: Vec<Raster> = (0..band_count)
         .map(|b| {
             let mut data = Vec::with_capacity(W * H);
             for row in 0..H {
@@ -96,7 +96,7 @@ struct Chain {
 }
 
 fn chain(graph: &mut Graph, domain: Domain) -> Chain {
-    let source = graph.add_source(Box::new(holed_src()));
+    let source = graph.add_source(Box::new(holed_src(CHANNELS)));
     let tensor = graph.add_transform(
         source,
         Box::new(ToTensor {
@@ -173,4 +173,93 @@ async fn cuda_chunks_count_against_the_gpu_budget() {
         gpu_bytes > 0 && gpu_bytes <= budget,
         "{gpu_bytes} gpu bytes cached against a {budget} byte budget"
     );
+}
+
+fn classes_chain(
+    graph: &mut Graph,
+    domain: Domain,
+    to_tensor: ToTensor,
+    rule: ClassRule,
+) -> NodeId {
+    let source = graph.add_source(Box::new(holed_src(to_tensor.scales.len())));
+    let tensor = graph.add_transform(source, Box::new(to_tensor));
+    let crop = graph.add_transform(tensor, Box::new(HaloCrop { domain }));
+    graph.add_transform(crop, Box::new(ToClasses { rule }))
+}
+
+async fn pulled_classes(engine: &Engine, node: NodeId) -> Vec<f64> {
+    let raster = engine
+        .pull(node, seam_request())
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    raster.bands.band(0).unwrap().to_raster().data().to_vec()
+}
+
+#[tokio::test]
+async fn classes_on_the_device_match_the_system_path_without_a_download() {
+    let Some(device) = device() else {
+        return;
+    };
+    let cells = (W * H) as f32;
+    // band b has the value b * W * H plus the cell index
+    let cases = || {
+        [
+            (
+                ToTensor {
+                    scales: vec![1.0, -1.0, 0.0],
+                    offsets: vec![0.0, 2.0 * cells, cells / 2.0],
+                },
+                ClassRule::Argmax,
+            ),
+            (
+                ToTensor {
+                    scales: vec![-1.0],
+                    offsets: vec![cells / 2.0],
+                },
+                ClassRule::SigmoidThreshold(0.5),
+            ),
+            (
+                ToTensor {
+                    scales: vec![0.0],
+                    offsets: vec![7.0],
+                },
+                ClassRule::Codes,
+            ),
+        ]
+    };
+    for ((system_tensor, rule), (cuda_tensor, _)) in cases().into_iter().zip(cases()) {
+        let mut g = Graph::new();
+        let system_classes = classes_chain(&mut g, Domain::System, system_tensor, rule);
+        let system = Engine::new(g, 64 << 20).unwrap();
+        let mut g = Graph::with_cuda(device.clone(), 64 << 20);
+        let cuda_classes = classes_chain(&mut g, Domain::Cuda, cuda_tensor, rule);
+        let cuda = Engine::new(g, 64 << 20).unwrap();
+        assert_eq!(
+            cuda.node_count(),
+            system.node_count() + 1,
+            "{rule:?}: the cuda graph splices more than its upload"
+        );
+
+        let want = pulled_classes(&system, system_classes).await;
+        let got = pulled_classes(&cuda, cuda_classes).await;
+        for (i, (x, y)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+                "{rule:?} cell {i}: cuda {x} vs system {y}"
+            );
+        }
+        assert!(
+            want.iter().any(|class| class.is_nan()),
+            "{rule:?}: no holes"
+        );
+        let expected: &[f64] = match rule {
+            ClassRule::Codes => &[7.0],
+            _ => &[0.0, 1.0],
+        };
+        for class in expected {
+            assert!(want.contains(class), "{rule:?}: no class {class}");
+        }
+    }
 }
