@@ -405,6 +405,9 @@ pub enum OpConfig {
         #[serde(default)]
         add: HashMap<String, Value>,
     },
+    VecExpression {
+        expressions: HashMap<String, String>,
+    },
     /// intersect every feature with the polygons of a geojson file, and
     /// drop the ones the cut leaves empty
     VecClip {
@@ -1062,6 +1065,7 @@ impl LayerConfig {
                 | OpConfig::Convolve { .. }
                 | OpConfig::VecFilter { .. }
                 | OpConfig::VecSchema { .. }
+                | OpConfig::VecExpression { .. }
                 | OpConfig::VecClip { .. } => range,
             };
         }

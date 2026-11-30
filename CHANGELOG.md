@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-30
+
+- `vec_expression` layer op and `VecExpression`: computed columns, `expressions = { scaled = "depth * 2" }`, from `$prop.<column>`, a column with `*`, `/`, `+` or `-` and a number, or a literal string. `$area`, `$length`, `$num_vertices` and `$geom_type` fail at startup, since a tile fragment holds part of the feature. `Expression` parses and evaluates all seven forms on a whole feature, the same rules geodukt's `expression` transform uses
+
 ## 2026-11-29
 
 - a `cog` source over a url pins its reads to the file it opened, as a polled one does, so a file replaced on the server fails tiles not yet cached where it used to be read at the old file's offsets. A url without a strong ETag or Last-Modified, or without Content-Length, fails at startup

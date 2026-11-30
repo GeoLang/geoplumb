@@ -1,5 +1,5 @@
-//! window-local vector to vector elements: property filter, schema map and
-//! boundary clip. each works fragment by fragment and never widens its
+//! window-local vector to vector elements: property filter, schema map,
+//! computed columns and boundary clip. each works fragment by fragment and never widens its
 //! request, so chunked output equals whole-window output and none of them
 //! needs a halo
 
@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, HashMap};
 use crate::caps::{CapsPattern, CapsSet, Constraint, VectorPattern};
 use crate::chunk::{Chunk, VectorChunk, VectorFeature};
 use crate::element::Transform;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::spill::{Fnv1a, write_polygon};
 use crate::window::WindowReq;
 use serde_json::Value;
-use topoi_core::{MultiPolygon, clip_to_boundary};
+use topoi_core::geojson::FeatureGeometry;
+use topoi_core::{MultiPolygon, Polygon, clip_to_boundary};
 
 fn vector_identity() -> Constraint {
     Constraint::Identity(CapsSet::one(CapsPattern::Vector(VectorPattern::default())))
@@ -142,6 +143,218 @@ impl Transform for VecSchema {
                 properties: self.map(&f.properties),
             })
             .collect();
+        Ok(same_window(out, input, features))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ArithmeticOperator {
+    Multiply,
+    Divide,
+    Add,
+    Subtract,
+}
+
+impl ArithmeticOperator {
+    fn apply(self, value: f64, operand: f64) -> f64 {
+        match self {
+            ArithmeticOperator::Multiply => value * operand,
+            ArithmeticOperator::Divide if operand == 0.0 => 0.0,
+            ArithmeticOperator::Divide => value / operand,
+            ArithmeticOperator::Add => value + operand,
+            ArithmeticOperator::Subtract => value - operand,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Expression {
+    Area,
+    Length,
+    VertexCount,
+    GeometryType,
+    Property(String),
+    Arithmetic {
+        field: String,
+        operator: ArithmeticOperator,
+        operand: f64,
+    },
+    Literal(String),
+}
+
+fn arithmetic(text: &str) -> Option<Expression> {
+    for (symbol, operator) in [
+        ('*', ArithmeticOperator::Multiply),
+        ('/', ArithmeticOperator::Divide),
+        ('+', ArithmeticOperator::Add),
+        ('-', ArithmeticOperator::Subtract),
+    ] {
+        if let Some(position) = text.rfind(symbol) {
+            let operand = text[position + 1..].trim().parse().ok()?;
+            return Some(Expression::Arithmetic {
+                field: text[..position].trim().to_string(),
+                operator,
+                operand,
+            });
+        }
+    }
+    None
+}
+
+fn json_number(value: f64) -> Result<Value> {
+    serde_json::Number::from_f64(value)
+        .map(Value::Number)
+        .ok_or_else(|| Error::Expression(format!("{value} has no json number")))
+}
+
+fn polygon_vertex_count(polygon: &Polygon) -> usize {
+    polygon.exterior().coords().len()
+        + polygon
+            .interiors()
+            .iter()
+            .map(|ring| ring.coords().len())
+            .sum::<usize>()
+}
+
+fn vertex_count(geometry: &FeatureGeometry) -> usize {
+    match geometry {
+        FeatureGeometry::Point(_) => 1,
+        FeatureGeometry::LineString(line) => line.coords().len(),
+        FeatureGeometry::Polygon(polygon) => polygon_vertex_count(polygon),
+        FeatureGeometry::MultiPoint(points) => points.points().len(),
+        FeatureGeometry::MultiLineString(lines) => lines
+            .linestrings()
+            .iter()
+            .map(|line| line.coords().len())
+            .sum(),
+        FeatureGeometry::MultiPolygon(polygons) => {
+            polygons.polygons().iter().map(polygon_vertex_count).sum()
+        }
+        FeatureGeometry::GeometryCollection(_) => 0,
+    }
+}
+
+fn geometry_type(geometry: &FeatureGeometry) -> &'static str {
+    match geometry {
+        FeatureGeometry::Point(_) => "Point",
+        FeatureGeometry::LineString(_) => "LineString",
+        FeatureGeometry::Polygon(_) => "Polygon",
+        FeatureGeometry::MultiPoint(_) => "MultiPoint",
+        FeatureGeometry::MultiLineString(_) => "MultiLineString",
+        FeatureGeometry::MultiPolygon(_) => "MultiPolygon",
+        FeatureGeometry::GeometryCollection(_) => "Unknown",
+    }
+}
+
+impl Expression {
+    pub fn parse(text: &str) -> Expression {
+        let text = text.trim();
+        match text {
+            "$area" => Expression::Area,
+            "$length" => Expression::Length,
+            "$num_vertices" => Expression::VertexCount,
+            "$geom_type" => Expression::GeometryType,
+            _ => match text.strip_prefix("$prop.") {
+                Some(field) => Expression::Property(field.to_string()),
+                None => arithmetic(text).unwrap_or_else(|| Expression::Literal(text.to_string())),
+            },
+        }
+    }
+
+    pub fn reads_geometry(&self) -> bool {
+        matches!(
+            self,
+            Expression::Area
+                | Expression::Length
+                | Expression::VertexCount
+                | Expression::GeometryType
+        )
+    }
+
+    pub fn evaluate(
+        &self,
+        geometry: &FeatureGeometry,
+        properties: &HashMap<String, Value>,
+    ) -> Result<Value> {
+        match self {
+            Expression::Area => json_number(match geometry {
+                FeatureGeometry::Polygon(polygon) => polygon.area(),
+                FeatureGeometry::MultiPolygon(polygons) => polygons.area(),
+                _ => 0.0,
+            }),
+            Expression::Length => json_number(match geometry {
+                FeatureGeometry::LineString(line) => line.length(),
+                FeatureGeometry::MultiLineString(lines) => lines.length(),
+                _ => 0.0,
+            }),
+            Expression::VertexCount => Ok(vertex_count(geometry).into()),
+            Expression::GeometryType => Ok(geometry_type(geometry).into()),
+            Expression::Property(field) => {
+                Ok(properties.get(field).cloned().unwrap_or(Value::Null))
+            }
+            Expression::Arithmetic {
+                field,
+                operator,
+                operand,
+            } => match properties.get(field).and_then(Value::as_f64) {
+                Some(value) => json_number(operator.apply(value, *operand)),
+                None => Ok(Value::Null),
+            },
+            Expression::Literal(text) => Ok(text.as_str().into()),
+        }
+    }
+}
+
+pub struct VecExpression {
+    columns: Vec<(String, Expression)>,
+}
+
+impl VecExpression {
+    pub fn new(mut columns: Vec<(String, Expression)>) -> Result<Self> {
+        if let Some((column, expression)) = columns.iter().find(|(_, e)| e.reads_geometry()) {
+            return Err(Error::Expression(format!(
+                "column '{column}' is {expression:?}, which measures the whole feature and a \
+                 fragment holds only part of it"
+            )));
+        }
+        columns.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(VecExpression { columns })
+    }
+}
+
+impl Transform for VecExpression {
+    fn identity(&self) -> String {
+        format!("VecExpression columns={:?}", self.columns)
+    }
+
+    fn constraint(&self) -> Constraint {
+        vector_identity()
+    }
+
+    fn plan(&self, out: &WindowReq) -> WindowReq {
+        *out
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        let input = input.vector()?;
+        let features = input
+            .features
+            .iter()
+            .map(|f| {
+                let mut properties = f.properties.clone();
+                for (column, expression) in &self.columns {
+                    properties.insert(
+                        column.clone(),
+                        expression.evaluate(&f.geometry, &f.properties)?,
+                    );
+                }
+                Ok(VectorFeature {
+                    id: f.id,
+                    geometry: f.geometry.clone(),
+                    properties,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(same_window(out, input, features))
     }
 }

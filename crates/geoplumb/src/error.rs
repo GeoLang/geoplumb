@@ -27,6 +27,8 @@ pub enum Error {
     Compute { node: NodeId, detail: String },
     #[error("reprojection failed: {0}")]
     Projection(String),
+    #[error("expression: {0}")]
+    Expression(String),
     #[error("chunk kind mismatch: expected {0}")]
     Kind(&'static str),
     #[error("gpu: {0}")]

@@ -66,7 +66,7 @@ pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
 pub use time_stack::TimeStack;
-pub use vec_ops::{VecClip, VecFilter, VecSchema};
+pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
 pub use viewshed::Viewshed;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};

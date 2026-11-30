@@ -7,7 +7,9 @@ use geoplumb::caps::{
     CapsPattern, CapsSet, Constraint, SetField, ValueKind, VectorCaps, VectorPattern,
 };
 use geoplumb::element::Transform;
-use geoplumb::elements::{RasterSrc, Reproject, VecClip, VecFilter, VecSchema, VecSrc};
+use geoplumb::elements::{
+    Expression, RasterSrc, Reproject, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+};
 use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Graph, VectorChunk, WindowReq};
 use projicio_core::Coord3d;
 use serde_json::json;
@@ -607,6 +609,66 @@ async fn schema_renames_drops_and_adds_chunk_by_chunk() {
     assert!(
         (polygon_area(&zone.geometry) - 560.0).abs() < 1e-9,
         "geometry is untouched"
+    );
+}
+
+fn expression() -> VecExpression {
+    VecExpression::new(vec![
+        ("half".to_string(), Expression::parse("v / 2")),
+        ("copy".to_string(), Expression::parse("$prop.kind")),
+        ("tag".to_string(), Expression::parse("vec")),
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn expression_adds_columns_chunk_by_chunk() {
+    let (chunked, source) = pull_through(Box::new(expression())).await;
+    let merged = chunked.dissolve();
+    let road = merged.features.iter().find(|f| f.id == 1).unwrap();
+    assert_eq!(road.properties.get("half"), Some(&json!(4.5)));
+    assert_eq!(road.properties.get("copy"), Some(&json!("road")));
+    assert_eq!(road.properties.get("tag"), Some(&json!("vec")));
+    assert_eq!(road.properties.get("v"), Some(&json!(9)), "kept");
+
+    let reference = whole_window(&expression(), &source);
+    assert_eq!(fingerprint(&chunked), fingerprint(&reference));
+}
+
+#[test]
+fn expression_refuses_geometry_measures_on_fragments() {
+    for text in ["$area", "$length", "$num_vertices", "$geom_type"] {
+        let error = VecExpression::new(vec![("m".to_string(), Expression::parse(text))])
+            .err()
+            .unwrap_or_else(|| panic!("{text} ran per fragment"));
+        assert!(error.to_string().contains("column 'm'"), "{error}");
+    }
+}
+
+#[test]
+fn expression_evaluates_each_form_on_a_whole_feature() {
+    let square = FeatureGeometry::Polygon(Polygon::new(rect(0.0, 0.0, 2.0, 3.0), vec![]));
+    let properties = props(&[("population", json!(1000)), ("name", json!("x"))]);
+    let value = |text: &str| {
+        Expression::parse(text)
+            .evaluate(&square, &properties)
+            .unwrap()
+    };
+    assert_eq!(value("$area"), json!(6.0));
+    assert_eq!(value("$length"), json!(0.0), "a polygon has no line length");
+    assert_eq!(value("$num_vertices"), json!(11));
+    assert_eq!(value("$geom_type"), json!("Polygon"));
+    assert_eq!(value("$prop.name"), json!("x"));
+    assert_eq!(value("$prop.missing"), serde_json::Value::Null);
+    assert_eq!(value("population / 1000"), json!(1.0));
+    assert_eq!(value("population / 0"), json!(0.0));
+    assert_eq!(value("name * 2"), serde_json::Value::Null, "not a number");
+    assert_eq!(value(" just text "), json!("just text"));
+    assert!(
+        Expression::parse("population * inf")
+            .evaluate(&square, &properties)
+            .is_err(),
+        "infinity has no json number"
     );
 }
 

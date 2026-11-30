@@ -600,6 +600,19 @@ kind = "rasterize"
 burn = { property = "fill" }
 
 [[layer]]
+name = "computed"
+source = { kind = "geojson", path = "GEOJSON_PATH" }
+gray = { min = 0.0, max = 4.0 }
+
+[[layer.op]]
+kind = "vec_expression"
+expressions = { level = "$prop.depth" }
+
+[[layer.op]]
+kind = "rasterize"
+burn = { property = "level" }
+
+[[layer]]
 name = "clipped"
 source = { kind = "geojson", path = "GEOJSON_PATH" }
 gray = { min = 0.0, max = 4.0 }
@@ -1781,7 +1794,7 @@ async fn every_vector_op_changes_the_features_the_rasterize_burns() {
 
     let mut grays: HashMap<&str, Vec<u8>> = HashMap::new();
     for name in [
-        "parcels", "filtered", "renamed", "dropped", "filled", "clipped",
+        "parcels", "filtered", "renamed", "dropped", "filled", "computed", "clipped",
     ] {
         let (status, png) = get(&app, &format!("/tiles/{name}/12/{x}/{y}.png")).await;
         assert_eq!(status, StatusCode::OK, "{name}");
@@ -1815,6 +1828,9 @@ async fn every_vector_op_changes_the_features_the_rasterize_burns() {
     for (i, g) in grays["filled"].iter().enumerate() {
         assert_eq!(*g, FILL_GRAY, "pixel {i}");
     }
+
+    // the computed `level` copies `depth`, so it burns what `depth` does
+    assert_eq!(grays["computed"], grays["parcels"]);
 
     // the boundary stops at 7.32, inside the tile, and holds only shallow
     // parcel, so the clip drops the rest
@@ -1876,12 +1892,34 @@ fn config_parses_every_vector_op() {
         other => panic!("unexpected ops: {other:?}"),
     }
 
+    match &ops_of("computed")[..] {
+        [
+            OpConfig::VecExpression { expressions },
+            OpConfig::Rasterize { .. },
+        ] => {
+            assert_eq!(expressions["level"], "$prop.depth");
+        }
+        other => panic!("unexpected ops: {other:?}"),
+    }
+
     match &ops_of("clipped")[..] {
         [OpConfig::VecClip { boundary }, OpConfig::Rasterize { .. }] => {
             assert!(boundary.ends_with("boundary.geojson"), "{boundary:?}");
         }
         other => panic!("unexpected ops: {other:?}"),
     }
+}
+
+#[test]
+fn a_vec_expression_measuring_geometry_fails_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = vec_ops_layer_file(dir.path()).replace("\"$prop.depth\"", "\"$area\"");
+    let config = Config::parse(&text).unwrap();
+    let error = match Layer::build_all(config, 64 << 20, None, None) {
+        Ok(_) => panic!("a tile fragment measured its area"),
+        Err(error) => error,
+    };
+    assert!(error.contains("column 'level'"), "{error}");
 }
 
 #[test]

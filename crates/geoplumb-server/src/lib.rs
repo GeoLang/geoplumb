@@ -37,11 +37,12 @@ use geoplumb::elements::GdalSrc;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, FlowAccumulation,
-    FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc, LiveSource, MapAlgebra,
-    Mosaic, NetcdfSrc, OpenedSource, Polygonize, QualityMask, RasterSrc, Rasterize, Reproject,
-    Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor, VecClip, VecFilter, VecSchema,
-    VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
+    FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc,
+    LiveSource, MapAlgebra, Mosaic, NetcdfSrc, OpenedSource, Polygonize, QualityMask, RasterSrc,
+    Rasterize, Reproject, Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor, VecClip,
+    VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc,
+    ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -562,6 +563,14 @@ fn add_ops(
                     add: add.clone(),
                 }),
             ),
+            OpConfig::VecExpression { expressions } => {
+                let columns = expressions
+                    .iter()
+                    .map(|(column, text)| (column.clone(), Expression::parse(text)))
+                    .collect();
+                let expression = VecExpression::new(columns).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(expression))
+            }
             OpConfig::VecClip { boundary } => {
                 let boundary = config::read_boundary(boundary)?;
                 graph.add_transform(node, Box::new(VecClip { boundary }))
