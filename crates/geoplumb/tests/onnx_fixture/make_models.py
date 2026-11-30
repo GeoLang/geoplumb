@@ -145,6 +145,44 @@ save_graph(
     ],
 )
 
+# masks in window pixels: an L with one pixel under the 0.5 cutoff, two
+# separate pieces, and a full box crossing the east edge of the kept centre
+instance_masks = np.zeros((3, 1, SIZE, SIZE), np.float32)
+instance_masks[0, 0, 2:8, 2:4] = 0.9
+instance_masks[0, 0, 6:8, 4:8] = 0.9
+instance_masks[0, 0, 3, 6] = 0.4
+instance_masks[1, 0, 9:11, 9:11] = 0.9
+instance_masks[1, 0, 12, 12] = 0.9
+instance_masks[2, 0, 4:8, 10:16] = 0.9
+save_graph(
+    "instances",
+    [tensor("image", [1, 1, SIZE, SIZE])],
+    [
+        tensor("boxes", ["N", 4]),
+        tensor("scores", ["N"]),
+        tensor("labels", ["N"], TensorProto.INT64),
+        tensor("masks", ["N", 1, SIZE, SIZE]),
+    ],
+    [
+        helper.make_node("ReduceSum", ["image"], ["sum"], keepdims=0),
+        helper.make_node("Mul", ["sum", "zero"], ["nothing"]),
+        helper.make_node("Add", ["fixed_boxes", "nothing"], ["boxes"]),
+        helper.make_node("Add", ["fixed_scores", "nothing"], ["scores"]),
+        helper.make_node("Identity", ["fixed_labels"], ["labels"]),
+        helper.make_node("Add", ["fixed_masks", "nothing"], ["masks"]),
+    ],
+    [
+        numpy_helper.from_array(np.zeros((), np.float32), "zero"),
+        numpy_helper.from_array(
+            np.array([[2, 2, 8, 8], [9, 9, 13, 13], [10, 4, 16, 8]], np.float32),
+            "fixed_boxes",
+        ),
+        numpy_helper.from_array(np.array([0.9, 0.9, 0.9], np.float32), "fixed_scores"),
+        numpy_helper.from_array(np.array([1, 2, 3], np.int64), "fixed_labels"),
+        numpy_helper.from_array(instance_masks, "fixed_masks"),
+    ],
+)
+
 # three dates of one channel weighted 1, 10 and 100 and summed
 save_graph(
     "dates",

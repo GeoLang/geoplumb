@@ -2534,6 +2534,32 @@ async fn an_onnx_boxes_layer_serves_the_kept_boxes_as_vector_tiles() {
     }
 }
 
+#[cfg(feature = "onnx")]
+#[tokio::test]
+async fn an_onnx_boxes_layer_with_masks_serves_the_mask_outlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = boxes_layer_file(&write_dem(dir.path()))
+        .replace(&onnx_fixture("boxes.onnx"), &onnx_fixture("instances.onnx"))
+        .replace(
+            "labels = \"labels\" }",
+            "labels = \"labels\", masks = \"masks\" }",
+        );
+    let Some(app) = built_or_skipped(&text) else {
+        return;
+    };
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let (status, body) = get(&app, &format!("/tiles/boxes/12/{x}/{y}.mvt")).await;
+    assert_eq!(status, StatusCode::OK);
+    let layer = decoded_layer(&body, "boxes");
+    let two_piece_masks = layer.features.iter().filter(|feature| {
+        let TileGeometry::Polygons(polygons) = &feature.geometry else {
+            panic!("an instance is polygons, got {:?}", feature.geometry);
+        };
+        feature.attributes.get("class") == Some(&AttributeValue::Integer(2)) && polygons.len() == 2
+    });
+    assert!(two_piece_masks.count() > 0);
+}
+
 #[test]
 fn onnx_boxes_need_their_outputs_and_a_threshold() {
     let text = boxes_layer_file("/data/dem.tif");

@@ -304,6 +304,7 @@ pub struct BoxOutputsConfig {
     pub boxes: String,
     pub scores: String,
     pub labels: String,
+    pub masks: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

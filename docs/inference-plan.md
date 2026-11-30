@@ -188,6 +188,8 @@ Phase 3, other model shapes:
 - [x] A `boxes` head to vector features, a box kept by the chunk holding
       its centre.
 - [x] One ONNX output chosen by name.
+- [x] Instance segmentation: `masks` on the `boxes` head, each kept box
+      served as the outline of its mask.
 
 Phase 4, time:
 

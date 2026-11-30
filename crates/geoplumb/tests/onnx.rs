@@ -110,9 +110,23 @@ fn boxes_config(provider: Provider) -> OnnxModelConfig {
             boxes: "boxes".into(),
             scores: "scores".into(),
             labels: "labels".into(),
+            masks: None,
             threshold: 0.5,
         }),
         ..config("boxes.onnx", 2, 0, provider)
+    }
+}
+
+fn instances_config(provider: Provider) -> OnnxModelConfig {
+    OnnxModelConfig {
+        head: ModelHead::Boxes(BoxOutputs {
+            boxes: "boxes".into(),
+            scores: "scores".into(),
+            labels: "labels".into(),
+            masks: Some("masks".into()),
+            threshold: 0.5,
+        }),
+        ..config("instances.onnx", 2, 0, provider)
     }
 }
 
@@ -612,6 +626,75 @@ async fn boxes_on_the_cuda_device_match_the_cpu_provider() {
     assert_eq!(
         class_and_pixel_bounds(&from_cuda),
         class_and_pixel_bounds(&from_cpu)
+    );
+}
+
+fn class_parts_and_pixel_area(features: &[VectorFeature]) -> Vec<(i64, usize, i64)> {
+    let mut parts: Vec<(i64, usize, i64)> = features
+        .iter()
+        .map(|feature| {
+            let (parts, area) = match &feature.geometry {
+                FeatureGeometry::Polygon(polygon) => (1, polygon.area()),
+                FeatureGeometry::MultiPolygon(polygons) => {
+                    (polygons.polygons().len(), polygons.area())
+                }
+                other => panic!("an instance is a polygon or multipolygon, got {other:?}"),
+            };
+            let class = feature.properties["class"].as_i64().unwrap();
+            (class, parts, (area / (CELL * CELL)).round() as i64)
+        })
+        .collect();
+    parts.sort();
+    parts
+}
+
+#[tokio::test]
+async fn instances_are_their_mask_outlines_kept_by_the_centre_window_and_cut_at_chunk_edges() {
+    let Some(model) = open(instances_config(Provider::Cpu)) else {
+        return;
+    };
+    let (engine, instances) = boxes_engine(model, src());
+    let chunk = pull_features(&engine, instances, window(12, 12, 24, 24), CELL).await;
+    assert_eq!(
+        class_parts_and_pixel_area(&chunk),
+        vec![(1, 1, 20), (2, 2, 5), (3, 1, 8), (3, 1, 16)]
+    );
+    let west = pull_features(&engine, instances, window(0, 12, 12, 24), CELL).await;
+    let piece_with_area = |features: &[VectorFeature], area: i64| {
+        features
+            .iter()
+            .find(|feature| {
+                class_parts_and_pixel_area(std::slice::from_ref(feature)) == vec![(3, 1, area)]
+            })
+            .unwrap()
+            .id
+    };
+    assert_eq!(piece_with_area(&west, 16), piece_with_area(&chunk, 8));
+}
+
+#[cfg(feature = "cuda")]
+#[tokio::test]
+async fn instances_on_the_cuda_device_match_the_cpu_provider() {
+    let Some(device) = cuda_device() else {
+        return;
+    };
+    let model = OnnxModel::open(instances_config(Provider::Cuda(device.clone()))).unwrap();
+    let mut g = Graph::with_cuda(device, 64 << 20);
+    let raster = g.add_source(Box::new(holed_sources(1).remove(0)));
+    let on_device = model.add_to(&mut g, &[raster]).unwrap();
+    let cuda_engine = Engine::new(g, 64 << 20).unwrap();
+    let (cpu_engine, on_cpu) = boxes_engine(
+        open(instances_config(Provider::Cpu)).unwrap(),
+        holed_sources(1).remove(0),
+    );
+
+    let bbox = window(0, 0, W, H);
+    let from_cuda = pull_features(&cuda_engine, on_device, bbox, CELL).await;
+    let from_cpu = pull_features(&cpu_engine, on_cpu, bbox, CELL).await;
+    assert!(!from_cpu.is_empty());
+    assert_eq!(
+        class_parts_and_pixel_area(&from_cuda),
+        class_parts_and_pixel_area(&from_cpu)
     );
 }
 

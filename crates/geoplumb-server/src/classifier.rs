@@ -9,7 +9,7 @@ use geoplumb::{Crs, Engine, Graph};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
 use crate::config::{LayerConfig, SourceConfig};
-use crate::{DEFAULT_CACHE_BYTES, add_layer_chain, source_crs};
+use crate::{ChainFiles, DEFAULT_CACHE_BYTES, add_layer_chain, source_crs};
 
 pub(crate) struct ClassifierTraining<'a> {
     pub labels: &'a SourceConfig,
@@ -104,9 +104,8 @@ fn save_forest(path: &Path, trained: &TrainedClassifier) -> Result<(), String> {
 pub(crate) fn train_classifier(
     graph: Graph,
     image_layer: &LayerConfig,
-    layer_file: &[LayerConfig],
     training: &ClassifierTraining<'_>,
-    forest_dir: Option<&Path>,
+    files: ChainFiles<'_>,
 ) -> Result<TrainedClassifier, String> {
     let (collection, labels_crs) = read_labels(training.labels)?;
     let labels = labels_from_features(&collection, training.property, labels_crs, training.crs)
@@ -118,11 +117,12 @@ pub(crate) fn train_classifier(
         )
     });
     let mut graph = graph;
-    let image = add_layer_chain(&mut graph, image_layer, layer_file, forest_dir)?;
+    let image = add_layer_chain(&mut graph, image_layer, files)?;
     let onto_grid = Reproject::onto_grid(training.crs, 0.0, 0.0, training.resolution);
     let node = graph.add_transform(image.node, Box::new(onto_grid));
     let engine = Engine::new(graph, DEFAULT_CACHE_BYTES).map_err(|e| e.to_string())?;
-    let forest_path = forest_dir
+    let forest_path = files
+        .forest_dir
         .filter(|_| !engine.time_varying(node))
         .map(|dir| {
             let key = training_key(

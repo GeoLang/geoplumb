@@ -14,8 +14,9 @@ use ort::session::{
 };
 use ort::value::{DynValue, TensorElementType, TensorRef, ValueType};
 use serde_json::Value;
+use terrano_core::{Raster, polygonize};
 use topoi_core::geojson::FeatureGeometry;
-use topoi_core::{Coord, Polygon, Ring};
+use topoi_core::{Coord, MultiPolygon, Polygon, Ring};
 
 use crate::caps::{
     Caps, CapsPattern, CapsSet, Constraint, Domain, FieldMask, SetField, TensorDtype,
@@ -73,7 +74,17 @@ pub struct BoxOutputs {
     pub boxes: String,
     pub scores: String,
     pub labels: String,
+    pub masks: Option<String>,
     pub threshold: f32,
+}
+
+impl BoxOutputs {
+    fn output_names(&self) -> Vec<&String> {
+        [&self.boxes, &self.scores, &self.labels]
+            .into_iter()
+            .chain(&self.masks)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +185,7 @@ struct Detection {
     corners: [f32; 4],
     score: f32,
     label: i64,
+    mask: Option<Vec<f32>>,
 }
 
 #[cfg(feature = "cuda")]
@@ -384,12 +396,12 @@ impl OnnxModel {
     }
 
     fn run_boxes(&self, names: &BoxOutputs, inputs: &[Vec<f32>]) -> Result<Vec<Detection>> {
-        let options = selected_outputs(&[&names.boxes, &names.scores, &names.labels])?;
+        let options = selected_outputs(&names.output_names())?;
         self.with_session(|session| {
             let outputs = session
                 .run_with_options(self.host_inputs(inputs)?, &options)
                 .map_err(onnx_error)?;
-            detections(&outputs, names)
+            detections(&outputs, names, self.shape.input_size)
         })
     }
 
@@ -465,7 +477,7 @@ impl OnnxModel {
         inputs: &[CudaSlice<f32>],
     ) -> Result<Vec<Detection>> {
         let memory = device_memory(&cuda.device)?;
-        let options = selected_outputs(&[&names.boxes, &names.scores, &names.labels])?;
+        let options = selected_outputs(&names.output_names())?;
         let stream = cuda.device.stream();
         self.with_session(|session| {
             let pointers: Vec<_> = inputs
@@ -476,7 +488,7 @@ impl OnnxModel {
             let outputs = session
                 .run_with_options(self.device_inputs(&memory, &pointers)?, &options)
                 .map_err(onnx_error)?;
-            detections(&outputs, names)
+            detections(&outputs, names, self.shape.input_size)
         })
     }
 
@@ -658,7 +670,7 @@ fn model_shape(session: &Session, head: &ModelHead) -> Result<ModelShape> {
             Head::Raster(raster_output(session, output_name.as_deref(), input_size)?)
         }
         ModelHead::Boxes(names) => {
-            box_outputs(session, names)?;
+            box_outputs(session, names, input_size)?;
             Head::Boxes(names.clone())
         }
     };
@@ -754,7 +766,7 @@ fn raster_output(
     })
 }
 
-fn box_outputs(session: &Session, names: &BoxOutputs) -> Result<()> {
+fn box_outputs(session: &Session, names: &BoxOutputs, input_size: usize) -> Result<()> {
     let outlet = |name: &str| -> Result<(TensorElementType, Vec<i64>)> {
         let output = named_output(session, name)?;
         let (element, dims) = tensor_outlet(output.dtype())
@@ -777,6 +789,25 @@ fn box_outputs(session: &Session, names: &BoxOutputs) -> Result<()> {
             "outputs {} {boxes:?}, {} {scores:?} and {} {labels:?} must be f32 [N, 4] boxes, \
              f32 [N] scores and integer [N] labels",
             names.boxes, names.scores, names.labels
+        )));
+    }
+    let Some(masks_name) = &names.masks else {
+        return Ok(());
+    };
+    let masks = outlet(masks_name)?;
+    let size = input_size as i64;
+    let side_fits = |side: i64| side == size || side < 0;
+    let masks_fit = masks.0 == TensorElementType::Float32
+        && match masks.1[..] {
+            [_, 1 | -1, height, width] | [_, height, width] => {
+                side_fits(height) && side_fits(width)
+            }
+            _ => false,
+        };
+    if !masks_fit {
+        return Err(onnx_error(format!(
+            "output {masks_name} is {masks:?}, masks must be f32 [N, 1, {input_size}, \
+             {input_size}] or [N, {input_size}, {input_size}], the input size"
         )));
     }
     Ok(())
@@ -816,7 +847,11 @@ fn integers(output: &DynValue) -> Result<Vec<i64>> {
     Ok(values.iter().map(|&v| i64::from(v)).collect())
 }
 
-fn detections(outputs: &SessionOutputs, names: &BoxOutputs) -> Result<Vec<Detection>> {
+fn detections(
+    outputs: &SessionOutputs,
+    names: &BoxOutputs,
+    input_size: usize,
+) -> Result<Vec<Detection>> {
     let (box_dims, corners) = outputs[names.boxes.as_str()]
         .try_extract_tensor::<f32>()
         .map_err(onnx_error)?;
@@ -831,16 +866,38 @@ fn detections(outputs: &SessionOutputs, names: &BoxOutputs) -> Result<Vec<Detect
             labels.len()
         )));
     }
+    let plane = input_size * input_size;
+    let masks: Vec<Option<Vec<f32>>> = match &names.masks {
+        None => vec![None; scores.len()],
+        Some(masks_name) => {
+            let (mask_dims, values) = outputs[masks_name.as_str()]
+                .try_extract_tensor::<f32>()
+                .map_err(onnx_error)?;
+            if values.len() != plane * scores.len() {
+                return Err(onnx_error(format!(
+                    "the model returned masks {mask_dims:?} against {} scores, each mask must \
+                     be {input_size} by {input_size}",
+                    scores.len()
+                )));
+            }
+            values
+                .chunks_exact(plane)
+                .map(|mask| Some(mask.to_vec()))
+                .collect()
+        }
+    };
     Ok(corners
         .as_chunks::<4>()
         .0
         .iter()
         .zip(scores)
         .zip(labels)
-        .map(|((&corners, &score), label)| Detection {
+        .zip(masks)
+        .map(|(((&corners, &score), label), mask)| Detection {
             corners,
             score,
             label,
+            mask,
         })
         .collect())
 }
@@ -1020,6 +1077,56 @@ fn crop_window(
 
 struct ModelWindows {
     model: OnnxModel,
+}
+
+// torchvision's mask r-cnn thresholds mask pixels at 0.5
+const MASK_THRESHOLD: f32 = 0.5;
+
+fn mask_outline(
+    mask: &[f32],
+    absent: &[bool],
+    size: usize,
+    window: &Bbox,
+    resolution: f64,
+) -> Option<FeatureGeometry> {
+    let cells = mask
+        .iter()
+        .zip(absent)
+        .map(|(&probability, &absent)| {
+            if probability >= MASK_THRESHOLD && !absent {
+                1.0
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+    let raster = Raster::from_vec(size, size, cells, 1.0, f64::NAN)
+        .expect("a mask holds one value per input pixel");
+    let mut polygons: Vec<Polygon> = polygonize(&raster)
+        .iter()
+        .map(|region| {
+            // terrano's ring vertices are whole cell corners, column then row
+            let mut rings = region.rings.iter().map(|ring| {
+                Ring::new(
+                    ring.iter()
+                        .map(|&(column, row)| {
+                            Coord::new(
+                                window.min_x + column * resolution,
+                                window.max_y - row * resolution,
+                            )
+                        })
+                        .collect(),
+                )
+            });
+            let exterior = rings.next().expect("terrano puts the exterior first");
+            Polygon::new(exterior, rings.collect())
+        })
+        .collect();
+    match polygons.len() {
+        0 => None,
+        1 => Some(FeatureGeometry::Polygon(polygons.remove(0))),
+        _ => Some(FeatureGeometry::MultiPolygon(MultiPolygon::new(polygons))),
+    }
 }
 
 impl ModelWindows {
@@ -1318,13 +1425,19 @@ impl ModelWindows {
                 {
                     return None;
                 }
-                let ring = Ring::new(vec![
-                    Coord::new(x(x1), y(y2)),
-                    Coord::new(x(x2), y(y2)),
-                    Coord::new(x(x2), y(y1)),
-                    Coord::new(x(x1), y(y1)),
-                    Coord::new(x(x1), y(y2)),
-                ]);
+                let geometry = match &detection.mask {
+                    None => FeatureGeometry::Polygon(Polygon::new(
+                        Ring::new(vec![
+                            Coord::new(x(x1), y(y2)),
+                            Coord::new(x(x2), y(y2)),
+                            Coord::new(x(x2), y(y1)),
+                            Coord::new(x(x1), y(y1)),
+                            Coord::new(x(x1), y(y2)),
+                        ]),
+                        Vec::new(),
+                    )),
+                    Some(mask) => mask_outline(mask, absent, size, window, resolution)?,
+                };
                 let mut id = Fnv1a::new();
                 for word in [
                     window.min_x.to_bits(),
@@ -1336,7 +1449,7 @@ impl ModelWindows {
                 }
                 Some(VectorFeature {
                     id: id.finish(),
-                    geometry: FeatureGeometry::Polygon(Polygon::new(ring, Vec::new())),
+                    geometry,
                     properties: HashMap::from([
                         ("class".to_string(), Value::from(detection.label)),
                         ("score".to_string(), Value::from(f64::from(detection.score))),

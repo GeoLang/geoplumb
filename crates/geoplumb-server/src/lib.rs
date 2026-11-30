@@ -48,7 +48,9 @@ use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Prov
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 
-use config::{Config, FaninConfig, LayerConfig, LayerShape, OpConfig, PngEncoding, SourceConfig};
+use config::{
+    Config, FaninConfig, InputConfig, LayerConfig, LayerShape, OpConfig, PngEncoding, SourceConfig,
+};
 
 pub use export::ExportQuery;
 
@@ -285,7 +287,14 @@ pub fn build_layer_graph(
         node,
         chain_crs,
         info,
-    } = add_layer_chain(&mut graph, layer, layer_file, forest_dir)?;
+    } = add_layer_chain(
+        &mut graph,
+        layer,
+        ChainFiles {
+            layer_file,
+            forest_dir,
+        },
+    )?;
     Ok(LayerGraph {
         graph,
         node,
@@ -312,6 +321,7 @@ fn add_onnx(
                 boxes: names.boxes.clone(),
                 scores: names.scores.clone(),
                 labels: names.labels.clone(),
+                masks: names.masks.clone(),
                 threshold: onnx.threshold.ok_or(config::BOXES_NEED_A_THRESHOLD)?,
             })
         }
@@ -363,11 +373,16 @@ struct LayerChain {
     info: LayerInfo,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ChainFiles<'a> {
+    pub(crate) layer_file: &'a [LayerConfig],
+    pub(crate) forest_dir: Option<&'a Path>,
+}
+
 fn add_layer_chain(
     graph: &mut Graph,
     layer: &LayerConfig,
-    layer_file: &[LayerConfig],
-    forest_dir: Option<&Path>,
+    files: ChainFiles<'_>,
 ) -> Result<LayerChain, String> {
     let (node, crs, info) = match layer.shape()? {
         LayerShape::Single(source) => {
@@ -383,8 +398,7 @@ fn add_layer_chain(
                 let (source, info) = open_source(&layer.name, &input.source)?;
                 let crs = source_crs(source.as_ref())?;
                 let head = graph.add_source(source);
-                let (tip, tip_crs) =
-                    add_ops(graph, head, &input.ops, crs, layer_file, None, forest_dir)?;
+                let (tip, tip_crs) = add_ops(graph, head, crs, OpChain::Input(input), files)?;
                 tips.push(tip);
                 infos.push(info);
                 input_crs.push(tip_crs);
@@ -403,15 +417,7 @@ fn add_layer_chain(
             (joined, input_crs[0], composite_info(&layer.name, infos))
         }
     };
-    let (node, chain_crs) = add_ops(
-        graph,
-        node,
-        &layer.ops,
-        crs,
-        layer_file,
-        Some(layer),
-        forest_dir,
-    )?;
+    let (node, chain_crs) = add_ops(graph, node, crs, OpChain::Layer(layer), files)?;
     Ok(LayerChain {
         node,
         chain_crs,
@@ -432,17 +438,24 @@ fn region_bbox([min_x, min_y, max_x, max_y]: [f64; 4]) -> Bbox {
     Bbox::new(min_x, min_y, max_x, max_y)
 }
 
+enum OpChain<'a> {
+    Layer(&'a LayerConfig),
+    Input(&'a InputConfig),
+}
+
 /// one op chain over `node`, the translation a layer's own ops and a
 /// fan-in input's both take
 fn add_ops(
     graph: &mut Graph,
     node: NodeId,
-    ops: &[OpConfig],
     crs: Crs,
-    layer_file: &[LayerConfig],
-    owning_layer: Option<&LayerConfig>,
-    forest_dir: Option<&Path>,
+    chain: OpChain<'_>,
+    files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs), String> {
+    let ops = match chain {
+        OpChain::Layer(layer) => &layer.ops,
+        OpChain::Input(input) => &input.ops,
+    };
     let mut node = node;
     let mut crs = crs;
     for (index, op) in ops.iter().enumerate() {
@@ -456,7 +469,7 @@ fn add_ops(
                 trees,
                 seed,
             } => {
-                let Some(layer) = owning_layer else {
+                let OpChain::Layer(layer) = chain else {
                     return Err(config::CLASSIFIER_IN_INPUT.into());
                 };
                 let image_layer = LayerConfig {
@@ -475,9 +488,8 @@ fn add_ops(
                 let trained = classifier::train_classifier(
                     graph_on_the_same_device(graph),
                     &image_layer,
-                    layer_file,
                     &training,
-                    forest_dir,
+                    files,
                 )?;
                 eprintln!("layer {}: {}", layer.name, trained.report);
                 graph.add_transform(node, Box::new(trained.classifier))
@@ -516,8 +528,8 @@ fn add_ops(
                 graph.add_transform(node, Box::new(Cast::new(BandDtypes::from(to))))
             }
             OpConfig::ClipRaster { cutline, nodata } => {
-                let cutline_layer = config::cutline_layer(layer_file, cutline)?;
-                let polygons = add_layer_chain(graph, cutline_layer, layer_file, forest_dir)
+                let cutline_layer = config::cutline_layer(files.layer_file, cutline)?;
+                let polygons = add_layer_chain(graph, cutline_layer, files)
                     .map_err(|e| format!("cutline layer {cutline}: {e}"))?;
                 graph.add_fanin(&[node, polygons.node], Box::new(ClipRaster::new(*nodata)))
             }
