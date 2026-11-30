@@ -49,7 +49,7 @@ fn src_with(hole: impl Fn(usize, usize, usize) -> bool) -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }

@@ -102,11 +102,12 @@ impl NetcdfSrc {
             variable_axis(y_coordinate).map_err(named)?,
         ) {
             (Axis::Longitude, Axis::Latitude) => match crs {
-                None | Some(Crs::WGS84) => (Crs::WGS84, true),
+                None => (Crs::wgs84(), true),
+                Some(named_crs) if named_crs == Crs::wgs84() => (named_crs, true),
                 Some(other) => {
                     return Err(named(format!(
                         "lat/lon coordinates are {}, the layer names {other}",
-                        Crs::WGS84
+                        Crs::wgs84()
                     )));
                 }
             },
@@ -263,7 +264,7 @@ impl Source for NetcdfSrc {
     fn identity(&self) -> String {
         let grid = &self.grid;
         format!(
-            "NetcdfSrc path={:?} variable={:?} select={:?} crs={} value_kind={:?} datetime={:?} {}",
+            "NetcdfSrc path={:?} variable={:?} select={:?} crs={:?} value_kind={:?} datetime={:?} {}",
             grid.path,
             grid.variable,
             grid.select,
@@ -293,7 +294,7 @@ impl Source for NetcdfSrc {
                 Some(time) => step_in(&time.instants_ms, req.time.unwrap_or(time.datetime)),
             };
             let Some(step) = step else {
-                return Ok(Chunk::Raster(empty_window(req, self.grid.crs)?));
+                return Ok(Chunk::Raster(empty_window(req, self.grid.crs.clone())?));
             };
             let source = self.step_source(step).await?;
             source.read(req).await
@@ -322,7 +323,7 @@ impl NetcdfGrid {
             &indices,
         )
         .map_err(|e| named(e.to_string()))?;
-        north_up_source(&values, &self.stored, self.crs, self.value_kind)
+        north_up_source(&values, &self.stored, self.crs.clone(), self.value_kind)
     }
 }
 

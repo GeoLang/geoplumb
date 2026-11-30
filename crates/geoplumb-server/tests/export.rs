@@ -11,6 +11,8 @@ use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::iso19111::{Criterion, WktDialect, WktLayout};
 use projicio_core::{Coord3d, Transform};
 use terrano_core::{
     CogParams, CogReader, GeoKeyDirectory, RangeRead, Raster, SampleFormat, write_cog,
@@ -276,6 +278,27 @@ async fn an_export_sizes_its_grid_the_way_gdalwarp_sizes_te_and_tr() {
     }
 }
 
+fn query_text(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte.is_ascii_alphanumeric() {
+            true => char::from(byte).to_string(),
+            false => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+// gdal writes a krovak crs without its epsg code only as an esri pe string, never as geokeys
+fn krovak_without_a_code() -> String {
+    let mut crs = create_coordinate_reference_system(5514).unwrap();
+    let projicio_core::iso19111::Crs::Projected(projected) = &mut crs else {
+        panic!("EPSG:5514 is projected");
+    };
+    projected.identifiers.clear();
+    projected.name = "S-JTSK renamed".to_string();
+    crs.to_wkt(WktDialect::Wkt2_2019, WktLayout::SingleLine)
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
     let dir = tempfile::tempdir().unwrap();
@@ -309,6 +332,13 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
             format!("/export/dem?bbox={bbox}&crs=EPSG:5498&resolution=100"),
             "neither geographic nor projected",
         ),
+        (
+            format!(
+                "/export/dem?bbox={bbox}&crs={}&resolution=100",
+                query_text(&krovak_without_a_code())
+            ),
+            "Krovak",
+        ),
         (format!("/export/dem?bbox={bbox}&resolution=100"), "crs"),
         (
             format!("/export/dem?bbox={bbox}&crs=EPSG:32632&resolution=0"),
@@ -340,6 +370,62 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
     )
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
+}
+
+// a transverse mercator no epsg code matches, its origin in the middle of the dem
+const CUSTOM_TM_WKT: &str = r#"PROJCS["Custom TM",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",46.8],PARAMETER["central_meridian",7.3],PARAMETER["scale_factor",1],PARAMETER["false_easting",50000],PARAMETER["false_northing",50000],UNIT["metre",1]]"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_in_a_crs_without_a_code_writes_its_geokeys_and_the_dem() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), Some(dir.path()));
+    let (min_x, min_y, max_x, max_y) = (45_000.0, 45_000.0, 55_000.0, 55_000.0);
+    let answer = get(
+        &app,
+        &format!(
+            "/export/dem?bbox={min_x},{min_y},{max_x},{max_y}&crs={}&resolution=100",
+            query_text(CUSTOM_TM_WKT)
+        ),
+    )
+    .await;
+    assert_eq!(
+        answer.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+
+    let reader = CogReader::open(answer.body.as_slice()).unwrap();
+    let meta = reader.meta();
+    assert_eq!(meta.geo_keys.epsg(), None);
+    let asked = Crs::parse(CUSTOM_TM_WKT).unwrap();
+    assert_eq!(asked.epsg(), None);
+    let read = Crs::from_geo_keys(&meta.geo_keys).unwrap();
+    assert_eq!(read.epsg(), None);
+    let (asked, read) = (asked.projicio().unwrap(), read.projicio().unwrap());
+    assert!(
+        asked.is_equivalent_to(&read, Criterion::Equivalent),
+        "{asked:?} read back as {read:?}"
+    );
+    assert_eq!((meta.origin_x, meta.origin_y), (min_x, max_y));
+    let base = &reader.levels()[0];
+    assert_eq!((base.width, base.height), (100, 100));
+
+    let to_wgs84 = Transform::new(CUSTOM_TM_WKT, "EPSG:4326").unwrap();
+    let pixels = reader.read_window(0, 0, 0, 100, 100).unwrap();
+    for row in 0..100 {
+        for col in 0..100 {
+            let x = min_x + (col as f64 + 0.5) * 100.0;
+            let y = max_y - (row as f64 + 0.5) * 100.0;
+            let Coord3d { x: lon, y: lat, .. } = to_wgs84.convert(Coord3d::new(x, y, 0.0)).unwrap();
+            let got = pixels.get(row, col).unwrap();
+            assert!(
+                (got - dem_at(lon, lat)).abs() < 0.05,
+                "pixel {col},{row} at {lon},{lat} holds {got}, the dem is {}",
+                dem_at(lon, lat)
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -782,7 +868,7 @@ async fn geoplumb_run_writes_a_vector_layer_as_a_geopackage_in_the_crs_it_was_as
         time: None,
     };
     let chunk = src.read(&request).await.unwrap().into_vector().unwrap();
-    assert_eq!(chunk.crs, Crs(32610));
+    assert_eq!(chunk.crs, Crs::from_epsg(32610).unwrap());
     let name_of = |feature: &geoplumb::VectorFeature| {
         feature.properties["name"].as_str().unwrap().to_string()
     };
@@ -845,7 +931,7 @@ async fn geoplumb_run_into_an_existing_geopackage_replaces_its_layer_and_keeps_t
         &out,
         "buoys",
         &[buoy(0, -122.5, "outer"), buoy(1, -122.4, "inner")],
-        Crs::WGS84,
+        &Crs::wgs84(),
     )
     .unwrap();
 

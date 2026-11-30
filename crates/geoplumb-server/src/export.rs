@@ -13,7 +13,6 @@ use projicio_core::Transform;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::config::parse_epsg;
 use crate::{
     Layer, LayerGraph, ServerState, bad_request, build_layer_graph, engine_failure, parse_time,
 };
@@ -36,7 +35,7 @@ pub struct ExportQuery {
     pub t: Option<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Plan {
     pub(crate) crs: Crs,
     pub(crate) grid: ExportGrid,
@@ -44,7 +43,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub(crate) fn from_query(query: &ExportQuery, chain_crs: Crs) -> Result<Plan, String> {
+    pub(crate) fn from_query(query: &ExportQuery, chain_crs: &Crs) -> Result<Plan, String> {
         let time = parse_time(query.t.as_deref())?;
         let bbox = parse_bbox(&query.bbox)?;
         let resolution = query.resolution;
@@ -96,7 +95,7 @@ pub(crate) fn engine_onto_grid(
         node
     } else {
         let onto_grid = Reproject::onto_grid(
-            plan.crs,
+            plan.crs.clone(),
             plan.grid.origin_x,
             plan.grid.origin_y,
             plan.grid.pixel_size,
@@ -138,6 +137,7 @@ pub(crate) async fn cog(
             .into_response();
     };
 
+    let (grid, time) = (plan.grid, plan.time);
     let exporting = async move {
         let _slot = slot;
         let internal = |reason: String| (StatusCode::INTERNAL_SERVER_ERROR, reason).into_response();
@@ -161,7 +161,7 @@ pub(crate) async fn cog(
         .await
         .map_err(|_| internal("the export engine build did not finish".to_string()))?;
         let (engine, node, file) = built.map_err(internal)?;
-        let file = write_cog(Arc::new(engine), node, plan.grid, plan.time, file)
+        let file = write_cog(Arc::new(engine), node, grid, time, file)
             .await
             .map_err(|e| engine_failure(&e))?;
         Ok::<_, Response>(file)
@@ -216,7 +216,7 @@ fn plan(layer: &Layer, query: &ExportQuery) -> Result<Plan, String> {
             layer.info.name
         ));
     };
-    let plan = Plan::from_query(query, layer.chain_crs)?;
+    let plan = Plan::from_query(query, &layer.chain_crs)?;
     plan.crs
         .geo_keys()
         .map_err(|error| format!("cannot export in {}: {error}", plan.crs))?;
@@ -255,9 +255,9 @@ pub(crate) fn parse_bbox(text: &str) -> Result<Bbox, String> {
     Ok(Bbox::new(min_x, min_y, max_x, max_y))
 }
 
-fn parse_crs(text: &str, layer_crs: Crs) -> Result<Crs, String> {
-    let crs = parse_epsg(text)?;
-    Transform::new(&layer_crs.authority(), &crs.authority())
+fn parse_crs(text: &str, layer_crs: &Crs) -> Result<Crs, String> {
+    let crs = Crs::parse(text).map_err(|error| error.to_string())?;
+    Transform::new(&layer_crs.transform_input(), &crs.transform_input())
         .map_err(|error| format!("projicio cannot convert {layer_crs} to {crs}: {error}"))?;
     Ok(crs)
 }

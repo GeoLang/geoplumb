@@ -62,7 +62,7 @@ fn src() -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -88,7 +88,7 @@ fn holed_src() -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }

@@ -26,7 +26,7 @@ fn constant_src(value: f64) -> RasterSrc {
         BandedRaster::new(vec![raster]).unwrap(),
         0.0,
         SIDE as f64 * CELL,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }

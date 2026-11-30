@@ -34,20 +34,24 @@ fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let collection = read_geojson(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             // rfc 7946 puts geojson coordinates in lon/lat
-            Ok((collection, Crs::WGS84))
+            Ok((collection, Crs::wgs84()))
         }
         SourceConfig::Gpkg { path, table, crs } => {
-            let source =
-                GpkgSrc::open(path, table.as_deref(), crs.map(Crs)).map_err(|e| e.to_string())?;
+            let source = GpkgSrc::open(
+                path,
+                table.as_deref(),
+                crs.as_ref().map(|crs| crs.0.clone()),
+            )
+            .map_err(|e| e.to_string())?;
             let collection = source.read_features().map_err(|e| e.to_string())?;
             Ok((collection, source_crs(&source)?))
         }
         SourceConfig::Shapefile { path, crs } => {
-            read_shapefile(path, crs.map(Crs)).map_err(|e| e.to_string())
+            read_shapefile(path, crs.as_ref().map(|crs| crs.0.clone())).map_err(|e| e.to_string())
         }
         SourceConfig::Csv { path, x, y, crs } => {
             let collection = read_csv(path, x, y).map_err(|e| e.to_string())?;
-            Ok((collection, Crs(*crs)))
+            Ok((collection, crs.0.clone()))
         }
         _ => Err("classifier labels come from a geojson, gpkg, shapefile or csv source".into()),
     }
@@ -108,7 +112,7 @@ pub(crate) fn train_classifier(
     files: ChainFiles<'_>,
 ) -> Result<TrainedClassifier, String> {
     let (collection, labels_crs) = read_labels(training.labels)?;
-    let labels = labels_from_features(&collection, training.property, labels_crs, training.crs)
+    let labels = labels_from_features(&collection, training.property, &labels_crs, &training.crs)
         .map_err(|e| e.to_string())?;
     let polygon_labels = labels.iter().any(|label| {
         matches!(
@@ -118,7 +122,7 @@ pub(crate) fn train_classifier(
     });
     let mut graph = graph;
     let image = add_layer_chain(&mut graph, image_layer, files)?;
-    let onto_grid = Reproject::onto_grid(training.crs, 0.0, 0.0, training.resolution);
+    let onto_grid = Reproject::onto_grid(training.crs.clone(), 0.0, 0.0, training.resolution);
     let node = graph.add_transform(image.node, Box::new(onto_grid));
     let engine = Engine::new(graph, DEFAULT_CACHE_BYTES).map_err(|e| e.to_string())?;
     let forest_path = files

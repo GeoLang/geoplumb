@@ -101,7 +101,7 @@ fn feature(geometry: FeatureGeometry, properties: HashMap<String, serde_json::Va
 }
 
 fn src() -> VecSrc {
-    VecSrc::new(collection(), Crs::WGS84).unwrap()
+    VecSrc::new(collection(), Crs::wgs84()).unwrap()
 }
 
 const WINDOW: Bbox = Bbox {
@@ -251,7 +251,7 @@ fn seam_collection() -> FeatureCollection {
 async fn seam_pull(window: Bbox) -> VectorChunk {
     let mut g = Graph::new();
     let vec = g.add_source(Box::new(
-        VecSrc::new(seam_collection(), Crs::WGS84).unwrap(),
+        VecSrc::new(seam_collection(), Crs::wgs84()).unwrap(),
     ));
     g.add_transform(vec, Box::new(VecChunks(8)));
     let engine = Engine::new(g, 64 << 20).unwrap();
@@ -442,8 +442,13 @@ fn adjacent_tiles_cut_a_seam_crossing_at_the_same_point() {
         geometry,
         properties: HashMap::new(),
     };
-    let merged =
-        VectorChunk::new(vec![feature(right), feature(left)], window, 1.0, Crs::WGS84).dissolve();
+    let merged = VectorChunk::new(
+        vec![feature(right), feature(left)],
+        window,
+        1.0,
+        Crs::wgs84(),
+    )
+    .dissolve();
     assert_eq!(merged.features.len(), 1, "the halves stitch back together");
     let mut want = left_coords.clone();
     want.extend_from_slice(&right_coords[1..]);
@@ -478,7 +483,7 @@ fn dissolve_joins_line_pieces_that_run_opposite_ways() {
             [(14.0, 3.0), (8.0, 6.0), (2.0, 5.0)],
         ),
     ] {
-        let merged = VectorChunk::new(pieces, window, 1.0, Crs::WGS84).dissolve();
+        let merged = VectorChunk::new(pieces, window, 1.0, Crs::wgs84()).dissolve();
         assert_eq!(merged.features.len(), 1);
         let FeatureGeometry::LineString(line) = &merged.features[0].geometry else {
             panic!("the pieces stay apart: {:?}", merged.features[0].geometry);
@@ -563,7 +568,7 @@ fn filter_drops_missing_properties_and_type_mismatches() {
             }],
             WINDOW,
             1.0,
-            Crs::WGS84,
+            Crs::wgs84(),
         )
     };
     let kept = |filter: &VecFilter, properties: HashMap<String, serde_json::Value>| {
@@ -751,7 +756,7 @@ fn clip_cuts_lines_and_drops_outside_points() {
         &VecClip {
             boundary: boundary(),
         },
-        &VectorChunk::new(features, WINDOW, 1.0, Crs::WGS84),
+        &VectorChunk::new(features, WINDOW, 1.0, Crs::wgs84()),
     );
     assert_eq!(
         clipped.features.iter().map(|f| f.id).collect::<Vec<_>>(),
@@ -782,7 +787,7 @@ impl Transform for MercatorVec {
 
     fn constraint(&self) -> Constraint {
         Constraint::Identity(CapsSet::one(CapsPattern::Vector(VectorPattern {
-            crs: SetField::one(Crs::WEB_MERCATOR),
+            crs: SetField::one(Crs::web_mercator()),
             ..VectorPattern::default()
         })))
     }
@@ -817,7 +822,7 @@ fn lonlat_src() -> VecSrc {
                 props(&[("kind", json!("zone"))]),
             )],
         },
-        Crs::WGS84,
+        Crs::wgs84(),
     )
     .unwrap()
 }
@@ -837,13 +842,13 @@ async fn a_vector_crs_demand_autoplugs_a_reproject() {
     assert!(matches!(engine.caps(vec), Caps::Vector(_)));
     assert_eq!(
         engine.caps(vec).vector().crs,
-        Crs::WGS84,
+        Crs::wgs84(),
         "the source keeps its own crs"
     );
-    assert_eq!(engine.caps(merc).vector().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(merc).vector().crs, Crs::web_mercator());
     assert_eq!(
         engine.caps(burn).raster().crs,
-        Crs::WEB_MERCATOR,
+        Crs::web_mercator(),
         "the burn takes the reprojected crs"
     );
 
@@ -864,7 +869,7 @@ async fn a_vector_crs_demand_autoplugs_a_reproject() {
         .unwrap()
         .into_vector()
         .unwrap();
-    assert_eq!(pulled.crs, Crs::WEB_MERCATOR);
+    assert_eq!(pulled.crs, Crs::web_mercator());
     let fragments: Vec<Coord> = pulled
         .features
         .iter()
@@ -905,7 +910,7 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         ]),
         vec![],
     );
-    let mut element = Reproject::new(Crs::WEB_MERCATOR);
+    let mut element = Reproject::new(Crs::web_mercator());
     let caps = |crs| {
         Caps::Vector(VectorCaps {
             crs,
@@ -914,7 +919,7 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         })
     };
     element
-        .configure(&caps(Crs::WGS84), &caps(Crs::WEB_MERCATOR))
+        .configure(&caps(Crs::wgs84()), &caps(Crs::web_mercator()))
         .unwrap();
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
@@ -933,14 +938,14 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         }],
         Bbox::new(7.0, 46.5, 7.5, 47.0),
         0.25,
-        Crs::WGS84,
+        Crs::wgs84(),
     ));
     let got = element
         .compute(&out, &input)
         .unwrap()
         .into_vector()
         .unwrap();
-    assert_eq!(got.crs, Crs::WEB_MERCATOR);
+    assert_eq!(got.crs, Crs::web_mercator());
     assert_eq!(got.features.len(), 1);
     assert_eq!(got.features[0].id, 7, "ids and properties ride along");
     assert_eq!(got.features[0].properties.get("kind"), Some(&json!("zone")));
@@ -989,7 +994,7 @@ fn lonlat_raster() -> RasterSrc {
         BandedRaster::new(vec![band]).unwrap(),
         7.0,
         47.0,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -998,12 +1003,12 @@ fn lonlat_raster() -> RasterSrc {
 async fn one_reproject_element_takes_a_raster_and_a_vector_chain() {
     let mut g = Graph::new();
     let features = g.add_source(Box::new(lonlat_src()));
-    let features_tip = g.add_transform(features, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let features_tip = g.add_transform(features, Box::new(Reproject::new(Crs::web_mercator())));
     let raster = g.add_source(Box::new(lonlat_raster()));
-    let raster_tip = g.add_transform(raster, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let raster_tip = g.add_transform(raster, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
-    assert_eq!(engine.caps(features_tip).vector().crs, Crs::WEB_MERCATOR);
-    assert_eq!(engine.caps(raster_tip).raster().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(features_tip).vector().crs, Crs::web_mercator());
+    assert_eq!(engine.caps(raster_tip).raster().crs, Crs::web_mercator());
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
     let Coord3d { x: x0, y: y1, .. } = fwd.convert(Coord3d::new(7.0, 47.0, 0.0)).unwrap();
@@ -1020,7 +1025,7 @@ async fn one_reproject_element_takes_a_raster_and_a_vector_chain() {
         .unwrap()
         .into_vector()
         .unwrap();
-    assert_eq!(pulled.crs, Crs::WEB_MERCATOR);
+    assert_eq!(pulled.crs, Crs::web_mercator());
     let merged = pulled.dissolve();
     assert_eq!(merged.features.len(), 1);
     let [min_x, min_y, max_x, max_y] = coord_bounds(&coords_of(&merged.features[0].geometry));
@@ -1034,7 +1039,7 @@ async fn one_reproject_element_takes_a_raster_and_a_vector_chain() {
         .unwrap()
         .into_raster()
         .unwrap();
-    assert_eq!(pulled.crs, Crs::WEB_MERCATOR);
+    assert_eq!(pulled.crs, Crs::web_mercator());
     let values: Vec<f64> = pulled.bands.band(0).unwrap().to_raster().data().to_vec();
     let finite: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
     assert!(finite.len() > 100, "only {} pixels warped", finite.len());
@@ -1044,12 +1049,16 @@ async fn one_reproject_element_takes_a_raster_and_a_vector_chain() {
 #[tokio::test]
 async fn a_polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator() {
     let half_world = 20_037_508.342_789_244;
-    polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(Crs::WGS84, -half_world).await;
+    polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(Crs::wgs84(), -half_world)
+        .await;
     // epsg 4322 is wgs 72 lon/lat, whose helmert operations to wgs 84 cover the world
     // echo -85.05112877980659 -10 | cs2cs -d 6 EPSG:4322 EPSG:3857
     let wgs72_south_edge = -20_037_504.258_196;
-    polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(Crs(4322), wgs72_south_edge)
-        .await;
+    polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(
+        Crs::from_epsg(4322).unwrap(),
+        wgs72_south_edge,
+    )
+    .await;
 }
 
 async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(
@@ -1064,15 +1073,15 @@ async fn polygon_reaching_the_pole_reprojects_to_the_edge_of_web_mercator(
                 props(&[("kind", json!("cap"))]),
             )],
         },
-        crs,
+        crs.clone(),
     )
     .unwrap();
     let mut g = Graph::new();
     let src = g.add_source(Box::new(source));
-    let tip = g.add_transform(src, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let tip = g.add_transform(src, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
-    let fwd = projicio_core::Transform::new(&crs.authority(), "EPSG:3857").unwrap();
+    let fwd = projicio_core::Transform::new(&crs.transform_input(), "EPSG:3857").unwrap();
     let Coord3d {
         x: x0, y: north, ..
     } = fwd.convert(Coord3d::new(-10.0, -60.0, 0.0)).unwrap();
@@ -1116,12 +1125,12 @@ async fn a_polygon_outside_every_operation_area_projects_through_the_ballpark_op
                 props(&[("kind", json!("antarctic"))]),
             )],
         },
-        Crs(4269),
+        Crs::from_epsg(4269).unwrap(),
     )
     .unwrap();
     let mut g = Graph::new();
     let src = g.add_source(Box::new(source));
-    let tip = g.add_transform(src, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let tip = g.add_transform(src, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
     let window = WindowReq {
         bbox: Bbox::new(-1_500_000.0, -16_000_000.0, 1_500_000.0, -8_000_000.0),

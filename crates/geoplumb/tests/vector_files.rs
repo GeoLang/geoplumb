@@ -102,7 +102,7 @@ async fn a_shapefile_reads_its_prj_crs_holes_parts_and_typed_attributes() {
     std::fs::write(path.with_extension("prj"), epsg_well_known_text(32633)).unwrap();
 
     let chunk = every_feature(&VecSrc::from_shapefile(&path, None).unwrap()).await;
-    assert_eq!(chunk.crs, Crs(32633));
+    assert_eq!(chunk.crs, Crs::from_epsg(32633).unwrap());
     let [pier, dock] = &chunk.features[..] else {
         panic!("{} features", chunk.features.len());
     };
@@ -131,8 +131,11 @@ async fn a_shapefile_reads_its_prj_crs_holes_parts_and_typed_attributes() {
     assert_eq!(dock.properties["depth"].as_f64(), Some(2.0));
 }
 
+// `gdalsrsinfo -e` matches no epsg code for this transverse mercator
+const CUSTOM_TM_PRJ: &str = r#"PROJCS["Custom_TM",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",123456.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",15.3],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#;
+
 #[tokio::test]
-async fn a_shapefile_without_an_epsg_prj_takes_the_crs_it_is_given() {
+async fn a_shapefile_prj_matching_no_epsg_code_reads_as_a_crs_without_a_code() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_shapefile(dir.path());
     let missing = VecSrc::from_shapefile(&path, None)
@@ -141,20 +144,19 @@ async fn a_shapefile_without_an_epsg_prj_takes_the_crs_it_is_given() {
         .to_string();
     assert!(missing.contains("pass a crs"), "{missing}");
 
-    // `gdalsrsinfo -e` matches no epsg code for this transverse mercator
-    std::fs::write(
-        path.with_extension("prj"),
-        r#"PROJCS["Custom_TM",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",123456.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",15.3],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#,
-    )
-    .unwrap();
-    let unnamed = VecSrc::from_shapefile(&path, None)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(unnamed.contains("matches no single epsg code"), "{unnamed}");
+    std::fs::write(path.with_extension("prj"), CUSTOM_TM_PRJ).unwrap();
+    let (_, crs) = read_shapefile(&path, None).unwrap();
+    assert_eq!(crs.epsg(), None);
+    assert_eq!(crs.to_string(), "Custom_TM");
+    let from_prj = every_feature(&VecSrc::from_shapefile(&path, None).unwrap()).await;
+    assert_eq!(from_prj.crs, crs);
+    assert_eq!(from_prj.features.len(), 2);
 
-    let chunk = every_feature(&VecSrc::from_shapefile(&path, Some(Crs(32633))).unwrap()).await;
-    assert_eq!(chunk.crs, Crs(32633));
+    let chunk = every_feature(
+        &VecSrc::from_shapefile(&path, Some(Crs::from_epsg(32633).unwrap())).unwrap(),
+    )
+    .await;
+    assert_eq!(chunk.crs, Crs::from_epsg(32633).unwrap());
     assert_eq!(chunk.features.len(), 2);
 }
 
@@ -169,7 +171,7 @@ async fn a_shapefile_with_an_esri_prj_takes_the_epsg_code_it_identifies_as() {
     )
     .unwrap();
     let chunk = every_feature(&VecSrc::from_shapefile(&path, None).unwrap()).await;
-    assert_eq!(chunk.crs, Crs(32633));
+    assert_eq!(chunk.crs, Crs::from_epsg(32633).unwrap());
 }
 
 fn write_named_point(dir: &Path, name: &str) -> PathBuf {
@@ -194,7 +196,7 @@ fn set_language_driver(shp: &Path, language_driver: u8) -> Vec<u8> {
 }
 
 async fn read_name(shp: &Path) -> Value {
-    let chunk = every_feature(&VecSrc::from_shapefile(shp, Some(Crs::WGS84)).unwrap()).await;
+    let chunk = every_feature(&VecSrc::from_shapefile(shp, Some(Crs::wgs84())).unwrap()).await;
     chunk.features[0].properties["name"].clone()
 }
 
@@ -228,7 +230,7 @@ fn a_declared_encoding_geoplumb_cannot_decode_is_refused() {
     let path = write_named_point(dir.path(), "Abidjan");
     std::fs::write(path.with_extension("cpg"), "437").unwrap();
 
-    let message = VecSrc::from_shapefile(&path, Some(Crs::WGS84))
+    let message = VecSrc::from_shapefile(&path, Some(Crs::wgs84()))
         .err()
         .unwrap()
         .to_string();
@@ -260,7 +262,7 @@ fn read_shapefile_returns_every_vertex_as_stored_and_the_prj_crs() {
     std::fs::write(path.with_extension("prj"), epsg_well_known_text(32633)).unwrap();
 
     let (collection, crs) = read_shapefile(&path, None).unwrap();
-    assert_eq!(crs, Crs(32633));
+    assert_eq!(crs, Crs::from_epsg(32633).unwrap());
     let [ferry] = &collection.features[..] else {
         panic!("{} features", collection.features.len());
     };
@@ -296,9 +298,9 @@ fn write_empty_point_shapefile(dir: &Path) -> PathBuf {
 fn an_empty_shapefile_or_csv_reads_as_an_empty_collection() {
     let dir = tempfile::tempdir().unwrap();
     let shp = write_empty_point_shapefile(dir.path());
-    let (collection, crs) = read_shapefile(&shp, Some(Crs::WGS84)).unwrap();
+    let (collection, crs) = read_shapefile(&shp, Some(Crs::wgs84())).unwrap();
     assert!(collection.features.is_empty());
-    assert_eq!(crs, Crs::WGS84);
+    assert_eq!(crs, Crs::wgs84());
 
     let csv = dir.path().join("empty.csv");
     std::fs::write(&csv, "name,lon,lat\n").unwrap();
@@ -346,7 +348,7 @@ fn a_symlinked_shapefile_file_is_refused_with_or_without_a_target() {
     let moved = dir.path().join("moved.DBF");
     std::fs::rename(shp.with_extension("DBF"), &moved).unwrap();
     std::os::unix::fs::symlink(&moved, shp.with_extension("DBF")).unwrap();
-    let message = read_shapefile(&shp, Some(Crs::WGS84))
+    let message = read_shapefile(&shp, Some(Crs::wgs84()))
         .err()
         .unwrap()
         .to_string();
@@ -387,8 +389,8 @@ async fn a_csv_reads_points_with_typed_properties() {
     )
     .unwrap();
 
-    let chunk = every_feature(&VecSrc::from_csv(&path, "lon", "lat", Crs::WGS84).unwrap()).await;
-    assert_eq!(chunk.crs, Crs::WGS84);
+    let chunk = every_feature(&VecSrc::from_csv(&path, "lon", "lat", Crs::wgs84()).unwrap()).await;
+    assert_eq!(chunk.crs, Crs::wgs84());
     let [pier, dock] = &chunk.features[..] else {
         panic!("{} features", chunk.features.len());
     };
@@ -432,12 +434,12 @@ fn a_csv_with_a_bad_coordinate_or_a_missing_column_is_refused() {
     let path = dir.path().join("sites.csv");
     std::fs::write(&path, "name,lon,lat\npier,13.4,52.5\ndock,east,52.6\n").unwrap();
 
-    let bad = VecSrc::from_csv(&path, "lon", "lat", Crs::WGS84)
+    let bad = VecSrc::from_csv(&path, "lon", "lat", Crs::wgs84())
         .err()
         .unwrap()
         .to_string();
     assert!(bad.contains("line 3") && bad.contains("\"east\""), "{bad}");
-    let missing = VecSrc::from_csv(&path, "x", "lat", Crs::WGS84)
+    let missing = VecSrc::from_csv(&path, "x", "lat", Crs::wgs84())
         .err()
         .unwrap()
         .to_string();
@@ -491,11 +493,17 @@ fn written_features() -> Vec<VectorFeature> {
 async fn a_written_geopackage_reads_back_through_gpkg_src() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sites.gpkg");
-    write_geopackage(&path, "sites", &written_features(), Crs(32633)).unwrap();
+    write_geopackage(
+        &path,
+        "sites",
+        &written_features(),
+        &Crs::from_epsg(32633).unwrap(),
+    )
+    .unwrap();
 
     let src = GpkgSrc::open(&path, None, None).unwrap();
     let chunk = every_feature(&src).await;
-    assert_eq!(chunk.crs, Crs(32633));
+    assert_eq!(chunk.crs, Crs::from_epsg(32633).unwrap());
     let [pier, dock, buoy] = &chunk.features[..] else {
         panic!("{} features", chunk.features.len());
     };
@@ -576,6 +584,63 @@ async fn a_written_geopackage_reads_back_through_gpkg_src() {
     assert_eq!(blob[4..8], 32633i32.to_le_bytes());
 }
 
+#[tokio::test]
+async fn a_geopackage_written_in_a_crs_without_a_code_reads_back_in_that_crs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sites.gpkg");
+    let crs = Crs::parse(CUSTOM_TM_PRJ).unwrap();
+    assert_eq!(crs.epsg(), None);
+    write_geopackage(&path, "sites", &written_features(), &crs).unwrap();
+    write_geopackage(&path, "copy", &written_features(), &crs).unwrap();
+
+    let chunk = every_feature(&GpkgSrc::open(&path, Some("sites"), None).unwrap()).await;
+    assert_eq!(chunk.features.len(), 3);
+    assert_eq!(chunk.crs.epsg(), None);
+    assert_eq!(chunk.crs.to_string(), "Custom_TM");
+    let (written, read) = (crs.projicio().unwrap(), chunk.crs.projicio().unwrap());
+    assert!(
+        written.is_equivalent_to(&read, projicio_core::iso19111::Criterion::Equivalent),
+        "{written:?} read back as {read:?}"
+    );
+
+    let connection = Connection::open(&path).unwrap();
+    let srs_ids: Vec<i64> = connection
+        .prepare("SELECT srs_id FROM gpkg_spatial_ref_sys ORDER BY srs_id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    // gdal numbers a crs with no authority code from 100000, and the second layer reuses its row
+    assert_eq!(srs_ids, [-1, 0, 4326, 100000]);
+    let (name, organization, code, definition): (String, String, i64, String) = connection
+        .query_row(
+            "SELECT srs_name, organization, organization_coordsys_id, definition \
+             FROM gpkg_spatial_ref_sys WHERE srs_id = 100000",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (name.as_str(), organization.as_str(), code),
+        ("Custom_TM", "NONE", 100000)
+    );
+    assert_eq!(
+        definition,
+        written
+            .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
+            .unwrap()
+    );
+    let table_srs_ids: Vec<i64> = connection
+        .prepare("SELECT srs_id FROM gpkg_contents ORDER BY table_name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(table_srs_ids, [100000, 100000]);
+}
+
 #[test]
 fn a_property_named_like_the_key_column_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -585,7 +650,7 @@ fn a_property_named_like_the_key_column_is_refused() {
         geometry: FeatureGeometry::Point(Point::new(0.0, 0.0)),
         properties: HashMap::from([("FID".to_string(), json!(4))]),
     }];
-    let message = write_geopackage(&path, "clash", &features, Crs::WGS84)
+    let message = write_geopackage(&path, "clash", &features, &Crs::wgs84())
         .unwrap_err()
         .to_string();
     assert!(
@@ -614,25 +679,31 @@ fn names(chunk: &VectorChunk) -> Vec<&str> {
 async fn writing_a_layer_into_a_geopackage_replaces_that_layer_and_keeps_the_others() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("harbour.gpkg");
-    write_geopackage(&path, "sites", &written_features(), Crs(32633)).unwrap();
+    write_geopackage(
+        &path,
+        "sites",
+        &written_features(),
+        &Crs::from_epsg(32633).unwrap(),
+    )
+    .unwrap();
     let old = [
         mooring(0, PIER_X, NORTHING, "old east"),
         mooring(1, DOCK_X, NORTHING, "old west"),
     ];
-    write_geopackage(&path, "moorings", &old, Crs(32633)).unwrap();
+    write_geopackage(&path, "moorings", &old, &Crs::from_epsg(32633).unwrap()).unwrap();
     let mut new = [
         mooring(0, 13.4, 52.5, "east"),
         mooring(1, 13.5, 52.6, "west"),
         mooring(2, 13.6, 52.7, "north"),
     ];
     new[2].properties.insert("depth".to_string(), json!(4.5));
-    write_geopackage(&path, "moorings", &new, Crs::WGS84).unwrap();
+    write_geopackage(&path, "moorings", &new, &Crs::wgs84()).unwrap();
 
     let sites = every_feature(&GpkgSrc::open(&path, Some("sites"), None).unwrap()).await;
-    assert_eq!(sites.crs, Crs(32633));
+    assert_eq!(sites.crs, Crs::from_epsg(32633).unwrap());
     assert_eq!(names(&sites), ["pier", "dock", "buoy"]);
     let moorings = every_feature(&GpkgSrc::open(&path, Some("moorings"), None).unwrap()).await;
-    assert_eq!(moorings.crs, Crs::WGS84);
+    assert_eq!(moorings.crs, Crs::wgs84());
     assert_eq!(names(&moorings), ["east", "west", "north"]);
     assert_eq!(moorings.features[2].properties["depth"], json!(4.5));
 
@@ -660,9 +731,14 @@ fn writing_a_geopackage_over_a_file_that_is_not_one_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("notes.gpkg");
     std::fs::write(&text, "harbour notes, not a database").unwrap();
-    let message = write_geopackage(&text, "moorings", &written_features(), Crs(32633))
-        .unwrap_err()
-        .to_string();
+    let message = write_geopackage(
+        &text,
+        "moorings",
+        &written_features(),
+        &Crs::from_epsg(32633).unwrap(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         message.contains("notes.gpkg") && message.contains("not a geopackage"),
         "{message}"
@@ -678,9 +754,14 @@ fn writing_a_geopackage_over_a_file_that_is_not_one_is_refused() {
         .execute_batch("CREATE TABLE entries (amount INTEGER)")
         .unwrap();
     drop(connection);
-    let message = write_geopackage(&database, "moorings", &written_features(), Crs(32633))
-        .unwrap_err()
-        .to_string();
+    let message = write_geopackage(
+        &database,
+        "moorings",
+        &written_features(),
+        &Crs::from_epsg(32633).unwrap(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         message.contains("ledger.gpkg") && message.contains("not a geopackage"),
         "{message}"
@@ -710,7 +791,7 @@ fn an_empty_or_nul_holding_name_is_refused_before_any_file_is_made() {
         ("moorings", unnamed_property, "cannot be empty"),
     ];
     for (table, features, problem) in cases {
-        let message = write_geopackage(&path, table, &features, Crs(32633))
+        let message = write_geopackage(&path, table, &features, &Crs::from_epsg(32633).unwrap())
             .unwrap_err()
             .to_string();
         assert!(message.contains(problem), "{table:?}: {message}");

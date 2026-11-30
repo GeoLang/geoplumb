@@ -50,7 +50,7 @@ fn holed_src(band_count: usize) -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }

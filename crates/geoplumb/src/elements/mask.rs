@@ -85,7 +85,7 @@ impl Transform for QualityMask {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

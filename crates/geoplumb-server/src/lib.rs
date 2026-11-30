@@ -209,7 +209,7 @@ impl Layer {
             info,
             chain_crs,
         } = build_layer_graph(&cfg, &layer_file, disk, cuda_graphs.as_ref())?;
-        let node = graph.add_transform(chain_tip, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+        let node = graph.add_transform(chain_tip, Box::new(Reproject::new(Crs::web_mercator())));
         let engine = match disk {
             None => Engine::new(graph, budget_bytes),
             Some(dir) => {
@@ -415,7 +415,11 @@ fn add_layer_chain(
                 FaninConfig::Onnx(_) => return Err(config::ONNX_NOT_BUILT.into()),
             };
             // the solver reprojects every later fan-in input onto the first one's crs
-            (joined, input_crs[0], composite_info(&layer.name, infos))
+            (
+                joined,
+                input_crs.swap_remove(0),
+                composite_info(&layer.name, infos),
+            )
         }
     };
     let (node, chain_crs) = add_ops(graph, node, crs, OpChain::Layer(layer), files)?;
@@ -431,7 +435,7 @@ fn source_crs(source: &dyn Source) -> Result<Crs, String> {
         .constraint()
         .output_set(&CapsSet::any())
         .fixate()
-        .map(|caps| caps.crs())
+        .map(|caps| caps.crs().clone())
         .ok_or_else(|| "the source names no crs".to_string())
 }
 
@@ -480,7 +484,7 @@ fn add_ops(
                 let training = classifier::ClassifierTraining {
                     labels,
                     property,
-                    crs: training_crs.0,
+                    crs: training_crs.0.clone(),
                     resolution: *resolution,
                     max_samples_per_class: *max_samples_per_class,
                     trees: *trees,
@@ -602,12 +606,14 @@ fn add_ops(
                 height,
                 radius,
             } => {
-                let observer =
-                    projicio_core::Transform::new(&Crs::WGS84.authority(), &crs.authority())
-                        .and_then(|transform| {
-                            transform.convert(projicio_core::Coord3d::new(*lon, *lat, 0.0))
-                        })
-                        .map_err(|e| format!("viewshed observer {lon}, {lat} into {crs}: {e}"))?;
+                let observer = projicio_core::Transform::new(
+                    &Crs::wgs84().transform_input(),
+                    &crs.transform_input(),
+                )
+                .and_then(|transform| {
+                    transform.convert(projicio_core::Coord3d::new(*lon, *lat, 0.0))
+                })
+                .map_err(|e| format!("viewshed observer {lon}, {lat} into {crs}: {e}"))?;
                 let viewshed = Viewshed {
                     observer_x: observer.x,
                     observer_y: observer.y,
@@ -617,25 +623,25 @@ fn add_ops(
                 graph.add_transform(node, Box::new(viewshed))
             }
             OpConfig::FlowDirection { crs: to, region } => {
-                crs = to.0;
+                crs = to.0.clone();
                 let element = FlowDirection {
-                    crs,
+                    crs: crs.clone(),
                     region: region_bbox(*region),
                 };
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FlowAccumulation { crs: to, region } => {
-                crs = to.0;
+                crs = to.0.clone();
                 let element = FlowAccumulation {
-                    crs,
+                    crs: crs.clone(),
                     region: region_bbox(*region),
                 };
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::Watershed { crs: to, region } => {
-                crs = to.0;
+                crs = to.0.clone();
                 let element = Watershed {
-                    crs,
+                    crs: crs.clone(),
                     region: region_bbox(*region),
                 };
                 graph.add_transform(node, Box::new(element))
@@ -645,9 +651,9 @@ fn add_ops(
                 region,
                 threshold,
             } => {
-                crs = to.0;
+                crs = to.0.clone();
                 let element = StreamOrder {
-                    crs,
+                    crs: crs.clone(),
                     region: region_bbox(*region),
                     threshold: *threshold,
                 };
@@ -795,7 +801,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             // rfc 7946 puts geojson coordinates in lon/lat
-            let src = VecSrc::from_geojson(&text, Crs::WGS84).map_err(|e| e.to_string())?;
+            let src = VecSrc::from_geojson(&text, Crs::wgs84()).map_err(|e| e.to_string())?;
             Ok((
                 Box::new(src),
                 LayerInfo {
@@ -808,8 +814,12 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             ))
         }
         SourceConfig::Gpkg { path, table, crs } => {
-            let src =
-                GpkgSrc::open(path, table.as_deref(), crs.map(Crs)).map_err(|e| e.to_string())?;
+            let src = GpkgSrc::open(
+                path,
+                table.as_deref(),
+                crs.as_ref().map(|crs| crs.0.clone()),
+            )
+            .map_err(|e| e.to_string())?;
             Ok((
                 Box::new(src),
                 LayerInfo {
@@ -822,7 +832,8 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             ))
         }
         SourceConfig::Shapefile { path, crs } => {
-            let src = VecSrc::from_shapefile(path, crs.map(Crs)).map_err(|e| e.to_string())?;
+            let src = VecSrc::from_shapefile(path, crs.as_ref().map(|crs| crs.0.clone()))
+                .map_err(|e| e.to_string())?;
             Ok((
                 Box::new(src),
                 LayerInfo {
@@ -835,7 +846,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             ))
         }
         SourceConfig::Csv { path, x, y, crs } => {
-            let src = VecSrc::from_csv(path, x, y, Crs(*crs)).map_err(|e| e.to_string())?;
+            let src = VecSrc::from_csv(path, x, y, crs.0.clone()).map_err(|e| e.to_string())?;
             Ok((
                 Box::new(src),
                 LayerInfo {
@@ -850,7 +861,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
         SourceConfig::Las { path, crs } => {
             let mut file =
                 std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let src = LasSrc::from_las(&mut file, Crs(*crs)).map_err(|e| e.to_string())?;
+            let src = LasSrc::from_las(&mut file, crs.0.clone()).map_err(|e| e.to_string())?;
             Ok((
                 Box::new(src),
                 LayerInfo {
@@ -865,10 +876,10 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
         SourceConfig::Copc { path, url, crs } => {
             let src: Box<dyn Source> = match (path, url) {
                 (Some(path), None) => {
-                    Box::new(CopcSrc::open_path(path, Crs(*crs)).map_err(|e| e.to_string())?)
+                    Box::new(CopcSrc::open_path(path, crs.0.clone()).map_err(|e| e.to_string())?)
                 }
                 (None, Some(url)) => {
-                    Box::new(CopcSrc::open_url(url, Crs(*crs)).map_err(|e| e.to_string())?)
+                    Box::new(CopcSrc::open_url(url, crs.0.clone()).map_err(|e| e.to_string())?)
                 }
                 _ => return Err(config::COPC_NEEDS_ONE_LOCATION.into()),
             };
@@ -900,7 +911,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 path,
                 variable,
                 select,
-                crs.map(Crs),
+                crs.as_ref().map(|crs| crs.0.clone()),
                 interval,
                 (*value_kind).into(),
             )
@@ -938,7 +949,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 x_coordinate: x_coordinate.clone(),
                 y_coordinate: y_coordinate.clone(),
                 select: select.clone(),
-                crs: crs.map(Crs),
+                crs: crs.as_ref().map(|crs| crs.0.clone()),
                 datetime: datetime
                     .as_deref()
                     .map(TimeInterval::parse)

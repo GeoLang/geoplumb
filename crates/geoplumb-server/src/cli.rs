@@ -100,7 +100,7 @@ pub async fn write_layer(
         let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
         let layer_graph = build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
             .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
-        let plan = Plan::from_query(&query, layer_graph.chain_crs)?;
+        let plan = Plan::from_query(&query, &layer_graph.chain_crs)?;
         let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
         Ok::<_, String>(LayerJob { engine, node, plan })
     })
@@ -134,7 +134,7 @@ pub async fn write_layer(
                 .map_err(|e| e.to_string())?;
         }
         (LayerKind::Vector, OutputFormat::Geojson) => {
-            if job.plan.crs != Crs::WGS84 {
+            if job.plan.crs != Crs::wgs84() {
                 return Err(format!(
                     "geojson coordinates are lon/lat (rfc 7946), so a .geojson output takes \
                      --crs EPSG:4326, not {}",
@@ -159,10 +159,10 @@ pub async fn write_layer(
             let chunk = features(&job).await?;
             // sqlite rolls back a failed write to an existing geopackage
             if output.exists() {
-                return write_geopackage(output, layer, &chunk.features, job.plan.crs)
+                return write_geopackage(output, layer, &chunk.features, &job.plan.crs)
                     .map_err(|e| e.to_string());
             }
-            write_geopackage(file.path(), layer, &chunk.features, job.plan.crs)
+            write_geopackage(file.path(), layer, &chunk.features, &job.plan.crs)
                 .map_err(|e| e.to_string())?;
         }
         (LayerKind::Raster, OutputFormat::Geojson | OutputFormat::Gpkg) => {
@@ -252,9 +252,11 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
         .split_first()
         .expect("CogReader::open fails on a tiff with no image");
     let format = base.sample_format();
-    let crs = match meta.geo_keys.epsg() {
-        None => "none".to_string(),
-        Some(code) => format!("EPSG:{code}"),
+    let crs = match meta.geo_keys.keys.is_empty() {
+        true => "none".to_string(),
+        false => Crs::from_geo_keys(&meta.geo_keys)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .to_string(),
     };
     // tiff compression and predictor tag values
     let compression = match base.compression() {

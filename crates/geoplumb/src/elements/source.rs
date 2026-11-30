@@ -110,7 +110,7 @@ impl RasterSrc {
             bands: RasterBands::from_rasters(bands).expect("uniform bands"),
             bbox: req.bbox,
             resolution: res,
-            crs: self.crs,
+            crs: self.crs.clone(),
         }
     }
 }
@@ -127,7 +127,7 @@ impl Source for RasterSrc {
             }
         }
         format!(
-            "RasterSrc bands={} origin_x={:?} origin_y={:?} base_resolution={:?} crs={} value_kinds={:?} content={:016x}",
+            "RasterSrc bands={} origin_x={:?} origin_y={:?} base_resolution={:?} crs={:?} value_kinds={:?} content={:016x}",
             self.data.band_count(),
             self.origin_x,
             self.origin_y,
@@ -142,7 +142,7 @@ impl Source for RasterSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
             bands: SetField::one(self.data.band_count() as u16),
-            crs: SetField::one(self.crs),
+            crs: SetField::one(self.crs.clone()),
             resolution: ResRange::at_least(self.base_resolution),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),

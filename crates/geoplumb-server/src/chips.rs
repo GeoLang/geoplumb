@@ -179,7 +179,7 @@ fn layer_engine(
     let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
     let layer_graph = build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
         .map_err(|e| format!("layer {name}: {e}"))?;
-    let plan = Plan::from_query(window, layer_graph.chain_crs)?;
+    let plan = Plan::from_query(window, &layer_graph.chain_crs)?;
     let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
     let Caps::Raster(caps) = engine.caps(node).clone() else {
         return Err(format!("layer {name} does not end in a raster"));
@@ -258,8 +258,8 @@ impl ChipLayers {
         })
     }
 
-    pub fn crs(&self) -> Crs {
-        self.plan.crs
+    pub fn crs(&self) -> &Crs {
+        &self.plan.crs
     }
 
     pub fn grid(&self, cell: (usize, usize)) -> ExportGrid {

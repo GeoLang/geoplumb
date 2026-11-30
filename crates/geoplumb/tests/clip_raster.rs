@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use futures::future::BoxFuture;
 use geoplumb::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Dtype, RasterPattern, ResRange,
@@ -11,7 +13,9 @@ use projicio_core::Coord3d;
 use terrano_core::{SampleGrid, TypedBand};
 
 const SIDE: usize = 16;
-const UTM: Crs = Crs(32632);
+fn utm() -> Crs {
+    Crs::from_epsg(32632).unwrap()
+}
 
 struct Grid {
     origin_x: f64,
@@ -21,12 +25,12 @@ struct Grid {
 }
 
 // pixel centres on a 1 m grid from (0, 16) sit at half metres
-const UNIT_GRID: Grid = Grid {
+static UNIT_GRID: LazyLock<Grid> = LazyLock::new(|| Grid {
     origin_x: 0.0,
     origin_y: 16.0,
     cell: 1.0,
-    crs: UTM,
-};
+    crs: utm(),
+});
 
 impl Grid {
     fn bbox(&self) -> Bbox {
@@ -66,7 +70,7 @@ impl BandsSrc {
                 bands: RasterBands::new(bands).unwrap(),
                 bbox: grid.bbox(),
                 resolution: grid.cell,
-                crs: grid.crs,
+                crs: grid.crs.clone(),
             },
             chunk_px,
         }
@@ -83,7 +87,7 @@ impl Source for BandsSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from_bands(dtypes)),
             bands: SetField::one(self.full.bands.band_count() as u16),
-            crs: SetField::one(self.full.crs),
+            crs: SetField::one(self.full.crs.clone()),
             resolution: ResRange::at_least(self.full.resolution),
             chunk_px: SetField::one(self.chunk_px),
             value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
@@ -130,7 +134,7 @@ fn holed_square() -> VecSrc {
             rectangle(2.4, 2.4, 13.6, 13.6),
             rectangle(6.6, 6.6, 9.4, 9.4),
         ],
-        UTM,
+        utm(),
     )
 }
 
@@ -375,7 +379,7 @@ fn a_clip_refuses_a_band_it_cannot_mark_and_a_nodata_it_cannot_use() {
 fn triangle() -> VecSrc {
     polygon_layer(
         &[vec![[1.3, 1.1], [14.7, 3.9], [9.2, 14.6], [1.3, 1.1]]],
-        UTM,
+        utm(),
     )
 }
 
@@ -439,7 +443,7 @@ async fn a_cutline_in_another_crs_is_reprojected_onto_the_raster() {
         origin_x: 779_000.0,
         origin_y: 5_942_200.0,
         cell: 10.0,
-        crs: Crs::WEB_MERCATOR,
+        crs: Crs::web_mercator(),
     };
     let (min_x, min_y, max_x, max_y) = (779_033.0, 5_942_071.0, 779_121.0, 5_942_157.0);
     let to_lonlat = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
@@ -449,11 +453,11 @@ async fn a_cutline_in_another_crs_is_reprojected_onto_the_raster() {
     let Coord3d {
         x: east, y: north, ..
     } = to_lonlat.convert(Coord3d::new(max_x, max_y, 0.0)).unwrap();
-    let cutline = polygon_layer(&[rectangle(west, south, east, north)], Crs::WGS84);
+    let cutline = polygon_layer(&[rectangle(west, south, east, north)], Crs::wgs84());
 
     let source = BandsSrc::new(&grid, vec![TypedBand::F32(samples(&grid, reflectance))], 16);
     let (engine, node) = clipped(source, cutline, ClipRaster::new(None)).unwrap();
-    assert_eq!(engine.caps(node).crs(), Crs::WEB_MERCATOR);
+    assert_eq!(*engine.caps(node).crs(), Crs::web_mercator());
     let chunk = pull_whole(&engine, node, &grid).await;
     let values = f32s(chunk.bands.band(0).unwrap());
     let mut kept = 0;

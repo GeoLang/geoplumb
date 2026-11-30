@@ -14,7 +14,7 @@ use topoi_core::{
 };
 
 use super::vector::VecSrc;
-use crate::caps::Crs;
+use crate::caps::{Crs, epsg_identifier};
 use crate::error::{Error, Result};
 
 // f64 holds every integer up to 2^53 exactly
@@ -144,31 +144,24 @@ fn prj_crs(shp: &Path) -> Result<Crs> {
         }
         Err(e) => return Err(Error::Source(format!("{}: {e}", prj.display()))),
     }
+    let prj_error = |e: Error| Error::Source(format!("{}: {e}", prj.display()));
     if let Some(code) = projicio_core::epsg::parse_wkt_epsg(&wkt) {
-        return Ok(Crs(code));
+        return Crs::from_epsg(code).map_err(prj_error);
     }
     let projicio_error = |e: projicio_core::Error| Error::Source(format!("{}: {e}", prj.display()));
-    let identified = projicio_core::iso19111::Crs::from_wkt(&wkt)
-        .map_err(projicio_error)?
-        .identify()
-        .map_err(projicio_error)?;
+    let parsed = projicio_core::iso19111::Crs::from_wkt(&wkt).map_err(projicio_error)?;
+    let identified = parsed.identify().map_err(projicio_error)?;
     // gdal's FindBestMatch takes the only match at confidence 90 or more
     let confident: Vec<_> = identified.iter().filter(|m| m.confidence >= 90).collect();
     let code = match confident.as_slice() {
-        [only] => only
-            .crs
-            .identifiers()
-            .iter()
-            .find(|identifier| identifier.code_space == "EPSG")
-            .and_then(|identifier| identifier.code.parse().ok()),
+        [only] => epsg_identifier(&only.crs),
         _ => None,
     };
-    code.map(Crs).ok_or_else(|| {
-        Error::Source(format!(
-            "{}: the well-known text matches no single epsg code, pass a crs",
-            prj.display()
-        ))
-    })
+    match code {
+        Some(code) => Crs::from_epsg(code),
+        None => Crs::without_epsg(&parsed),
+    }
+    .map_err(prj_error)
 }
 
 // gdal's GetEncodingFromLDIDNumber, the code page each dbf language driver id names

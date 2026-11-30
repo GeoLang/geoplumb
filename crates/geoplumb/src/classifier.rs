@@ -42,13 +42,13 @@ fn classifier_error(message: impl std::fmt::Display) -> Error {
 pub fn labels_from_features(
     collection: &FeatureCollection,
     property: &str,
-    from: Crs,
-    to: Crs,
+    from: &Crs,
+    to: &Crs,
 ) -> Result<Vec<Label>> {
     if collection.features.is_empty() {
         return Err(classifier_error("the label file holds no features"));
     }
-    let transform = projicio_core::Transform::new(&from.authority(), &to.authority())
+    let transform = projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
         .map_err(|e| Error::Projection(e.to_string()))?;
     let mut labels = Vec::with_capacity(collection.features.len());
     for (index, feature) in collection.features.iter().enumerate() {
@@ -394,7 +394,7 @@ impl Transform for ForestClassifier {
             bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

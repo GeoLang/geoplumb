@@ -33,7 +33,7 @@ fn class_src(value_kind: ValueKind) -> RasterSrc {
         BandedRaster::new(vec![class_map(W, H)]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kind,
     )
 }
@@ -43,7 +43,7 @@ fn shifted_class_src(value_kind: ValueKind) -> RasterSrc {
         BandedRaster::new(vec![class_map(W, H)]).unwrap(),
         ORIGIN_X + CELL / 2.0,
         ORIGIN_Y - CELL / 2.0,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kind,
     )
 }
@@ -56,7 +56,7 @@ fn filled_src(value: f64, value_kind: ValueKind) -> RasterSrc {
         .unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kind,
     )
 }
@@ -139,7 +139,7 @@ async fn raster_src_decimates_categories_by_mode_and_continuous_by_mean() {
             .unwrap(),
             ORIGIN_X,
             ORIGIN_Y,
-            Crs::WGS84,
+            Crs::wgs84(),
             value_kind,
         )
     };
@@ -203,7 +203,7 @@ async fn cog_src_decimates_categories_by_mode() {
         BandedRaster::new(vec![class_map(side, side)]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Categorical,
     );
     let (engine, node) = engine_over(memory);
@@ -239,7 +239,7 @@ async fn reprojected_categories_stay_class_codes() {
     let render = move |value_kind| async move {
         let mut g = Graph::new();
         let src = g.add_source(Box::new(class_src(value_kind)));
-        let rp = g.add_transform(src, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+        let rp = g.add_transform(src, Box::new(Reproject::new(Crs::web_mercator())));
         let engine = Engine::new(g, 64 << 20).unwrap();
         assert_eq!(
             engine.caps(rp).raster().value_kinds,
@@ -283,7 +283,7 @@ async fn reclassified_tiles_hold_only_class_values() {
         BandedRaster::new(vec![dem]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )));
     let classified = g.add_transform(
@@ -294,7 +294,7 @@ async fn reclassified_tiles_hold_only_class_values() {
             (550.0, 1000.0, classes[2]),
         ]))),
     );
-    let rp = g.add_transform(classified, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(classified, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     let tile = tile_of(
@@ -436,7 +436,7 @@ fn banded_src(bands: Vec<Raster>, shift: f64, value_kinds: BandKinds) -> RasterS
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X + shift,
         ORIGIN_Y - shift,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kinds,
     )
 }
@@ -517,7 +517,7 @@ async fn a_two_band_warp_samples_each_band_by_its_own_kind() {
     let render = move |src: RasterSrc| async move {
         let mut g = Graph::new();
         let node = g.add_source(Box::new(src));
-        let rp = g.add_transform(node, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+        let rp = g.add_transform(node, Box::new(Reproject::new(Crs::web_mercator())));
         let engine = Engine::new(g, 64 << 20).unwrap();
         let warped = pull(&engine, rp, center.bbox(), center.resolution()).await;
         let rendered = render_tile(&engine, rp, center).await.unwrap();
@@ -630,7 +630,7 @@ mod gdal {
             BandedRaster::new(vec![class_map(side, side)]).unwrap(),
             ORIGIN_X,
             ORIGIN_Y,
-            Crs::WGS84,
+            Crs::wgs84(),
             ValueKind::Categorical,
         );
         let reference = read(&memory, &req).await;

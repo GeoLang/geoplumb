@@ -41,7 +41,7 @@ fn source(
         .unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kind,
     )
 }

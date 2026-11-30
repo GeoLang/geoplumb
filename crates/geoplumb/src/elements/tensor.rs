@@ -118,7 +118,7 @@ impl Transform for ToTensor {
             channels: channels as u16,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }
@@ -192,7 +192,7 @@ impl Transform for TensorConv {
             channels: input.channels,
             bbox: out.bbox,
             resolution: out.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }
@@ -256,7 +256,7 @@ impl Transform for ToRaster {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }
@@ -391,7 +391,7 @@ impl Transform for ToClasses {
             bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

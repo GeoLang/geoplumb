@@ -20,7 +20,7 @@ fn elevation_source() -> RasterSrc {
         BandedRaster::new(vec![raster]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WEB_MERCATOR,
+        Crs::web_mercator(),
         ValueKind::Continuous,
     )
 }

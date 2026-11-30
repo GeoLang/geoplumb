@@ -39,7 +39,7 @@ fn dem_src(base_height: f64) -> RasterSrc {
         BandedRaster::new(vec![Raster::from_vec(W, H, data, CELL, f64::NAN).unwrap()]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -453,8 +453,8 @@ fn element_identities_tell_parameters_apart() {
             BandMath::new("b0 + 2").unwrap().identity(),
         ),
         (
-            Reproject::new(Crs::WEB_MERCATOR).identity(),
-            Reproject::new(Crs::WGS84).identity(),
+            Reproject::new(Crs::web_mercator()).identity(),
+            Reproject::new(Crs::wgs84()).identity(),
         ),
         (
             IdwGrid::default().identity(),

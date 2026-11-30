@@ -130,7 +130,7 @@ impl Transform for WgpuConvolve {
             channels: input.channels,
             bbox: out.bbox,
             resolution: out.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

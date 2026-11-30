@@ -203,7 +203,7 @@ impl PointChunk {
             points: PointCloud::from_points(kept),
             bbox: *bbox,
             resolution: self.resolution,
-            crs: self.crs,
+            crs: self.crs.clone(),
         }
     }
 }
@@ -260,7 +260,7 @@ impl VectorChunk {
                 })
             })
             .collect();
-        VectorChunk::new(features, self.bbox, self.resolution, self.crs)
+        VectorChunk::new(features, self.bbox, self.resolution, self.crs.clone())
     }
 
     /// re-clip the fragments to a narrower window, dropping the ones that
@@ -276,7 +276,7 @@ impl VectorChunk {
                 });
             }
         }
-        VectorChunk::new(kept, *bbox, self.resolution, self.crs)
+        VectorChunk::new(kept, *bbox, self.resolution, self.crs.clone())
     }
 }
 
@@ -642,7 +642,7 @@ impl RasterChunk {
                 min_y: self.bbox.max_y - (row0 + rows) as f64 * res,
             },
             resolution: res,
-            crs: self.crs,
+            crs: self.crs.clone(),
         }
     }
 }
@@ -776,7 +776,7 @@ impl TensorChunk {
                 min_y: self.bbox.max_y - (row0 + rows) as f64 * res,
             },
             resolution: res,
-            crs: self.crs,
+            crs: self.crs.clone(),
         })
     }
 }

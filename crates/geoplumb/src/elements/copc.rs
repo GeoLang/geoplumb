@@ -169,7 +169,7 @@ impl<S: RangeRead + Send + 'static> CopcDataset<S> {
             points: PointCloud::from_points(points),
             bbox: req.bbox,
             resolution: req.resolution,
-            crs: self.crs,
+            crs: self.crs.clone(),
         })
     }
 }
@@ -182,14 +182,14 @@ impl<S: RangeRead + Send + 'static> Source for CopcSrc<S> {
             None => "file=none".into(),
         };
         format!(
-            "CopcSrc name={:?} header={:?} info={:?} base_resolution={:?} crs={} {file}",
+            "CopcSrc name={:?} header={:?} info={:?} base_resolution={:?} crs={:?} {file}",
             dataset.name, dataset.header, dataset.info, dataset.base_resolution, dataset.crs
         )
     }
 
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::PointCloud(PointPattern {
-            crs: SetField::one(self.dataset.crs),
+            crs: SetField::one(self.dataset.crs.clone()),
             resolution: ResRange::at_least(self.dataset.base_resolution),
             chunk_px: SetField::Any,
         })))

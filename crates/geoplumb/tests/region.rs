@@ -122,7 +122,7 @@ fn fixture(gate: mpsc::Receiver<()>, budget: usize) -> Fixture {
             BandedRaster::new(vec![raster]).unwrap(),
             0.0,
             ORIGIN_Y,
-            Crs::WGS84,
+            Crs::wgs84(),
             ValueKind::Continuous,
         ),
         reads: Arc::clone(&reads),

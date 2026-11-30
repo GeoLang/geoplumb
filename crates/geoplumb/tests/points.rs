@@ -44,29 +44,29 @@ fn idw() -> IdwGrid {
 fn point_chain_negotiates_across_the_kind_boundary() {
     let mut g = Graph::new();
     let las = g.add_source(Box::new(
-        LasSrc::new(lattice_cloud(plane), Crs::WGS84).unwrap(),
+        LasSrc::new(lattice_cloud(plane), Crs::wgs84()).unwrap(),
     ));
     let grid = g.add_transform(las, Box::new(idw()));
     let hs = g.add_transform(grid, Box::new(Hillshade::new(315.0, 45.0)));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     let point_caps = engine.caps(las).point();
-    assert_eq!(point_caps.crs, Crs::WGS84);
+    assert_eq!(point_caps.crs, Crs::wgs84());
     let raster_caps = engine.caps(grid).raster();
     assert_eq!(
         raster_caps.crs,
-        Crs::WGS84,
+        Crs::wgs84(),
         "crs passes through the gridder"
     );
     assert_eq!(raster_caps.bands, 1);
-    assert_eq!(engine.caps(hs).raster().crs, Crs::WGS84);
+    assert_eq!(engine.caps(hs).raster().crs, Crs::wgs84());
 }
 
 #[test]
 fn point_source_cannot_feed_a_raster_consumer_directly() {
     let mut g = Graph::new();
     let las = g.add_source(Box::new(
-        LasSrc::new(lattice_cloud(plane), Crs::WGS84).unwrap(),
+        LasSrc::new(lattice_cloud(plane), Crs::wgs84()).unwrap(),
     ));
     g.add_transform(las, Box::new(Hillshade::new(315.0, 45.0)));
     match Engine::new(g, 64 << 20) {
@@ -80,7 +80,7 @@ fn point_source_cannot_feed_a_raster_consumer_directly() {
 async fn point_pull_filters_the_window_and_thins_coarse_levels() {
     let mut g = Graph::new();
     let las = g.add_source(Box::new(
-        LasSrc::new(lattice_cloud(plane), Crs::WGS84).unwrap(),
+        LasSrc::new(lattice_cloud(plane), Crs::wgs84()).unwrap(),
     ));
     let engine = Engine::new(g, 64 << 20).unwrap();
     let base = engine.grid(las).base_resolution;
@@ -151,7 +151,7 @@ impl Transform for SmallChunks {
 async fn chunked_idw_matches_the_whole_window_reference() {
     let cloud = lattice_cloud(plane);
     let mut g = Graph::new();
-    let las = g.add_source(Box::new(LasSrc::new(cloud.clone(), Crs::WGS84).unwrap()));
+    let las = g.add_source(Box::new(LasSrc::new(cloud.clone(), Crs::wgs84()).unwrap()));
     let grid = g.add_transform(las, Box::new(idw()));
     g.add_transform(grid, Box::new(SmallChunks));
     let engine = Engine::new(g, 64 << 20).unwrap();
@@ -208,7 +208,7 @@ async fn chunked_idw_matches_the_whole_window_reference() {
 async fn constant_cloud_hillshades_flat() {
     let mut g = Graph::new();
     let las = g.add_source(Box::new(
-        LasSrc::new(lattice_cloud(|_, _| 42.0), Crs::WGS84).unwrap(),
+        LasSrc::new(lattice_cloud(|_, _| 42.0), Crs::wgs84()).unwrap(),
     ));
     let grid = g.add_transform(las, Box::new(idw()));
     let hs = g.add_transform(grid, Box::new(Hillshade::new(315.0, 45.0)));
@@ -273,7 +273,7 @@ async fn point_chunks_spill_to_disk_and_reload() {
     let reads = Arc::new(AtomicUsize::new(0));
     let mut g = Graph::new();
     let las = g.add_source(Box::new(CountingLas {
-        inner: LasSrc::new(lattice_cloud(plane), Crs::WGS84).unwrap(),
+        inner: LasSrc::new(lattice_cloud(plane), Crs::wgs84()).unwrap(),
         reads: reads.clone(),
     }));
     // level 0 chunk is ~128 KiB of points, the budget holds it alone but
@@ -325,7 +325,7 @@ impl Transform for MercatorOnly {
 
     fn constraint(&self) -> Constraint {
         Constraint::Identity(CapsSet::one(CapsPattern::Raster(RasterPattern {
-            crs: SetField::one(Crs::WEB_MERCATOR),
+            crs: SetField::one(Crs::web_mercator()),
             ..RasterPattern::default()
         })))
     }
@@ -343,14 +343,14 @@ impl Transform for MercatorOnly {
 fn crs_demand_downstream_of_the_gridder_autoplugs_a_reproject() {
     let mut g = Graph::new();
     let las = g.add_source(Box::new(
-        LasSrc::new(lattice_cloud(plane), Crs::WGS84).unwrap(),
+        LasSrc::new(lattice_cloud(plane), Crs::wgs84()).unwrap(),
     ));
     let grid = g.add_transform(las, Box::new(idw()));
     let t = g.add_transform(grid, Box::new(MercatorOnly));
     let engine = Engine::new(g, 64 << 20).unwrap();
     assert!(matches!(engine.caps(las), Caps::PointCloud(_)));
-    assert_eq!(engine.caps(grid).raster().crs, Crs::WGS84);
-    assert_eq!(engine.caps(t).raster().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(grid).raster().crs, Crs::wgs84());
+    assert_eq!(engine.caps(t).raster().crs, Crs::web_mercator());
 }
 
 fn brute_force(cloud: &PointCloud, bbox: &Bbox) -> Vec<Point3> {
@@ -374,7 +374,7 @@ fn chunk_key(level: u8, ix: i64, iy: i64) -> ChunkKey {
 #[test]
 fn tile_index_candidates_keep_every_point_a_full_scan_keeps() {
     let cloud = lattice(1024, 1024, plane);
-    let las = LasSrc::new(cloud.clone(), Crs::WGS84).unwrap();
+    let las = LasSrc::new(cloud.clone(), Crs::wgs84()).unwrap();
     let grid = las.grid();
     let base_tile = grid.chunk_ground_size(0);
     let aligned = grid.chunk_bbox(chunk_key(0, 1, 1));
@@ -407,7 +407,7 @@ fn tile_index_candidates_keep_every_point_a_full_scan_keeps() {
 #[test]
 fn tile_index_scans_only_the_bins_a_tile_touches() {
     let cloud = lattice(2048, 2048, plane);
-    let las = LasSrc::new(cloud.clone(), Crs::WGS84).unwrap();
+    let las = LasSrc::new(cloud.clone(), Crs::wgs84()).unwrap();
     let grid = las.grid();
     let base_tile = grid.chunk_ground_size(0);
     let (min, max) = cloud.bounds().unwrap();
@@ -440,7 +440,7 @@ fn tile_index_scans_only_the_bins_a_tile_touches() {
 
 #[test]
 fn inverted_bbox_yields_no_candidates_at_once() {
-    let las = LasSrc::new(lattice_cloud(|_, _| 0.0), Crs::WGS84).unwrap();
+    let las = LasSrc::new(lattice_cloud(|_, _| 0.0), Crs::wgs84()).unwrap();
     // min_x past max_x by several bins, with a y range that spans every row
     let bbox = Bbox::new(1.0e5, -1.0e300, 0.0, 1.0e300);
     let (sender, receiver) = std::sync::mpsc::channel();

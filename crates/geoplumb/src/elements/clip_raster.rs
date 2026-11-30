@@ -170,7 +170,7 @@ impl Fanin for ClipRaster {
             bands: RasterBands::new(bands)?,
             bbox: raster.bbox,
             resolution: res,
-            crs: raster.crs,
+            crs: raster.crs.clone(),
         }))
     }
 }

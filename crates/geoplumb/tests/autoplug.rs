@@ -37,7 +37,7 @@ fn wgs84_src(cols: usize) -> RasterSrc {
         .unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -75,7 +75,7 @@ fn mercator_src() -> RasterSrc {
         .unwrap(),
         x0,
         y0,
-        Crs::WEB_MERCATOR,
+        Crs::web_mercator(),
         ValueKind::Continuous,
     )
 }
@@ -120,9 +120,9 @@ async fn mixed_crs_fanin_autoplugs_a_reproject() {
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     // the fanin lands on the first parent's crs, sources keep their own
-    assert_eq!(engine.caps(m).raster().crs, Crs::WGS84);
-    assert_eq!(engine.caps(a).raster().crs, Crs::WGS84);
-    assert_eq!(engine.caps(b).raster().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(m).raster().crs, Crs::wgs84());
+    assert_eq!(engine.caps(a).raster().crs, Crs::wgs84());
+    assert_eq!(engine.caps(b).raster().crs, Crs::web_mercator());
 
     // a window only the mercator source covers
     let req = WindowReq {
@@ -149,7 +149,7 @@ impl Transform for MercatorOnly {
 
     fn constraint(&self) -> Constraint {
         Constraint::Identity(CapsSet::one(CapsPattern::Raster(RasterPattern {
-            crs: SetField::one(Crs::WEB_MERCATOR),
+            crs: SetField::one(Crs::web_mercator()),
             ..RasterPattern::default()
         })))
     }
@@ -169,8 +169,8 @@ async fn crs_demanding_transform_autoplugs_upstream() {
     let src = g.add_source(Box::new(wgs84_src(W)));
     let t = g.add_transform(src, Box::new(MercatorOnly));
     let engine = Engine::new(g, 64 << 20).unwrap();
-    assert_eq!(engine.caps(t).raster().crs, Crs::WEB_MERCATOR);
-    assert_eq!(engine.caps(src).raster().crs, Crs::WGS84);
+    assert_eq!(engine.caps(t).raster().crs, Crs::web_mercator());
+    assert_eq!(engine.caps(src).raster().crs, Crs::wgs84());
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
     let inv = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
@@ -233,7 +233,7 @@ impl Transform for BandPick {
                 bands: RasterBands::new(vec![first]).expect("single band"),
                 bbox: input.bbox,
                 resolution: input.resolution,
-                crs: input.crs,
+                crs: input.crs.clone(),
             }
             .crop_to(&out.bbox),
         ))
@@ -278,7 +278,7 @@ fn two_band_graph() -> (Graph, geoplumb::NodeId) {
         BandedRaster::new(vec![dem, noise]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     );
     let mut g = Graph::new();
@@ -313,7 +313,7 @@ async fn registered_adapter_bridges_a_bands_mismatch() {
         BandedRaster::new(vec![dem]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )));
     let rhs = rg.add_transform(rs, Box::new(Hillshade::new(315.0, 45.0)));

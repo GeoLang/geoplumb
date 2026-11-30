@@ -40,7 +40,7 @@ fn patch_src(x0: usize, cols: usize) -> RasterSrc {
         BandedRaster::new(vec![dem_patch(x0, 0, cols, H)]).unwrap(),
         ORIGIN_X + x0 as f64 * CELL,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -149,11 +149,11 @@ impl Source for PrefSrc {
             alternatives: self
                 .crss
                 .iter()
-                .map(|&crs| {
+                .map(|crs| {
                     CapsPattern::Raster(RasterPattern {
                         dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
                         bands: SetField::one(1),
-                        crs: SetField::one(crs),
+                        crs: SetField::one(crs.clone()),
                         resolution: ResRange::at_least(CELL),
                         chunk_px: SetField::Any,
                         value_kinds: SetField::Any,
@@ -183,7 +183,7 @@ impl Source for PrefSrc {
                 bands: RasterBands::from_rasters(vec![band]).unwrap(),
                 bbox: req.bbox,
                 resolution: req.resolution,
-                crs: self.crss[0],
+                crs: self.crss[0].clone(),
             }))
         })
     }
@@ -196,14 +196,14 @@ fn fanin_fixation_backtracks_across_disagreeing_preferences() {
     // both on one crs
     let mut g = Graph::new();
     let a = g.add_source(Box::new(PrefSrc {
-        crss: vec![Crs::WGS84, Crs::WEB_MERCATOR],
+        crss: vec![Crs::wgs84(), Crs::web_mercator()],
     }));
     let b = g.add_source(Box::new(PrefSrc {
-        crss: vec![Crs::WEB_MERCATOR, Crs::WGS84],
+        crss: vec![Crs::web_mercator(), Crs::wgs84()],
     }));
     let m = g.add_fanin(&[a, b], Box::new(Mosaic::default()));
     let engine = Engine::new(g, 64 << 20).unwrap();
-    let crs = engine.caps(m).raster().crs;
+    let crs = engine.caps(m).raster().crs.clone();
     assert_eq!(engine.caps(a).raster().crs, crs);
     assert_eq!(engine.caps(b).raster().crs, crs);
 }

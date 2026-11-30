@@ -18,7 +18,6 @@ const ROWS: usize = 640;
 // a node's chunk outgrows the 64 KiB gap under which copc-reader merges two
 // chunk fetches into one, and the lattice still splits over three levels
 const MAX_POINTS_PER_NODE: u32 = 20_000;
-const CRS: Crs = Crs(3857);
 
 fn surface(x: f64, y: f64) -> f64 {
     40.0 + 0.08 * x - 0.05 * y + 3.0 * (0.3 * x).sin()
@@ -133,8 +132,8 @@ fn fixture_spans_at_least_three_octree_levels() {
 #[tokio::test]
 async fn base_level_tile_matches_the_resident_las_source() {
     let dir = tempfile::tempdir().unwrap();
-    let copc = CopcSrc::open_path(write_copc(dir.path()), CRS).unwrap();
-    let las = LasSrc::new(FIXTURE.cloud.clone(), CRS).unwrap();
+    let copc = CopcSrc::open_path(write_copc(dir.path()), Crs::web_mercator()).unwrap();
+    let las = LasSrc::new(FIXTURE.cloud.clone(), Crs::web_mercator()).unwrap();
     let req = tile(&copc.grid(), 0, 1, 1);
     // a point within one quantisation step of an edge could land on either side
     let scale = copc_reader().header().x_scale_factor;
@@ -164,7 +163,7 @@ async fn base_level_tile_matches_the_resident_las_source() {
 #[tokio::test]
 async fn coarse_tile_reads_a_subset_of_the_base_level() {
     let dir = tempfile::tempdir().unwrap();
-    let copc = CopcSrc::open_path(write_copc(dir.path()), CRS).unwrap();
+    let copc = CopcSrc::open_path(write_copc(dir.path()), Crs::web_mercator()).unwrap();
     let coarse = tile(&copc.grid(), deepest_level() - 1, 0, 0);
     let fine = WindowReq {
         resolution: copc.grid().base_resolution,
@@ -224,7 +223,7 @@ impl RangeRead for RecordingRange {
 async fn bytes_fetched(req: impl Fn(&GridSpec) -> WindowReq) -> u64 {
     let range = RecordingRange::new();
     let fetched = range.fetched.clone();
-    let src = CopcSrc::open(range, CRS).unwrap();
+    let src = CopcSrc::open(range, Crs::web_mercator()).unwrap();
     let before = fetched.load(Ordering::SeqCst);
     pull(&src, &req(&src.grid())).await;
     fetched.load(Ordering::SeqCst) - before
@@ -278,12 +277,12 @@ async fn remote_tile_matches_the_local_file() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let url = format!("http://{address}/lattice.copc.laz");
-    let remote = tokio::task::spawn_blocking(move || CopcSrc::open_url(url, CRS))
+    let remote = tokio::task::spawn_blocking(move || CopcSrc::open_url(url, Crs::web_mercator()))
         .await
         .unwrap()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let local = CopcSrc::open_path(write_copc(dir.path()), CRS).unwrap();
+    let local = CopcSrc::open_path(write_copc(dir.path()), Crs::web_mercator()).unwrap();
     let req = tile(&local.grid(), 0, 1, 1);
     let from_remote = pull(&remote, &req).await;
     assert!(!from_remote.is_empty());

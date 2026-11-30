@@ -11,7 +11,6 @@ use crate::error::{Error, Result};
 use crate::resample::{OutputGrid, resampled_band};
 use crate::window::{Bbox, GridSpec, WindowReq};
 use projicio_core::Coord3d;
-use projicio_core::epsg::CrsKind;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -43,14 +42,15 @@ struct LatitudeBand {
 // epsg 3857's area of use ends where web mercator y reaches the half width of its square
 const WEB_MERCATOR_MAX_LATITUDE: f64 = 85.051_128_779_806_59;
 
-fn latitude_band(from: Crs, to: Crs) -> Option<LatitudeBand> {
-    let geographic = projicio_core::epsg::metadata(from.0)
-        .is_some_and(|metadata| metadata.kind == CrsKind::Geographic);
+fn latitude_band(from: &Crs, to: &Crs) -> Result<Option<LatitudeBand>> {
+    let geographic = from.is_geographic()?;
     // projicio's web mercator puts the poles far outside its square
-    (geographic && to == Crs::WEB_MERCATOR).then_some(LatitudeBand {
-        south: -WEB_MERCATOR_MAX_LATITUDE,
-        north: WEB_MERCATOR_MAX_LATITUDE,
-    })
+    Ok(
+        (geographic && *to == Crs::web_mercator()).then_some(LatitudeBand {
+            south: -WEB_MERCATOR_MAX_LATITUDE,
+            north: WEB_MERCATOR_MAX_LATITUDE,
+        }),
+    )
 }
 
 fn reproject_constraint(crs: SetField<Crs>) -> Constraint {
@@ -115,7 +115,7 @@ impl Reproject {
                 let SetField::OneOf(crss) = crs else {
                     return None;
                 };
-                Some(Box::new(Reproject::new(crss[0])))
+                Some(Box::new(Reproject::new(crss[0].clone())))
             }),
         }
     }
@@ -188,7 +188,7 @@ pub(crate) fn warp_to_grid(
     input: &RasterChunk,
     out: &WindowReq,
     inverse: &projicio_core::Transform,
-    to: Crs,
+    to: &Crs,
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
     let res = out.resolution;
@@ -230,33 +230,35 @@ pub(crate) fn warp_to_grid(
         bands: RasterBands::new(bands)?,
         bbox: out.bbox,
         resolution: res,
-        crs: to,
+        crs: to.clone(),
     })
 }
 
 /// canonical grid anchors for the common target crs, else the projected
 /// input origin
-fn canonical_origin(crs: Crs, projected_input_origin: (f64, f64)) -> (f64, f64) {
-    match crs {
-        Crs::WEB_MERCATOR => (-20037508.342789244, 20037508.342789244),
-        Crs::WGS84 => (-180.0, 90.0),
-        _ => projected_input_origin,
+fn canonical_origin(crs: &Crs, projected_input_origin: (f64, f64)) -> (f64, f64) {
+    if *crs == Crs::web_mercator() {
+        return (-20037508.342789244, 20037508.342789244);
     }
+    if *crs == Crs::wgs84() {
+        return (-180.0, 90.0);
+    }
+    projected_input_origin
 }
 
 impl Transform for Reproject {
     fn identity(&self) -> String {
         match self.output_anchor {
-            None => format!("Reproject to={}", self.to),
+            None => format!("Reproject to={:?}", self.to),
             Some(anchor) => format!(
-                "Reproject to={} grid={},{},{}",
+                "Reproject to={:?} grid={},{},{}",
                 self.to, anchor.origin_x, anchor.origin_y, anchor.base_resolution
             ),
         }
     }
 
     fn constraint(&self) -> Constraint {
-        reproject_constraint(SetField::one(self.to))
+        reproject_constraint(SetField::one(self.to.clone()))
     }
 
     fn configure(&mut self, input: &Caps, output: &Caps) -> Result<()> {
@@ -267,14 +269,14 @@ impl Transform for Reproject {
                 value_kinds: raster.value_kinds.clone(),
             },
             Caps::Vector(_) => ReprojectedKind::Vector {
-                latitude_band: latitude_band(from, to),
+                latitude_band: latitude_band(from, to)?,
             },
             other => {
                 unreachable!("negotiation hands a reproject raster or vector caps, got {other:?}")
             }
         };
-        let mk = |a: Crs, b: Crs| {
-            projicio_core::Transform::new(&a.authority(), &b.authority())
+        let mk = |a: &Crs, b: &Crs| {
+            projicio_core::Transform::new(&a.transform_input(), &b.transform_input())
                 .map_err(|e| Error::Projection(e.to_string()))
         };
         self.configured = Some(ConfiguredReprojection {
@@ -301,7 +303,7 @@ impl Transform for Reproject {
             ReprojectedKind::Raster { .. } => 1000.0,
             ReprojectedKind::Vector { .. } => 1.0,
         };
-        projected_grid(&configured.forward, self.to, input, probe_cells)
+        projected_grid(&configured.forward, &self.to, input, probe_cells)
     }
 
     fn plan(&self, out: &WindowReq) -> WindowReq {
@@ -323,7 +325,7 @@ impl Transform for Reproject {
                 input.raster()?,
                 out,
                 &configured.inverse,
-                self.to,
+                &self.to,
                 value_kinds,
             )
             .map(Chunk::Raster),
@@ -332,7 +334,7 @@ impl Transform for Reproject {
                 out,
                 &configured.forward,
                 *latitude_band,
-                self.to,
+                &self.to,
             )
             .map(Chunk::Vector),
         }
@@ -341,7 +343,7 @@ impl Transform for Reproject {
 
 fn projected_grid(
     forward: &projicio_core::Transform,
-    to: Crs,
+    to: &Crs,
     input: &GridSpec,
     probe_cells: f64,
 ) -> GridSpec {
@@ -366,7 +368,7 @@ fn project_features(
     out: &WindowReq,
     forward: &projicio_core::Transform,
     latitude_band: Option<LatitudeBand>,
-    to: Crs,
+    to: &Crs,
 ) -> Result<VectorChunk> {
     let reaching_past_band =
         latitude_band.filter(|band| input.bbox.min_y < band.south || input.bbox.max_y > band.north);
@@ -420,7 +422,12 @@ fn project_features(
             });
         }
     }
-    Ok(VectorChunk::new(features, out.bbox, out.resolution, to))
+    Ok(VectorChunk::new(
+        features,
+        out.bbox,
+        out.resolution,
+        to.clone(),
+    ))
 }
 
 pub(crate) fn project_geometry(
@@ -514,4 +521,73 @@ fn rebuild_polygon(p: &Polygon, src: &mut impl Iterator<Item = Coord>) -> Polygo
         .map(|h| Ring::new(src.take(h.coords().len()).collect()))
         .collect();
     Polygon::new(exterior, holes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caps::{ResRange, VectorCaps};
+
+    // EPSG:32632 without its code, under another name
+    const RENAMED_UTM_32N_WKT: &str = r#"PROJCS["utm 32 north, renamed",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AXIS["Easting",EAST],AXIS["Northing",NORTH]]"#;
+
+    fn reprojected_to_wgs84(from: Crs, point: Point) -> Coord {
+        let caps = |crs: Crs| {
+            Caps::Vector(VectorCaps {
+                crs,
+                resolution: ResRange::ANY,
+                chunk_px: 256,
+            })
+        };
+        let mut reproject = Reproject::new(Crs::wgs84());
+        reproject
+            .configure(&caps(from.clone()), &caps(Crs::wgs84()))
+            .unwrap();
+        let input = Chunk::Vector(VectorChunk::new(
+            vec![VectorFeature {
+                id: 0,
+                geometry: FeatureGeometry::Point(point),
+                properties: Default::default(),
+            }],
+            Bbox::new(0.0, 0.0, 1e6, 1e7),
+            1.0,
+            from,
+        ));
+        let out = WindowReq {
+            bbox: Bbox::new(-180.0, -90.0, 180.0, 90.0),
+            resolution: 0.001,
+            time: None,
+        };
+        let output = reproject
+            .compute(&out, &input)
+            .unwrap()
+            .into_vector()
+            .unwrap();
+        assert_eq!(output.crs, Crs::wgs84());
+        let [feature] = &output.features[..] else {
+            panic!("{} features came out", output.features.len());
+        };
+        let FeatureGeometry::Point(Point(coord)) = &feature.geometry else {
+            panic!("the point came out as {:?}", feature.geometry);
+        };
+        *coord
+    }
+
+    #[test]
+    fn a_crs_without_a_code_reprojects_like_the_epsg_code_it_matches() {
+        let renamed = Crs::parse(RENAMED_UTM_32N_WKT).unwrap();
+        assert_eq!(renamed.epsg(), None);
+        for point in [
+            Point::new(500_000.0, 5_190_000.0),
+            Point::new(712_345.6, 4_321_987.6),
+        ] {
+            let with_code = reprojected_to_wgs84(Crs::from_epsg(32632).unwrap(), point);
+            let without_code = reprojected_to_wgs84(renamed.clone(), point);
+            assert!(
+                (with_code.x - without_code.x).abs() < 1e-9
+                    && (with_code.y - without_code.y).abs() < 1e-9,
+                "{point:?} goes to {with_code:?} from EPSG:32632, {without_code:?} from {renamed}"
+            );
+        }
+    }
 }

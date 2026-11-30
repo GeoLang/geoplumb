@@ -62,7 +62,7 @@ fn dem(sample: impl Fn(usize, usize) -> f64) -> RasterSrc {
         BandedRaster::new(vec![band]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -188,7 +188,7 @@ impl Source for ClockSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
             bands: SetField::one(1),
-            crs: SetField::one(Crs::WGS84),
+            crs: SetField::one(Crs::wgs84()),
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::Any,
             value_kinds: SetField::Any,
@@ -224,7 +224,7 @@ impl Source for ClockSrc {
                 bands: RasterBands::from_rasters(vec![band]).unwrap(),
                 bbox: req.bbox,
                 resolution: req.resolution,
-                crs: Crs::WGS84,
+                crs: Crs::wgs84(),
             }))
         })
     }

@@ -105,7 +105,7 @@ fn collection() -> FeatureCollection {
 }
 
 fn src() -> VecSrc {
-    VecSrc::new(collection(), Crs::WGS84).unwrap()
+    VecSrc::new(collection(), Crs::wgs84()).unwrap()
 }
 
 fn burn() -> Rasterize {
@@ -123,11 +123,11 @@ fn vector_chain_negotiates_across_the_kind_boundary() {
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     let vector_caps = engine.caps(vec).vector();
-    assert_eq!(vector_caps.crs, Crs::WGS84);
+    assert_eq!(vector_caps.crs, Crs::wgs84());
     let raster_caps = engine.caps(grid).raster();
-    assert_eq!(raster_caps.crs, Crs::WGS84, "crs passes through the burn");
+    assert_eq!(raster_caps.crs, Crs::wgs84(), "crs passes through the burn");
     assert_eq!(raster_caps.bands, 1);
-    assert_eq!(engine.caps(hs).raster().crs, Crs::WGS84);
+    assert_eq!(engine.caps(hs).raster().crs, Crs::wgs84());
 }
 
 #[test]
@@ -470,7 +470,7 @@ impl Transform for MercatorOnly {
 
     fn constraint(&self) -> Constraint {
         Constraint::Identity(CapsSet::one(CapsPattern::Raster(RasterPattern {
-            crs: SetField::one(Crs::WEB_MERCATOR),
+            crs: SetField::one(Crs::web_mercator()),
             ..RasterPattern::default()
         })))
     }
@@ -492,8 +492,8 @@ fn crs_demand_downstream_of_the_burn_autoplugs_a_reproject() {
     let t = g.add_transform(grid, Box::new(MercatorOnly));
     let engine = Engine::new(g, 64 << 20).unwrap();
     assert!(matches!(engine.caps(vec), Caps::Vector(_)));
-    assert_eq!(engine.caps(grid).raster().crs, Crs::WGS84);
-    assert_eq!(engine.caps(t).raster().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(grid).raster().crs, Crs::wgs84());
+    assert_eq!(engine.caps(t).raster().crs, Crs::web_mercator());
 }
 
 /// square with a vertex every unit, so a collection of these has a median
@@ -548,7 +548,7 @@ fn spread_collection() -> FeatureCollection {
 async fn a_tile_read_returns_only_the_features_that_reach_it() {
     let mut g = Graph::new();
     let vec = g.add_source(Box::new(
-        VecSrc::new(spread_collection(), Crs::WGS84).unwrap(),
+        VecSrc::new(spread_collection(), Crs::wgs84()).unwrap(),
     ));
     let engine = Engine::new(g, 64 << 20).unwrap();
     assert_eq!(engine.grid(vec).base_resolution, 1.0);
@@ -619,7 +619,7 @@ async fn a_tile_read_keeps_its_fragments_in_id_order() {
             )
         })
         .collect();
-    let src = VecSrc::new(FeatureCollection { features }, Crs::WGS84).unwrap();
+    let src = VecSrc::new(FeatureCollection { features }, Crs::wgs84()).unwrap();
     let chunk = src
         .read(&WindowReq {
             bbox: Bbox::new(0.0, 0.0, 114.0, 4.0),

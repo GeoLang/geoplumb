@@ -43,7 +43,7 @@ fn build_engine() -> (Engine, NodeId) {
     let mut g = Graph::new();
     let s = g.add_source(Box::new(src));
     let hs = g.add_transform(s, Box::new(Hillshade::new(315.0, 45.0)));
-    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::web_mercator())));
     (Engine::new(g, 256 << 20).expect("negotiation"), rp)
 }
 

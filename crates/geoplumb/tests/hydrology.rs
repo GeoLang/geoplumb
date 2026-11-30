@@ -4,7 +4,9 @@ use geoplumb::elements::{FlowAccumulation, FlowDirection, RasterSrc, StreamOrder
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, RasterChunk, Transform, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
-const UTM_32N: Crs = Crs(32632);
+fn utm_32n() -> Crs {
+    Crs::from_epsg(32632).unwrap()
+}
 const ORIGIN_X: f64 = 380_000.0;
 const ORIGIN_Y: f64 = 5_170_000.0;
 const CELL: f64 = 30.0;
@@ -38,7 +40,7 @@ fn computed(element: &dyn Transform, dem: Vec<f64>, columns: usize, rows: usize)
         .unwrap(),
         bbox,
         resolution: CELL,
-        crs: UTM_32N,
+        crs: utm_32n(),
     };
     let out = WindowReq {
         bbox,
@@ -62,7 +64,7 @@ fn flow_directions_follow_a_plane_falling_south_east() {
         20.0 - row as f64 - column as f64
     });
     let element = FlowDirection {
-        crs: UTM_32N,
+        crs: utm_32n(),
         region: cells_bbox(0, 0, PLANE_SIDE, PLANE_SIDE),
     };
     // esri d8 codes: 1 east, 2 south east, 4 south, 0 where no neighbour is lower
@@ -96,7 +98,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
 
     let directions = computed(
         &FlowDirection {
-            crs: UTM_32N,
+            crs: utm_32n(),
             region,
         },
         bowl(),
@@ -110,7 +112,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
 
     let area = computed(
         &FlowAccumulation {
-            crs: UTM_32N,
+            crs: utm_32n(),
             region,
         },
         bowl(),
@@ -123,7 +125,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
 
     let basins = computed(
         &Watershed {
-            crs: UTM_32N,
+            crs: utm_32n(),
             region,
         },
         bowl(),
@@ -144,7 +146,7 @@ fn a_ridge_splits_two_basins() {
     });
     let basins = computed(
         &Watershed {
-            crs: UTM_32N,
+            crs: utm_32n(),
             region: cells_bbox(0, 0, columns, rows),
         },
         ridge,
@@ -199,7 +201,7 @@ fn fork() -> Vec<f64> {
 #[test]
 fn strahler_order_rises_once_where_two_streams_meet() {
     let element = StreamOrder {
-        crs: UTM_32N,
+        crs: utm_32n(),
         region: cells_bbox(0, 0, FORK_SIDE, FORK_SIDE),
         // between the three cells a slope cell gathers at most and the six at each channel's second cell
         threshold: 4.5 * CELL_AREA,
@@ -246,28 +248,28 @@ fn each_element_reprojects_a_lon_lat_dem_into_its_crs_and_pins_its_value_kind() 
     let elements: Vec<(Box<dyn Transform>, ValueKind)> = vec![
         (
             Box::new(FlowDirection {
-                crs: UTM_32N,
+                crs: utm_32n(),
                 region,
             }),
             ValueKind::Categorical,
         ),
         (
             Box::new(FlowAccumulation {
-                crs: UTM_32N,
+                crs: utm_32n(),
                 region,
             }),
             ValueKind::Peak,
         ),
         (
             Box::new(Watershed {
-                crs: UTM_32N,
+                crs: utm_32n(),
                 region,
             }),
             ValueKind::Categorical,
         ),
         (
             Box::new(StreamOrder {
-                crs: UTM_32N,
+                crs: utm_32n(),
                 region,
                 threshold: 10.0 * CELL_AREA,
             }),
@@ -277,24 +279,24 @@ fn each_element_reprojects_a_lon_lat_dem_into_its_crs_and_pins_its_value_kind() 
     for (element, value_kind) in elements {
         let identity = element.identity();
         let mut g = Graph::new();
-        let src = g.add_source(Box::new(source(Crs::WGS84, (7.0, 47.0), 0.001, 64, 64)));
+        let src = g.add_source(Box::new(source(Crs::wgs84(), (7.0, 47.0), 0.001, 64, 64)));
         let node = g.add_transform(src, element);
         let engine = Engine::new(g, 64 << 20).unwrap_or_else(|e| panic!("{identity}: {e}"));
         let caps = engine.caps(node).raster();
-        assert_eq!(caps.crs, UTM_32N, "{identity}");
+        assert_eq!(caps.crs, utm_32n(), "{identity}");
         assert_eq!(caps.value_kinds, BandKinds::from(value_kind), "{identity}");
-        assert_eq!(engine.caps(src).raster().crs, Crs::WGS84);
+        assert_eq!(engine.caps(src).raster().crs, Crs::wgs84());
     }
 }
 
 #[test]
 fn a_lon_lat_crs_is_refused() {
     let mut g = Graph::new();
-    let src = g.add_source(Box::new(source(Crs::WGS84, (7.0, 47.0), 0.001, 64, 64)));
+    let src = g.add_source(Box::new(source(Crs::wgs84(), (7.0, 47.0), 0.001, 64, 64)));
     g.add_transform(
         src,
         Box::new(FlowAccumulation {
-            crs: Crs::WGS84,
+            crs: Crs::wgs84(),
             region: Bbox::new(7.0, 46.95, 7.05, 47.0),
         }),
     );
@@ -308,7 +310,7 @@ fn a_lon_lat_crs_is_refused() {
 fn a_stream_threshold_that_is_no_area_is_refused() {
     let mut g = Graph::new();
     let src = g.add_source(Box::new(source(
-        UTM_32N,
+        utm_32n(),
         (ORIGIN_X, ORIGIN_Y),
         CELL,
         16,
@@ -317,7 +319,7 @@ fn a_stream_threshold_that_is_no_area_is_refused() {
     g.add_transform(
         src,
         Box::new(StreamOrder {
-            crs: UTM_32N,
+            crs: utm_32n(),
             region: cells_bbox(0, 0, 16, 16),
             threshold: 0.0,
         }),
@@ -350,7 +352,7 @@ async fn a_pull_cuts_its_window_out_of_the_one_region_compute() {
         .unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        UTM_32N,
+        utm_32n(),
         ValueKind::Continuous,
     );
     let mut g = Graph::new();
@@ -358,7 +360,7 @@ async fn a_pull_cuts_its_window_out_of_the_one_region_compute() {
     let node = g.add_transform(
         src,
         Box::new(FlowAccumulation {
-            crs: UTM_32N,
+            crs: utm_32n(),
             region: cells_bbox(offset, offset, BOWL_SIDE, BOWL_SIDE),
         }),
     );

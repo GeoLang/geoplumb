@@ -56,7 +56,7 @@ fn src_with(hole: impl Fn(usize, usize, usize) -> bool) -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -125,7 +125,7 @@ fn output_is_one_band_and_keeps_the_input_crs() {
     assert_eq!(engine.caps(s).raster().bands, 2);
     let caps = engine.caps(bm).raster();
     assert_eq!(caps.bands, 1);
-    assert_eq!(caps.crs, Crs::WGS84);
+    assert_eq!(caps.crs, Crs::wgs84());
 }
 
 /// raster identity demanding small tiles, so the same window comes back
@@ -300,7 +300,7 @@ fn extra_source_bands_are_fine() {
         three,
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )));
     let bm = g.add_transform(s, Box::new(BandMath::new("b0 + b1").unwrap()));

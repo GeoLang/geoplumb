@@ -143,7 +143,7 @@ impl Transform for MapAlgebra {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         };
         Ok(Chunk::Raster(full.crop_to(&out.bbox)))
     }
@@ -227,7 +227,7 @@ impl Fanin for Combine {
             bands: RasterBands::from_rasters(bands).expect("uniform bands"),
             bbox: out.bbox,
             resolution: res,
-            crs: inputs[0].crs,
+            crs: inputs[0].crs.clone(),
         }))
     }
 }

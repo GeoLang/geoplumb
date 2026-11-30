@@ -32,7 +32,10 @@ enum Command {
             help = "minx,miny,maxx,maxy in the units of --crs"
         )]
         bbox: String,
-        #[arg(long, help = "EPSG:<code> of the output")]
+        #[arg(
+            long,
+            help = "the output crs: EPSG:<code>, WKT, PROJJSON or a PROJ string"
+        )]
         crs: String,
         #[arg(long, help = "pixel size in the units of --crs")]
         resolution: f64,
@@ -97,7 +100,10 @@ enum Command {
             help = "minx,miny,maxx,maxy in the units of --crs"
         )]
         bbox: String,
-        #[arg(long, help = "EPSG:<code> of the chips")]
+        #[arg(
+            long,
+            help = "the chip crs: EPSG:<code>, WKT, PROJJSON or a PROJ string"
+        )]
         crs: String,
         #[arg(long, help = "pixel size in the units of --crs")]
         resolution: f64,

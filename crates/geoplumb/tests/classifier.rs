@@ -9,7 +9,9 @@ use topoi_core::geojson::read_geojson;
 const SIZE: usize = 64;
 const ORIGIN_X: f64 = 500_000.0;
 const ORIGIN_Y: f64 = 5_200_000.0;
-const UTM_32N: Crs = Crs(32632);
+fn utm_32n() -> Crs {
+    Crs::from_epsg(32632).unwrap()
+}
 const NODATA_PIXEL: (usize, usize) = (5, 5);
 
 fn image() -> RasterSrc {
@@ -33,7 +35,7 @@ fn image() -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        UTM_32N,
+        utm_32n(),
         geoplumb::caps::ValueKind::Continuous,
     )
 }
@@ -67,7 +69,12 @@ fn labels(features: &[String]) -> geoplumb::Result<Vec<Label>> {
         r#"{{"type":"FeatureCollection","features":[{}]}}"#,
         features.join(",")
     );
-    labels_from_features(&read_geojson(&json).unwrap(), "class", UTM_32N, UTM_32N)
+    labels_from_features(
+        &read_geojson(&json).unwrap(),
+        "class",
+        &utm_32n(),
+        &utm_32n(),
+    )
 }
 
 fn half_labels() -> Vec<Label> {
@@ -84,7 +91,7 @@ fn training_engine() -> (Engine, NodeId) {
     let source = graph.add_source(Box::new(image()));
     let node = graph.add_transform(
         source,
-        Box::new(Reproject::onto_grid(UTM_32N, 0.0, 0.0, 1.0)),
+        Box::new(Reproject::onto_grid(utm_32n(), 0.0, 0.0, 1.0)),
     );
     (Engine::new(graph, 64 << 20).unwrap(), node)
 }

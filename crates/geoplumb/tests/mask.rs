@@ -57,7 +57,7 @@ fn src_with(hole: impl Fn(usize, usize, usize) -> bool) -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -206,7 +206,7 @@ fn negotiation_keeps_the_band_count_and_crs() {
     let engine = Engine::new(g, 64 << 20).unwrap();
     let caps = engine.caps(masked).raster();
     assert_eq!(caps.bands, 3);
-    assert_eq!(caps.crs, Crs::WGS84);
+    assert_eq!(caps.crs, Crs::wgs84());
 }
 
 #[test]

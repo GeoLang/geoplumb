@@ -149,13 +149,9 @@ impl GpkgSrc {
 
         let crs = match crs {
             Some(crs) => crs,
-            None => epsg_crs(&connection, srs_id)
-                .map_err(sql_error)?
-                .ok_or_else(|| {
-                    source_error(format!(
-                        "table {table} has srs_id {srs_id}, which is not an epsg code, pass a crs"
-                    ))
-                })?,
+            None => srs_crs(&connection, srs_id).map_err(|e| {
+                source_error(format!("table {table} srs_id {srs_id}: {e}, pass a crs"))
+            })?,
         };
 
         let selected: Vec<String> = [primary_key, &geometry_column]
@@ -246,22 +242,29 @@ fn quote_identifier(identifier: &str) -> std::result::Result<String, String> {
     Ok(format!("\"{identifier}\""))
 }
 
-fn epsg_crs(connection: &Connection, srs_id: i64) -> rusqlite::Result<Option<Crs>> {
-    let row: Option<(String, i64)> = connection
+fn srs_crs(connection: &Connection, srs_id: i64) -> std::result::Result<Crs, String> {
+    let row: Option<(String, i64, String)> = connection
         .query_row(
-            "SELECT organization, organization_coordsys_id FROM gpkg_spatial_ref_sys \
+            "SELECT organization, organization_coordsys_id, definition FROM gpkg_spatial_ref_sys \
              WHERE srs_id = ?1",
             [srs_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()?;
-    let Some((organization, code)) = row else {
-        return Ok(None);
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((organization, code, definition)) = row else {
+        return Err("gpkg_spatial_ref_sys has no row for it".into());
     };
-    if !organization.eq_ignore_ascii_case("EPSG") || code != srs_id {
-        return Ok(None);
+    // gdal's GetSpatialRef takes the epsg code only where it equals the srs_id, else the definition
+    if organization.eq_ignore_ascii_case("EPSG")
+        && code == srs_id
+        && let Ok(code) = u32::try_from(code)
+    {
+        return Crs::from_epsg(code).map_err(|e| e.to_string());
     }
-    Ok(u32::try_from(srs_id).ok().map(Crs))
+    let parsed = projicio_core::iso19111::Crs::from_wkt(&definition)
+        .map_err(|e| format!("projicio cannot read its definition {definition:?}: {e}"))?;
+    Crs::from_projicio(&parsed).map_err(|e| e.to_string())
 }
 
 impl FeatureTable {
@@ -366,7 +369,7 @@ impl Source for GpkgSrc {
     fn identity(&self) -> String {
         let table = &self.table;
         format!(
-            "GpkgSrc path={:?} table={:?} property_columns={:?} origin_x={:?} origin_y={:?} base_resolution={:?} crs={} {}",
+            "GpkgSrc path={:?} table={:?} property_columns={:?} origin_x={:?} origin_y={:?} base_resolution={:?} crs={:?} {}",
             table.path,
             table.name,
             table.property_columns,
@@ -380,7 +383,7 @@ impl Source for GpkgSrc {
 
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::Vector(VectorPattern {
-            crs: SetField::one(self.crs),
+            crs: SetField::one(self.crs.clone()),
             resolution: ResRange::at_least(self.base_resolution),
             chunk_px: SetField::Any,
         })))
@@ -398,7 +401,7 @@ impl Source for GpkgSrc {
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         let table = self.table.clone();
         let req = *req;
-        let (base_resolution, crs) = (self.base_resolution, self.crs);
+        let (base_resolution, crs) = (self.base_resolution, self.crs.clone());
         Box::pin(async move {
             crate::engine::offload(move || {
                 table
@@ -618,7 +621,7 @@ fn rtree_triggers(table: &str, rtree: &str) -> std::result::Result<String, Strin
 
 fn register_epsg_srs(
     connection: &Connection,
-    crs: Crs,
+    crs: &Crs,
     srs_id: i32,
     srs_name: &str,
     definition: &str,
@@ -650,6 +653,49 @@ fn register_epsg_srs(
             "gpkg_spatial_ref_sys gives srs_id {srs_id} to {organization} {code}, not to {crs}"
         )),
     }
+}
+
+// gdal's GetSrsId numbers a crs with no authority code from here up
+const FIRST_CUSTOM_SRS_ID: i32 = 100000;
+
+fn register_custom_srs(
+    connection: &Connection,
+    srs_name: &str,
+    definition: &str,
+) -> std::result::Result<i32, String> {
+    let sql_error = |e: rusqlite::Error| e.to_string();
+    // gdal's GetSrsId reuses a row with the same definition before it adds one
+    let registered: Option<i32> = connection
+        .query_row(
+            "SELECT srs_id FROM gpkg_spatial_ref_sys WHERE definition = ?1",
+            [definition],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    if let Some(srs_id) = registered {
+        return Ok(srs_id);
+    }
+    let highest: Option<i32> = connection
+        .query_row("SELECT MAX(srs_id) FROM gpkg_spatial_ref_sys", [], |row| {
+            row.get(0)
+        })
+        .map_err(sql_error)?;
+    let srs_id = match highest {
+        None => FIRST_CUSTOM_SRS_ID,
+        Some(highest) => highest
+            .checked_add(1)
+            .ok_or_else(|| format!("gpkg_spatial_ref_sys already uses srs_id {highest}"))?
+            .max(FIRST_CUSTOM_SRS_ID),
+    };
+    connection
+        .execute(
+            "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
+             organization_coordsys_id, definition) VALUES (?1, ?2, 'NONE', ?2, ?3)",
+            rusqlite::params![srs_name, srs_id, definition],
+        )
+        .map_err(sql_error)?;
+    Ok(srs_id)
 }
 
 fn table_exists(connection: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -736,25 +782,33 @@ pub fn write_geopackage(
     path: &Path,
     table: &str,
     features: &[VectorFeature],
-    crs: Crs,
+    crs: &Crs,
 ) -> Result<()> {
     let write_error = |message: String| Error::Write(format!("{}: {message}", path.display()));
     let sql_error = |e: rusqlite::Error| write_error(e.to_string());
     let columns = property_columns(features).map_err(write_error)?;
-    let srs_id = i32::try_from(crs.0)
-        .map_err(|_| write_error(format!("{crs} does not fit a geopackage srs_id")))?;
+    let epsg_srs_id = crs
+        .epsg()
+        .map(|code| {
+            i32::try_from(code)
+                .map_err(|_| write_error(format!("{crs} does not fit a geopackage srs_id")))
+        })
+        .transpose()?;
     let missing_definition = |e: projicio_core::Error| {
         write_error(format!(
             "no well-known text for {crs}, which gpkg_spatial_ref_sys needs: {e}"
         ))
     };
-    let reference_system = create_coordinate_reference_system(crs.0).map_err(missing_definition)?;
+    let reference_system = match crs.epsg() {
+        Some(code) => create_coordinate_reference_system(code).map_err(missing_definition)?,
+        None => crs.projicio()?,
+    };
     let definition = reference_system
         .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
         .map_err(missing_definition)?;
-    let wgs84_definition = create_coordinate_reference_system(Crs::WGS84.0)
+    let wgs84_definition = create_coordinate_reference_system(4326)
         .and_then(|wgs84| wgs84.to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine))
-        .map_err(|e| write_error(format!("no well-known text for {}: {e}", Crs::WGS84)))?;
+        .map_err(|e| write_error(format!("no well-known text for EPSG:4326: {e}")))?;
     let mut kinds = features.iter().map(|f| geometry_type_name(&f.geometry));
     let geometry_type = match kinds.next() {
         Some(first) if kinds.all(|kind| kind == first) => first,
@@ -834,13 +888,17 @@ pub fn write_geopackage(
     transaction
         .execute_batch(EXTENSIONS_TABLE)
         .map_err(sql_error)?;
-    register_epsg_srs(
-        &transaction,
-        crs,
-        srs_id,
-        reference_system.name(),
-        &definition,
-    )
+    let srs_id = match epsg_srs_id {
+        Some(srs_id) => register_epsg_srs(
+            &transaction,
+            crs,
+            srs_id,
+            reference_system.name(),
+            &definition,
+        )
+        .map(|()| srs_id),
+        None => register_custom_srs(&transaction, reference_system.name(), &definition),
+    }
     .map_err(write_error)?;
     transaction
         .execute_batch(&format!(

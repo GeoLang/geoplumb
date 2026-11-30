@@ -91,7 +91,7 @@ impl Transform for Focal {
             bands: RasterBands::from_rasters(bands)?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         };
         Ok(Chunk::Raster(full.crop_to(&out.bbox)))
     }

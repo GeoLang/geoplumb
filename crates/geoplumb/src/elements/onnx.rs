@@ -1233,7 +1233,7 @@ impl ModelWindows {
             .iter()
             .map(|input| input.tensor())
             .collect::<Result<_>>()?;
-        let crs = tensors[0].crs;
+        let crs = tensors[0].crs.clone();
         let resolution = self.input_resolution(out.resolution);
         let coarse = resolution > 2.0 * self.model.config.resolution;
         let window = self.input_window_grid().input_window(&out.bbox, resolution);
@@ -1599,7 +1599,7 @@ impl Transform for BlendWindows {
                 channels: self.output_channels as u16,
                 bbox: out.bbox,
                 resolution: out.resolution,
-                crs: input.crs,
+                crs: input.crs.clone(),
             }));
         }
         let values = input.system();
@@ -1633,7 +1633,7 @@ impl Transform for BlendWindows {
             channels: output_channels as u16,
             bbox: out.bbox,
             resolution: out.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

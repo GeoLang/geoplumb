@@ -191,7 +191,7 @@ async fn base_level_matches_in_memory_source_exactly() {
     let req = request(window(-16, -16, W as i64 + 16, H as i64 + 16), CELL);
     let a = read(&src, &req).await;
     let b = read(&memory, &req).await;
-    assert_eq!(a.crs, Crs::WGS84);
+    assert_eq!(a.crs, Crs::wgs84());
     assert_matches_memory(&a, &b, 0.0);
 }
 
@@ -334,7 +334,7 @@ fn rotated_geotransform_fails_at_open() {
 }
 
 #[test]
-fn dataset_without_an_epsg_authority_fails_at_open() {
+fn dataset_without_a_spatial_reference_fails_at_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unreferenced.tif");
     drop(gdal_tiff(&path, NORTH_UP, None));
@@ -342,6 +342,32 @@ fn dataset_without_an_epsg_authority_fails_at_open() {
         .err()
         .expect("file with no crs opened");
     assert!(err.to_string().contains("unreferenced.tif"), "{err}");
+}
+
+#[tokio::test]
+async fn dataset_without_an_epsg_authority_serves_its_own_crs() {
+    // a transverse mercator no epsg code matches
+    let wkt = r#"PROJCS["Custom TM",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9.5],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",400000],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("custom.tif");
+    {
+        let mut dataset = gdal_tiff(&path, NORTH_UP, None);
+        dataset
+            .set_spatial_ref(&SpatialRef::from_wkt(wkt).unwrap())
+            .unwrap();
+    }
+    let src = GdalSrc::open(&path, ValueKind::Continuous).unwrap();
+    let chunk = read(&src, &request(window(0, 0, 4, 4), CELL)).await;
+    assert_eq!(chunk.crs.epsg(), None);
+    assert_eq!(chunk.crs.to_string(), "Custom TM");
+    let (asked, read) = (
+        Crs::parse(wkt).unwrap().projicio().unwrap(),
+        chunk.crs.projicio().unwrap(),
+    );
+    assert!(
+        asked.is_equivalent_to(&read, projicio_core::iso19111::Criterion::Equivalent),
+        "{asked:?} read back as {read:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

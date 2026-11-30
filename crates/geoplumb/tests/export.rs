@@ -8,11 +8,12 @@ use geoplumb::caps::{
     SetField, ValueKind,
 };
 use geoplumb::element::Source;
-use geoplumb::elements::{RasterSrc, Slope};
+use geoplumb::elements::{CogSrc, RasterSrc, Slope};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, write_cog};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::window::GridSpec;
 use geoplumb::{Chunk, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
+use projicio_core::iso19111::Criterion;
 use terrano_core::{BandedRaster, CogReader, Raster};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
@@ -21,7 +22,9 @@ const H: usize = 800;
 const ORIGIN_X: f64 = 380_000.0;
 const ORIGIN_Y: f64 = 5_190_000.0;
 const CELL: f64 = 10.0;
-const UTM_32N: Crs = Crs(32632);
+fn utm_32n() -> Crs {
+    Crs::from_epsg(32632).unwrap()
+}
 
 const CODES: [f64; 4] = [10.0, 20.0, 30.0, 80.0];
 
@@ -74,7 +77,7 @@ fn graph_over(bands: Vec<Raster>, value_kind: ValueKind) -> (Graph, NodeId) {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        UTM_32N,
+        utm_32n(),
         value_kind,
     );
     let mut graph = Graph::new();
@@ -346,6 +349,40 @@ async fn a_multi_band_export_keeps_its_band_order() {
     }
 }
 
+// a transverse mercator no epsg code matches, so the cog holds user-defined geokeys
+const CUSTOM_TM_WKT: &str = r#"PROJCS["Custom TM",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9.5],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",400000],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cog_in_a_crs_without_a_code_reads_back_in_that_crs() {
+    let crs = Crs::parse(CUSTOM_TM_WKT).unwrap();
+    assert_eq!(crs.epsg(), None);
+    let src = RasterSrc::new(
+        BandedRaster::new(vec![rough_dem(0)]).unwrap(),
+        ORIGIN_X,
+        ORIGIN_Y,
+        crs.clone(),
+        ValueKind::Continuous,
+    );
+    let mut graph = Graph::new();
+    let node = graph.add_source(Box::new(src));
+    let engine = Arc::new(Engine::new(graph, 256 << 20).unwrap());
+    let bytes: &'static [u8] = export(&engine, node).await.leak();
+    assert_eq!(CogReader::open(bytes).unwrap().meta().geo_keys.epsg(), None);
+
+    let mut read_graph = Graph::new();
+    let read_node = read_graph.add_source(Box::new(
+        CogSrc::open(bytes, ValueKind::Continuous, None).unwrap(),
+    ));
+    let read_engine = Engine::new(read_graph, 64 << 20).unwrap();
+    let read = read_engine.caps(read_node).crs();
+    assert_eq!(read.epsg(), None);
+    let (written, read) = (crs.projicio().unwrap(), read.projicio().unwrap());
+    assert!(
+        written.is_equivalent_to(&read, Criterion::Equivalent),
+        "{written:?} read back as {read:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grid_off_the_tile_size_keeps_the_pixels_of_its_edge_tiles() {
     let (engine, node) = engine_over(vec![class_map()], ValueKind::Categorical);
@@ -395,7 +432,7 @@ impl Source for GatedSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
             bands: SetField::one(1),
-            crs: SetField::one(UTM_32N),
+            crs: SetField::one(utm_32n()),
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::one(COG_TILE_PX as u32),
             value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
@@ -455,7 +492,7 @@ async fn a_dropped_export_stops_pulling_tiles() {
             BandedRaster::new(vec![rough_dem(0)]).unwrap(),
             ORIGIN_X,
             ORIGIN_Y,
-            UTM_32N,
+            utm_32n(),
             ValueKind::Continuous,
         ),
         reads: Arc::clone(&reads),

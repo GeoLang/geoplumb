@@ -164,20 +164,18 @@ pub enum SourceConfig {
         value_kind: ValueKindConfig,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
-    Geojson {
-        path: PathBuf,
-    },
-    // table defaults to the first feature table, crs to the table's epsg srs
+    Geojson { path: PathBuf },
+    // table defaults to the first feature table, crs to the table's srs
     Gpkg {
         path: PathBuf,
         table: Option<String>,
-        crs: Option<u32>,
+        crs: Option<CrsConfig>,
     },
     // a shapefile read whole at startup, `path` naming the .shp. crs defaults
-    // to the epsg code the .prj beside it names
+    // to the crs the .prj beside it holds
     Shapefile {
         path: PathBuf,
-        crs: Option<u32>,
+        crs: Option<CrsConfig>,
     },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
@@ -185,29 +183,29 @@ pub enum SourceConfig {
         path: PathBuf,
         x: String,
         y: String,
-        crs: u32,
+        crs: CrsConfig,
     },
     /// a las point cloud read whole at startup. points are not pixels, so
     /// the chain over it needs an `idw`
     Las {
         path: PathBuf,
-        /// the epsg the file's coordinates are in, which las itself does
+        /// the crs the file's coordinates are in, which las itself does
         /// not carry in a form the reader trusts
-        crs: u32,
+        crs: CrsConfig,
     },
     // a cloud-optimized point cloud read node by node, from a local `path` or
     // a `url` that answers range requests. like `las` the chain needs an `idw`
     Copc {
         path: Option<PathBuf>,
         url: Option<String>,
-        crs: u32,
+        crs: CrsConfig,
     },
     // one variable of a netcdf classic or 64-bit offset file, its last two
     // dimensions y and x
     Netcdf {
         path: PathBuf,
         variable: String,
-        crs: Option<u32>,
+        crs: Option<CrsConfig>,
         datetime: Option<String>,
         #[serde(default)]
         select: BTreeMap<String, usize>,
@@ -222,7 +220,7 @@ pub enum SourceConfig {
         array: String,
         x_coordinate: Option<String>,
         y_coordinate: Option<String>,
-        crs: Option<u32>,
+        crs: Option<CrsConfig>,
         datetime: Option<String>,
         #[serde(default)]
         select: BTreeMap<String, usize>,
@@ -483,24 +481,27 @@ pub(crate) fn cast_dtype(dtype: &str, nodata: Option<f64>) -> Result<Dtype, Stri
     Dtype::from_format(format, nodata).map_err(|e| e.to_string())
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "CrsText")]
 pub struct CrsConfig(pub Crs);
 
-impl TryFrom<String> for CrsConfig {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<CrsConfig, String> {
-        parse_epsg(&text).map(CrsConfig)
-    }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CrsText {
+    Code(u32),
+    Text(String),
 }
 
-pub(crate) fn parse_epsg(text: &str) -> Result<Crs, String> {
-    text.split_once(':')
-        .filter(|(authority, _)| authority.eq_ignore_ascii_case("EPSG"))
-        .and_then(|(_, code)| code.parse::<u32>().ok())
-        .map(Crs)
-        .ok_or_else(|| format!("crs {text:?} is not EPSG:<code>"))
+impl TryFrom<CrsText> for CrsConfig {
+    type Error = String;
+
+    fn try_from(named: CrsText) -> Result<CrsConfig, String> {
+        let crs = match named {
+            CrsText::Code(code) => Crs::from_epsg(code),
+            CrsText::Text(text) => Crs::parse(&text),
+        };
+        crs.map(CrsConfig).map_err(|e| e.to_string())
+    }
 }
 
 /// one class a `reclassify` maps into: `min` inclusive, `max` exclusive,

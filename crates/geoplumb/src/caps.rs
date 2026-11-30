@@ -2,38 +2,193 @@
 // negotiation fixes dtype, bands, crs and chunk size per link, resolution
 // stays a range on the fixed caps and is checked per pull
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use projicio_core::epsg::{self, CrsKind};
+use projicio_core::iso19111;
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
 use terrano_core::{GeoKeyDirectory, SampleFormat, TypedBand};
 
 use crate::error::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Hash)]
-pub struct Crs(pub u32);
+#[derive(Clone)]
+pub struct Crs {
+    definition: Arc<str>,
+    epsg: Option<u32>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Hash)]
+enum CrsEqualityKey<'a> {
+    Epsg(u32),
+    Definition(&'a str),
+}
+
+static EPSG_DEFINITIONS: LazyLock<Mutex<HashMap<u32, Arc<str>>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn epsg_identifier(crs: &iso19111::Crs) -> Option<u32> {
+    crs.identifiers()
+        .iter()
+        .find(|identifier| identifier.code_space == "EPSG")
+        .and_then(|identifier| identifier.code.parse().ok())
+}
+
+fn horizontal_part(crs: &iso19111::Crs) -> &iso19111::Crs {
+    match crs {
+        iso19111::Crs::Compound(compound) => &compound.components[0],
+        other => other,
+    }
+}
+
+fn is_proj_string(text: &str) -> bool {
+    text.starts_with('+') || text.starts_with("proj=")
+}
 
 impl Crs {
-    pub const WGS84: Crs = Crs(4326);
-    pub const WEB_MERCATOR: Crs = Crs(3857);
+    pub fn wgs84() -> Crs {
+        Crs::from_epsg(4326).expect("projicio's registry holds EPSG:4326")
+    }
 
-    pub fn authority(&self) -> String {
-        format!("EPSG:{}", self.0)
+    pub fn web_mercator() -> Crs {
+        Crs::from_epsg(3857).expect("projicio's registry holds EPSG:3857")
+    }
+
+    pub fn from_epsg(code: u32) -> crate::error::Result<Crs> {
+        let mut definitions = EPSG_DEFINITIONS.lock().unwrap();
+        if let Some(definition) = definitions.get(&code) {
+            return Ok(Crs {
+                definition: Arc::clone(definition),
+                epsg: Some(code),
+            });
+        }
+        let definition: Arc<str> = create_coordinate_reference_system(code)
+            .map_err(|e| Error::Crs(format!("EPSG:{code}: {e}")))?
+            .to_projjson()
+            .into();
+        definitions.insert(code, Arc::clone(&definition));
+        Ok(Crs {
+            definition,
+            epsg: Some(code),
+        })
+    }
+
+    pub fn parse(text: &str) -> crate::error::Result<Crs> {
+        let text = text.trim();
+        if let Some((authority, code)) = text.split_once(':')
+            && authority.eq_ignore_ascii_case("EPSG")
+        {
+            let code = code
+                .parse::<u32>()
+                .map_err(|_| Error::Crs(format!("crs {text:?} is not EPSG:<code>")))?;
+            return Crs::from_epsg(code);
+        }
+        let parsed = if text.starts_with('{') {
+            iso19111::Crs::from_projjson(text)
+        } else if is_proj_string(text) {
+            iso19111::Crs::from_proj_string(text)
+        } else {
+            iso19111::Crs::from_wkt(text)
+        };
+        let parsed = parsed.map_err(|e| {
+            Error::Crs(format!(
+                "crs {text:?} is not EPSG:<code>, WKT, PROJJSON or a PROJ string: {e}"
+            ))
+        })?;
+        Crs::from_projicio(&parsed)
+    }
+
+    pub fn from_projicio(crs: &iso19111::Crs) -> crate::error::Result<Crs> {
+        let horizontal = horizontal_part(crs);
+        match epsg_identifier(horizontal) {
+            Some(code) => Crs::from_epsg(code),
+            None => Crs::without_epsg(horizontal),
+        }
+    }
+
+    pub fn without_epsg(crs: &iso19111::Crs) -> crate::error::Result<Crs> {
+        let definition = horizontal_part(crs).to_projjson();
+        // projicio's Transform::new and Display parse the definition again, so one projicio cannot read fails here
+        iso19111::Crs::from_projjson(&definition).map_err(|e| {
+            Error::Crs(format!(
+                "projicio cannot read back the projjson it wrote for {}: {e}",
+                crs.name()
+            ))
+        })?;
+        Ok(Crs {
+            definition: definition.into(),
+            epsg: None,
+        })
+    }
+
+    pub(crate) fn from_stored_definition(definition: &str) -> crate::error::Result<Crs> {
+        iso19111::Crs::from_projjson(definition)
+            .map_err(|e| Error::Crs(format!("a stored crs definition: {e}")))?;
+        Ok(Crs {
+            definition: definition.into(),
+            epsg: None,
+        })
     }
 
     pub fn from_geo_keys(keys: &GeoKeyDirectory) -> crate::error::Result<Crs> {
-        let code = keys
-            .epsg()
-            .ok_or_else(|| Error::Source("the geotiff has no epsg crs geokey".into()))?;
-        Ok(Crs(u32::from(code)))
+        if let Some(code) = keys.epsg() {
+            return Crs::from_epsg(u32::from(code));
+        }
+        let crs = iso19111::Crs::from_geokeys(keys)
+            .map_err(|e| Error::Source(format!("the geotiff geokeys give no crs: {e}")))?;
+        Crs::from_projicio(&crs)
+    }
+
+    pub fn epsg(&self) -> Option<u32> {
+        self.epsg
+    }
+
+    pub fn definition(&self) -> &str {
+        &self.definition
+    }
+
+    pub fn projicio(&self) -> crate::error::Result<iso19111::Crs> {
+        iso19111::Crs::from_projjson(&self.definition)
+            .map_err(|e| Error::Crs(format!("{self}: {e}")))
+    }
+
+    pub fn transform_input(&self) -> Cow<'_, str> {
+        match self.epsg {
+            Some(code) => Cow::Owned(format!("EPSG:{code}")),
+            None => Cow::Borrowed(&self.definition),
+        }
+    }
+
+    pub fn is_geographic(&self) -> crate::error::Result<bool> {
+        let Some(code) = self.epsg else {
+            let crs = self.projicio()?;
+            let without_bound = match &crs {
+                iso19111::Crs::Bound(bound) => &*bound.source_crs,
+                other => other,
+            };
+            return Ok(matches!(without_bound, iso19111::Crs::Geographic(_)));
+        };
+        let metadata = epsg::metadata(code)
+            .ok_or_else(|| Error::Crs(format!("{self} is not in projicio's epsg registry")))?;
+        Ok(metadata.kind == CrsKind::Geographic)
     }
 
     pub fn geo_keys(&self) -> crate::error::Result<GeoKeyDirectory> {
-        let code = u16::try_from(self.0).map_err(|_| {
+        let Some(epsg) = self.epsg else {
+            return self
+                .projicio()?
+                .to_geokeys()
+                .map_err(|e| Error::Write(format!("{self} has no geotiff geokeys: {e}")));
+        };
+        let code = u16::try_from(epsg).map_err(|_| {
             Error::Write(format!(
                 "{self} does not fit the 16 bit epsg key of a geotiff"
             ))
         })?;
-        let metadata = epsg::metadata(self.0)
+        let metadata = epsg::metadata(epsg)
             .ok_or_else(|| Error::Write(format!("{self} is not in the epsg registry")))?;
         match metadata.kind {
             CrsKind::Geographic => Ok(GeoKeyDirectory::geographic(code)),
@@ -43,11 +198,52 @@ impl Crs {
             ))),
         }
     }
+
+    fn equality_key(&self) -> CrsEqualityKey<'_> {
+        match self.epsg {
+            Some(code) => CrsEqualityKey::Epsg(code),
+            None => CrsEqualityKey::Definition(&self.definition),
+        }
+    }
+}
+
+impl PartialEq for Crs {
+    fn eq(&self, other: &Crs) -> bool {
+        self.equality_key() == other.equality_key()
+    }
+}
+
+impl Eq for Crs {}
+
+impl Hash for Crs {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.equality_key().hash(state);
+    }
+}
+
+// PartialOrd only because SetField needs it, the order means nothing
+impl PartialOrd for Crs {
+    fn partial_cmp(&self, other: &Crs) -> Option<Ordering> {
+        self.equality_key().partial_cmp(&other.equality_key())
+    }
+}
+
+impl fmt::Debug for Crs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Crs({})", self.transform_input())
+    }
 }
 
 impl fmt::Display for Crs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "EPSG:{}", self.0)
+        match self.epsg {
+            Some(code) => write!(f, "EPSG:{code}"),
+            None => {
+                let crs = iso19111::Crs::from_projjson(&self.definition)
+                    .expect("a crs without a code holds projjson projicio read back");
+                write!(f, "{}", crs.name())
+            }
+        }
     }
 }
 
@@ -803,12 +999,12 @@ impl Caps {
         }
     }
 
-    pub fn crs(&self) -> Crs {
+    pub fn crs(&self) -> &Crs {
         match self {
-            Caps::Raster(r) => r.crs,
-            Caps::PointCloud(p) => p.crs,
-            Caps::Vector(v) => v.crs,
-            Caps::Tensor(t) => t.crs,
+            Caps::Raster(r) => &r.crs,
+            Caps::PointCloud(p) => &p.crs,
+            Caps::Vector(v) => &v.crs,
+            Caps::Tensor(t) => &t.crs,
         }
     }
 
@@ -827,25 +1023,25 @@ impl Caps {
             Caps::Raster(r) => CapsPattern::Raster(RasterPattern {
                 dtypes: SetField::one(r.dtypes.clone()),
                 bands: SetField::one(r.bands),
-                crs: SetField::one(r.crs),
+                crs: SetField::one(r.crs.clone()),
                 resolution: r.resolution,
                 chunk_px: SetField::one(r.chunk_px),
                 value_kinds: SetField::one(r.value_kinds.clone()),
             }),
             Caps::PointCloud(p) => CapsPattern::PointCloud(PointPattern {
-                crs: SetField::one(p.crs),
+                crs: SetField::one(p.crs.clone()),
                 resolution: p.resolution,
                 chunk_px: SetField::one(p.chunk_px),
             }),
             Caps::Vector(v) => CapsPattern::Vector(VectorPattern {
-                crs: SetField::one(v.crs),
+                crs: SetField::one(v.crs.clone()),
                 resolution: v.resolution,
                 chunk_px: SetField::one(v.chunk_px),
             }),
             Caps::Tensor(t) => CapsPattern::Tensor(TensorPattern {
                 dtype: SetField::one(t.dtype),
                 channels: SetField::one(t.channels),
-                crs: SetField::one(t.crs),
+                crs: SetField::one(t.crs.clone()),
                 resolution: t.resolution,
                 chunk_px: SetField::one(t.chunk_px),
                 domain: SetField::one(t.domain),
@@ -1151,18 +1347,123 @@ impl Constraint {
 
 #[cfg(test)]
 mod tests {
+    use std::hash::DefaultHasher;
+
     use super::*;
+
+    const CUSTOM_LAMBERT_WKT: &str = r#"PROJCS["Custom Lambert",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",31.5],PARAMETER["standard_parallel_2",47.25],PARAMETER["latitude_of_origin",39],PARAMETER["central_meridian",-91.75],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+
+    fn hash_of(crs: &Crs) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        crs.hash(&mut hasher);
+        hasher.finish()
+    }
 
     #[test]
     fn geo_keys_take_the_crs_kind_from_the_epsg_registry() {
         assert_eq!(
-            Crs(7844).geo_keys().unwrap(),
+            Crs::from_epsg(7844).unwrap().geo_keys().unwrap(),
             GeoKeyDirectory::geographic(7844)
         );
         assert_eq!(
-            Crs(4087).geo_keys().unwrap(),
+            Crs::from_epsg(4087).unwrap().geo_keys().unwrap(),
             GeoKeyDirectory::projected(4087)
         );
-        assert!(Crs(5498).geo_keys().is_err());
+        assert!(Crs::from_epsg(5498).unwrap().geo_keys().is_err());
+    }
+
+    #[test]
+    fn crss_with_codes_are_equal_when_their_codes_are() {
+        let named = Crs::parse("EPSG:32632").unwrap();
+        let read = Crs::from_projicio(&create_coordinate_reference_system(32632).unwrap()).unwrap();
+        assert_eq!(read.epsg(), Some(32632));
+        assert_eq!(named, read);
+        assert_eq!(hash_of(&named), hash_of(&read));
+        assert_ne!(named, Crs::from_epsg(32633).unwrap());
+    }
+
+    #[test]
+    fn crss_without_codes_are_equal_when_their_definitions_are() {
+        let first = Crs::parse(CUSTOM_LAMBERT_WKT).unwrap();
+        let second = Crs::parse(CUSTOM_LAMBERT_WKT).unwrap();
+        assert_eq!(first.epsg(), None);
+        assert_eq!(first, second);
+        assert_eq!(hash_of(&first), hash_of(&second));
+        let other = Crs::parse(&CUSTOM_LAMBERT_WKT.replace("31.5", "30")).unwrap();
+        assert_ne!(first, other);
+    }
+
+    #[test]
+    fn a_crs_without_a_code_differs_from_the_coded_crs_it_matches() {
+        // gdal labels a definition with a code only when the definition names one
+        let mut crs = create_coordinate_reference_system(32632).unwrap();
+        let iso19111::Crs::Projected(projected) = &mut crs else {
+            panic!("EPSG:32632 is projected");
+        };
+        projected.identifiers.clear();
+        let codeless = Crs::from_projicio(&crs).unwrap();
+        assert_eq!(codeless.epsg(), None);
+        assert_ne!(codeless, Crs::from_epsg(32632).unwrap());
+    }
+
+    #[test]
+    fn each_input_form_parses() {
+        let code = Crs::parse("epsg:3857").unwrap();
+        assert_eq!(code.epsg(), Some(3857));
+        assert_eq!(code.to_string(), "EPSG:3857");
+
+        let wkt = Crs::parse(CUSTOM_LAMBERT_WKT).unwrap();
+        assert_eq!(wkt.epsg(), None);
+        assert_eq!(wkt.to_string(), "Custom Lambert");
+        assert_eq!(wkt.transform_input(), wkt.definition());
+
+        let projjson = Crs::parse(wkt.definition()).unwrap();
+        assert_eq!(projjson.epsg(), None);
+        assert_eq!(projjson.to_string(), "Custom Lambert");
+
+        let proj_string = Crs::parse(
+            "+proj=lcc +lat_1=31.5 +lat_2=47.25 +lat_0=39 +lon_0=-91.75 +datum=WGS84 +units=m +no_defs",
+        )
+        .unwrap();
+        assert_eq!(proj_string.epsg(), None);
+        let lambert = proj_string.projicio().unwrap();
+        assert!(
+            matches!(lambert, iso19111::Crs::Projected(_)),
+            "{lambert:?}"
+        );
+
+        let wkt_with_code = Crs::parse(
+            r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]"#,
+        )
+        .unwrap();
+        assert_eq!(wkt_with_code, Crs::wgs84());
+
+        assert!(Crs::parse("EPSG:abc").is_err());
+        assert!(Crs::parse("not a crs").is_err());
+    }
+
+    #[test]
+    fn a_compound_crs_keeps_its_horizontal_part() {
+        let compound = create_coordinate_reference_system(5498).unwrap();
+        let crs = Crs::without_epsg(&compound).unwrap();
+        assert!(crs.is_geographic().unwrap());
+        assert!(matches!(
+            crs.projicio().unwrap(),
+            iso19111::Crs::Geographic(_)
+        ));
+    }
+
+    #[test]
+    fn geo_keys_of_a_crs_without_a_code_read_back_to_the_same_crs() {
+        let crs = Crs::parse(CUSTOM_LAMBERT_WKT).unwrap();
+        let keys = crs.geo_keys().unwrap();
+        assert_eq!(keys.epsg(), None);
+        let back = Crs::from_geo_keys(&keys).unwrap();
+        assert_eq!(back.epsg(), None);
+        let (written, read) = (crs.projicio().unwrap(), back.projicio().unwrap());
+        assert!(
+            written.is_equivalent_to(&read, iso19111::Criterion::Equivalent),
+            "{written:?} read back as {read:?}"
+        );
     }
 }

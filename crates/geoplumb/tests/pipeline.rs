@@ -37,7 +37,7 @@ fn dem_src() -> RasterSrc {
         BandedRaster::new(vec![dem()]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -88,7 +88,7 @@ fn negotiation_fixates_chain() {
     let hs = g.add_transform(src, Box::new(Hillshade::new(315.0, 45.0)));
     let engine = Engine::new(g, 64 << 20).unwrap();
     let caps = engine.caps(hs).raster();
-    assert_eq!(caps.crs, Crs::WGS84);
+    assert_eq!(caps.crs, Crs::wgs84());
     assert_eq!(caps.bands, 1);
     assert_eq!(caps.chunk_px, 256);
 }
@@ -101,7 +101,7 @@ fn negotiation_failure_names_link() {
         two_band,
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )));
     let _hs = g.add_transform(src, Box::new(Hillshade::new(315.0, 45.0)));
@@ -120,11 +120,11 @@ fn reproject_retargets_crs_and_passes_bands() {
     let mut g = Graph::new();
     let src = g.add_source(Box::new(dem_src()));
     let hs = g.add_transform(src, Box::new(Hillshade::new(315.0, 45.0)));
-    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
-    assert_eq!(engine.caps(rp).raster().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(rp).raster().crs, Crs::web_mercator());
     assert_eq!(engine.caps(rp).raster().bands, 1);
-    assert_eq!(engine.caps(hs).raster().crs, Crs::WGS84);
+    assert_eq!(engine.caps(hs).raster().crs, Crs::wgs84());
 }
 
 #[tokio::test]
@@ -308,7 +308,7 @@ async fn batch_materialize_walks_the_pyramid() {
 async fn reprojected_tile_matches_source_values() {
     let mut g = Graph::new();
     let src = g.add_source(Box::new(dem_src()));
-    let rp = g.add_transform(src, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(src, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     // tile containing the dem center at z12
@@ -352,7 +352,7 @@ async fn an_absurd_pull_fails_instead_of_enumerating() {
         BandedRaster::new(vec![px]).unwrap(),
         0.0,
         1.0,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     );
     let mut g = Graph::new();
@@ -384,7 +384,7 @@ async fn web_mercator_tiles_near_the_antimeridian_pull_exactly_their_cells() {
         BandedRaster::new(vec![px]).unwrap(),
         z18.bbox().min_x,
         z18.bbox().max_y,
-        Crs::WEB_MERCATOR,
+        Crs::web_mercator(),
         ValueKind::Continuous,
     );
     let mut g = Graph::new();

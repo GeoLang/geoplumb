@@ -22,7 +22,9 @@ const SIDE: usize = 512;
 const CELL: f64 = 1.0;
 const ORIGIN_X: f64 = 0.0;
 const ORIGIN_Y: f64 = 512.0;
-const CRS: Crs = Crs(32632);
+fn utm_32n() -> Crs {
+    Crs::from_epsg(32632).unwrap()
+}
 const I16_NODATA: i16 = i16::MIN;
 const QUALITY_NODATA: u8 = 255;
 
@@ -87,7 +89,7 @@ fn chunk_of(bands: Vec<TypedBand>) -> RasterChunk {
         bands: RasterBands::new(bands).unwrap(),
         bbox: full_bbox(),
         resolution: CELL,
-        crs: CRS,
+        crs: utm_32n(),
     }
 }
 
@@ -172,7 +174,7 @@ impl Source for TypedSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from_bands(dtypes)),
             bands: SetField::one(self.full.bands.band_count() as u16),
-            crs: SetField::one(CRS),
+            crs: SetField::one(utm_32n()),
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
@@ -219,7 +221,7 @@ fn a_chunk_counts_each_band_at_its_own_sample_width() {
         bands: RasterBands::new(vec![byte_band.clone()]).unwrap(),
         bbox: Bbox::new(0.0, 0.0, side as f64, side as f64),
         resolution: CELL,
-        crs: CRS,
+        crs: utm_32n(),
     };
     assert_eq!(chunk.byte_size(), 65_536);
 
@@ -648,7 +650,7 @@ fn cog_of(band: &TypedBand, palette: Option<Vec<[u16; 3]>>) -> CogBytes {
         tile_width: 256,
         tile_height: 256,
         overview_levels: 0,
-        geo_keys: CRS.geo_keys().unwrap(),
+        geo_keys: utm_32n().geo_keys().unwrap(),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,

@@ -121,16 +121,20 @@ impl GdalSrc {
         let spatial_ref = dataset
             .spatial_ref()
             .map_err(|e| named(format!("no spatial reference: {e}")))?;
-        let authority = spatial_ref.auth_name();
-        if authority.as_deref() != Some("EPSG") {
-            return Err(named(format!(
-                "the crs authority is {authority:?}, only EPSG codes are served"
-            )));
-        }
-        let code = spatial_ref
-            .auth_code()
-            .map_err(|e| named(format!("the crs has no epsg code: {e}")))?;
-        let code = u32::try_from(code).map_err(|_| named(format!("epsg code {code}")))?;
+        let crs = match (spatial_ref.auth_name().as_deref(), spatial_ref.auth_code()) {
+            (Some("EPSG"), Ok(code)) => {
+                let code = u32::try_from(code).map_err(|_| named(format!("epsg code {code}")))?;
+                Crs::from_epsg(code).map_err(|e| named(e.to_string()))?
+            }
+            _ => {
+                let projjson = spatial_ref
+                    .to_projjson()
+                    .map_err(|e| named(format!("the crs has no projjson: {e}")))?;
+                let parsed = projicio_core::iso19111::Crs::from_projjson(&projjson)
+                    .map_err(|e| named(format!("projicio cannot read the crs: {e}")))?;
+                Crs::from_projicio(&parsed).map_err(|e| named(e.to_string()))?
+            }
+        };
 
         let mut nodata = Vec::with_capacity(bands.len());
         let mut dtypes = Vec::with_capacity(bands.len());
@@ -182,7 +186,7 @@ impl GdalSrc {
                 level_pixel_sizes,
                 origin_x,
                 origin_y,
-                crs: Crs(code),
+                crs,
                 value_kinds,
                 pool: Mutex::new(vec![dataset]),
             }),
@@ -312,7 +316,7 @@ impl GdalFile {
             req,
             (self.origin_x, self.origin_y),
             (pixel.width, pixel.height),
-        );
+        )?;
         let window = |nodata| BandWindow {
             col0: sampling.column_start,
             row0: sampling.row_start,
@@ -346,7 +350,7 @@ impl GdalFile {
             bands: RasterBands::new(bands)?,
             bbox: req.bbox,
             resolution: req.resolution,
-            crs: self.crs,
+            crs: self.crs.clone(),
         })
     }
 
@@ -375,7 +379,7 @@ impl Source for GdalSrc {
     fn identity(&self) -> String {
         let file = &self.file;
         format!(
-            "GdalSrc path={:?} driver={:?} bands={:?} nodata={:?} level_pixel_sizes={:?} origin_x={:?} origin_y={:?} crs={} value_kinds={:?} {}",
+            "GdalSrc path={:?} driver={:?} bands={:?} nodata={:?} level_pixel_sizes={:?} origin_x={:?} origin_y={:?} crs={:?} value_kinds={:?} {}",
             file.path,
             file.driver,
             file.bands,
@@ -393,7 +397,7 @@ impl Source for GdalSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from_bands(self.file.dtypes.clone())),
             bands: SetField::one(self.file.served_band_count()),
-            crs: SetField::one(self.file.crs),
+            crs: SetField::one(self.file.crs.clone()),
             resolution: ResRange::at_least(self.file.level_pixel_sizes[0].width),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.file.value_kinds.clone()),

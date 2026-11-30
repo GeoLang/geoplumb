@@ -1464,7 +1464,10 @@ fn config_parses_a_gpkg_layer() {
         SourceConfig::Gpkg { path, table, crs } => {
             assert_eq!(path.to_str(), Some("/parcels.gpkg"));
             assert_eq!(table.as_deref(), Some(gpkg_fixture::TABLE));
-            assert_eq!(*crs, Some(4326));
+            assert_eq!(
+                crs.as_ref().map(|crs| &crs.0),
+                Some(&geoplumb::Crs::wgs84())
+            );
         }
         other => panic!("unexpected source: {other:?}"),
     }
@@ -2054,13 +2057,60 @@ fn a_copc_source_names_exactly_one_of_path_and_url() {
 }
 
 #[test]
+fn a_layer_file_crs_is_an_epsg_number_or_any_crs_text() {
+    let lambert_wkt = r#"PROJCS["Custom Lambert",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",31.5],PARAMETER["standard_parallel_2",47.25],PARAMETER["latitude_of_origin",39],PARAMETER["central_meridian",-91.75],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+    let lambert_projjson = geoplumb::Crs::parse(lambert_wkt)
+        .unwrap()
+        .definition()
+        .to_string();
+    let named = [
+        ("3857".to_string(), Some(3857), Some("EPSG:3857")),
+        ("\"EPSG:3857\"".to_string(), Some(3857), Some("EPSG:3857")),
+        (format!("'''{lambert_wkt}'''"), None, Some("Custom Lambert")),
+        (
+            format!("'''{lambert_projjson}'''"),
+            None,
+            Some("Custom Lambert"),
+        ),
+        (
+            "'+proj=lcc +lat_1=31.5 +lat_2=47.25 +lat_0=39 +lon_0=-91.75 +datum=WGS84 +units=m'"
+                .to_string(),
+            None,
+            None,
+        ),
+    ];
+    let layer_file = |crs: &str| {
+        format!(
+            "[[layer]]\nname = \"heights\"\ngray = {{ min = 0.0, max = 1.0 }}\n\
+             [layer.source]\nkind = \"las\"\npath = \"/a.las\"\ncrs = {crs}\n\
+             [[layer.op]]\nkind = \"idw\"\n"
+        )
+    };
+    for (crs, epsg, display) in named {
+        let config = Config::parse(&layer_file(&crs)).unwrap_or_else(|e| panic!("{crs}: {e}"));
+        let SourceConfig::Las { crs: parsed, .. } = source_of(&config.layers[0]) else {
+            panic!("{crs} parsed as another source");
+        };
+        assert_eq!(parsed.0.epsg(), epsg, "{crs}");
+        if let Some(display) = display {
+            assert_eq!(parsed.0.to_string(), display, "{crs}");
+        }
+    }
+    let error = Config::parse(&layer_file("\"no crs\"")).expect_err("text that is no crs parsed");
+    assert!(
+        error.contains("EPSG:<code>, WKT, PROJJSON or a PROJ string"),
+        "{error}"
+    );
+}
+
+#[test]
 fn config_parses_a_las_source_and_the_idw_over_it() {
     let dir = tempfile::tempdir().unwrap();
     let config = Config::parse(&las_layer_file(dir.path())).unwrap();
     match source_of(&config.layers[0]) {
         SourceConfig::Las { path, crs } => {
             assert!(path.ends_with("heights.las"), "{path:?}");
-            assert_eq!(*crs, 3857);
+            assert_eq!(crs.0, geoplumb::Crs::web_mercator());
         }
         other => panic!("unexpected source: {other:?}"),
     }
@@ -3422,22 +3472,22 @@ fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
     let text = hydrology_layer_file("/data/dem.tif");
     let config = Config::parse(&text).unwrap_or_else(|e| panic!("{e}"));
     let region = hydrology_region();
-    let utm = geoplumb::Crs(32632);
+    let utm = geoplumb::Crs::from_epsg(32632).unwrap();
     match &config.layers[0].ops[..] {
         [OpConfig::FlowDirection { crs, region: got }] => {
-            assert_eq!((crs.0, *got), (utm, region));
+            assert_eq!((&crs.0, *got), (&utm, region));
         }
         other => panic!("unexpected ops: {other:?}"),
     }
     match &config.layers[1].ops[..] {
         [OpConfig::FlowAccumulation { crs, region: got }] => {
-            assert_eq!((crs.0, *got), (utm, region));
+            assert_eq!((&crs.0, *got), (&utm, region));
         }
         other => panic!("unexpected ops: {other:?}"),
     }
     match &config.layers[2].ops[..] {
         [OpConfig::Watershed { crs, region: got }] => {
-            assert_eq!((crs.0, *got), (utm, region));
+            assert_eq!((&crs.0, *got), (&utm, region));
         }
         other => panic!("unexpected ops: {other:?}"),
     }
@@ -3449,7 +3499,7 @@ fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
                 threshold,
             },
         ] => {
-            assert_eq!((crs.0, *got, *threshold), (utm, region, 100000.0));
+            assert_eq!((&crs.0, *got, *threshold), (&utm, region, 100000.0));
         }
         other => panic!("unexpected ops: {other:?}"),
     }

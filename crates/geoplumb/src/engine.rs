@@ -1018,7 +1018,7 @@ fn assemble(
                 points: nubis_core::PointCloud::from_points(pts),
                 bbox: *window,
                 resolution: res,
-                crs: p.crs,
+                crs: p.crs.clone(),
             }))
         }
         Caps::Vector(v) => {
@@ -1039,7 +1039,10 @@ fn assemble(
             // even when a feature's fragments arrive from different tiles
             features.sort_by_key(|f| f.id);
             Ok(Chunk::Vector(VectorChunk::new(
-                features, *window, res, v.crs,
+                features,
+                *window,
+                res,
+                v.crs.clone(),
             )))
         }
         Caps::Tensor(t) => {
@@ -1119,7 +1122,7 @@ fn assemble_raster(
         bands: RasterBands::new(bands)?,
         bbox: *window,
         resolution: res,
-        crs: raster_caps.crs,
+        crs: raster_caps.crs.clone(),
     })
 }
 
@@ -1145,7 +1148,7 @@ fn assemble_tensor(
         channels: channels as u16,
         bbox: *window,
         resolution: res,
-        crs: caps.crs,
+        crs: caps.crs.clone(),
     })
 }
 
@@ -1301,7 +1304,7 @@ mod tests {
             bands: RasterBands::from_rasters(vec![raster]).unwrap(),
             bbox: Bbox::new(0.0, 0.0, 2.0, 2.0),
             resolution: 1.0,
-            crs: Crs::WGS84,
+            crs: Crs::wgs84(),
         }))
     }
 

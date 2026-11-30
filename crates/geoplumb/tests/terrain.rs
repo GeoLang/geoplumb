@@ -37,7 +37,7 @@ fn src_from(elevation: impl Fn(usize, usize) -> f64) -> RasterSrc {
         BandedRaster::new(vec![dem_from(elevation)]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }

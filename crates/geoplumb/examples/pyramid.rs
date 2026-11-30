@@ -28,7 +28,7 @@ fn synthetic_dem() -> RasterSrc {
         BandedRaster::new(vec![dem]).unwrap(),
         ORIGIN.0,
         ORIGIN.1,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -42,7 +42,7 @@ async fn main() {
     let mut g = Graph::new();
     let s = g.add_source(Box::new(synthetic_dem()));
     let hs = g.add_transform(s, Box::new(Hillshade::new(315.0, 45.0)));
-    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 256 << 20).expect("negotiation");
 
     let extent = Bbox::new(

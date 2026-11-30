@@ -169,9 +169,9 @@ impl ZarrSrc {
             )));
         }
         let geographic = matches!((&x_axis, &y_axis), (Axis::Longitude, Axis::Latitude));
-        let crs = match (layer.crs, geographic) {
-            (Some(crs), _) => crs,
-            (None, true) => Crs::WGS84,
+        let crs = match (&layer.crs, geographic) {
+            (Some(crs), _) => crs.clone(),
+            (None, true) => Crs::wgs84(),
             (None, false) => {
                 return Err(named(format!(
                     "coordinates {y_name} and {x_name} are not latitude and longitude, \
@@ -274,7 +274,7 @@ impl ZarrSrc {
 
         let identity = format!(
             "ZarrSrc store={location:?} array={array_path:?} x_coordinate={x_name:?} \
-             y_coordinate={y_name:?} select={:?} crs={crs} value_kind={:?} datetime={:?} metadata={}",
+             y_coordinate={y_name:?} select={:?} crs={crs:?} value_kind={:?} datetime={:?} metadata={}",
             layer.select,
             layer.value_kind,
             layer.datetime,
@@ -318,7 +318,7 @@ impl Source for ZarrSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from(dataset.dtype)),
             bands: SetField::one(1),
-            crs: SetField::one(dataset.crs),
+            crs: SetField::one(dataset.crs.clone()),
             resolution: ResRange::at_least(dataset.grid.cell_size),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(BandKinds::from(dataset.value_kind)),
@@ -371,7 +371,7 @@ impl ZarrDataset {
             bands: RasterBands::new(vec![band])?,
             bbox: req.bbox,
             resolution: req.resolution,
-            crs: self.crs,
+            crs: self.crs.clone(),
         })
     }
 

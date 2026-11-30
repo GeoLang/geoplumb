@@ -23,11 +23,14 @@ use topoi_core::{
 };
 
 const MAGIC: u32 = 0x47504C43;
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 const KIND_RASTER: u8 = 0;
 const KIND_POINTS: u8 = 1;
 const KIND_VECTOR: u8 = 2;
 const KIND_TENSOR: u8 = 3;
+
+const CRS_EPSG: u8 = 0;
+const CRS_DEFINITION: u8 = 1;
 
 const GEOM_POINT: u8 = 0;
 const GEOM_LINESTRING: u8 = 1;
@@ -179,7 +182,7 @@ fn write_chunk_file(path: &Path, chunk: &Chunk) -> Result<()> {
                 .map_err(io)?;
             f.write_all(&cols.to_le_bytes()).map_err(io)?;
             f.write_all(&rows.to_le_bytes()).map_err(io)?;
-            write_geo(&mut f, chunk.resolution, &chunk.bbox, chunk.crs).map_err(io)?;
+            write_geo(&mut f, chunk.resolution, &chunk.bbox, &chunk.crs).map_err(io)?;
             for band in chunk.bands.bands() {
                 f.write_all(&[format_tag(band.format())]).map_err(io)?;
                 f.write_all(&encoded_band(band)).map_err(io)?;
@@ -189,7 +192,7 @@ fn write_chunk_file(path: &Path, chunk: &Chunk) -> Result<()> {
             f.write_all(&[KIND_POINTS]).map_err(io)?;
             f.write_all(&(chunk.points.len() as u64).to_le_bytes())
                 .map_err(io)?;
-            write_geo(&mut f, chunk.resolution, &chunk.bbox, chunk.crs).map_err(io)?;
+            write_geo(&mut f, chunk.resolution, &chunk.bbox, &chunk.crs).map_err(io)?;
             for p in chunk.points.points() {
                 for v in [p.x, p.y, p.z] {
                     f.write_all(&v.to_le_bytes()).map_err(io)?;
@@ -202,7 +205,7 @@ fn write_chunk_file(path: &Path, chunk: &Chunk) -> Result<()> {
             f.write_all(&[KIND_VECTOR]).map_err(io)?;
             f.write_all(&(chunk.features.len() as u64).to_le_bytes())
                 .map_err(io)?;
-            write_geo(&mut f, chunk.resolution, &chunk.bbox, chunk.crs).map_err(io)?;
+            write_geo(&mut f, chunk.resolution, &chunk.bbox, &chunk.crs).map_err(io)?;
             for feature in &chunk.features {
                 f.write_all(&feature.id.to_le_bytes()).map_err(io)?;
                 write_geometry(&mut f, &feature.geometry).map_err(io)?;
@@ -220,7 +223,7 @@ fn write_chunk_file(path: &Path, chunk: &Chunk) -> Result<()> {
                 .map_err(io)?;
             f.write_all(&(chunk.height() as u32).to_le_bytes())
                 .map_err(io)?;
-            write_geo(&mut f, chunk.resolution, &chunk.bbox, chunk.crs).map_err(io)?;
+            write_geo(&mut f, chunk.resolution, &chunk.bbox, &chunk.crs).map_err(io)?;
             for v in chunk.system() {
                 f.write_all(&v.to_le_bytes()).map_err(io)?;
             }
@@ -306,12 +309,23 @@ fn format_tag(format: SampleFormat) -> u8 {
     position.expect("SampleFormat::ALL lists every format") as u8
 }
 
-fn write_geo(f: &mut impl Write, resolution: f64, bbox: &Bbox, crs: Crs) -> std::io::Result<()> {
+fn write_geo(f: &mut impl Write, resolution: f64, bbox: &Bbox, crs: &Crs) -> std::io::Result<()> {
     f.write_all(&resolution.to_le_bytes())?;
     for v in [bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y] {
         f.write_all(&v.to_le_bytes())?;
     }
-    f.write_all(&crs.0.to_le_bytes())
+    match crs.epsg() {
+        Some(code) => {
+            f.write_all(&[CRS_EPSG])?;
+            f.write_all(&code.to_le_bytes())
+        }
+        None => {
+            let definition = crs.definition().as_bytes();
+            f.write_all(&[CRS_DEFINITION])?;
+            f.write_all(&(definition.len() as u32).to_le_bytes())?;
+            f.write_all(definition)
+        }
+    }
 }
 
 fn rd<const N: usize>(f: &mut impl Read) -> std::io::Result<[u8; N]> {
@@ -328,15 +342,30 @@ fn rd_f64(f: &mut impl Read) -> std::io::Result<f64> {
     Ok(f64::from_le_bytes(rd(f)?))
 }
 
-fn rd_geo(f: &mut impl Read) -> std::io::Result<(f64, Bbox, Crs)> {
-    let resolution = rd_f64(f)?;
+fn rd_geo(f: &mut impl Read) -> Result<(f64, Bbox, Crs)> {
+    let io = |e: std::io::Error| Error::Source(format!("spill read: {e}"));
+    let resolution = rd_f64(f).map_err(io)?;
     let bbox = Bbox {
-        min_x: rd_f64(f)?,
-        min_y: rd_f64(f)?,
-        max_x: rd_f64(f)?,
-        max_y: rd_f64(f)?,
+        min_x: rd_f64(f).map_err(io)?,
+        min_y: rd_f64(f).map_err(io)?,
+        max_x: rd_f64(f).map_err(io)?,
+        max_y: rd_f64(f).map_err(io)?,
     };
-    let crs = Crs(rd_u32(f)?);
+    let crs = match rd::<1>(f).map_err(io)?[0] {
+        CRS_EPSG => Crs::from_epsg(rd_u32(f).map_err(io)?)?,
+        CRS_DEFINITION => {
+            let len = rd_u32(f).map_err(io)? as usize;
+            if len > (1 << 24) {
+                return Err(Error::Source("spill file corrupt: crs length".into()));
+            }
+            let mut raw = vec![0u8; len];
+            f.read_exact(&mut raw).map_err(io)?;
+            let definition = String::from_utf8(raw)
+                .map_err(|_| Error::Source("spill file corrupt: crs definition".into()))?;
+            Crs::from_stored_definition(&definition)?
+        }
+        _ => return Err(Error::Source("spill file corrupt: crs tag".into())),
+    };
     Ok((resolution, bbox, crs))
 }
 
@@ -356,7 +385,7 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
             let band_count = u16::from_le_bytes(rd(&mut f).map_err(io)?) as usize;
             let cols = rd_u32(&mut f).map_err(io)? as usize;
             let rows = rd_u32(&mut f).map_err(io)? as usize;
-            let (resolution, bbox, crs) = rd_geo(&mut f).map_err(io)?;
+            let (resolution, bbox, crs) = rd_geo(&mut f)?;
             if band_count == 0 || cols == 0 || rows == 0 || cols * rows > (1 << 28) {
                 return Err(bad("geometry"));
             }
@@ -390,7 +419,7 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
         }
         KIND_POINTS => {
             let count = u64::from_le_bytes(rd(&mut f).map_err(io)?) as usize;
-            let (resolution, bbox, crs) = rd_geo(&mut f).map_err(io)?;
+            let (resolution, bbox, crs) = rd_geo(&mut f)?;
             if count > (1 << 28) {
                 return Err(bad("point count"));
             }
@@ -416,7 +445,7 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
         }
         KIND_VECTOR => {
             let count = u64::from_le_bytes(rd(&mut f).map_err(io)?) as usize;
-            let (resolution, bbox, crs) = rd_geo(&mut f).map_err(io)?;
+            let (resolution, bbox, crs) = rd_geo(&mut f)?;
             if count > (1 << 24) {
                 return Err(bad("feature count"));
             }
@@ -448,7 +477,7 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
             let channels = u16::from_le_bytes(rd(&mut f).map_err(io)?);
             let cols = rd_u32(&mut f).map_err(io)? as usize;
             let rows = rd_u32(&mut f).map_err(io)? as usize;
-            let (resolution, bbox, crs) = rd_geo(&mut f).map_err(io)?;
+            let (resolution, bbox, crs) = rd_geo(&mut f)?;
             let len = (channels as usize)
                 .saturating_mul(cols)
                 .saturating_mul(rows);
@@ -598,7 +627,7 @@ mod tests {
             bands: RasterBands::new(bands).unwrap(),
             bbox: Bbox::new(10.0, 20.0, 11.5, 21.0),
             resolution: 0.5,
-            crs: Crs(32632),
+            crs: Crs::from_epsg(32632).unwrap(),
         }
     }
 
@@ -611,8 +640,8 @@ mod tests {
         let back = read_chunk(&written).unwrap().into_raster().unwrap();
 
         assert_eq!(
-            (back.bbox, back.resolution, back.crs),
-            (chunk.bbox, 0.5, chunk.crs)
+            (back.bbox, back.resolution, &back.crs),
+            (chunk.bbox, 0.5, &chunk.crs)
         );
         assert_eq!(back.byte_size(), chunk.byte_size());
         for (written, read) in chunk.bands.bands().iter().zip(back.bands.bands()) {
@@ -630,11 +659,30 @@ mod tests {
     }
 
     #[test]
-    fn a_version_two_spill_file_fails_the_version_check() {
+    fn a_crs_without_a_code_round_trips_through_a_spill_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0_0_0_0.bin");
+        let crs = Crs::parse(
+            "+proj=lcc +lat_1=31.5 +lat_2=47.25 +lat_0=39 +lon_0=-91.75 +datum=WGS84 +units=m +no_defs",
+        )
+        .unwrap();
+        assert_eq!(crs.epsg(), None);
+        let chunk = RasterChunk {
+            crs: crs.clone(),
+            ..typed_chunk()
+        };
+        let written = write_temporary_chunk(&path, &Chunk::Raster(chunk)).unwrap();
+        let back = read_chunk(&written).unwrap().into_raster().unwrap();
+        assert_eq!(back.crs, crs);
+        assert_eq!(back.crs.definition(), crs.definition());
+    }
+
+    #[test]
+    fn a_version_three_spill_file_fails_the_version_check() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("0_0_0_0.bin");
         let mut bytes = MAGIC.to_le_bytes().to_vec();
-        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&3u16.to_le_bytes());
         bytes.push(KIND_RASTER);
         std::fs::write(&path, bytes).unwrap();
         let error = read_chunk(&path).expect_err("an old file");

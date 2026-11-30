@@ -159,7 +159,7 @@ impl Transform for Contours {
             features,
             out.bbox,
             out.resolution,
-            input.crs,
+            input.crs.clone(),
         )))
     }
 }
@@ -235,7 +235,7 @@ impl Transform for Polygonize {
             features,
             out.bbox,
             out.resolution,
-            input.crs,
+            input.crs.clone(),
         )))
     }
 }

@@ -88,7 +88,7 @@ impl Fanin for Mosaic {
             bands: RasterBands::new(bands)?,
             bbox: out.bbox,
             resolution: res,
-            crs: inputs[0].crs,
+            crs: inputs[0].crs.clone(),
         }))
     }
 }

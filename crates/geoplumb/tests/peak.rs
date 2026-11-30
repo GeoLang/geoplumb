@@ -37,7 +37,7 @@ fn line_src(origin_x: f64, origin_y: f64, value_kind: ValueKind) -> RasterSrc {
         BandedRaster::new(vec![line_raster(W, H, LINE_COL)]).unwrap(),
         origin_x,
         origin_y,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kind,
     )
 }
@@ -50,7 +50,7 @@ fn empty_src(value_kind: ValueKind) -> RasterSrc {
         .unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         value_kind,
     )
 }
@@ -197,7 +197,7 @@ async fn warped_onto_mercator(mut graph: Graph, input: NodeId) -> (BandKinds, Ra
     let rp = graph.add_transform(
         input,
         Box::new(Reproject::onto_grid(
-            Crs::WEB_MERCATOR,
+            Crs::web_mercator(),
             origin_x,
             origin_y,
             resolution,
@@ -268,7 +268,7 @@ fn a_peak_line_keeps_its_value_through_a_resample_sampling_down() {
         bands: RasterBands::from_rasters(vec![line_raster(side, side, line_col)]).unwrap(),
         bbox,
         resolution: CELL,
-        crs: Crs::WGS84,
+        crs: Crs::wgs84(),
     };
     let resampled = |value_kind| {
         resample_to_grid(

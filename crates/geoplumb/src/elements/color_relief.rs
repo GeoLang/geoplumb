@@ -118,7 +118,7 @@ impl Transform for ColorRelief {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

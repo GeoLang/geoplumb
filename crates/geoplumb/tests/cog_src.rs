@@ -139,7 +139,7 @@ fn mem_src() -> RasterSrc {
         BandedRaster::new(vec![dem()]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -149,7 +149,7 @@ fn mem_src3() -> RasterSrc {
         banded(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -309,6 +309,21 @@ async fn pull_coarser_than_pyramid_decimates() {
     assert_eq!(a.width(), 100);
     // average-of-averages vs one flat average differ only in rounding
     assert_bands_close(&a, &b, 1e-9);
+}
+
+#[tokio::test]
+async fn pull_far_coarser_than_pyramid_refuses_instead_of_running_out_of_memory() {
+    let src = CogSrc::open(MemRange::new(cog_bytes(1)), ValueKind::Continuous, None).unwrap();
+    let req = WindowReq {
+        bbox: Bbox::new(-180.0, -90.0, 180.0, 90.0),
+        resolution: 30.0,
+        time: None,
+    };
+    let error = src.read(&req).await.unwrap_err();
+    assert!(
+        matches!(error, geoplumb::Error::SourceSamplingTooLarge { .. }),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -622,7 +637,7 @@ async fn reproject_keeps_every_band() {
     let s = g.add_source(Box::new(
         CogSrc::open(MemRange::new(cog3_bytes(2)), ValueKind::Continuous, None).unwrap(),
     ));
-    let rp = g.add_transform(s, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(s, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     let grid = engine.grid(rp);

@@ -55,7 +55,7 @@ fn src() -> RasterSrc {
         BandedRaster::new(bands).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -72,7 +72,7 @@ fn one_band_src() -> RasterSrc {
         BandedRaster::new(vec![band]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
-        Crs::WGS84,
+        Crs::wgs84(),
         ValueKind::Continuous,
     )
 }
@@ -108,12 +108,12 @@ fn tensor_chain_negotiates_across_both_kind_boundaries() {
 
     assert_eq!(engine.caps(raster).raster().bands, CHANNELS as u16);
     let tensor_caps = engine.caps(tt).tensor();
-    assert_eq!(tensor_caps.crs, Crs::WGS84, "crs passes into the tensor");
+    assert_eq!(tensor_caps.crs, Crs::wgs84(), "crs passes into the tensor");
     assert_eq!(tensor_caps.channels, CHANNELS as u16);
     assert_eq!(tensor_caps.dtype, geoplumb::caps::TensorDtype::F32);
     assert_eq!(engine.caps(cv).tensor().channels, CHANNELS as u16);
     let out = engine.caps(tr).raster();
-    assert_eq!(out.crs, Crs::WGS84, "crs passes back out of the tensor");
+    assert_eq!(out.crs, Crs::wgs84(), "crs passes back out of the tensor");
     assert_eq!(
         out.bands, CHANNELS as u16,
         "channels couple back to bands through the plane count"
@@ -414,7 +414,7 @@ fn classes_of(rule: ClassRule, channels: &[[f32; 4]]) -> geoplumb::Result<Vec<f6
         channels: channels.len() as u16,
         bbox,
         resolution: CELL,
-        crs: Crs::WGS84,
+        crs: Crs::wgs84(),
     });
     let req = WindowReq {
         bbox,

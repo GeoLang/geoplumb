@@ -29,7 +29,7 @@ fn crop(result: Raster, input: &RasterChunk, out: &WindowReq) -> Result<Chunk> {
         bands: RasterBands::from_rasters(vec![result]).expect("one band"),
         bbox: input.bbox,
         resolution: input.resolution,
-        crs: input.crs,
+        crs: input.crs.clone(),
     };
     Ok(Chunk::Raster(full.crop_to(&out.bbox)))
 }

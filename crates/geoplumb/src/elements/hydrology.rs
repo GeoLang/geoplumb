@@ -7,16 +7,15 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
-use projicio_core::epsg::CrsKind;
 use terrano_core::{
     Raster, fill_sinks, flow_accumulation, flow_direction, stream_order, watershed,
 };
 
-fn projected_dem(crs: Crs, output: ValueKind) -> Constraint {
+fn projected_dem(crs: &Crs, output: ValueKind) -> Constraint {
     Constraint::pinned_value_kind_and_dtype(
         CapsSet::one(CapsPattern::Raster(RasterPattern {
             bands: SetField::one(1),
-            crs: SetField::one(crs),
+            crs: SetField::one(crs.clone()),
             value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
             ..RasterPattern::default()
         })),
@@ -25,14 +24,12 @@ fn projected_dem(crs: Crs, output: ValueKind) -> Constraint {
     )
 }
 
-fn check_crs_and_region(element: &str, crs: Crs, region: &Bbox) -> Result<()> {
-    let metadata = projicio_core::epsg::metadata(crs.0).ok_or_else(|| {
-        Error::InvalidGraph(format!(
-            "{element} crs {crs} is not in projicio's epsg registry"
-        ))
-    })?;
+fn check_crs_and_region(element: &str, crs: &Crs, region: &Bbox) -> Result<()> {
+    let geographic = crs
+        .is_geographic()
+        .map_err(|e| Error::InvalidGraph(format!("{element}: {e}")))?;
     // d8 distances in degrees differ between the two axes
-    if metadata.kind == CrsKind::Geographic {
+    if geographic {
         return Err(Error::InvalidGraph(format!(
             "{element} needs a projected crs, {crs} is longitude and latitude"
         )));
@@ -101,15 +98,15 @@ pub struct FlowDirection {
 
 impl Transform for FlowDirection {
     fn identity(&self) -> String {
-        format!("FlowDirection crs={} region={:?}", self.crs, self.region)
+        format!("FlowDirection crs={:?} region={:?}", self.crs, self.region)
     }
 
     fn constraint(&self) -> Constraint {
-        projected_dem(self.crs, ValueKind::Categorical)
+        projected_dem(&self.crs, ValueKind::Categorical)
     }
 
     fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
-        check_crs_and_region("flow direction", self.crs, &self.region)
+        check_crs_and_region("flow direction", &self.crs, &self.region)
     }
 
     fn region(&self) -> Option<Bbox> {
@@ -132,15 +129,18 @@ pub struct FlowAccumulation {
 
 impl Transform for FlowAccumulation {
     fn identity(&self) -> String {
-        format!("FlowAccumulation crs={} region={:?}", self.crs, self.region)
+        format!(
+            "FlowAccumulation crs={:?} region={:?}",
+            self.crs, self.region
+        )
     }
 
     fn constraint(&self) -> Constraint {
-        projected_dem(self.crs, ValueKind::Peak)
+        projected_dem(&self.crs, ValueKind::Peak)
     }
 
     fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
-        check_crs_and_region("flow accumulation", self.crs, &self.region)
+        check_crs_and_region("flow accumulation", &self.crs, &self.region)
     }
 
     fn region(&self) -> Option<Bbox> {
@@ -166,15 +166,15 @@ pub struct Watershed {
 
 impl Transform for Watershed {
     fn identity(&self) -> String {
-        format!("Watershed crs={} region={:?}", self.crs, self.region)
+        format!("Watershed crs={:?} region={:?}", self.crs, self.region)
     }
 
     fn constraint(&self) -> Constraint {
-        projected_dem(self.crs, ValueKind::Categorical)
+        projected_dem(&self.crs, ValueKind::Categorical)
     }
 
     fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
-        check_crs_and_region("watershed", self.crs, &self.region)
+        check_crs_and_region("watershed", &self.crs, &self.region)
     }
 
     fn region(&self) -> Option<Bbox> {
@@ -201,13 +201,13 @@ pub struct StreamOrder {
 impl Transform for StreamOrder {
     fn identity(&self) -> String {
         format!(
-            "StreamOrder crs={} region={:?} threshold={:?}",
+            "StreamOrder crs={:?} region={:?} threshold={:?}",
             self.crs, self.region, self.threshold
         )
     }
 
     fn constraint(&self) -> Constraint {
-        projected_dem(self.crs, ValueKind::Categorical)
+        projected_dem(&self.crs, ValueKind::Categorical)
     }
 
     fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
@@ -217,7 +217,7 @@ impl Transform for StreamOrder {
                 self.threshold
             )));
         }
-        check_crs_and_region("stream order", self.crs, &self.region)
+        check_crs_and_region("stream order", &self.crs, &self.region)
     }
 
     fn region(&self) -> Option<Bbox> {

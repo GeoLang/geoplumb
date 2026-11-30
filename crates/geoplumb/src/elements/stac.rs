@@ -398,9 +398,10 @@ struct Reprojection {
 }
 
 impl Reprojection {
-    fn new(anchor: Crs, crs: Crs) -> Result<Reprojection> {
-        let from_anchor = projicio_core::Transform::new(&anchor.authority(), &crs.authority())
-            .map_err(|e| Error::Projection(e.to_string()))?;
+    fn new(anchor: &Crs, crs: Crs) -> Result<Reprojection> {
+        let from_anchor =
+            projicio_core::Transform::new(&anchor.transform_input(), &crs.transform_input())
+                .map_err(|e| Error::Projection(e.to_string()))?;
         Ok(Reprojection { crs, from_anchor })
     }
 }
@@ -653,13 +654,13 @@ impl StacSrc {
         // most recent first, so it anchors crs and grid
         found.sort_by(|a, b| b.datetime.cmp(&a.datetime));
         let epsg = found[0].epsg;
-        let crs = Crs(epsg);
+        let crs = Crs::from_epsg(epsg)?;
         let anchor_key = found[0].hrefs[0].clone();
 
         let (to_native, to_lonlat) = if epsg == 4326 {
             (None, None)
         } else {
-            let auth = crs.authority();
+            let auth = crs.transform_input();
             let proj = |from: &str, to: &str| {
                 projicio_core::Transform::new(from, to)
                     .map_err(|e| Error::Projection(e.to_string()))
@@ -745,7 +746,7 @@ impl StacSrc {
         let mut inner = Inner {
             search: search.clone(),
             client,
-            crs,
+            crs: crs.clone(),
             base_resolution: finest.pixel_width,
             asset_bands,
             asset_dtypes,
@@ -797,8 +798,8 @@ impl StacSrc {
     }
 
     /// the crs every pull comes back on, from the most recent anchor item
-    pub fn crs(&self) -> Crs {
-        self.crs
+    pub fn crs(&self) -> &Crs {
+        &self.crs
     }
 
     /// the band count all kept items share: the anchor item's cog bands,
@@ -885,9 +886,9 @@ impl Inner {
                 candidates.push((key, item));
                 continue;
             }
-            let reprojection = match f.epsg == self.crs.0 {
+            let reprojection = match Some(f.epsg) == self.crs.epsg() {
                 true => None,
-                false => Some(Reprojection::new(self.crs, Crs(f.epsg))?),
+                false => Some(Reprojection::new(&self.crs, Crs::from_epsg(f.epsg)?)?),
             };
             let candidate = Arc::new(Item {
                 bbox: self.native_bbox(&f.bbox)?,
@@ -1004,14 +1005,14 @@ impl Inner {
         let value_kinds = BandKinds::from(self.asset_value_kinds[k]);
         match &item.reprojection {
             None if meta.pixel_width > self.base_resolution || !on_asset_grid(reader, req) => {
-                read_resampled(reader, req, self.crs, &value_kinds)
+                read_resampled(reader, req, self.crs.clone(), &value_kinds)
             }
             None => read_chunk(
                 reader,
                 req,
                 meta.origin_x,
                 meta.origin_y,
-                self.crs,
+                self.crs.clone(),
                 &value_kinds,
                 None,
             ),
@@ -1019,7 +1020,7 @@ impl Inner {
                 reader,
                 req,
                 reprojection,
-                self.crs,
+                &self.crs,
                 scale_window,
                 &value_kinds,
             ),
@@ -1039,7 +1040,7 @@ impl Inner {
             bands: RasterBands::new(bands)?,
             bbox: req.bbox,
             resolution: req.resolution,
-            crs: self.crs,
+            crs: self.crs.clone(),
         })
     }
 
@@ -1116,7 +1117,7 @@ fn read_warped(
     reader: &CogReader<HttpRange>,
     req: &WindowReq,
     reprojection: &Reprojection,
-    anchor: Crs,
+    anchor: &Crs,
     scale_window: &Bbox,
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
@@ -1148,7 +1149,7 @@ fn read_warped(
         &source,
         origin_x,
         origin_y,
-        reprojection.crs,
+        reprojection.crs.clone(),
         value_kinds,
         None,
     )?;
@@ -1213,7 +1214,7 @@ async fn read_item(
         bands: RasterBands::new(bands)?,
         bbox: req.bbox,
         resolution: req.resolution,
-        crs: inner.crs,
+        crs: inner.crs.clone(),
     })
 }
 
@@ -1426,7 +1427,7 @@ async fn reduce_window(
     let cols = (req.bbox.width() / req.resolution).round() as usize;
     let rows = (req.bbox.height() / req.resolution).round() as usize;
     let strip_rows = rows_per_strip(cols, rows, inner.bands, items.len());
-    let (bands, crs) = (inner.bands, inner.crs);
+    let bands = inner.bands;
     let mut parts = Vec::new();
     for strip in row_strips(req, rows, strip_rows) {
         let over_strip = items_intersecting(items, &strip.bbox);
@@ -1435,6 +1436,7 @@ async fn reduce_window(
             continue;
         }
         let chunks = read_items(inner, &over_strip, &strip, &req.bbox).await?;
+        let crs = inner.crs.clone();
         parts.push(
             crate::engine::offload(move || reduce_chunks(&chunks, &strip, bands, crs, op)).await?,
         );
@@ -1442,7 +1444,7 @@ async fn reduce_window(
     if parts.len() == 1 {
         return Ok(parts.pop());
     }
-    let req = *req;
+    let (req, crs) = (*req, inner.crs.clone());
     crate::engine::offload(move || join_strips(parts, &req, bands, crs).map(Some)).await
 }
 
@@ -1612,7 +1614,11 @@ async fn fold_window(
         return Ok(None);
     };
     let (inner, req) = (inner.clone(), *req);
-    crate::engine::offload(move || fold.finish(&req, inner.crs, &inner.dtypes).map(Some)).await
+    crate::engine::offload(move || {
+        fold.finish(&req, inner.crs.clone(), &inner.dtypes)
+            .map(Some)
+    })
+    .await
 }
 
 const MIN_PERCENT: f64 = 0.0;
@@ -1666,7 +1672,7 @@ impl Source for StacSrc {
         // there is to name
         let search = &self.inner.search;
         format!(
-            "StacSrc api={:?} collection={:?} assets={:?} bbox={:?} datetime={:?} composite={:?} value_kinds={:?} item_mask={:?} crs={} bands={}",
+            "StacSrc api={:?} collection={:?} assets={:?} bbox={:?} datetime={:?} composite={:?} value_kinds={:?} item_mask={:?} crs={:?} bands={}",
             search.api,
             search.collection,
             search.assets,
@@ -1684,7 +1690,7 @@ impl Source for StacSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(self.inner.dtypes.clone()),
             bands: SetField::one(self.bands),
-            crs: SetField::one(self.crs),
+            crs: SetField::one(self.crs.clone()),
             resolution: ResRange::at_least(self.inner.base_resolution),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
@@ -1898,7 +1904,7 @@ mod fold_tests {
                     bands: RasterBands::from_rasters(planes).unwrap(),
                     bbox: FOLD_REQ.bbox,
                     resolution: FOLD_RES,
-                    crs: Crs::WGS84,
+                    crs: Crs::wgs84(),
                 }
             })
             .collect()
@@ -1910,7 +1916,7 @@ mod fold_tests {
             fold = fold_wave(fold, wave.to_vec(), FOLD_BANDS, op);
         }
         fold.unwrap()
-            .finish(&FOLD_REQ, Crs::WGS84, &BandDtypes::from(Dtype::F64))
+            .finish(&FOLD_REQ, Crs::wgs84(), &BandDtypes::from(Dtype::F64))
             .unwrap()
     }
 
@@ -1950,7 +1956,7 @@ mod fold_tests {
             (Composite::Count, FoldOp::Count),
         ] {
             let stacked =
-                reduce_chunks(&chunks, &FOLD_REQ, FOLD_BANDS, Crs::WGS84, composite).unwrap();
+                reduce_chunks(&chunks, &FOLD_REQ, FOLD_BANDS, Crs::wgs84(), composite).unwrap();
             let folded = fold_in_waves(&chunks, op);
             assert_matches(&stacked, &folded, 0.0, &format!("{composite:?}"));
         }
@@ -1961,7 +1967,7 @@ mod fold_tests {
             &chunks,
             &FOLD_REQ,
             FOLD_BANDS,
-            Crs::WGS84,
+            Crs::wgs84(),
             Composite::StdDev,
         )
         .unwrap();

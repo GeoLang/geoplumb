@@ -132,7 +132,7 @@ impl Source for LasSrc {
             digest.update(&[p.classification.to_u8()]);
         }
         format!(
-            "LasSrc points={} origin_x={:?} origin_y={:?} base_resolution={:?} crs={} content={:016x}",
+            "LasSrc points={} origin_x={:?} origin_y={:?} base_resolution={:?} crs={:?} content={:016x}",
             self.cloud.len(),
             self.origin_x,
             self.origin_y,
@@ -144,7 +144,7 @@ impl Source for LasSrc {
 
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::PointCloud(PointPattern {
-            crs: SetField::one(self.crs),
+            crs: SetField::one(self.crs.clone()),
             resolution: ResRange::at_least(self.base_resolution),
             chunk_px: SetField::Any,
         })))
@@ -176,7 +176,7 @@ impl Source for LasSrc {
                 points,
                 bbox: req.bbox,
                 resolution: req.resolution,
-                crs: self.crs,
+                crs: self.crs.clone(),
             }))
         })
     }
@@ -275,7 +275,7 @@ impl Transform for IdwGrid {
             bands: RasterBands::from_rasters(vec![band]).expect("single band"),
             bbox: out.bbox,
             resolution: res,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

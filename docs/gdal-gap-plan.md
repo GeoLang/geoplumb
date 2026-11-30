@@ -42,9 +42,8 @@ Shape: a `GdalSrc` in `crates/geoplumb/src/elements/gdal.rs` implementing
 - [x] `constraint`: `Produces` one raster pattern from the dataset. Dtype
       is `F64`, the one dtype the caps have, every band read as f64 whatever
       the file stores. Bands from the band count. CRS from the
-      dataset's spatial reference as an EPSG authority code, resolved through
-      projicio. A dataset whose SRS carries no EPSG code fails at open rather
-      than guessing. Chunk size from the first band's block size, rounded to
+      dataset's spatial reference: its EPSG authority code, or for an SRS
+      without one the PROJJSON GDAL exports, read by projicio. Chunk size from the first band's block size, rounded to
       the ladder's power of two.
 - [x] `grid`: origin and base resolution from the geotransform. A rotated or
       sheared geotransform fails at open, the ladder has no row for it.
@@ -430,8 +429,13 @@ only after a proof script passes on real input, recorded in
       channel interpolation). A raster layer takes `ramp = "<colour file>"`
       in place of `gray`, and a layer ending in `color_relief` (9.4) serves
       RGBA PNG. Both colour through `ColorRelief::rgba`, which the 9.4 proof
-      checks against gdaldem. CRS input beyond EPSG codes is left, track H.
-      Left: CRS input beyond EPSG codes.
+      checks against gdaldem. CRS input beyond EPSG codes is track H. Its
+      wave H3 is written: `--crs`, `/export?crs=` and every layer-file `crs`
+      take WKT, PROJJSON and PROJ strings, GeoTIFF geokeys, a shapefile
+      `.prj`, a GeoPackage srs and a GDAL dataset give a CRS without a code,
+      and GeoTIFF and GeoPackage export write one.
+      Left: NetCDF and Zarr CF, COPC WKT VLR and STAC (H4 to H6), and the
+      proofs against GDAL.
 
 ## 9. Routine use: what makes a user pick geoplumb over GDAL
 
@@ -477,8 +481,8 @@ that opens the user's file and writes it back in its own dtype.
       WKT or PROJ JSON is 8.10. Vector: the `shapefile` and `csv` layer
       sources are built, read by geoplumb itself, dBase text in the
       encoding GDAL picks. Proof: the 9.1 `.gpkg` inputs, read as
-      shapefile and csv, equal OGR's read, and a `.prj` with no EPSG code
-      is refused naming `crs`. FlatGeobuf and GeoParquet are left
+      shapefile and csv, equal OGR's read. A `.prj` matching no EPSG code
+      reads as a CRS without a code. FlatGeobuf and GeoParquet are left
       (section 7).
 - [x] 9.3 Native dtype on output, which is 8.9. A byte raster exports as
       Byte, where it used to come back as Float64.

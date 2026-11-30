@@ -106,7 +106,7 @@ impl Source for VecSrc {
             }
         }
         format!(
-            "VecSrc features={} origin_x={:?} origin_y={:?} base_resolution={:?} crs={} content={:016x}",
+            "VecSrc features={} origin_x={:?} origin_y={:?} base_resolution={:?} crs={:?} content={:016x}",
             self.features.len(),
             self.origin_x,
             self.origin_y,
@@ -118,7 +118,7 @@ impl Source for VecSrc {
 
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::Vector(VectorPattern {
-            crs: SetField::one(self.crs),
+            crs: SetField::one(self.crs.clone()),
             resolution: ResRange::at_least(self.base_resolution),
             chunk_px: SetField::Any,
         })))
@@ -174,7 +174,7 @@ impl Source for VecSrc {
                 fragments,
                 req.bbox,
                 req.resolution,
-                self.crs,
+                self.crs.clone(),
             )))
         })
     }
@@ -405,7 +405,7 @@ impl Transform for Rasterize {
             bands: RasterBands::from_rasters(vec![band]).expect("single band"),
             bbox: out.bbox,
             resolution: res,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

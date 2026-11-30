@@ -40,7 +40,7 @@ pub fn resample_to_grid(
         bands: RasterBands::new(bands).expect("uniform bands"),
         bbox: *bbox,
         resolution: out_res_x,
-        crs: src.crs,
+        crs: src.crs.clone(),
     }
 }
 

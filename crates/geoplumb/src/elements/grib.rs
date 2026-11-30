@@ -30,7 +30,7 @@ impl RasterSrc {
             .ok_or_else(|| named(format!("the file holds {} messages", fields.len())))?;
         let grid = regular_lat_lon(field).map_err(named)?;
         let values = decode_grib_field(&mut reader, field).map_err(|e| named(e.to_string()))?;
-        north_up_source(&values, &grid, Crs::WGS84, value_kind)
+        north_up_source(&values, &grid, Crs::wgs84(), value_kind)
     }
 }
 

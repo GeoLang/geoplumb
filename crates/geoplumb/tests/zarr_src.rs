@@ -153,7 +153,7 @@ async fn v3_windows_and_time_steps_read_back_in_their_own_dtype() {
     // north row first: lat 1.5 is stored row 3, lat 0.5 row 2
     let window = Bbox::new(1.0, 0.0, 4.0, 2.0);
     let last = read(&src, window, 1.0, None).await;
-    assert_eq!(last.crs, Crs::WGS84);
+    assert_eq!(last.crs, Crs::wgs84());
     assert_eq!(Dtype::of(&last.bands.bands()[0]), Dtype::F32);
     assert_values(&last, &[231.0, 232.0, 233.0, 221.0, 222.0, 223.0]);
 
@@ -287,7 +287,7 @@ async fn v2_packed_values_unpack_and_mask_the_zarray_fill_value() {
         .expect("x/y coordinates without a crs fail");
     assert!(error.to_string().contains("crs"), "{error}");
 
-    t2m.crs = Some(Crs(32632));
+    t2m.crs = Some(Crs::from_epsg(32632).unwrap());
     t2m.select = BTreeMap::new();
     let error = ZarrSrc::open(&store, &t2m)
         .err()
@@ -303,7 +303,7 @@ async fn v2_packed_values_unpack_and_mask_the_zarray_fill_value() {
         (450.0, 350.0, 100.0)
     );
     let chunk = read(&src, Bbox::new(550.0, 150.0, 750.0, 350.0), 100.0, None).await;
-    assert_eq!(chunk.crs, Crs(32632));
+    assert_eq!(chunk.crs, Crs::from_epsg(32632).unwrap());
     assert_eq!(Dtype::of(&chunk.bands.bands()[0]), Dtype::F64);
     let unpacked = |raw: f64| raw * 0.5 + 10.0;
     assert_values(

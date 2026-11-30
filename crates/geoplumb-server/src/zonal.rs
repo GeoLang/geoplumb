@@ -376,8 +376,11 @@ fn plan(
     if !resolution.is_finite() || resolution <= 0.0 {
         return Err(format!("resolution {resolution} is not a positive number"));
     }
-    let transform = Transform::new(&Crs::WGS84.authority(), &Crs::WEB_MERCATOR.authority())
-        .map_err(|error| format!("no projection onto the layer grid: {error}"))?;
+    let transform = Transform::new(
+        &Crs::wgs84().transform_input(),
+        &Crs::web_mercator().transform_input(),
+    )
+    .map_err(|error| format!("no projection onto the layer grid: {error}"))?;
     let zones = parse_zones(features, &transform)?;
     let window = match bbox {
         Some(corners) => window_bbox(corners, &transform)?,

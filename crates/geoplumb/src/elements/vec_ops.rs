@@ -26,7 +26,7 @@ fn same_window(out: &WindowReq, input: &VectorChunk, features: Vec<VectorFeature
         features,
         out.bbox,
         out.resolution,
-        input.crs,
+        input.crs.clone(),
     ))
 }
 

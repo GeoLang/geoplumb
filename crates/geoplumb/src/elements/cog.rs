@@ -122,7 +122,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from(self.dtype)),
             bands: SetField::one(self.bands),
-            crs: SetField::one(self.crs),
+            crs: SetField::one(self.crs.clone()),
             resolution: ResRange::at_least(self.base_resolution),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
@@ -146,7 +146,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         let reader = self.reader.clone();
         let req = *req;
         let (origin_x, origin_y, crs, nodata) =
-            (self.origin_x, self.origin_y, self.crs, self.nodata);
+            (self.origin_x, self.origin_y, self.crs.clone(), self.nodata);
         let value_kinds = self.value_kinds.clone();
         Box::pin(async move {
             crate::engine::offload(move || {
@@ -196,16 +196,30 @@ pub(crate) struct LevelSampling {
     pub(crate) read_rows: usize,
 }
 
+// 2^28 f32 samples are 1 GiB per band
+const MAX_SAMPLED_PIXELS: u128 = 1 << 28;
+
 impl LevelSampling {
     pub(crate) fn new(
         req: &WindowReq,
         (origin_x, origin_y): (f64, f64),
         (pixel_width, pixel_height): (f64, f64),
-    ) -> Self {
-        let factor = (req.resolution / pixel_width).round().max(1.0) as usize;
+    ) -> Result<Self> {
+        let factor = (req.resolution / pixel_width).round().max(1.0);
+        let chunk_cols = (req.bbox.width() / req.resolution).round();
+        let chunk_rows = (req.bbox.height() / req.resolution).round();
+        let pixels = (chunk_cols * factor * chunk_rows * factor) as u128;
+        if pixels > MAX_SAMPLED_PIXELS {
+            return Err(Error::SourceSamplingTooLarge {
+                pixels,
+                cap: MAX_SAMPLED_PIXELS,
+                resolution: req.resolution,
+            });
+        }
+        let factor = factor as usize;
         let fine_cell = req.resolution / factor as f64;
-        let fcols = (req.bbox.width() / req.resolution).round() as usize * factor;
-        let frows = (req.bbox.height() / req.resolution).round() as usize * factor;
+        let fcols = chunk_cols as usize * factor;
+        let frows = chunk_rows as usize * factor;
 
         // gdal rounds an overview's size to whole pixels
         let level_columns: Vec<i64> = (0..fcols)
@@ -229,7 +243,7 @@ impl LevelSampling {
         };
         let (column_start, read_cols) = span(&level_columns);
         let (row_start, read_rows) = span(&level_rows);
-        LevelSampling {
+        Ok(LevelSampling {
             factor,
             fine_cell,
             level_columns,
@@ -238,7 +252,7 @@ impl LevelSampling {
             row_start,
             read_cols,
             read_rows,
-        }
+        })
     }
 
     pub(crate) fn place(&self, window_band: &TypedBand) -> TypedBand {
@@ -271,7 +285,7 @@ pub(crate) fn read_chunk<R: RangeRead>(
         req,
         (origin_x, origin_y),
         (cog_level.pixel_width, cog_level.pixel_height),
-    );
+    )?;
     let window = read_window(
         reader,
         level,

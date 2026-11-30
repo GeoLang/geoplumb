@@ -104,7 +104,7 @@ impl Transform for Cast {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

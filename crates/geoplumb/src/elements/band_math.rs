@@ -450,7 +450,7 @@ impl Transform for BandMath {
             bands: RasterBands::from_rasters(vec![band]).expect("one band"),
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         }))
     }
 }

@@ -79,7 +79,7 @@ impl Transform for Viewshed {
             bands: RasterBands::new(vec![narrowed_raster(VIEWSHED_DTYPE, &seen)])?,
             bbox: input.bbox,
             resolution: input.resolution,
-            crs: input.crs,
+            crs: input.crs.clone(),
         };
         Ok(Chunk::Raster(resample_to_grid(
             &disc,

@@ -170,7 +170,7 @@ async fn whole_window(src: Box<dyn Source>) -> VectorChunk {
 async fn a_whole_window_pull_matches_vecsrc_fragment_for_fragment() {
     let dir = tempfile::tempdir().unwrap();
     let gpkg = GpkgSrc::open(write_fixture(dir.path(), WGS84, true), None, None).unwrap();
-    let resident = VecSrc::new(fixture_collection(), Crs::WGS84).unwrap();
+    let resident = VecSrc::new(fixture_collection(), Crs::wgs84()).unwrap();
     assert_eq!(gpkg.grid(), resident.grid());
 
     let windowed = whole_window(Box::new(gpkg)).await;
@@ -210,7 +210,7 @@ fn a_table_not_in_gpkg_contents_fails_at_open() {
 }
 
 #[tokio::test]
-async fn a_non_epsg_srs_needs_a_crs_override() {
+async fn an_srs_whose_definition_does_not_parse_needs_a_crs_override() {
     let dir = tempfile::tempdir().unwrap();
     let local = Srs {
         id: 100_000,
@@ -221,12 +221,13 @@ async fn a_non_epsg_srs_needs_a_crs_override() {
 
     let error = open_error(&path, None, None);
     assert!(error.contains("100000"), "{error}");
+    assert!(error.contains("pass a crs"), "{error}");
 
-    let src = GpkgSrc::open(&path, None, Some(Crs::WEB_MERCATOR)).unwrap();
+    let src = GpkgSrc::open(&path, None, Some(Crs::web_mercator())).unwrap();
     let mut graph = Graph::new();
     let node = graph.add_source(Box::new(src));
     let engine = Engine::new(graph, 64 << 20).unwrap();
-    assert_eq!(engine.caps(node).vector().crs, Crs::WEB_MERCATOR);
+    assert_eq!(engine.caps(node).vector().crs, Crs::web_mercator());
 }
 
 #[tokio::test]

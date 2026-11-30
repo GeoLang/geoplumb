@@ -77,7 +77,7 @@ impl Fanin for TimeStack {
             channels: (self.steps * self.channels) as u16,
             bbox: out.bbox,
             resolution: out.resolution,
-            crs: steps[0].crs,
+            crs: steps[0].crs.clone(),
         }))
     }
 }

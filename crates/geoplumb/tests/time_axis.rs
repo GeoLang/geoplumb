@@ -62,7 +62,7 @@ impl Source for ClockSrc {
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
             dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
             bands: SetField::one(1),
-            crs: SetField::one(Crs::WGS84),
+            crs: SetField::one(Crs::wgs84()),
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::Any,
             value_kinds: SetField::Any,
@@ -100,7 +100,7 @@ impl Source for ClockSrc {
                 bands: RasterBands::from_rasters(vec![band]).unwrap(),
                 bbox: req.bbox,
                 resolution: req.resolution,
-                crs: Crs::WGS84,
+                crs: Crs::wgs84(),
             }))
         })
     }
@@ -304,9 +304,12 @@ fn halo_and_reproject_plans_carry_the_pull_time() {
     assert_eq!(planned.time, out.time);
     assert!(planned.bbox.width() > out.bbox.width(), "no halo");
 
-    let mut reproject = Reproject::new(Crs::WEB_MERCATOR);
+    let mut reproject = Reproject::new(Crs::web_mercator());
     reproject
-        .configure(&raster_caps(Crs::WGS84), &raster_caps(Crs::WEB_MERCATOR))
+        .configure(
+            &raster_caps(Crs::wgs84()),
+            &raster_caps(Crs::web_mercator()),
+        )
         .unwrap();
     assert_eq!(reproject.plan(&out).time, out.time);
 }
@@ -326,7 +329,7 @@ async fn a_pull_time_reaches_the_source_through_a_reprojected_chain() {
         seen: seen.clone(),
     }));
     let hs = g.add_transform(s, Box::new(Hillshade::new(315.0, 45.0)));
-    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let rp = g.add_transform(hs, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(g, 64 << 20).unwrap();
 
     let tile = geoplumb::tile::XyzTile {

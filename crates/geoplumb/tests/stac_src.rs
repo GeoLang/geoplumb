@@ -400,7 +400,7 @@ async fn open_anchors_the_grid_on_the_newest_item() {
     assert_eq!(src.item_count(), 3);
     let g = src.grid();
     assert!((g.base_resolution - CELL).abs() < 1e-15);
-    assert_eq!(src.crs(), Crs::WGS84);
+    assert_eq!(*src.crs(), Crs::wgs84());
 }
 
 /// spans the left/right item seam at lon 7.3 and the left item's holes
@@ -1842,7 +1842,7 @@ async fn an_item_in_another_crs_fills_the_anchor_items_nodata() {
     let (base, anchor) = start_mixed_crs_mock().await;
     let src = open_mixed(&base).await;
     assert_eq!(src.item_count(), 2, "the zone 33 item was dropped");
-    assert_eq!(src.crs(), Crs(u32::from(ZONE_32)));
+    assert_eq!(*src.crs(), Crs::from_epsg(u32::from(ZONE_32)).unwrap());
 
     // a hundred cells square over the holed rows, well inside both items
     let req = anchor.window(100, 50, 100, 100);

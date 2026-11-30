@@ -242,7 +242,7 @@ async fn south_to_north_rows_flip_and_longitudes_past_180_rotate() {
         &request(Bbox::new(-180.0, -90.0, 180.0, 90.0), 90.0, None),
     )
     .await;
-    assert_eq!(chunk.crs, Crs::WGS84);
+    assert_eq!(chunk.crs, Crs::wgs84());
     // north row first, columns from -135 east: stored 225, 315, 45, 135
     assert_values(&chunk, &[12.0, 13.0, 10.0, 11.0, 2.0, 3.0, 0.0, 1.0]);
 }
@@ -456,7 +456,7 @@ async fn a_cell_centred_on_180_serves_both_sides_of_the_antimeridian() {
 
     let mut graph = Graph::new();
     let source = graph.add_source(Box::new(src));
-    let mercator = graph.add_transform(source, Box::new(Reproject::new(Crs::WEB_MERCATOR)));
+    let mercator = graph.add_transform(source, Box::new(Reproject::new(Crs::web_mercator())));
     let engine = Engine::new(graph, 64 << 20).unwrap();
     // zoom 8 tiles 255 and 0 touch 180 from the west and -180 from the east
     let pixel_size = 360.0 / 256.0 / 256.0;
