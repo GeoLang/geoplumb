@@ -30,6 +30,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # libgit2 in cargo refuses git dependency paths over 260 characters on windows unless core.longpaths is set
+      - name: Allow long git paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
