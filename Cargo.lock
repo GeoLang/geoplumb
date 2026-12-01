@@ -2139,7 +2139,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "projicio-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#c9965bbc43a1b5ca0cce1a85a7a1d16d560fdc56"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#6171a53bece2b3065ae929fe7c1a31cd8ca4a5c6"
 dependencies = [
  "geotiff-reader",
  "projicio-epsg-format",
@@ -2150,7 +2150,7 @@ dependencies = [
 [[package]]
 name = "projicio-epsg-format"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#c9965bbc43a1b5ca0cce1a85a7a1d16d560fdc56"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#6171a53bece2b3065ae929fe7c1a31cd8ca4a5c6"
 
 [[package]]
 name = "pyo3"

@@ -13,7 +13,9 @@ use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 
 use super::file_stamp;
 use super::vector::{geometry_envelope, simplify_geometry};
-use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern};
+use crate::caps::{
+    CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern, epsg_identifier,
+};
 use crate::chunk::{Chunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::Source;
 use crate::error::{Error, Result};
@@ -787,22 +789,36 @@ pub fn write_geopackage(
     let write_error = |message: String| Error::Write(format!("{}: {message}", path.display()));
     let sql_error = |e: rusqlite::Error| write_error(e.to_string());
     let columns = property_columns(features).map_err(write_error)?;
-    let epsg_srs_id = crs
-        .epsg()
-        .map(|code| {
-            i32::try_from(code)
-                .map_err(|_| write_error(format!("{crs} does not fit a geopackage srs_id")))
-        })
-        .transpose()?;
     let missing_definition = |e: projicio_core::Error| {
         write_error(format!(
             "no well-known text for {crs}, which gpkg_spatial_ref_sys needs: {e}"
         ))
     };
-    let reference_system = match crs.epsg() {
-        Some(code) => create_coordinate_reference_system(code).map_err(missing_definition)?,
-        None => crs.projicio()?,
+    // gdal's GetSrsId runs AutoIdentifyEPSG on a crs without an authority, and imports a code it finds from EPSG
+    let from_epsg = |code: u32| {
+        create_coordinate_reference_system(code)
+            .map(|reference_system| (Some(code), reference_system))
+            .map_err(missing_definition)
     };
+    let (srs_code, reference_system) = match crs.epsg() {
+        Some(code) => from_epsg(code)?,
+        None => {
+            let identified = crs
+                .projicio()?
+                .auto_identify_epsg()
+                .map_err(missing_definition)?;
+            match epsg_identifier(&identified) {
+                Some(code) => from_epsg(code)?,
+                None => (None, identified),
+            }
+        }
+    };
+    let epsg_srs_id = srs_code
+        .map(|code| {
+            i32::try_from(code)
+                .map_err(|_| write_error(format!("{crs} does not fit a geopackage srs_id")))
+        })
+        .transpose()?;
     let definition = reference_system
         .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
         .map_err(missing_definition)?;

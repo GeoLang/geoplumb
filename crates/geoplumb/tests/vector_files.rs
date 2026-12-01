@@ -642,6 +642,39 @@ async fn a_geopackage_written_in_a_crs_without_a_code_reads_back_in_that_crs() {
 }
 
 #[test]
+fn a_geopackage_written_in_wgs84_utm_without_a_code_gets_the_epsg_row_as_gdal_writes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sites.gpkg");
+    let mut codeless = create_coordinate_reference_system(32633).unwrap();
+    let projicio_core::iso19111::Crs::Projected(projected) = &mut codeless else {
+        panic!("EPSG:32633 is projected");
+    };
+    projected.identifiers.clear();
+    let crs = Crs::without_epsg(&codeless).unwrap();
+    assert_eq!(crs.epsg(), None);
+    write_geopackage(&path, "sites", &written_features(), &crs).unwrap();
+
+    let connection = Connection::open(&path).unwrap();
+    let (srs_id, organization, definition): (i64, String, String) = connection
+        .query_row(
+            "SELECT s.srs_id, s.organization, s.definition FROM gpkg_contents c \
+             JOIN gpkg_spatial_ref_sys s ON s.srs_id = c.srs_id WHERE c.table_name = 'sites'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    // gdal's AutoIdentifyEPSG gives a utm zone on WGS 84 its code, and GetSrsId then imports it from EPSG
+    assert_eq!((srs_id, organization.as_str()), (32633, "EPSG"));
+    assert_eq!(
+        definition,
+        create_coordinate_reference_system(32633)
+            .unwrap()
+            .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
+            .unwrap()
+    );
+}
+
+#[test]
 fn a_property_named_like_the_key_column_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clash.gpkg");
