@@ -7,7 +7,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::Transform;
 use crate::error::{Error, Result};
-use crate::window::{Bbox, WindowReq};
+use crate::window::{Bbox, DirtyArea, WindowReq};
 use serde_json::Value;
 use terrano_core::{contours, polygonize};
 use topoi_core::geojson::FeatureGeometry;
@@ -107,12 +107,12 @@ impl Transform for Contours {
         Ok(())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(out.bbox.expand(out.resolution), out.resolution)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(out.bbox.expand(out.resolution), out.resolution))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -187,8 +187,8 @@ impl Transform for Polygonize {
         raster_to_features(ValueKind::Categorical)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

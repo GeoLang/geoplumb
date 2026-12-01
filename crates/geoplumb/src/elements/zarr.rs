@@ -45,7 +45,7 @@ use crate::elements::netcdf::{
 };
 use crate::elements::stored_grid::{CELL_TOLERANCE, StoredGrid};
 use crate::error::{Error, Result};
-use crate::window::{GridSpec, TimeInterval, WindowReq};
+use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 
 type ZarrArray = Array<dyn ReadableStorageTraits>;
 
@@ -332,6 +332,18 @@ impl Source for ZarrSrc {
             base_resolution: self.dataset.grid.cell_size,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        let dataset = &self.dataset;
+        let width = dataset.grid.columns as f64 * dataset.grid.cell_size;
+        let height = dataset.grid.rows as f64 * dataset.grid.cell_size;
+        Some(Bbox::new(
+            dataset.origin_x,
+            dataset.origin_y - height,
+            dataset.origin_x + width,
+            dataset.origin_y,
+        ))
     }
 
     fn time_varying(&self) -> bool {

@@ -113,8 +113,8 @@ impl Transform for FlowDirection {
         Some(self.region)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -147,8 +147,8 @@ impl Transform for FlowAccumulation {
         Some(self.region)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -181,8 +181,8 @@ impl Transform for Watershed {
         Some(self.region)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -224,8 +224,8 @@ impl Transform for StreamOrder {
         Some(self.region)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

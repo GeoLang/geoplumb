@@ -6,7 +6,7 @@ use geoplumb::caps::{CapsSet, Constraint, ValueKind};
 use geoplumb::element::{Source, Transform};
 use geoplumb::elements::RasterSrc;
 use geoplumb::window::GridSpec;
-use geoplumb::{Bbox, Chunk, Crs, Engine, Error, Graph, NodeId, WindowReq};
+use geoplumb::{Bbox, Chunk, Crs, DirtyArea, Engine, Error, Graph, NodeId, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 use tokio::sync::Notify;
 
@@ -79,8 +79,8 @@ impl Transform for CountingCopy {
         Constraint::Identity(CapsSet::any_raster())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
     }
 
     fn region(&self) -> Option<Bbox> {
@@ -291,7 +291,10 @@ async fn an_invalidation_inside_the_region_drops_every_level() {
     assert_eq!(events.try_recv().unwrap().node, fixture.source);
     let at_region = events.try_recv().expect("the region node was left clean");
     assert_eq!(at_region.node, fixture.node);
-    assert_eq!(at_region.bbox, window(0, 0, REGION_COLUMNS, ROWS));
+    assert_eq!(
+        at_region.area,
+        DirtyArea::Bbox(window(0, 0, REGION_COLUMNS, ROWS))
+    );
     pull_two_levels(&fixture).await;
     assert_eq!(fixture.computes.load(Ordering::SeqCst), 4);
 }

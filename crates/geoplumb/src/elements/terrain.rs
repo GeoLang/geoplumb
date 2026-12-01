@@ -7,7 +7,7 @@ use crate::caps::{CapsPattern, CapsSet, Constraint, Dtype, RasterPattern, SetFie
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::{Error, Result};
-use crate::window::{Bbox, WindowReq};
+use crate::window::{Bbox, DirtyArea, WindowReq};
 use std::borrow::Cow;
 use terrano_core::Raster;
 
@@ -64,12 +64,12 @@ impl Transform for Hillshade {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        plan_with_halo(out)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(plan_with_halo(out))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(HALO_CELLS * resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(HALO_CELLS * resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -90,12 +90,12 @@ impl Transform for Slope {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        plan_with_halo(out)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(plan_with_halo(out))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(HALO_CELLS * resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(HALO_CELLS * resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -118,12 +118,12 @@ impl Transform for Aspect {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        plan_with_halo(out)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(plan_with_halo(out))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(HALO_CELLS * resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(HALO_CELLS * resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

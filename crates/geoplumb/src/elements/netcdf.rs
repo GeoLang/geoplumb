@@ -19,7 +19,7 @@ use crate::elements::file_stamp;
 use crate::elements::stac::{format_rfc3339, parse_rfc3339};
 use crate::elements::stored_grid::{CELL_TOLERANCE, StoredGrid, north_up_source};
 use crate::error::{Error, Result};
-use crate::window::{GridSpec, TimeInterval, WindowReq};
+use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 
 const DECODED_STEP_CAPACITY: usize = 8;
 
@@ -281,6 +281,10 @@ impl Source for NetcdfSrc {
 
     fn grid(&self) -> GridSpec {
         self.resident.grid()
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        self.resident.extent()
     }
 
     fn time_varying(&self) -> bool {

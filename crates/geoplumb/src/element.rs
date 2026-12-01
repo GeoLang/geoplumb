@@ -6,7 +6,7 @@
 use crate::caps::{Caps, CapsPattern, Constraint};
 use crate::chunk::Chunk;
 use crate::error::Result;
-use crate::window::{Bbox, GridSpec, WindowReq};
+use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 
 /// auto-plug candidate: a transform the solver may splice onto a link that
@@ -36,6 +36,10 @@ pub trait Source: Send + Sync {
 
     /// native pixel grid anchoring this source's resolution ladder
     fn grid(&self) -> GridSpec;
+
+    fn extent(&self) -> Option<Bbox> {
+        None
+    }
 
     /// does `read` resolve different data per `req.time`? the engine ors
     /// this up the graph and keys the cache by time only where it holds,
@@ -69,10 +73,14 @@ pub trait Transform: Send + Sync {
         Ok(())
     }
 
-    /// this node's grid given the upstream grid, identity unless the
-    /// transform changes crs or resolution
-    fn output_grid(&self, input: &GridSpec) -> GridSpec {
-        *input
+    /// this node's grid and extent given the upstream ones, identity
+    /// unless the transform changes crs or resolution
+    fn output_grid(
+        &self,
+        input: &GridSpec,
+        input_extent: Option<Bbox>,
+    ) -> Result<(GridSpec, Option<Bbox>)> {
+        Ok((*input, input_extent))
     }
 
     /// like `Source::time_varying`, for a transform whose own output
@@ -85,7 +93,7 @@ pub trait Transform: Send + Sync {
     /// inverse-project across a crs change. build it with
     /// `out.with_window(..)` so the pull time carries upstream, the
     /// engine reasserts it either way
-    fn plan(&self, out: &WindowReq) -> WindowReq;
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq>;
 
     fn region(&self) -> Option<Bbox> {
         None
@@ -93,9 +101,9 @@ pub trait Transform: Send + Sync {
 
     /// forward image of a dirty region at a given chunk resolution, for
     /// invalidation walks. widen by the halo, project across a crs change
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
         let _ = resolution;
-        *dirty
+        DirtyArea::Bbox(*dirty)
     }
 
     /// produce exactly the `out` grid from an input chunk covering at

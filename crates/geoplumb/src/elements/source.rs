@@ -14,7 +14,7 @@ use crate::element::Source;
 use crate::error::Result;
 use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
-use crate::window::{GridSpec, WindowReq};
+use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use terrano_core::{BandedRaster, GeoTiffMetadata, Raster, read_geotiff_bands};
 
@@ -156,6 +156,17 @@ impl Source for RasterSrc {
             base_resolution: self.base_resolution,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        let width = self.data.width() as f64 * self.base_resolution;
+        let height = self.data.height() as f64 * self.base_resolution;
+        Some(Bbox::new(
+            self.origin_x,
+            self.origin_y - height,
+            self.origin_x + width,
+            self.origin_y,
+        ))
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {

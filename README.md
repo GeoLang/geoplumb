@@ -11,7 +11,7 @@ You build a graph of sources and transforms, the engine negotiates caps once, an
 - **Window pulls.** Requests snap to a per-node chunk grid on a power-of-two resolution ladder, so results are cacheable and concurrent pulls of one chunk share one computation.
 - **Seam-free kernels.** A transform widens its upstream request by its halo and crops the result, so hillshade at chunk borders equals whole-raster hillshade.
 - **Batch is a pull.** Materializing a pyramid is a loop over the chunk grid on the same graph the server pulls.
-- **Live updates.** `Engine::invalidate` drops the cache that overlaps a dirty window downstream, widened by halos and projected across CRS changes, and sends an `Invalidation` to every `Engine::subscribe` receiver.
+- **Live updates.** `Engine::invalidate` drops the cache that overlaps a dirty window downstream, widened by halos and projected across CRS changes, and sends an `Invalidation` to every `Engine::subscribe` receiver. Below a reproject that cannot project the dirty window, every cached chunk is dropped.
 
 ## Elements
 

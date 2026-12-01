@@ -16,7 +16,7 @@ use crate::element::Source;
 use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
 use crate::error::{Error, Result};
-use crate::window::{GridSpec, WindowReq};
+use crate::window::{Bbox, GridSpec, WindowReq};
 
 const POOLED_DATASETS: usize = 4;
 
@@ -47,6 +47,7 @@ struct GdalFile {
     level_sizes: Vec<(usize, usize)>,
     origin_x: f64,
     origin_y: f64,
+    extent: Bbox,
     crs: Crs,
     value_kinds: BandKinds,
     // a dataset is Send but not Sync, so each read takes one out
@@ -189,6 +190,12 @@ impl GdalSrc {
                 level_sizes,
                 origin_x,
                 origin_y,
+                extent: Bbox::new(
+                    origin_x,
+                    origin_y - base_height as f64 * base_pixel.height,
+                    origin_x + base_width as f64 * base_pixel.width,
+                    origin_y,
+                ),
                 crs,
                 value_kinds,
                 pool: Mutex::new(vec![dataset]),
@@ -404,6 +411,10 @@ impl Source for GdalSrc {
             base_resolution: self.file.level_pixel_sizes[0].width,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.file.extent)
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {

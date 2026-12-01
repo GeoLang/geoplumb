@@ -78,6 +78,10 @@ impl Source for ClockSrc {
         }
     }
 
+    fn extent(&self) -> Option<Bbox> {
+        Some(window(0, 0, 1024, 1024))
+    }
+
     fn time_varying(&self) -> bool {
         self.varying
     }
@@ -120,8 +124,8 @@ impl Transform for AddOne {
         Constraint::Identity(CapsSet::any_raster())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
@@ -300,7 +304,7 @@ fn raster_caps(crs: Crs) -> Caps {
 fn halo_and_reproject_plans_carry_the_pull_time() {
     let out = req(window(0, 0, 224, 224), Some(june()));
     let hillshade = Hillshade::new(315.0, 45.0);
-    let planned = hillshade.plan(&out);
+    let planned = hillshade.plan(&out).unwrap();
     assert_eq!(planned.time, out.time);
     assert!(planned.bbox.width() > out.bbox.width(), "no halo");
 
@@ -311,7 +315,7 @@ fn halo_and_reproject_plans_carry_the_pull_time() {
             &raster_caps(Crs::web_mercator()),
         )
         .unwrap();
-    assert_eq!(reproject.plan(&out).time, out.time);
+    assert_eq!(reproject.plan(&out).unwrap().time, out.time);
 }
 
 /// the same through a live graph: a pull at an instant reaches the source

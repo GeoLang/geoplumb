@@ -15,7 +15,7 @@ use crate::element::Source;
 use crate::elements::cog::HttpRange;
 use crate::elements::file_stamp;
 use crate::error::{Error, Result};
-use crate::window::{GridSpec, WindowReq};
+use crate::window::{Bbox, GridSpec, WindowReq};
 
 const POOLED_READERS: usize = 4;
 
@@ -202,6 +202,16 @@ impl<S: RangeRead + Send + 'static> Source for CopcSrc<S> {
             base_resolution: self.dataset.base_resolution,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        let header = &self.dataset.header;
+        Some(Bbox::new(
+            header.min_x,
+            header.min_y,
+            header.max_x,
+            header.max_y,
+        ))
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {

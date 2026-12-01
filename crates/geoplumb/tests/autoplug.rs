@@ -1,12 +1,17 @@
 //! reproject auto-plug: a link empty only because of crs gets a reproject
 //! spliced in during the solve instead of failing negotiation
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use geoplumb::caps::{
     CapsPattern, CapsSet, Constraint, FieldMask, RasterPattern, SetField, ValueKind,
 };
 use geoplumb::element::{Adapter, Transform};
 use geoplumb::elements::{Hillshade, Mosaic, RasterSrc};
-use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, RasterBands, RasterChunk, Result, WindowReq};
+use geoplumb::{
+    Bbox, Chunk, Crs, DirtyArea, Engine, Graph, RasterBands, RasterChunk, Result, WindowReq,
+};
 use projicio_core::Coord3d;
 use terrano_core::{BandedRaster, Raster};
 
@@ -140,7 +145,10 @@ async fn mixed_crs_fanin_autoplugs_a_reproject() {
 }
 
 /// identity transform that insists on web mercator input
-struct MercatorOnly;
+#[derive(Default)]
+struct MercatorOnly {
+    computes: Arc<AtomicUsize>,
+}
 
 impl Transform for MercatorOnly {
     fn identity(&self) -> String {
@@ -154,29 +162,21 @@ impl Transform for MercatorOnly {
         })))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        self.computes.fetch_add(1, Ordering::SeqCst);
         Ok(Chunk::Raster(input.raster()?.crop_to(&out.bbox)))
     }
 }
 
-#[tokio::test]
-async fn crs_demanding_transform_autoplugs_upstream() {
-    let mut g = Graph::new();
-    let src = g.add_source(Box::new(wgs84_src(W)));
-    let t = g.add_transform(src, Box::new(MercatorOnly));
-    let engine = Engine::new(g, 64 << 20).unwrap();
-    assert_eq!(engine.caps(t).raster().crs, Crs::web_mercator());
-    assert_eq!(engine.caps(src).raster().crs, Crs::wgs84());
-
+fn mercator_window() -> WindowReq {
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
-    let inv = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
     let Coord3d { x: x0, y: y0, .. } = fwd.convert(Coord3d::new(7.1, 46.95, 0.0)).unwrap();
     let Coord3d { x: x1, y: y1, .. } = fwd.convert(Coord3d::new(7.4, 46.75, 0.0)).unwrap();
-    let req = WindowReq {
+    WindowReq {
         bbox: Bbox {
             min_x: x0,
             max_x: x1,
@@ -185,7 +185,20 @@ async fn crs_demanding_transform_autoplugs_upstream() {
         },
         resolution: 200.0,
         time: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn crs_demanding_transform_autoplugs_upstream() {
+    let mut g = Graph::new();
+    let src = g.add_source(Box::new(wgs84_src(W)));
+    let t = g.add_transform(src, Box::new(MercatorOnly::default()));
+    let engine = Engine::new(g, 64 << 20).unwrap();
+    assert_eq!(engine.caps(t).raster().crs, Crs::web_mercator());
+    assert_eq!(engine.caps(src).raster().crs, Crs::wgs84());
+
+    let inv = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
+    let req = mercator_window();
     let got = engine.pull(t, req).await.unwrap().into_raster().unwrap();
     assert_matches_analytic(
         &got,
@@ -221,8 +234,8 @@ impl Transform for BandPick {
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -370,9 +383,52 @@ async fn invalidation_crosses_the_spliced_plug() {
     while let Ok(ev) = events.try_recv() {
         if ev.node == m {
             hit_fanin = true;
+            let DirtyArea::Bbox(dirty) = ev.area else {
+                panic!("the whole fanin went dirty");
+            };
             // the dirty window crossed the plug into wgs84 coordinates
-            assert!(ev.bbox.min_x > 7.3 && ev.bbox.max_x < 7.5, "{:?}", ev.bbox);
+            assert!(dirty.min_x > 7.3 && dirty.max_x < 7.5, "{dirty:?}");
         }
     }
     assert!(hit_fanin, "no invalidation event reached the fanin");
+}
+
+#[tokio::test]
+async fn a_dirty_window_past_the_pole_dirties_every_chunk_past_the_plug() {
+    let computes = Arc::new(AtomicUsize::new(0));
+    let mut g = Graph::new();
+    let src = g.add_source(Box::new(wgs84_src(W)));
+    let t = g.add_transform(
+        src,
+        Box::new(MercatorOnly {
+            computes: computes.clone(),
+        }),
+    );
+    let engine = Engine::new(g, 64 << 20).unwrap();
+    let req = mercator_window();
+    engine.pull(t, req).await.unwrap();
+    let chunks = computes.load(Ordering::SeqCst);
+    assert!(chunks > 0);
+
+    engine.invalidate(src, Bbox::new(20.0, 10.0, 20.1, 10.1));
+    engine.pull(t, req).await.unwrap();
+    assert_eq!(
+        computes.load(Ordering::SeqCst),
+        chunks,
+        "a dirty window far from the pull dropped its chunks"
+    );
+
+    let mut events = engine.subscribe();
+    // projicio refuses latitudes past 90 degrees, so web mercator has no image of this window
+    engine.invalidate(src, Bbox::new(7.0, 91.0, 7.6, 95.0));
+    let mut hit_transform = false;
+    while let Ok(ev) = events.try_recv() {
+        if ev.node == t {
+            hit_transform = true;
+            assert_eq!(ev.area, DirtyArea::All);
+        }
+    }
+    assert!(hit_transform, "no invalidation event reached the transform");
+    engine.pull(t, req).await.unwrap();
+    assert_eq!(computes.load(Ordering::SeqCst), 2 * chunks);
 }

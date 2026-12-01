@@ -138,8 +138,8 @@ impl Transform for SmallChunks {
         })))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
@@ -330,8 +330,8 @@ impl Transform for MercatorOnly {
         })))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
@@ -362,7 +362,7 @@ fn brute_force(cloud: &PointCloud, bbox: &Bbox) -> Vec<Point3> {
         .collect()
 }
 
-fn chunk_key(level: u8, ix: i64, iy: i64) -> ChunkKey {
+fn chunk_key(level: i8, ix: i64, iy: i64) -> ChunkKey {
     ChunkKey {
         level,
         ix,

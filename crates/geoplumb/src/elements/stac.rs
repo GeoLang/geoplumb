@@ -506,6 +506,8 @@ pub struct StacSrc {
     inner: Arc<Inner>,
     origin_x: f64,
     origin_y: f64,
+    // the anchor search bbox in the anchor crs, which sizes a reprojected grid
+    extent: Bbox,
     bands: u16,
     crs: Crs,
     value_kinds: BandKinds,
@@ -780,10 +782,12 @@ impl StacSrc {
                 "a fresh anchor item has no readers yet"
             );
         }
+        let extent = inner.native_bbox(&inner.search.bbox)?;
         Ok(StacSrc {
             inner: Arc::new(inner),
             origin_x: finest.origin_x,
             origin_y: finest.origin_y,
+            extent,
             bands,
             crs,
             value_kinds,
@@ -1122,7 +1126,7 @@ fn read_warped(
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
     let (origin_x, origin_y) = (reader.meta().origin_x, reader.meta().origin_y);
-    let (region, _) = inverse_window(&reprojection.from_anchor, &req.bbox, req.resolution);
+    let (region, _) = inverse_window(&reprojection.from_anchor, &req.bbox, req.resolution)?;
     // the source resolution comes from the whole pull window, so a strip of
     // a chunked read picks the overview the whole window picks and two
     // strips cannot land on different ones
@@ -1131,7 +1135,7 @@ fn read_warped(
         (scale_window.min_x + scale_window.max_x) / 2.0,
         (scale_window.min_y + scale_window.max_y) / 2.0,
         req.resolution,
-    );
+    )?;
     let level = reader.select_level(wanted);
     let resolution = reader.levels()[level].pixel_width;
     // widened at the resolution actually read, so an output pixel at the
@@ -1704,6 +1708,10 @@ impl Source for StacSrc {
             base_resolution: self.inner.base_resolution,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.extent)
     }
 
     fn time_varying(&self) -> bool {

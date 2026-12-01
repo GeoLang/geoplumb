@@ -50,8 +50,8 @@ impl Transform for Viewshed {
         Ok(())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn region(&self) -> Option<Bbox> {

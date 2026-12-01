@@ -7,7 +7,7 @@ use crate::elements::device_transfer::{demands_domain, domain_transfer, tensor_i
 use crate::elements::tensor::ConvolutionWindow;
 use crate::error::Result;
 use crate::gpu::{Convolution, GpuContext};
-use crate::window::{Bbox, WindowReq};
+use crate::window::{Bbox, DirtyArea, WindowReq};
 
 pub struct Upload {
     pub context: Arc<GpuContext>,
@@ -37,8 +37,8 @@ impl Transform for Upload {
         domain_transfer(Domain::System, Domain::Wgpu)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -77,8 +77,8 @@ impl Transform for Download {
         domain_transfer(Domain::Wgpu, Domain::System)
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -105,12 +105,12 @@ impl Transform for WgpuConvolve {
         Constraint::Identity(CapsSet::one(tensor_in_domain(Domain::Wgpu)))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(out.bbox.expand(out.resolution), out.resolution)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(out.bbox.expand(out.resolution), out.resolution))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

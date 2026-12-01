@@ -10,7 +10,7 @@ use crate::caps::{CapsSet, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::Result;
-use crate::window::{Bbox, WindowReq};
+use crate::window::{Bbox, DirtyArea, WindowReq};
 use terrano_core::{FocalStat, Neighborhood, focal_stats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,12 +64,12 @@ impl Transform for Focal {
         )
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(out.bbox.expand(self.halo(out.resolution)), out.resolution)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(out.bbox.expand(self.halo(out.resolution)), out.resolution))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(self.halo(resolution))
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(self.halo(resolution)))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

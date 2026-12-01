@@ -23,7 +23,7 @@ use topoi_core::{
 };
 
 const MAGIC: u32 = 0x47504C43;
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 const KIND_RASTER: u8 = 0;
 const KIND_POINTS: u8 = 1;
 const KIND_VECTOR: u8 = 2;

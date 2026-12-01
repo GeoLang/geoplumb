@@ -74,8 +74,8 @@ impl Transform for GatedCopy {
         Constraint::Identity(CapsSet::any_raster())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
     }
 
     fn region(&self) -> Option<Bbox> {

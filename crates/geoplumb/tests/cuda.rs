@@ -81,8 +81,8 @@ impl Transform for HaloCrop {
         })))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(out.bbox.expand(out.resolution), out.resolution)
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(out.with_window(out.bbox.expand(out.resolution), out.resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {

@@ -32,7 +32,7 @@ use crate::elements::time_stack::TimeStack;
 use crate::error::{Error, Result};
 use crate::graph::{Graph, NodeId};
 use crate::spill::Fnv1a;
-use crate::window::{Bbox, GridSpec, WindowReq};
+use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 
 // ort refuses a second environment in a process, even once the first is dropped
 static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -1471,16 +1471,20 @@ impl Transform for ModelWindows {
         ))
     }
 
-    fn output_grid(&self, input: &GridSpec) -> GridSpec {
-        self.scaled_grid(input)
+    fn output_grid(
+        &self,
+        input: &GridSpec,
+        input_extent: Option<Bbox>,
+    ) -> Result<(GridSpec, Option<Bbox>)> {
+        Ok((self.scaled_grid(input), input_extent))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        self.input_request(out)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(self.input_request(out))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        self.input_spread(dirty, resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(self.input_spread(dirty, resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -1564,22 +1568,22 @@ impl Transform for BlendWindows {
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
         let cell = self.stride_px as f64 * out.resolution;
         let windows = Bbox {
             min_x: out.bbox.min_x - cell,
             max_y: out.bbox.max_y + cell,
             ..out.bbox
         };
-        out.with_window(windows, out.resolution)
+        Ok(out.with_window(windows, out.resolution))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(self.stride_px as f64 * resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(self.stride_px as f64 * resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let input = input.tensor()?.crop_to(&self.plan(out).bbox)?;
+        let input = input.tensor()?.crop_to(&self.plan(out)?.bbox)?;
         let stride = self.stride_px;
         let span = 2 * stride;
         if input.width() != span || input.height() != span {
@@ -1651,15 +1655,15 @@ impl Transform for GatherBoxes {
         Constraint::Identity(CapsSet::any_vector())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(
             out.bbox.expand(self.halo_px as f64 * out.resolution),
             out.resolution,
-        )
+        ))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(self.halo_px as f64 * resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(self.halo_px as f64 * resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

@@ -18,10 +18,10 @@ pub fn resample_to_grid(
     let out_res_y = bbox.height() / rows as f64;
     let center = |index: usize| {
         let (row, col) = (index / cols, index % cols);
-        (
+        Some((
             bbox.min_x + (col as f64 + 0.5) * out_res_x,
             bbox.max_y - (row as f64 + 0.5) * out_res_y,
-        )
+        ))
     };
     let grid = OutputGrid {
         cols,
@@ -56,15 +56,15 @@ pub(crate) fn resampled_band(
     value_kind: ValueKind,
     chunk: &RasterChunk,
     grid: &OutputGrid,
-    point: impl Fn(usize) -> (f64, f64),
+    point: impl Fn(usize) -> Option<(f64, f64)>,
 ) -> TypedBand {
     match value_kind {
         ValueKind::Categorical => picked(band, grid.cols, grid.rows, grid.cell_size, |index| {
-            let (x, y) = point(index);
+            let (x, y) = point(index)?;
             nearest_index(chunk, x, y).filter(|&at| finite_value(band, at).is_some())
         }),
         ValueKind::Peak => picked(band, grid.cols, grid.rows, grid.cell_size, |index| {
-            let (x, y) = point(index);
+            let (x, y) = point(index)?;
             peak_index(chunk, x, y, grid.cell_size_in_input_crs, |at| {
                 finite_value(band, at)
             })
@@ -73,8 +73,9 @@ pub(crate) fn resampled_band(
             let raster = band.to_raster();
             let values = (0..grid.cols * grid.rows)
                 .map(|index| {
-                    let (x, y) = point(index);
-                    sample_bilinear(&raster, chunk, x, y).unwrap_or(raster.nodata)
+                    point(index)
+                        .and_then(|(x, y)| sample_bilinear(&raster, chunk, x, y))
+                        .unwrap_or(raster.nodata)
                 })
                 .collect();
             narrowed_like(band, grid.cols, grid.rows, grid.cell_size, values)

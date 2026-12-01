@@ -13,7 +13,7 @@ use crate::chunk::{Chunk, PointChunk, RasterChunk, tile_contains};
 use crate::element::{Source, Transform};
 use crate::error::{Error, Result};
 use crate::spill::Fnv1a;
-use crate::window::{Bbox, GridSpec, WindowReq};
+use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use nubis_core::{GridWindow, Point3, PointCloud, idw_window, thin_voxel};
 use terrano_core::Raster;
@@ -159,6 +159,11 @@ impl Source for LasSrc {
         }
     }
 
+    fn extent(&self) -> Option<Bbox> {
+        let (min, max) = self.cloud.bounds()?;
+        Some(Bbox::new(min.x, min.y, max.x, max.y))
+    }
+
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         Box::pin(async move {
             let tile: Vec<_> = self
@@ -229,15 +234,15 @@ impl Transform for IdwGrid {
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(
             out.bbox.expand(self.radius_px * out.resolution),
             out.resolution,
-        )
+        ))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(self.radius_px * resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(self.radius_px * resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

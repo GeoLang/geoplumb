@@ -14,7 +14,7 @@ use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry
 use crate::element::{Source, Transform};
 use crate::error::{Error, Result};
 use crate::spill::{Fnv1a, write_geometry};
-use crate::window::{GridSpec, WindowReq};
+use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use terrano_core::Raster;
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry};
@@ -33,6 +33,7 @@ pub struct VecSrc {
     /// raw-geometry envelopes, so a tile read only clips the features that
     /// can reach it
     index: RTree,
+    extent: Bbox,
     origin_x: f64,
     origin_y: f64,
     base_resolution: f64,
@@ -78,6 +79,12 @@ impl VecSrc {
         };
         Ok(VecSrc {
             index: RTree::new(&envelopes),
+            extent: Bbox::new(
+                envelope.min_x,
+                envelope.min_y,
+                envelope.max_x,
+                envelope.max_y,
+            ),
             features,
             origin_x: envelope.min_x,
             origin_y: envelope.max_y,
@@ -131,6 +138,10 @@ impl Source for VecSrc {
             base_resolution: self.base_resolution,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.extent)
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
@@ -372,8 +383,8 @@ impl Transform for Rasterize {
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

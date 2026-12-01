@@ -139,6 +139,10 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         }
     }
 
+    fn extent(&self) -> Option<Bbox> {
+        Some(CogSrc::extent(self))
+    }
+
     fn palette(&self) -> Option<Vec<[u16; 3]>> {
         self.reader.levels()[0].palette().map(<[[u16; 3]]>::to_vec)
     }

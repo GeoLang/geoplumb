@@ -55,6 +55,28 @@ impl Bbox {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DirtyArea {
+    Bbox(Bbox),
+    All,
+}
+
+impl DirtyArea {
+    pub fn union(&self, other: &DirtyArea) -> DirtyArea {
+        match (self, other) {
+            (DirtyArea::Bbox(a), DirtyArea::Bbox(b)) => DirtyArea::Bbox(a.union(b)),
+            (DirtyArea::All, _) | (_, DirtyArea::All) => DirtyArea::All,
+        }
+    }
+
+    pub fn intersects(&self, bbox: &Bbox) -> bool {
+        match self {
+            DirtyArea::Bbox(area) => area.intersects(bbox),
+            DirtyArea::All => true,
+        }
+    }
+}
+
 /// half-open utc instant range in epoch milliseconds: `start_ms` is in,
 /// `end_ms` is out. the engine core holds only numbers, rfc 3339 parsing
 /// and formatting live with the source that speaks it
@@ -111,7 +133,7 @@ pub struct GridSpec {
 /// grid, plus the pull time at nodes whose data varies with it
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChunkKey {
-    pub level: u8,
+    pub level: i8,
     pub ix: i64,
     pub iy: i64,
     /// `None` at a node nothing upstream resolves per pull time, so a
@@ -126,25 +148,30 @@ impl ChunkKey {
     }
 }
 
-pub const MAX_LEVEL: u8 = 31;
+pub const MAX_LEVEL: i8 = 31;
+pub const MIN_LEVEL: i8 = -31;
 
 impl GridSpec {
-    pub fn resolution_at(&self, level: u8) -> f64 {
-        self.base_resolution * f64::from(1u32 << level)
+    pub fn resolution_at(&self, level: i8) -> f64 {
+        self.base_resolution * 2f64.powi(i32::from(level))
     }
 
     /// finest level whose resolution is coarse enough to be sampled from,
     /// yet not coarser than the request: the finest level >= requested
     /// quality is level floor(log2(req/base)), clamped to the ladder
-    pub fn snap_level(&self, resolution: f64) -> u8 {
-        let ratio = resolution / self.base_resolution;
-        if ratio <= 1.0 {
-            return 0;
-        }
-        (ratio.log2().floor() as u32).min(u32::from(MAX_LEVEL)) as u8
+    pub fn snap_level(&self, resolution: f64) -> i8 {
+        self.snap_level_below_base(resolution).max(0)
     }
 
-    pub fn chunk_ground_size(&self, level: u8) -> f64 {
+    pub fn snap_level_below_base(&self, resolution: f64) -> i8 {
+        let ratio = resolution / self.base_resolution;
+        ratio
+            .log2()
+            .floor()
+            .clamp(f64::from(MIN_LEVEL), f64::from(MAX_LEVEL)) as i8
+    }
+
+    pub fn chunk_ground_size(&self, level: i8) -> f64 {
         self.resolution_at(level) * f64::from(self.chunk_px)
     }
 
@@ -159,7 +186,7 @@ impl GridSpec {
     }
 
     /// tile index bounds covering the bbox at a level, inclusive
-    pub(crate) fn tile_range(&self, bbox: &Bbox, level: u8) -> (i64, i64, i64, i64) {
+    pub(crate) fn tile_range(&self, bbox: &Bbox, level: i8) -> (i64, i64, i64, i64) {
         let size = self.chunk_ground_size(level);
         let eps = size * 1e-9;
         let ix0 = ((bbox.min_x - self.origin_x + eps) / size).floor() as i64;
@@ -171,7 +198,7 @@ impl GridSpec {
 
     /// chunk keys covering the bbox at the given level, row-major, at the
     /// source's own time. the engine stamps the pull time onto them
-    pub fn cover(&self, bbox: &Bbox, level: u8) -> Vec<ChunkKey> {
+    pub fn cover(&self, bbox: &Bbox, level: i8) -> Vec<ChunkKey> {
         let (ix0, ix1, iy0, iy1) = self.tile_range(bbox, level);
         let mut keys = Vec::new();
         for iy in iy0..=iy1 {

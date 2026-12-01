@@ -10,7 +10,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk, TensorChunk, TensorData};
 use crate::element::{Adapter, Transform};
 use crate::error::{Error, Result};
-use crate::window::{Bbox, WindowReq};
+use crate::window::{Bbox, DirtyArea, WindowReq};
 use terrano_core::{Raster, SampleGrid, TypedBand};
 
 /// fields a raster to tensor transform carries over: the common fields plus
@@ -91,8 +91,8 @@ impl Transform for ToTensor {
         Ok(())
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -139,12 +139,12 @@ impl Transform for TensorConv {
         Constraint::Identity(CapsSet::one(CapsPattern::Tensor(TensorPattern::default())))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        out.with_window(out.bbox.expand(out.resolution), out.resolution)
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(out.bbox.expand(out.resolution), out.resolution))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        dirty.expand(resolution)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(resolution))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -239,8 +239,8 @@ impl Transform for ToRaster {
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -372,8 +372,8 @@ impl Transform for ToClasses {
         }
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

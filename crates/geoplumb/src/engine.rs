@@ -23,7 +23,7 @@ use crate::error::{Error, Result};
 use crate::graph::{Graph, Node, NodeId};
 use crate::solver;
 use crate::spill::{self, SpillStore, StoredChunk};
-use crate::window::{Bbox, ChunkKey, GridSpec, MAX_LEVEL, TimeInterval, WindowReq};
+use crate::window::{Bbox, ChunkKey, DirtyArea, GridSpec, MAX_LEVEL, TimeInterval, WindowReq};
 
 /// generous per-pull bound: a million 256 px tiles is far past what
 /// assembly could hold in memory anyway
@@ -53,12 +53,14 @@ struct RtNode {
     time_varying: bool,
     region: Option<Bbox>,
     palette: Option<Vec<[u16; 3]>>,
+    extent: Option<Bbox>,
+    levels_below_base: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Invalidation {
     pub node: NodeId,
-    pub bbox: Bbox,
+    pub area: DirtyArea,
 }
 
 enum Entry {
@@ -136,23 +138,28 @@ impl Engine {
         let mut nodes: Vec<Option<RtNode>> = (0..boxes.len()).map(|_| None).collect();
         for &i in &topo {
             let built = |p: usize| -> &RtNode { nodes[p].as_ref().expect("parents built first") };
-            let (elem, mut grid) = match boxes[i].take().expect("topo visits each node once") {
+            let (elem, mut grid, extent) = match boxes[i]
+                .take()
+                .expect("topo visits each node once")
+            {
                 Node::Source(s) => {
-                    let grid = s.grid();
-                    (RtElem::Source(Arc::from(s)), grid)
+                    let (grid, extent) = (s.grid(), s.extent());
+                    (RtElem::Source(Arc::from(s)), grid, extent)
                 }
                 Node::Transform {
                     parent,
                     mut element,
                 } => {
                     element.configure(&caps[parent.0], &caps[i])?;
-                    let grid = element.output_grid(&built(parent.0).grid);
+                    let input = built(parent.0);
+                    let (grid, extent) = element.output_grid(&input.grid, input.extent)?;
                     (
                         RtElem::Transform {
                             parent: parent.0,
                             element: Arc::from(element),
                         },
                         grid,
+                        extent,
                     )
                 }
                 Node::Fanin {
@@ -163,12 +170,18 @@ impl Engine {
                     element.configure(&input_caps, &caps[i])?;
                     let grids: Vec<GridSpec> = parents.iter().map(|p| built(p.0).grid).collect();
                     let grid = element.output_grid(&grids);
+                    let extent = parents
+                        .iter()
+                        .map(|p| built(p.0).extent)
+                        .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(&b)))
+                        .flatten();
                     (
                         RtElem::Fanin {
                             parents: parents.iter().map(|p| p.0).collect(),
                             element: Arc::from(element),
                         },
                         grid,
+                        extent,
                     )
                 }
             };
@@ -203,6 +216,13 @@ impl Engine {
                 }
                 RtElem::Transform { .. } | RtElem::Fanin { .. } => None,
             };
+            // a raster warp samples its source at each output pixel, so it can compute finer than its base resolution as gdal2tiles does
+            let levels_below_base = match &elem {
+                RtElem::Transform { parent, .. } => {
+                    matches!(caps[i], Caps::Raster(_)) && caps[i].crs() != caps[*parent].crs()
+                }
+                RtElem::Source(_) | RtElem::Fanin { .. } => false,
+            };
             nodes[i] = Some(RtNode {
                 elem,
                 caps: caps[i].clone(),
@@ -210,6 +230,8 @@ impl Engine {
                 time_varying,
                 region,
                 palette,
+                extent,
+                levels_below_base,
             });
         }
         let (events, _) = broadcast::channel(64);
@@ -351,7 +373,7 @@ impl Engine {
         self.pull_assembled(node.0, req).await
     }
 
-    fn coarsest_cached_level(&self, node: usize) -> u8 {
+    fn coarsest_cached_level(&self, node: usize) -> i8 {
         let state = self.cache.state.lock().unwrap();
         state
             .entries
@@ -377,11 +399,11 @@ impl Engine {
     /// declare a window of a node dirty: drop overlapping cache entries at
     /// the node and its descendants, publish one event per affected node
     pub fn invalidate(&self, node: NodeId, bbox: Bbox) {
-        let mut dirty: Vec<Option<Bbox>> = vec![None; self.nodes.len()];
-        dirty[node.0] = Some(bbox);
+        let mut dirty: Vec<Option<DirtyArea>> = vec![None; self.nodes.len()];
+        dirty[node.0] = Some(DirtyArea::Bbox(bbox));
         for &j in &self.topo {
             let n = &self.nodes[j];
-            let from_parents: Vec<Bbox> = match &n.elem {
+            let from_parents: Vec<DirtyArea> = match &n.elem {
                 RtElem::Source(_) => Vec::new(),
                 RtElem::Transform { parent, .. } => dirty[*parent].into_iter().collect(),
                 RtElem::Fanin { parents, .. } => parents.iter().filter_map(|p| dirty[*p]).collect(),
@@ -391,10 +413,15 @@ impl Engine {
                 // wider halo is still covered
                 let res = n.grid.resolution_at(self.coarsest_cached_level(j));
                 for d in from_parents {
-                    let spread = match &n.elem {
-                        RtElem::Source(_) => unreachable!("sources have no parents"),
-                        RtElem::Transform { element, .. } => element.spread(&d, res),
-                        RtElem::Fanin { element, .. } => element.spread(&d, res),
+                    let spread = match (&n.elem, d) {
+                        (_, DirtyArea::All) => DirtyArea::All,
+                        (RtElem::Source(_), _) => unreachable!("sources have no parents"),
+                        (RtElem::Transform { element, .. }, DirtyArea::Bbox(d)) => {
+                            element.spread(&d, res)
+                        }
+                        (RtElem::Fanin { element, .. }, DirtyArea::Bbox(d)) => {
+                            DirtyArea::Bbox(element.spread(&d, res))
+                        }
                     };
                     dirty[j] = Some(match dirty[j] {
                         None => spread,
@@ -409,8 +436,8 @@ impl Engine {
                     dirty[j] = None;
                     continue;
                 }
-                d = region;
-                dirty[j] = Some(region);
+                d = DirtyArea::Bbox(region);
+                dirty[j] = Some(d);
             }
             let grid = n.grid;
             let region_node = n.region.is_some();
@@ -423,7 +450,7 @@ impl Engine {
                 if *n_idx != j {
                     return true;
                 }
-                let keep = !region_node && !grid.chunk_bbox(*key).intersects(&d);
+                let keep = !region_node && !d.intersects(&grid.chunk_bbox(*key));
                 if !keep {
                     match entry {
                         Entry::Ready {
@@ -456,12 +483,12 @@ impl Engine {
             self.cache.delete_spill_files(&deletions);
             let _ = self.events.send(Invalidation {
                 node: NodeId(j),
-                bbox: d,
+                area: d,
             });
         }
     }
 
-    fn check_region_size(&self, node: usize, region: &Bbox, level: u8) -> Result<()> {
+    fn check_region_size(&self, node: usize, region: &Bbox, level: i8) -> Result<()> {
         let grid = self.nodes[node].grid;
         let bands = match &self.nodes[node].caps {
             Caps::Raster(raster) => raster.bands,
@@ -469,7 +496,7 @@ impl Engine {
             Caps::PointCloud(_) | Caps::Vector(_) => 1,
         };
         let cap = self.cache.budget_bytes as u64 / (REGION_BYTES_PER_PIXEL * u64::from(bands));
-        let pixels_at = |level: u8| {
+        let pixels_at = |level: i8| {
             let window = align_region(&grid, region, level);
             let res = grid.resolution_at(level);
             ((window.width() / res).round() * (window.height() / res).round()) as u64
@@ -492,7 +519,10 @@ impl Engine {
     fn pull_assembled<'a>(&'a self, node: usize, req: WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         Box::pin(async move {
             let grid = self.nodes[node].grid;
-            let level = grid.snap_level(req.resolution);
+            let level = match self.nodes[node].levels_below_base {
+                true => grid.snap_level_below_base(req.resolution),
+                false => grid.snap_level(req.resolution),
+            };
             let res = grid.resolution_at(level);
             let aligned = align_outward(&req.bbox, grid.origin_x, grid.origin_y, res);
             // a mis-scaled source grid (base resolution far finer than the
@@ -637,7 +667,7 @@ impl Engine {
                 // the pull's time is the engine's to carry, not an
                 // element's to rewrite: a plan that dropped it would ask
                 // upstream for the wrong instant
-                let in_req = element.plan(&out).with_time(out.time);
+                let in_req = element.plan(&out)?.with_time(out.time);
                 let input = self.pull_assembled(*parent, in_req).await?;
                 let element = element.clone();
                 let compute = move || element.compute(&out, &input);
@@ -955,7 +985,7 @@ pub(crate) fn align_outward(bbox: &Bbox, origin_x: f64, origin_y: f64, res: f64)
     }
 }
 
-fn align_region(grid: &GridSpec, region: &Bbox, level: u8) -> Bbox {
+fn align_region(grid: &GridSpec, region: &Bbox, level: i8) -> Bbox {
     align_outward(
         region,
         grid.origin_x,
@@ -1265,7 +1295,7 @@ pub async fn materialize(
     engine: &Engine,
     node: NodeId,
     extent: Bbox,
-    max_level: u8,
+    max_level: i8,
     time: Option<TimeInterval>,
     mut per_chunk: impl FnMut(ChunkKey, &Chunk),
 ) -> Result<usize> {

@@ -9,7 +9,9 @@ use geoplumb::caps::{
 use geoplumb::element::{Source, Transform};
 use geoplumb::elements::{Contours, Polygonize, RasterSrc, Viewshed};
 use geoplumb::window::{ChunkKey, GridSpec};
-use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterChunk, VectorChunk, WindowReq};
+use geoplumb::{
+    Bbox, Chunk, Crs, DirtyArea, Engine, Graph, NodeId, RasterChunk, VectorChunk, WindowReq,
+};
 use terrano_core::{BandedRaster, Raster};
 use topoi_core::Coord;
 use topoi_core::geojson::FeatureGeometry;
@@ -69,8 +71,8 @@ impl Transform for ChunkPin {
         })))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
-        *out
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
@@ -151,7 +153,10 @@ async fn computed(element: &dyn Transform, src: RasterSrc, out: WindowReq) -> Ve
     let mut g = Graph::new();
     let node = g.add_source(Box::new(src));
     let engine = Engine::new(g, 64 << 20).unwrap();
-    let input = engine.pull(node, element.plan(&out)).await.unwrap();
+    let input = engine
+        .pull(node, element.plan(&out).unwrap())
+        .await
+        .unwrap();
     element
         .compute(&out, &input)
         .unwrap()
@@ -674,7 +679,10 @@ fn a_dirty_cell_in_the_viewshed_disc_dirties_the_whole_disc() {
     let at_viewshed = events.try_recv().expect("the viewshed was left clean");
     assert_eq!(at_viewshed.node, node);
     // the disc spans columns 0 to 41 and rows 4 to 45 once aligned to the cells
-    assert_eq!(at_viewshed.bbox, window(CELL, 0, 4, 41, 45));
+    assert_eq!(
+        at_viewshed.area,
+        DirtyArea::Bbox(window(CELL, 0, 4, 41, 45))
+    );
 
     engine.invalidate(src, window(CELL, 60, 0, 61, 1));
     assert_eq!(events.try_recv().unwrap().node, src);

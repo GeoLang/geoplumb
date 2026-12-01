@@ -9,7 +9,7 @@ use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry
 use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::resample::{OutputGrid, resampled_band};
-use crate::window::{Bbox, GridSpec, WindowReq};
+use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
@@ -23,6 +23,7 @@ pub struct Reproject {
 }
 
 struct ConfiguredReprojection {
+    from: Crs,
     kind: ReprojectedKind,
     forward: projicio_core::Transform,
     inverse: projicio_core::Transform,
@@ -125,48 +126,99 @@ impl Reproject {
     }
 }
 
-/// envelope of a bbox through a point transform, corners plus edge
-/// midpoints so curved edges do not clip
-fn envelope(t: &projicio_core::Transform, b: &Bbox) -> Result<Bbox> {
-    let xs = [b.min_x, (b.min_x + b.max_x) / 2.0, b.max_x];
-    let ys = [b.min_y, (b.min_y + b.max_y) / 2.0, b.max_y];
-    let mut pts = Vec::with_capacity(8);
-    for x in xs {
-        for y in ys {
-            if x == xs[1] && y == ys[1] {
-                continue;
-            }
-            pts.push(Coord3d::new(x, y, 0.0));
-        }
-    }
-    let out = t
-        .convert_batch(&pts)
-        .map_err(|e| Error::Projection(e.to_string()))?;
-    let mut env = Bbox::new(
+// gdalwarpoperation.cpp's DEFAULT_STEP_COUNT, points per edge
+const SAMPLE_STEPS: usize = 21;
+
+fn sample_steps(min: f64, max: f64) -> impl Iterator<Item = f64> {
+    (0..SAMPLE_STEPS).map(move |step| min + (max - min) * step as f64 / (SAMPLE_STEPS - 1) as f64)
+}
+
+fn edge_samples(b: &Bbox) -> Vec<Coord3d> {
+    sample_steps(b.min_x, b.max_x)
+        .zip(sample_steps(b.min_y, b.max_y))
+        .flat_map(|(x, y)| {
+            [
+                Coord3d::new(x, b.max_y, 0.0),
+                Coord3d::new(x, b.min_y, 0.0),
+                Coord3d::new(b.min_x, y, 0.0),
+                Coord3d::new(b.max_x, y, 0.0),
+            ]
+        })
+        .collect()
+}
+
+fn grid_samples(b: &Bbox, edge_inset: f64) -> Vec<Coord3d> {
+    // gdal adds a row and a column half a pixel inside each edge, where the edge itself can fail
+    let with_insets = |min: f64, max: f64| -> Vec<f64> {
+        std::iter::once(min + edge_inset)
+            .chain(sample_steps(min, max))
+            .chain(std::iter::once(max - edge_inset))
+            .collect()
+    };
+    let xs = with_insets(b.min_x, b.max_x);
+    with_insets(b.min_y, b.max_y)
+        .into_iter()
+        .flat_map(|y| xs.iter().map(move |&x| Coord3d::new(x, y, 0.0)))
+        .collect()
+}
+
+struct TransformedSamples {
+    envelope: Bbox,
+    samples: usize,
+    failed: usize,
+}
+
+fn transformed_samples(t: &projicio_core::Transform, points: &[Coord3d]) -> TransformedSamples {
+    let mut envelope = Bbox::new(
         f64::INFINITY,
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     );
-    for Coord3d { x, y, .. } in out {
-        env.min_x = env.min_x.min(x);
-        env.min_y = env.min_y.min(y);
-        env.max_x = env.max_x.max(x);
-        env.max_y = env.max_y.max(y);
+    let mut failed = 0;
+    for &point in points {
+        match t.convert(point) {
+            Ok(Coord3d { x, y, .. }) if !x.is_nan() && !y.is_nan() => {
+                envelope = envelope.union(&Bbox::new(x, y, x, y));
+            }
+            _ => failed += 1,
+        }
     }
-    Ok(env)
+    TransformedSamples {
+        envelope,
+        samples: points.len(),
+        failed,
+    }
+}
+
+fn envelope(t: &projicio_core::Transform, b: &Bbox, edge_inset: f64) -> Result<Bbox> {
+    // adapted from gdal 3.12's GDALWarpOperation::ComputeSourceWindow, without its special points and retries
+    let edges = transformed_samples(t, &edge_samples(b));
+    if edges.failed == 0 {
+        return Ok(edges.envelope);
+    }
+    let grid = transformed_samples(t, &grid_samples(b, edge_inset));
+    // gdal gives up when fewer than five points transform
+    if grid.failed + 5 > grid.samples {
+        return Err(Error::Projection(format!(
+            "too many points ({} out of {}) failed to transform, unable to compute the envelope of {b:?}",
+            grid.failed, grid.samples
+        )));
+    }
+    Ok(grid.envelope)
 }
 
 /// ground distance a `step` at (x, y) maps to under `t`, the local scale
 /// factor that rescales a resolution across the projection
-pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f64) -> f64 {
-    match (
-        t.convert(Coord3d::new(x, y, 0.0)),
-        t.convert(Coord3d::new(x + step, y, 0.0)),
-    ) {
-        (Ok(start), Ok(end)) => (end.x - start.x).hypot(end.y - start.y).max(1e-12),
-        _ => step,
-    }
+pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f64) -> Result<f64> {
+    let convert = |x: f64| {
+        t.convert(Coord3d::new(x, y, 0.0)).map_err(|e| {
+            Error::Projection(format!("the scale of a {step} step at ({x}, {y}): {e}"))
+        })
+    };
+    let start = convert(x)?;
+    let end = convert(x + step)?;
+    Ok((end.x - start.x).hypot(end.y - start.y).max(1e-12))
 }
 
 /// the source window a warp reads to fill `bbox` at `resolution`: the
@@ -176,12 +228,12 @@ pub(crate) fn inverse_window(
     inverse: &projicio_core::Transform,
     bbox: &Bbox,
     resolution: f64,
-) -> (Bbox, f64) {
+) -> Result<(Bbox, f64)> {
+    let envelope = envelope(inverse, bbox, resolution / 2.0)?;
     let cx = (bbox.min_x + bbox.max_x) / 2.0;
     let cy = (bbox.min_y + bbox.max_y) / 2.0;
-    let source_resolution = local_scale(inverse, cx, cy, resolution);
-    let env = envelope(inverse, bbox).unwrap_or(*bbox);
-    (env.expand(2.0 * source_resolution), source_resolution)
+    let source_resolution = local_scale(inverse, cx, cy, resolution)?;
+    Ok((envelope.expand(2.0 * source_resolution), source_resolution))
 }
 
 pub(crate) fn warp_to_grid(
@@ -204,16 +256,24 @@ pub(crate) fn warp_to_grid(
             ));
         }
     }
-    let src_pts = inverse
-        .convert_batch(&centers)
-        .map_err(|e| Error::Projection(e.to_string()))?;
+    // gdal's warp kernel leaves pixels whose center fails to transform at nodata
+    let src_pts: Vec<Option<(f64, f64)>> = centers
+        .iter()
+        .map(|&center| {
+            inverse
+                .convert(center)
+                .ok()
+                .filter(|point| !point.x.is_nan() && !point.y.is_nan())
+                .map(|point| (point.x, point.y))
+        })
+        .collect();
     let center_x = (out.bbox.min_x + out.bbox.max_x) / 2.0;
     let center_y = (out.bbox.min_y + out.bbox.max_y) / 2.0;
     let grid = OutputGrid {
         cols,
         rows,
         cell_size: res,
-        cell_size_in_input_crs: local_scale(inverse, center_x, center_y, res),
+        cell_size_in_input_crs: local_scale(inverse, center_x, center_y, res)?,
     };
     let bands = input
         .bands
@@ -222,7 +282,7 @@ pub(crate) fn warp_to_grid(
         .enumerate()
         .map(|(bi, band)| {
             resampled_band(band, value_kinds.band(bi), input, &grid, |index| {
-                (src_pts[index].x, src_pts[index].y)
+                src_pts[index]
             })
         })
         .collect();
@@ -234,16 +294,15 @@ pub(crate) fn warp_to_grid(
     })
 }
 
-/// canonical grid anchors for the common target crs, else the projected
-/// input origin
-fn canonical_origin(crs: &Crs, projected_input_origin: (f64, f64)) -> (f64, f64) {
+/// canonical grid anchors for the common target crs
+fn canonical_origin(crs: &Crs) -> Option<(f64, f64)> {
     if *crs == Crs::web_mercator() {
-        return (-20037508.342789244, 20037508.342789244);
+        return Some((-20037508.342789244, 20037508.342789244));
     }
     if *crs == Crs::wgs84() {
-        return (-180.0, 90.0);
+        return Some((-180.0, 90.0));
     }
-    projected_input_origin
+    None
 }
 
 impl Transform for Reproject {
@@ -280,6 +339,7 @@ impl Transform for Reproject {
                 .map_err(|e| Error::Projection(e.to_string()))
         };
         self.configured = Some(ConfiguredReprojection {
+            from: from.clone(),
             kind,
             forward: mk(from, to)?,
             inverse: mk(to, from)?,
@@ -287,35 +347,74 @@ impl Transform for Reproject {
         Ok(())
     }
 
-    fn output_grid(&self, input: &GridSpec) -> GridSpec {
+    fn output_grid(
+        &self,
+        input: &GridSpec,
+        input_extent: Option<Bbox>,
+    ) -> Result<(GridSpec, Option<Bbox>)> {
+        let configured = self.configured();
+        let projected_extent = || {
+            input_extent
+                .map(|extent| envelope(&configured.forward, &extent, 0.0))
+                .transpose()
+        };
         if let Some(anchor) = self.output_anchor {
-            return GridSpec {
+            let grid = GridSpec {
                 origin_x: anchor.origin_x,
                 origin_y: anchor.origin_y,
                 base_resolution: anchor.base_resolution,
                 chunk_px: input.chunk_px,
             };
+            return Ok((grid, projected_extent()?));
         }
-        let configured = self.configured();
-        // a vector base resolution is a segment length and can be degrees
-        // wide, so a thousand-cell probe walks off the projection's domain
-        let probe_cells = match configured.kind {
-            ReprojectedKind::Raster { .. } => 1000.0,
-            ReprojectedKind::Vector { .. } => 1.0,
+        // gdal keeps the source grid when the crs does not change
+        if configured.from == self.to {
+            let (origin_x, origin_y) = output_origin(&configured.forward, &self.to, input)?;
+            let grid = GridSpec {
+                origin_x,
+                origin_y,
+                ..*input
+            };
+            return Ok((grid, input_extent));
+        }
+        if let ReprojectedKind::Vector { .. } = configured.kind {
+            let grid = probed_vector_grid(&configured.forward, &self.to, input)?;
+            return Ok((grid, projected_extent()?));
+        }
+        let input_extent = input_extent.ok_or_else(|| {
+            Error::Projection(format!(
+                "a raster reproject into {} sizes its grid from its input's extent, and the input reports none",
+                self.to
+            ))
+        })?;
+        let suggested = suggested_warp_output(
+            &configured.forward,
+            &configured.inverse,
+            &input_extent,
+            input.base_resolution,
+        )?;
+        let (origin_x, origin_y) = output_origin(&configured.forward, &self.to, input)?;
+        let grid = GridSpec {
+            origin_x,
+            origin_y,
+            base_resolution: suggested.resolution,
+            chunk_px: input.chunk_px,
         };
-        projected_grid(&configured.forward, &self.to, input, probe_cells)
+        Ok((grid, Some(suggested.extent)))
     }
 
-    fn plan(&self, out: &WindowReq) -> WindowReq {
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
         let (bbox, resolution) =
-            inverse_window(&self.configured().inverse, &out.bbox, out.resolution);
-        out.with_window(bbox, resolution)
+            inverse_window(&self.configured().inverse, &out.bbox, out.resolution)?;
+        Ok(out.with_window(bbox, resolution))
     }
 
-    fn spread(&self, dirty: &Bbox, resolution: f64) -> Bbox {
-        envelope(&self.configured().forward, dirty)
-            .map(|e| e.expand(2.0 * resolution))
-            .unwrap_or(*dirty)
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        // dirty boxes come with no cell size in the input crs, so the grid samples their edges twice
+        match envelope(&self.configured().forward, dirty, 0.0) {
+            Ok(envelope) => DirtyArea::Bbox(envelope.expand(2.0 * resolution)),
+            Err(_) => DirtyArea::All,
+        }
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
@@ -341,26 +440,225 @@ impl Transform for Reproject {
     }
 }
 
-fn projected_grid(
+fn output_origin(
     forward: &projicio_core::Transform,
     to: &Crs,
     input: &GridSpec,
-    probe_cells: f64,
-) -> GridSpec {
-    let cx = input.origin_x + probe_cells * input.base_resolution;
-    let cy = input.origin_y - probe_cells * input.base_resolution;
+) -> Result<(f64, f64)> {
+    if let Some(origin) = canonical_origin(to) {
+        return Ok(origin);
+    }
     let origin = forward
         .convert(Coord3d::new(input.origin_x, input.origin_y, 0.0))
-        .map_or((input.origin_x, input.origin_y), |origin| {
-            (origin.x, origin.y)
-        });
-    let (origin_x, origin_y) = canonical_origin(to, origin);
-    GridSpec {
+        .map_err(|e| {
+            Error::Projection(format!(
+                "the grid origin ({}, {}) into {to}: {e}",
+                input.origin_x, input.origin_y
+            ))
+        })?;
+    Ok((origin.x, origin.y))
+}
+
+fn probed_vector_grid(
+    forward: &projicio_core::Transform,
+    to: &Crs,
+    input: &GridSpec,
+) -> Result<GridSpec> {
+    // vector base resolutions are segment lengths and can be degrees wide, so the probe stays one cell from the origin
+    let cx = input.origin_x + input.base_resolution;
+    let cy = input.origin_y - input.base_resolution;
+    let (origin_x, origin_y) = output_origin(forward, to, input)?;
+    Ok(GridSpec {
         origin_x,
         origin_y,
-        base_resolution: local_scale(forward, cx, cy, input.base_resolution),
+        base_resolution: local_scale(forward, cx, cy, input.base_resolution)?,
         chunk_px: input.chunk_px,
+    })
+}
+
+struct SuggestedWarpOutput {
+    resolution: f64,
+    extent: Bbox,
+}
+
+// gdal's GDALSuggestedWarpOutput2 retries a sign change or a failed point between two samples this many times
+const BOUNDARY_SEARCH_STEPS: usize = 16;
+
+fn at_ratio(extent: &Bbox, x_ratio: f64, y_ratio: f64) -> Coord3d {
+    Coord3d::new(
+        extent.min_x + x_ratio * extent.width(),
+        extent.max_y - y_ratio * extent.height(),
+        0.0,
+    )
+}
+
+fn converted(t: &projicio_core::Transform, point: Coord3d) -> Option<(f64, f64)> {
+    t.convert(point).ok().map(|point| (point.x, point.y))
+}
+
+fn antimeridian_wrap_sign(outputs: &[Option<(f64, f64)>]) -> Option<f64> {
+    // gdal reads -180 as 180 when every other longitude lies east of 0, and 180 as -180 in the mirror case
+    let on_side = |sign: f64, x: f64| {
+        (sign * x > 0.0 && sign * x <= 180.0) || (x - sign * -180.0).abs() < 1e-8
+    };
+    let mut xs = outputs.iter().flatten().map(|&(x, _)| x);
+    let first = xs.next()?;
+    let sign = [-1.0, 1.0].into_iter().find(|&sign| on_side(sign, first))?;
+    xs.all(|x| on_side(sign, x)).then_some(sign)
+}
+
+#[derive(Clone, Copy)]
+struct RowSample {
+    x_ratio: f64,
+    output: Option<(f64, f64)>,
+}
+
+fn boundary_points(
+    forward: &projicio_core::Transform,
+    extent: &Bbox,
+    y_ratio: f64,
+    mut before: RowSample,
+    mut after: RowSample,
+) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    for _ in 0..BOUNDARY_SEARCH_STEPS {
+        let sign_change =
+            matches!((before.output, after.output), (Some(b), Some(a)) if b.0 * a.0 < 0.0);
+        if before.output.is_some() && after.output.is_some() && !sign_change {
+            break;
+        }
+        let middle = (before.x_ratio + after.x_ratio) / 2.0;
+        match converted(forward, at_ratio(extent, middle, y_ratio)) {
+            Some(point) => {
+                found.push(point);
+                let probe = RowSample {
+                    x_ratio: middle,
+                    output: Some(point),
+                };
+                match before.output.is_none_or(|b| b.0 * point.0 < 0.0) {
+                    true => after = probe,
+                    false => before = probe,
+                }
+            }
+            None if before.output.is_none() => before.x_ratio = middle,
+            None if after.output.is_none() => after.x_ratio = middle,
+            None => break,
+        }
     }
+    found
+}
+
+fn suggested_warp_output(
+    forward: &projicio_core::Transform,
+    inverse: &projicio_core::Transform,
+    extent: &Bbox,
+    base_resolution: f64,
+) -> Result<SuggestedWarpOutput> {
+    // adapted from gdal 3.12's GDALSuggestedWarpOutput2 over a georeferenced extent, without its geolocation and pole cases, TransformBounds and border adjustment
+    let columns = extent.width() / base_resolution;
+    let rows = extent.height() / base_resolution;
+    // gdal samples every 50 pixels, with 20 to 100 steps per edge
+    let steps = ((columns.min(rows) / 50.0 + 0.5) as usize).clamp(20, 100);
+    let ratio = |step: usize| match step == steps {
+        true => 1.0,
+        false => step as f64 / steps as f64,
+    };
+    let edge_ratios: Vec<(f64, f64)> = [
+        (0..=steps).map(|s| (ratio(s), 0.0)).collect::<Vec<_>>(),
+        (0..=steps).map(|s| (ratio(s), 1.0)).collect(),
+        (0..=steps).map(|s| (0.0, ratio(s))).collect(),
+        (0..=steps).map(|s| (1.0, ratio(s))).collect(),
+    ]
+    .concat();
+    let mut outputs: Vec<Option<(f64, f64)>> = edge_ratios
+        .iter()
+        .map(|&(x, y)| converted(forward, at_ratio(extent, x, y)))
+        .collect();
+    let wrap_sign = antimeridian_wrap_sign(&outputs);
+    if let Some(sign) = wrap_sign {
+        for (x, y) in outputs.iter_mut().flatten() {
+            let on_the_wrapped_side = (*x - sign * -180.0).abs() < 1e-8;
+            let both_sides_invert_alike = || {
+                let west = converted(inverse, Coord3d::new(sign * -180.0, *y, 0.0));
+                let east = converted(inverse, Coord3d::new(sign * 180.0, *y, 0.0));
+                matches!((west, east), (Some(w), Some(e)) if (w.0 - e.0).abs() < 1e-8 && (w.1 - e.1).abs() < 1e-8)
+            };
+            if on_the_wrapped_side && both_sides_invert_alike() {
+                *x = sign * 180.0;
+            }
+        }
+    }
+    let x_tolerance = extent.width() / steps as f64;
+    let y_tolerance = extent.height() / steps as f64;
+    let reverts = |(&(x_ratio, y_ratio), output): (&(f64, f64), &Option<(f64, f64)>)| {
+        let expected = at_ratio(extent, x_ratio, y_ratio);
+        let reverted = output.and_then(|(x, y)| converted(inverse, Coord3d::new(x, y, 0.0)));
+        reverted.is_some_and(|(x, y)| {
+            (x - expected.x).abs() <= x_tolerance && (y - expected.y).abs() <= y_tolerance
+        })
+    };
+    let edges_hold = edge_ratios.iter().zip(&outputs).all(reverts);
+    let sample_ratios = match edges_hold {
+        true => edge_ratios,
+        false => {
+            let grid: Vec<(f64, f64)> = (0..=steps)
+                .flat_map(|row| (0..=steps).map(move |column| (column, row)))
+                .map(|(column, row)| (ratio(column), ratio(row)))
+                .collect();
+            outputs = grid
+                .iter()
+                .map(|&(x, y)| converted(forward, at_ratio(extent, x, y)))
+                .collect();
+            grid
+        }
+    };
+    let mut envelope = Bbox::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let mut include = |(x, y): (f64, f64)| envelope = envelope.union(&Bbox::new(x, y, x, y));
+    let mut failed = 0;
+    for index in 0..outputs.len() {
+        let follows_on_its_row = index > 0 && sample_ratios[index - 1].1 == sample_ratios[index].1;
+        if follows_on_its_row && (outputs[index - 1].is_some() || outputs[index].is_some()) {
+            let before = RowSample {
+                x_ratio: sample_ratios[index - 1].0,
+                output: outputs[index - 1],
+            };
+            let after = RowSample {
+                x_ratio: sample_ratios[index].0,
+                output: outputs[index],
+            };
+            let y_ratio = sample_ratios[index].1;
+            for point in boundary_points(forward, extent, y_ratio, before, after) {
+                include(point);
+            }
+        }
+        match outputs[index] {
+            Some(point) => include(point),
+            None => failed += 1,
+        }
+    }
+    let samples = outputs.len();
+    if failed + 10 > samples {
+        return Err(Error::Projection(format!(
+            "too many points ({failed} out of {samples}) failed to transform, unable to compute output bounds of {extent:?}"
+        )));
+    }
+    let corner_to_corner = match (outputs[0], outputs[samples - 1]) {
+        (Some(first), Some(last)) => (last.0 - first.0, last.1 - first.1),
+        _ => (0.0, 0.0),
+    };
+    let (dx, dy) = match corner_to_corner {
+        (dx, dy) if dx == 0.0 || dy == 0.0 => (envelope.width(), envelope.height()),
+        diagonal => diagonal,
+    };
+    Ok(SuggestedWarpOutput {
+        resolution: dx.hypot(dy) / columns.hypot(rows),
+        extent: envelope,
+    })
 }
 
 fn project_features(
@@ -526,12 +824,17 @@ fn rebuild_polygon(p: &Polygon, src: &mut impl Iterator<Item = Coord>) -> Polygo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::caps::{ResRange, VectorCaps};
+    use crate::caps::{ResRange, ValueKind, VectorCaps};
+    use crate::elements::RasterSrc;
+    use crate::engine::Engine;
+    use crate::graph::Graph;
+    use crate::window::ChunkKey;
+    use terrano_core::{BandedRaster, Raster};
 
     // EPSG:32632 without its code, under another name
     const RENAMED_UTM_32N_WKT: &str = r#"PROJCS["utm 32 north, renamed",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AXIS["Easting",EAST],AXIS["Northing",NORTH]]"#;
 
-    fn reprojected_to_wgs84(from: Crs, point: Point) -> Coord {
+    fn configured_reproject(from: Crs, to: Crs) -> Reproject {
         let caps = |crs: Crs| {
             Caps::Vector(VectorCaps {
                 crs,
@@ -539,10 +842,13 @@ mod tests {
                 chunk_px: 256,
             })
         };
-        let mut reproject = Reproject::new(Crs::wgs84());
+        let mut reproject = Reproject::new(to.clone());
+        reproject.configure(&caps(from), &caps(to)).unwrap();
         reproject
-            .configure(&caps(from.clone()), &caps(Crs::wgs84()))
-            .unwrap();
+    }
+
+    fn reprojected_to_wgs84(from: Crs, point: Point) -> Coord {
+        let reproject = configured_reproject(from.clone(), Crs::wgs84());
         let input = Chunk::Vector(VectorChunk::new(
             vec![VectorFeature {
                 id: 0,
@@ -587,6 +893,184 @@ mod tests {
                 (with_code.x - without_code.x).abs() < 1e-9
                     && (with_code.y - without_code.y).abs() < 1e-9,
                 "{point:?} goes to {with_code:?} from EPSG:32632, {without_code:?} from {renamed}"
+            );
+        }
+    }
+
+    fn planned_from_web_mercator(min_y: f64, max_y: f64) -> Result<WindowReq> {
+        let reproject = configured_reproject(Crs::web_mercator(), Crs::wgs84());
+        // projicio's prepare_angular_input refuses latitudes past 90 degrees, so web mercator has no image of them
+        reproject.plan(&WindowReq {
+            bbox: Bbox::new(0.0, min_y, 10.0, max_y),
+            resolution: 0.01,
+            time: None,
+        })
+    }
+
+    #[test]
+    fn a_window_no_point_of_which_projects_raises_instead_of_reading_itself() {
+        let error = planned_from_web_mercator(91.0, 99.0).unwrap_err();
+        assert!(matches!(error, Error::Projection(_)), "{error}");
+        assert!(error.to_string().contains("529 out of 529"), "{error}");
+    }
+
+    #[test]
+    fn a_window_partly_past_the_pole_reads_the_envelope_of_the_points_that_project() {
+        let planned = planned_from_web_mercator(80.0, 99.0).unwrap();
+        let forward = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
+        let project = |lon: f64, lat: f64| forward.convert(Coord3d::new(lon, lat, 0.0)).unwrap();
+        // 0.01 degrees of longitude at the center
+        let source_resolution = 6_378_137.0 * 0.01_f64.to_radians();
+        assert!(
+            (planned.resolution - source_resolution).abs() < 1e-6,
+            "{}",
+            planned.resolution
+        );
+        let south_west = project(0.0, 80.0);
+        // the grid samples latitude 80 + 0.95 k, and 89.5 is the last below the pole
+        let north_east = project(10.0, 89.5);
+        let expected = Bbox::new(south_west.x, south_west.y, north_east.x, north_east.y)
+            .expand(2.0 * planned.resolution);
+        for (got, expected) in [
+            (planned.bbox.min_x, expected.min_x),
+            (planned.bbox.min_y, expected.min_y),
+            (planned.bbox.max_x, expected.max_x),
+            (planned.bbox.max_y, expected.max_y),
+        ] {
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "{:?} is not {expected:?}",
+                planned.bbox
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_centred_past_the_pole_raises_instead_of_keeping_its_resolution() {
+        // the grid samples latitude 80 + 1.05 k, so ten rows project, the center at 90.5 does not
+        let error = planned_from_web_mercator(80.0, 101.0).unwrap_err();
+        assert!(matches!(error, Error::Projection(_)), "{error}");
+        assert!(error.to_string().contains("90.5"), "{error}");
+    }
+
+    fn warped_from_web_mercator(input: &RasterChunk, min_y: f64, max_y: f64) -> Vec<f64> {
+        let inverse = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
+        let out = WindowReq {
+            bbox: Bbox::new(0.0, min_y, 10.0, max_y),
+            resolution: 1.0,
+            time: None,
+        };
+        let warped = warp_to_grid(
+            input,
+            &out,
+            &inverse,
+            &Crs::wgs84(),
+            &BandKinds::from(ValueKind::Continuous),
+        )
+        .unwrap();
+        warped.bands.band(0).unwrap().to_raster().data().to_vec()
+    }
+
+    #[test]
+    fn pixels_past_the_pole_warp_to_nan_and_the_rest_match_a_window_on_the_domain() {
+        // 24 by 600 cells of 50 km, from latitude 66.4 to 89.78
+        let cell = 50_000.0;
+        let data: Vec<f64> = (0..24 * 600).map(f64::from).collect();
+        let input = RasterChunk {
+            bands: RasterBands::from_rasters(vec![
+                Raster::from_vec(24, 600, data, cell, f64::NAN).unwrap(),
+            ])
+            .unwrap(),
+            bbox: Bbox::new(0.0, 1.0e7, 1.2e6, 4.0e7),
+            resolution: cell,
+            crs: Crs::web_mercator(),
+        };
+        let past_the_pole = warped_from_web_mercator(&input, 80.0, 100.0);
+        let on_the_domain = warped_from_web_mercator(&input, 70.0, 90.0);
+        // rows of ten pixels, the first ten rows of the first window centred on 99.5 to 90.5
+        let (off, on) = past_the_pole.split_at(100);
+        assert!(off.iter().all(|value| value.is_nan()), "{off:?}");
+        assert!(on.iter().all(|value| value.is_finite()), "{on:?}");
+        assert_eq!(on, &on_the_domain[..100]);
+    }
+
+    #[tokio::test]
+    async fn a_pull_finer_than_the_base_warps_the_source_at_the_pulled_resolution() {
+        // 400 by 200 cells of 0.01 degrees from 7 east, 47 north, a plane in lon and lat
+        let cell = 0.01;
+        let (columns, rows) = (400, 200);
+        let data: Vec<f64> = (0..rows)
+            .flat_map(|row| {
+                (0..columns).map(move |column| 10.0 * f64::from(column) - f64::from(row))
+            })
+            .collect();
+        let raster =
+            Raster::from_vec(columns as usize, rows as usize, data, cell, f64::NAN).unwrap();
+        let source = RasterChunk {
+            bands: RasterBands::from_rasters(vec![raster.clone()]).unwrap(),
+            bbox: Bbox::new(7.0, 45.0, 11.0, 47.0),
+            resolution: cell,
+            crs: Crs::wgs84(),
+        };
+        let mut graph = Graph::new();
+        let src = graph.add_source(Box::new(RasterSrc::new(
+            BandedRaster::new(vec![raster]).unwrap(),
+            7.0,
+            47.0,
+            Crs::wgs84(),
+            ValueKind::Continuous,
+        )));
+        let mercator = graph.add_transform(src, Box::new(Reproject::new(Crs::web_mercator())));
+        let engine = Engine::new(graph, 64 << 20).unwrap();
+        let grid = *engine.grid(mercator);
+
+        let inverse = projicio_core::Transform::new("EPSG:3857", "EPSG:4326").unwrap();
+        let forward = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
+        let center = forward.convert(Coord3d::new(9.0, 46.0, 0.0)).unwrap();
+        let level = -2;
+        let size = grid.chunk_ground_size(level);
+        let key = ChunkKey {
+            level,
+            ix: ((center.x - grid.origin_x) / size).floor() as i64,
+            iy: ((grid.origin_y - center.y) / size).floor() as i64,
+            time: None,
+        };
+        let req = WindowReq {
+            bbox: grid.chunk_bbox(key),
+            resolution: grid.resolution_at(level),
+            time: None,
+        };
+        assert!(req.resolution < grid.base_resolution);
+
+        let pulled = engine
+            .pull(mercator, req)
+            .await
+            .unwrap()
+            .into_raster()
+            .unwrap();
+        assert_eq!(pulled.resolution, req.resolution);
+        assert!(
+            (pulled.bbox.min_x - req.bbox.min_x).abs() < 1e-6
+                && (pulled.bbox.max_y - req.bbox.max_y).abs() < 1e-6,
+            "{:?} is not {:?}",
+            pulled.bbox,
+            req.bbox
+        );
+        let warped = warp_to_grid(
+            &source,
+            &req,
+            &inverse,
+            &Crs::web_mercator(),
+            &BandKinds::from(ValueKind::Continuous),
+        )
+        .unwrap();
+        let pulled = pulled.bands.band(0).unwrap().to_raster();
+        let warped = warped.bands.band(0).unwrap().to_raster();
+        assert_eq!(pulled.data().len(), 256 * 256);
+        for (index, (got, expected)) in pulled.data().iter().zip(warped.data()).enumerate() {
+            assert!(
+                (got - expected).abs() < 1e-9,
+                "pixel {index}: {got} pulled, {expected} warped straight from the source"
             );
         }
     }

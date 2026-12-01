@@ -23,6 +23,7 @@ use crate::window::{Bbox, GridSpec, WindowReq};
 
 pub struct GpkgSrc {
     table: Arc<FeatureTable>,
+    extent: Bbox,
     origin_x: f64,
     origin_y: f64,
     base_resolution: f64,
@@ -180,6 +181,7 @@ impl GpkgSrc {
                 connections: Mutex::new(vec![connection]),
                 rows_read: AtomicU64::new(0),
             }),
+            extent: Bbox::new(min_x, min_y, max_x, max_y),
             origin_x: min_x,
             origin_y: max_y,
             // no segment lengths without reading every row, this is VecSrc's
@@ -398,6 +400,10 @@ impl Source for GpkgSrc {
             base_resolution: self.base_resolution,
             chunk_px: 256,
         }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.extent)
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
