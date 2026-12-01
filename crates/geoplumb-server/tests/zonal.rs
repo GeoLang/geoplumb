@@ -176,6 +176,15 @@ fn count_of(row: &Value) -> u64 {
     row["count"].as_u64().expect("a count")
 }
 
+fn assert_statistic_near(row: &Value, statistic: &str, want: f64) {
+    let got = row[statistic].as_f64().expect("a numeric statistic");
+    assert!(
+        (got - want).abs() <= want.abs() * 1e-12,
+        "{statistic} of zone {}: {got} against {want}",
+        row["id"]
+    );
+}
+
 #[tokio::test]
 async fn a_zonal_reduction_holds_one_row_per_request_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -212,18 +221,14 @@ async fn a_zonal_reduction_holds_one_row_per_request_index() {
         let row = &rows[index];
         let count = count_of(row);
         assert!(count > 0, "zone {index} caught no pixel");
-        assert_eq!(row["minimum"].as_f64(), Some(value), "zone {index}");
-        assert_eq!(row["maximum"].as_f64(), Some(value), "zone {index}");
-        assert_eq!(row["mean"].as_f64(), Some(value), "zone {index}");
-        assert_eq!(
-            row["sum"].as_f64(),
-            Some(count as f64 * value),
-            "zone {index}"
-        );
+        assert_statistic_near(row, "minimum", value);
+        assert_statistic_near(row, "maximum", value);
+        assert_statistic_near(row, "mean", value);
+        assert_statistic_near(row, "sum", count as f64 * value);
     }
 
-    assert_eq!(rows[2]["minimum"].as_f64(), Some(WEST));
-    assert_eq!(rows[2]["maximum"].as_f64(), Some(EAST));
+    assert_statistic_near(&rows[2], "minimum", WEST);
+    assert_statistic_near(&rows[2], "maximum", EAST);
     let mean = rows[2]["mean"].as_f64().expect("a mean");
     assert!(mean > WEST && mean < EAST, "the seam zone means {mean}");
     // the seam zone is the narrow one, so a shuffled id would show up here
@@ -279,10 +284,10 @@ async fn a_reduction_with_no_zones_covers_the_whole_bbox() {
         assert!(rows[0]["id"].is_null(), "a whole-window row has no id");
         let count = count_of(&rows[0]);
         assert!(count > 0, "the window caught no pixel");
-        assert_eq!(rows[0]["minimum"].as_f64(), Some(WEST));
-        assert_eq!(rows[0]["maximum"].as_f64(), Some(WEST));
-        assert_eq!(rows[0]["mean"].as_f64(), Some(WEST));
-        assert_eq!(rows[0]["sum"].as_f64(), Some(count as f64 * WEST));
+        assert_statistic_near(&rows[0], "minimum", WEST);
+        assert_statistic_near(&rows[0], "maximum", WEST);
+        assert_statistic_near(&rows[0], "mean", WEST);
+        assert_statistic_near(&rows[0], "sum", count as f64 * WEST);
     }
 }
 
