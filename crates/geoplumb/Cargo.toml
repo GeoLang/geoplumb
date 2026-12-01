@@ -24,7 +24,8 @@ serde_json = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 shapefile = { version = "0.9", features = ["encoding_rs"] }
 csv = "1.4"
-gdal = { version = "0.19", optional = true }
+# gdal 0.19.0 on crates.io fails to compile against GDAL 3.13, the fix is only on master
+gdal = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", optional = true }
 copc-reader = "0.9"
 copc-core = "0.9"
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "gzip", "zlib", "crc32c", "sharding", "transpose"] }

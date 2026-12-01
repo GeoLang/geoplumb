@@ -2,7 +2,10 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes only through gdal and las" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, and comes only through zarrs" },
+]
 
 [licenses]
 allow = [
@@ -47,5 +50,6 @@ allow-git = [
     "https://github.com/GeoLang/terrano.git",
     "https://github.com/GeoLang/projicio.git",
     "https://github.com/GeoLang/geotiff-reader",
+    "https://github.com/georust/gdal",
 ]
 
