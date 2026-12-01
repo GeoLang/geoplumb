@@ -312,18 +312,29 @@ async fn pull_coarser_than_pyramid_decimates() {
 }
 
 #[tokio::test]
-async fn pull_far_coarser_than_pyramid_refuses_instead_of_running_out_of_memory() {
+async fn pull_far_coarser_than_pyramid_reduces_the_coarsest_overview() {
+    // one overview at 2*CELL, so a 30 degree pixel spans 15000 overview pixels a side
     let src = CogSrc::open(MemRange::new(cog_bytes(1)), ValueKind::Continuous, None).unwrap();
     let req = WindowReq {
         bbox: Bbox::new(-180.0, -90.0, 180.0, 90.0),
         resolution: 30.0,
         time: None,
     };
-    let error = src.read(&req).await.unwrap_err();
-    assert!(
-        matches!(error, geoplumb::Error::SourceSamplingTooLarge { .. }),
-        "{error}"
-    );
+    let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
+    assert_eq!((chunk.width(), chunk.height()), (12, 6));
+    let band = chunk.bands.band(0).unwrap().to_raster();
+
+    // the file lies in the pixel from 0 to 30 east and 30 to 60 north
+    let holding_the_file = 12 + 6;
+    let fixture = dem();
+    let mean = fixture.data().iter().sum::<f64>() / fixture.data().len() as f64;
+    let got = band.data()[holding_the_file];
+    assert!((got - mean).abs() < 1e-6, "{got} vs fixture mean {mean}");
+    for (i, value) in band.data().iter().enumerate() {
+        if i != holding_the_file {
+            assert!(value.is_nan(), "pixel {i} outside the file is {value}");
+        }
+    }
 }
 
 #[tokio::test]

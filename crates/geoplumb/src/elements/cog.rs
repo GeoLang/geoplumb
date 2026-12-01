@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::Write;
+use std::iter::repeat_n;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 use crate::bands::{RasterBands, narrowed, narrowed_like, picked};
@@ -185,88 +186,130 @@ fn read_window<R: RangeRead>(
         .collect())
 }
 
-pub(crate) struct LevelSampling {
-    pub(crate) factor: usize,
-    fine_cell: f64,
-    level_columns: Vec<i64>,
-    level_rows: Vec<i64>,
-    pub(crate) column_start: i64,
-    pub(crate) row_start: i64,
-    pub(crate) read_cols: usize,
-    pub(crate) read_rows: usize,
+pub(crate) struct LevelAxis {
+    pub(crate) read_start: usize,
+    pub(crate) read_len: usize,
+    level_pixels: Vec<Vec<(usize, usize)>>,
 }
 
-// 2^28 f32 samples are 1 GiB per band
-const MAX_SAMPLED_PIXELS: u128 = 1 << 28;
+impl LevelAxis {
+    fn new(
+        outputs: usize,
+        factor: usize,
+        level_len: usize,
+        level_index: impl Fn(usize) -> i64,
+    ) -> Self {
+        let level_len = level_len as i64;
+        let pixels_under = |output: usize| {
+            let fine = output * factor..(output + 1) * factor;
+            let mut pixels: Vec<(usize, usize)> = Vec::new();
+            if level_index(fine.end - 1) < 0 || level_index(fine.start) >= level_len {
+                return pixels;
+            }
+            let inside = fine
+                .map(&level_index)
+                .skip_while(|&index| index < 0)
+                .take_while(|&index| index < level_len);
+            for index in inside {
+                let index = index as usize;
+                match pixels.last_mut() {
+                    Some((last, centres)) if *last == index => *centres += 1,
+                    _ => pixels.push((index, 1)),
+                }
+            }
+            pixels
+        };
+        let mut level_pixels: Vec<Vec<(usize, usize)>> = (0..outputs).map(pixels_under).collect();
+        let read_start = level_pixels
+            .iter()
+            .find_map(|pixels| pixels.first())
+            .map_or(0, |&(index, _)| index);
+        let read_end = level_pixels
+            .iter()
+            .rev()
+            .find_map(|pixels| pixels.last())
+            .map_or(0, |&(index, _)| index + 1);
+        for (index, _) in level_pixels.iter_mut().flatten() {
+            *index -= read_start;
+        }
+        LevelAxis {
+            read_start,
+            read_len: read_end - read_start,
+            level_pixels,
+        }
+    }
+}
+
+pub(crate) struct LevelSampling {
+    factor: usize,
+    cell_size: f64,
+    pub(crate) columns: LevelAxis,
+    pub(crate) rows: LevelAxis,
+}
 
 impl LevelSampling {
     pub(crate) fn new(
         req: &WindowReq,
         (origin_x, origin_y): (f64, f64),
         (pixel_width, pixel_height): (f64, f64),
-    ) -> Result<Self> {
-        let factor = (req.resolution / pixel_width).round().max(1.0);
-        let chunk_cols = (req.bbox.width() / req.resolution).round();
-        let chunk_rows = (req.bbox.height() / req.resolution).round();
-        let pixels = (chunk_cols * factor * chunk_rows * factor) as u128;
-        if pixels > MAX_SAMPLED_PIXELS {
-            return Err(Error::SourceSamplingTooLarge {
-                pixels,
-                cap: MAX_SAMPLED_PIXELS,
-                resolution: req.resolution,
-            });
-        }
-        let factor = factor as usize;
+        (level_columns, level_rows): (usize, usize),
+    ) -> Self {
+        let factor = (req.resolution / pixel_width).round().max(1.0) as usize;
         let fine_cell = req.resolution / factor as f64;
-        let fcols = chunk_cols as usize * factor;
-        let frows = chunk_rows as usize * factor;
+        let chunk_cols = (req.bbox.width() / req.resolution).round() as usize;
+        let chunk_rows = (req.bbox.height() / req.resolution).round() as usize;
 
         // gdal rounds an overview's size to whole pixels
-        let level_columns: Vec<i64> = (0..fcols)
-            .map(|col| {
-                let x = req.bbox.min_x + (col as f64 + 0.5) * fine_cell;
-                ((x - origin_x) / pixel_width).floor() as i64
-            })
-            .collect();
-        let level_rows: Vec<i64> = (0..frows)
-            .map(|row| {
-                let y = req.bbox.max_y - (row as f64 + 0.5) * fine_cell;
-                ((origin_y - y) / pixel_height).floor() as i64
-            })
-            .collect();
-
-        // terrano pads a window past the right and bottom edges itself but cannot start one left of or above the image
-        let span = |indices: &[i64]| {
-            let start = indices.first().map_or(0, |&first| first.max(0));
-            let end = indices.last().map_or(0, |&last| last + 1);
-            (start, (end - start).max(0) as usize)
-        };
-        let (column_start, read_cols) = span(&level_columns);
-        let (row_start, read_rows) = span(&level_rows);
-        Ok(LevelSampling {
+        let columns = LevelAxis::new(chunk_cols, factor, level_columns, |col| {
+            let x = req.bbox.min_x + (col as f64 + 0.5) * fine_cell;
+            ((x - origin_x) / pixel_width).floor() as i64
+        });
+        let rows = LevelAxis::new(chunk_rows, factor, level_rows, |row| {
+            let y = req.bbox.max_y - (row as f64 + 0.5) * fine_cell;
+            ((origin_y - y) / pixel_height).floor() as i64
+        });
+        LevelSampling {
             factor,
-            fine_cell,
-            level_columns,
-            level_rows,
-            column_start,
-            row_start,
-            read_cols,
-            read_rows,
-        })
+            cell_size: req.resolution,
+            columns,
+            rows,
+        }
     }
 
-    pub(crate) fn place(&self, window_band: &TypedBand) -> TypedBand {
-        let fcols = self.level_columns.len();
-        let frows = self.level_rows.len();
-        picked(window_band, fcols, frows, self.fine_cell, |index| {
-            let column = self.level_columns[index % fcols];
-            let row = self.level_rows[index / fcols];
-            if column < 0 || row < 0 {
-                return None;
+    pub(crate) fn output_band(&self, window_band: &TypedBand, value_kind: ValueKind) -> TypedBand {
+        let cols = self.columns.level_pixels.len();
+        let rows = self.rows.level_pixels.len();
+        let read_cols = self.columns.read_len;
+        if self.factor == 1 {
+            return picked(window_band, cols, rows, self.cell_size, |index| {
+                let &(column, _) = self.columns.level_pixels[index % cols].first()?;
+                let &(row, _) = self.rows.level_pixels[index / cols].first()?;
+                Some(row * read_cols + column)
+            });
+        }
+        let window = window_band.to_raster();
+        let mut block = Vec::new();
+        let mut reduced = Vec::with_capacity(cols * rows);
+        for row_pixels in &self.rows.level_pixels {
+            for column_pixels in &self.columns.level_pixels {
+                let fine_centres = row_pixels
+                    .iter()
+                    .flat_map(|&(row, centres)| repeat_n(row, centres))
+                    .flat_map(|row| {
+                        column_pixels.iter().flat_map(move |&(column, centres)| {
+                            repeat_n(row * read_cols + column, centres)
+                        })
+                    });
+                block.clear();
+                block.extend(
+                    fine_centres
+                        .map(|at| window.data()[at])
+                        .filter(|value| value.is_finite()),
+                );
+                reduced.push(reduce_block(value_kind, &mut block).unwrap_or(f64::NAN));
             }
-            let (column, row) = (column - self.column_start, row - self.row_start);
-            Some(row as usize * self.read_cols + column as usize)
-        })
+        }
+        narrowed_like(window_band, cols, rows, self.cell_size, reduced)
     }
 }
 
@@ -285,30 +328,20 @@ pub(crate) fn read_chunk<R: RangeRead>(
         req,
         (origin_x, origin_y),
         (cog_level.pixel_width, cog_level.pixel_height),
-    )?;
+        (cog_level.width, cog_level.height),
+    );
     let window = read_window(
         reader,
         level,
-        (sampling.column_start as usize, sampling.row_start as usize),
-        (sampling.read_cols, sampling.read_rows),
+        (sampling.columns.read_start, sampling.rows.read_start),
+        (sampling.columns.read_len, sampling.rows.read_len),
         nodata,
     )?;
 
     let bands = window
         .iter()
         .enumerate()
-        .map(|(bi, band)| {
-            let placed = sampling.place(band);
-            if sampling.factor == 1 {
-                return placed;
-            }
-            decimate_band(
-                &placed,
-                sampling.factor,
-                value_kinds.band(bi),
-                req.resolution,
-            )
-        })
+        .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
         .collect();
     Ok(RasterChunk {
         bands: RasterBands::new(bands)?,

@@ -13,7 +13,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::{LevelSampling, decimate_band};
+use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
 use crate::error::{Error, Result};
 use crate::window::{GridSpec, WindowReq};
@@ -44,6 +44,7 @@ struct GdalFile {
     readers: Vec<BandReader>,
     // the base level, then each overview in gdal order
     level_pixel_sizes: Vec<PixelSize>,
+    level_sizes: Vec<(usize, usize)>,
     origin_x: f64,
     origin_y: f64,
     crs: Crs,
@@ -165,15 +166,16 @@ impl GdalSrc {
             width: pixel_width,
             height: -pixel_height,
         };
-        let level_pixel_sizes =
-            std::iter::once(base_pixel)
-                .chain(overview_sizes.expect("at least one band").into_iter().map(
-                    |(width, height)| PixelSize {
-                        width: base_pixel.width * base_width as f64 / width as f64,
-                        height: base_pixel.height * base_height as f64 / height as f64,
-                    },
-                ))
-                .collect();
+        let overview_sizes = overview_sizes.expect("at least one band");
+        let level_pixel_sizes = std::iter::once(base_pixel)
+            .chain(overview_sizes.iter().map(|&(width, height)| PixelSize {
+                width: base_pixel.width * base_width as f64 / width as f64,
+                height: base_pixel.height * base_height as f64 / height as f64,
+            }))
+            .collect();
+        let level_sizes = std::iter::once((base_width, base_height))
+            .chain(overview_sizes)
+            .collect();
 
         Ok(GdalSrc {
             file: Arc::new(GdalFile {
@@ -184,6 +186,7 @@ impl GdalSrc {
                 dtypes,
                 readers,
                 level_pixel_sizes,
+                level_sizes,
                 origin_x,
                 origin_y,
                 crs,
@@ -316,12 +319,13 @@ impl GdalFile {
             req,
             (self.origin_x, self.origin_y),
             (pixel.width, pixel.height),
-        )?;
+            self.level_sizes[level],
+        );
         let window = |nodata| BandWindow {
-            col0: sampling.column_start,
-            row0: sampling.row_start,
-            cols: sampling.read_cols,
-            rows: sampling.read_rows,
+            col0: sampling.columns.read_start as i64,
+            row0: sampling.rows.read_start as i64,
+            cols: sampling.columns.read_len,
+            rows: sampling.rows.read_len,
             cell_size: pixel.width,
             nodata,
         };
@@ -333,18 +337,7 @@ impl GdalFile {
         let bands = level_window?
             .iter()
             .enumerate()
-            .map(|(bi, band)| {
-                let placed = sampling.place(band);
-                if sampling.factor == 1 {
-                    return placed;
-                }
-                decimate_band(
-                    &placed,
-                    sampling.factor,
-                    self.value_kinds.band(bi),
-                    req.resolution,
-                )
-            })
+            .map(|(bi, band)| sampling.output_band(band, self.value_kinds.band(bi)))
             .collect();
         Ok(RasterChunk {
             bands: RasterBands::new(bands)?,

@@ -38,14 +38,6 @@ pub enum Error {
     #[error("pull covers {tiles} tiles, over the {cap} cap")]
     PullTooLarge { tiles: i128, cap: i128 },
     #[error(
-        "a chunk at {resolution} per pixel samples {pixels} source pixels, over the {cap} cap, the source has no overview that coarse"
-    )]
-    SourceSamplingTooLarge {
-        pixels: u128,
-        cap: u128,
-        resolution: f64,
-    },
-    #[error(
         "region is {pixels} pixels at {resolution} per pixel, over the {cap} pixel cap, the finest resolution that fits is {finest_resolution}"
     )]
     RegionTooLarge {
