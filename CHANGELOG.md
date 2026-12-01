@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-01
+
+- a raster reproject from a geographic CRS to a Mercator on Greenwich (EPSG:3857, EPSG:3395) whose input crosses latitude 85.0511287798066 takes its extent from the input clamped to that latitude, and its base resolution from a 10 by 10 sample of the local scale over that extent, as gdalwarp does since GDAL 3.8. A whole-globe EPSG:4326 input used to size its grid from poles projected to northing 2.4e8, so a 0.1° globe got a base about 11 times coarser than gdalwarp's 11468 m
+- the `gdal` feature takes the gdal crate from georust/gdal c0a6266b9, since gdal 0.19.0 on crates.io fails to compile against GDAL 3.13
+
 ## 2026-11-30
 
 - `write_geopackage` runs projicio's `auto_identify_epsg` on a CRS without an EPSG code, as GDAL's GeoPackage driver runs `AutoIdentifyEPSG`: a UTM zone on WGS 84, NAD27, NAD83 or WGS 72 and the two WGS 84 polar stereographics get their EPSG row, and any other CRS keeps its `NONE` row with the GEOGCS authority GDAL would give it, such as EPSG:4150 for CH1903+

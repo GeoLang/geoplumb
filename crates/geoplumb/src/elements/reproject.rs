@@ -11,6 +11,8 @@ use crate::error::{Error, Result};
 use crate::resample::{OutputGrid, resampled_band};
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
+use projicio_core::iso19111;
+use projicio_core::iso19111::operation::ParameterValue;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -393,14 +395,29 @@ impl Transform for Reproject {
             &input_extent,
             input.base_resolution,
         )?;
+        let clamped = mercator_clamped_extent(
+            &configured.from,
+            &self.to,
+            &configured.forward,
+            &input_extent,
+        )?;
+        // gdalwarp keeps the suggested resolution when no sample over the clamped extent transforms
+        let (extent, resolution) = match clamped {
+            Some(clamped) => (
+                clamped,
+                resolution_over_target_extent(&configured.inverse, &clamped, input.base_resolution)
+                    .unwrap_or(suggested.resolution),
+            ),
+            None => (suggested.extent, suggested.resolution),
+        };
         let (origin_x, origin_y) = output_origin(&configured.forward, &self.to, input)?;
         let grid = GridSpec {
             origin_x,
             origin_y,
-            base_resolution: suggested.resolution,
+            base_resolution: resolution,
             chunk_px: input.chunk_px,
         };
-        Ok((grid, Some(suggested.extent)))
+        Ok((grid, Some(extent)))
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -546,6 +563,153 @@ fn boundary_points(
         }
     }
     found
+}
+
+const MERCATOR_VARIANT_A_METHOD: i32 = 9804;
+const POPULAR_VISUALISATION_PSEUDO_MERCATOR_METHOD: i32 = 1024;
+const MERCATOR_SPHERICAL_METHOD: i32 = 1026;
+const LONGITUDE_OF_NATURAL_ORIGIN_PARAMETER: i32 = 8802;
+
+fn is_greenwich_mercator_1sp(crs: &iso19111::Crs) -> bool {
+    let horizontal = match crs {
+        iso19111::Crs::Bound(bound) => &*bound.source_crs,
+        iso19111::Crs::Compound(compound) => &compound.components[0],
+        other => other,
+    };
+    let iso19111::Crs::Projected(projected) = horizontal else {
+        return false;
+    };
+    let method = projected
+        .conversion
+        .method
+        .identifiers
+        .iter()
+        .find(|identifier| identifier.code_space == "EPSG")
+        .and_then(|identifier| identifier.code.parse::<i32>().ok());
+    let on_a_sphere = projected.base_crs.datum.ellipsoid().is_sphere();
+    // gdal writes these as WKT1's Mercator_1SP, the projection gdalwarp's latitude clamp checks for
+    let written_as_mercator_1sp = match method {
+        Some(MERCATOR_VARIANT_A_METHOD | POPULAR_VISUALISATION_PSEUDO_MERCATOR_METHOD) => true,
+        Some(MERCATOR_SPHERICAL_METHOD) => on_a_sphere,
+        _ => false,
+    };
+    // gdal's GetNormProjParm reads a missing central meridian as 0
+    let central_meridian = projected
+        .conversion
+        .parameter_values
+        .iter()
+        .find(|value| value.parameter.epsg_code() == LONGITUDE_OF_NATURAL_ORIGIN_PARAMETER)
+        .map_or(0.0, |value| match &value.value {
+            ParameterValue::Measure(measure) => measure.value,
+            _ => f64::NAN,
+        });
+    written_as_mercator_1sp && central_meridian == 0.0
+}
+
+fn resolution_over_target_extent(
+    inverse: &projicio_core::Transform,
+    target: &Bbox,
+    source_pixel: f64,
+) -> Option<f64> {
+    // adapted from gdalwarp's resolution for a target extent given without one, without its fallback through the source geotransform
+    const SAMPLES_PER_SIDE: usize = 10;
+    let epsilon = target.width().min(target.height()) / 1000.0;
+    let origin = converted(inverse, Coord3d::new(target.min_x, target.min_y, 0.0))?;
+    converted(inverse, Coord3d::new(target.max_x, target.max_y, 0.0))?;
+    let in_source_pixels = |(x, y): (f64, f64)| {
+        (
+            (x - origin.0) / source_pixel,
+            ((y - origin.1) / -source_pixel).abs(),
+        )
+    };
+    let along = |index: usize, min: f64, length: f64| {
+        min + index as f64 * length / (SAMPLES_PER_SIDE - 1) as f64
+    };
+    let neighbour = |index: usize, value: f64| match index == SAMPLES_PER_SIDE - 1 {
+        true => value - epsilon,
+        false => value + epsilon,
+    };
+    let mut pairs = Vec::new();
+    for row in 0..SAMPLES_PER_SIDE {
+        for column in 0..SAMPLES_PER_SIDE {
+            let x = along(column, target.min_x, target.width());
+            let y = along(row, target.min_y, target.height());
+            let [Some(at), Some(east), Some(north)] =
+                [(x, y), (neighbour(column, x), y), (x, neighbour(row, y))].map(|(x, y)| {
+                    converted(inverse, Coord3d::new(x, y, 0.0)).map(in_source_pixels)
+                })
+            else {
+                continue;
+            };
+            if at.0 < 0.0 || at.1 < 0.0 {
+                continue;
+            }
+            let across = epsilon / (east.0 - at.0).hypot(east.1 - at.1);
+            let up = epsilon / (north.0 - at.0).hypot(north.1 - at.1);
+            if across.is_finite() && up.is_finite() {
+                pairs.push((across, up));
+            }
+        }
+    }
+    // gdal drops samples under a tenth of the median, first across, then up, then of their mean
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let across_median = pairs.get(pairs.len() / 2)?.0;
+    pairs.retain(|pair| pair.0 > across_median / 10.0);
+    pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let up_median = pairs.get(pairs.len() / 2)?.1;
+    let mut resolutions: Vec<f64> = pairs
+        .iter()
+        .filter(|pair| pair.1 > up_median / 10.0)
+        .map(|pair| (pair.0 + pair.1) / 2.0)
+        .collect();
+    resolutions.sort_by(f64::total_cmp);
+    let median = *resolutions.get(resolutions.len() / 2)?;
+    resolutions
+        .into_iter()
+        .find(|&resolution| resolution > median / 10.0)
+}
+
+fn mercator_clamped_extent(
+    from: &Crs,
+    to: &Crs,
+    forward: &projicio_core::Transform,
+    extent: &Bbox,
+) -> Result<Option<Bbox>> {
+    // adapted from gdalwarp's clamp of a geographic source to the latitudes where mercator northings stay finite
+    const LONGITUDE_TOLERANCE: f64 = 1e-3;
+    if !from.is_geographic()? || !is_greenwich_mercator_1sp(&to.projicio()?) {
+        return Ok(None);
+    }
+    let within_longitudes =
+        extent.min_x >= -180.0 - LONGITUDE_TOLERANCE && extent.max_x <= 180.0 + LONGITUDE_TOLERANCE;
+    let crosses = |latitude: f64| extent.max_y > latitude && extent.min_y < latitude;
+    if !within_longitudes
+        || !(crosses(WEB_MERCATOR_MAX_LATITUDE) || crosses(-WEB_MERCATOR_MAX_LATITUDE))
+    {
+        return Ok(None);
+    }
+    let lower_left = Coord3d::new(
+        extent.min_x.max(-180.0),
+        extent.min_y.max(-WEB_MERCATOR_MAX_LATITUDE),
+        0.0,
+    );
+    let upper_right = Coord3d::new(
+        extent.max_x.min(180.0),
+        extent.max_y.min(WEB_MERCATOR_MAX_LATITUDE),
+        0.0,
+    );
+    let (Some(lower_left), Some(upper_right)) = (
+        converted(forward, lower_left),
+        converted(forward, upper_right),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(Bbox::new(
+        lower_left.0,
+        lower_left.1,
+        upper_right.0,
+        upper_right.1,
+    )))
 }
 
 fn suggested_warp_output(
@@ -895,6 +1059,75 @@ mod tests {
                 "{point:?} goes to {with_code:?} from EPSG:32632, {without_code:?} from {renamed}"
             );
         }
+    }
+
+    fn globe_output_grid(to: Crs) -> (GridSpec, Bbox) {
+        let caps = |crs: Crs| {
+            Caps::Raster(crate::caps::RasterCaps {
+                dtypes: crate::caps::BandDtypes::from(crate::caps::Dtype::F64),
+                bands: 1,
+                crs,
+                resolution: ResRange::ANY,
+                chunk_px: 256,
+                value_kinds: BandKinds::from(ValueKind::Continuous),
+            })
+        };
+        let mut reproject = Reproject::new(to.clone());
+        reproject.configure(&caps(Crs::wgs84()), &caps(to)).unwrap();
+        // a 3600 by 1800 pixel globe, as gdal_create -a_ullr -180 90 180 -90 makes it
+        let input = GridSpec {
+            origin_x: -180.0,
+            origin_y: 90.0,
+            base_resolution: 0.1,
+            chunk_px: 256,
+        };
+        let (grid, extent) = reproject
+            .output_grid(&input, Some(Bbox::new(-180.0, -90.0, 180.0, 90.0)))
+            .unwrap();
+        (
+            grid,
+            extent.expect("a raster reproject reports its output extent"),
+        )
+    }
+
+    fn assert_extent(extent: &Bbox, half_width: f64, half_height: f64) {
+        for (got, want) in [
+            (extent.min_x, -half_width),
+            (extent.min_y, -half_height),
+            (extent.max_x, half_width),
+            (extent.max_y, half_height),
+        ] {
+            assert!((got - want).abs() < 1e-3, "{extent:?}");
+        }
+    }
+
+    #[test]
+    fn a_globe_warps_to_web_mercator_on_the_grid_gdalwarp_picks() {
+        let (grid, extent) = globe_output_grid(Crs::web_mercator());
+        // gdalwarp 3.13 -t_srs EPSG:3857 prints "Clamping output bounds to (-20037508.342789,-20037508.342789) -> (20037508.342789, 20037508.342789)"
+        assert_extent(&extent, 20_037_508.342_789_244, 20_037_508.342_789_244);
+        // gdalwarp's sampling over that extent, rerun through osr, gives this, and gdalwarp writes 3494 pixels across
+        assert!(
+            (grid.base_resolution - 11_468.313_052_903_626).abs() < 1e-3,
+            "{}",
+            grid.base_resolution
+        );
+        assert_eq!((extent.width() / grid.base_resolution).round(), 3494.0);
+    }
+
+    #[test]
+    fn a_globe_warps_to_world_mercator_clamped_like_web_mercator() {
+        let (_, extent) = globe_output_grid(Crs::from_epsg(3395).unwrap());
+        // gdalwarp 3.13 -t_srs EPSG:3395 prints "Clamping output bounds to (-20037508.342789,-19994875.249796) -> (20037508.342789, 19994875.249796)"
+        assert_extent(&extent, 20_037_508.342_789_244, 19_994_875.249_795_955);
+    }
+
+    #[test]
+    fn a_globe_to_a_mercator_off_greenwich_keeps_its_poles() {
+        let (_, extent) =
+            globe_output_grid(Crs::parse("+proj=merc +lon_0=10 +datum=WGS84 +type=crs").unwrap());
+        // gdalwarp clamps only a central meridian of 0, and writes this one up to northing 242485887.608
+        assert!(extent.max_y > 2.4e8, "{extent:?}");
     }
 
     fn planned_from_web_mercator(min_y: f64, max_y: f64) -> Result<WindowReq> {
