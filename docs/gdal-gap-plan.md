@@ -229,23 +229,21 @@ like today, by what the org already touches:
 - FileGDB, the one verne needs. OpenFileGDB is a documented
   reverse-engineered format and GDAL's driver is the reference. A Rust reader
   for tables, geometry and the catalogue XML is two to four months, and it
-  removes the last `gdal-sys` in the org.
+  lets Verne handle FileGDB without its GDAL feature.
 - Vector long tail: FlatGeobuf (`flatgeobuf` crate exists), GeoParquet
   (`ptolemy-api` already depends on `parquet`, read what it does before
   adding another path), KML (verne has it), GML and WFS (XML, two weeks),
   DXF (`dxf` crate), MapInfo TAB (no crate, a month).
 
-What the other repos already hold, checked 2026-10-28 over every
-`Cargo.toml` and README in the org: GDAL only in verne. ONNX inference in
-panoptes, which is where the design doc sends inference. `wgpu` and Vello
-in fenestra and jung for rendering, no compute path. `object_store` in
-tiletopia behind its `martin` feature only. tiletopia consumes terrano's
-`CogReader` for its `/api/v1/cog` window route and geoplumb's STAC source
-for its analysis tiles, so neither is duplicated there. No Zarr, HDF5
-or LERC anywhere.
-- Coordinate transforms: projicio already covers EPSG codes, Helmert and
-  NTv2. What PROJ still has is geoid and vertical grids, time-dependent
-  transforms and the CDN grid fetch. Each is weeks, none is blocking.
+GeoPlumb and Panoptes can be built with GDAL layer sources. GeoPlumb reads
+Zarr v2 and v3 directly and runs ONNX inference through its optional ONNX or
+CUDA paths. Panoptes also runs ONNX inference and can pull GeoPlumb layers.
+TileTopia uses the shared COG reader for window reads and GeoPlumb
+for analysis tiles.
+
+- Coordinate transforms: Projicio handles EPSG codes, Helmert, NTv2,
+  geoid and vertical grids, and time-dependent transforms. Register grids
+  locally before use.
 - The QGIS `gdal` provider in `geolang`'s `run_qgis_algorithm`. This is not a
   format, it is every gdal processing algorithm a user can name. It goes
   away only when the geodukt and geoplumb operator sets cover what users
