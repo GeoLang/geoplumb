@@ -874,12 +874,13 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             ))
         }
         SourceConfig::Copc { path, url, crs } => {
+            let crs = crs.as_ref().map(|crs| crs.0.clone());
             let src: Box<dyn Source> = match (path, url) {
                 (Some(path), None) => {
-                    Box::new(CopcSrc::open_path(path, crs.0.clone()).map_err(|e| e.to_string())?)
+                    Box::new(CopcSrc::open_path(path, crs).map_err(|e| e.to_string())?)
                 }
                 (None, Some(url)) => {
-                    Box::new(CopcSrc::open_url(url, crs.0.clone()).map_err(|e| e.to_string())?)
+                    Box::new(CopcSrc::open_url(url, crs).map_err(|e| e.to_string())?)
                 }
                 _ => return Err(config::COPC_NEEDS_ONE_LOCATION.into()),
             };

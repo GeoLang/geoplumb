@@ -8,6 +8,7 @@ use geoplumb::element::Source;
 use geoplumb::elements::stac::parse_rfc3339;
 use geoplumb::elements::{ZarrLayer, ZarrSrc, ZarrStore};
 use geoplumb::{Bbox, Crs, RasterChunk, TimeInterval, WindowReq};
+use projicio_core::Coord3d;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde_json::{Map, Value, json};
 use zarrs::array::{
@@ -422,3 +423,161 @@ fn blosc_chunks_fail_naming_the_codec() {
         .expect("a blosc array fails");
     assert!(error.to_string().contains("blosc"), "{error}");
 }
+
+const PROJECTED_WINDOW: Bbox = Bbox {
+    min_x: 400_000.0,
+    min_y: 0.0,
+    max_x: 400_200.0,
+    max_y: 200.0,
+};
+
+fn transverse_mercator_attributes() -> Value {
+    // no epsg code has central meridian 9.5 and false easting 400000
+    json!({
+        "grid_mapping_name": "transverse_mercator",
+        "longitude_of_central_meridian": 9.5,
+        "latitude_of_projection_origin": 0.0,
+        "scale_factor_at_central_meridian": 0.9996,
+        "false_easting": 400000.0,
+        "false_northing": 0.0,
+        "semi_major_axis": 6378137.0,
+        "inverse_flattening": 298.257223563
+    })
+}
+
+fn write_v3_projected(dir: &Path, grid_mapping: Option<Value>) {
+    // two by two 100 m cells whose south west corner is x 400000, y 0
+    let store = filesystem_store(dir);
+    v3_coordinate(
+        &store,
+        "x",
+        vec![400_050.0, 400_150.0],
+        json!({"units": "m"}),
+    );
+    v3_coordinate(&store, "y", vec![150.0, 50.0], json!({"units": "m"}));
+    let attributes = match grid_mapping {
+        Some(_) => json!({"grid_mapping": "crs"}),
+        None => json!({}),
+    };
+    let t = ArrayBuilder::new(vec![2, 2], vec![2, 2], data_type::float64(), f64::NAN)
+        .dimension_names(Some(["y", "x"]))
+        .attributes(object(attributes))
+        .build(store.clone(), "/t")
+        .unwrap();
+    t.store_metadata().unwrap();
+    t.store_array_subset(&t.subset_all(), vec![1.0f64, 2.0, 3.0, 4.0])
+        .unwrap();
+    if let Some(grid_mapping) = grid_mapping {
+        let crs = ArrayBuilder::new(vec![1], vec![1], data_type::int64(), 0i64)
+            .attributes(object(grid_mapping))
+            .build(store.clone(), "/crs")
+            .unwrap();
+        crs.store_metadata().unwrap();
+    }
+}
+
+fn lon_lat(crs: &Crs, x: f64, y: f64) -> (f64, f64) {
+    let to_lon_lat = projicio_core::Transform::new(&crs.transform_input(), "EPSG:4326").unwrap();
+    let Coord3d { x: lon, y: lat, .. } = to_lon_lat.convert(Coord3d::new(x, y, 0.0)).unwrap();
+    (lon, lat)
+}
+
+#[tokio::test]
+async fn v3_grid_mapping_attributes_give_a_crs_without_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    write_v3_projected(dir.path(), Some(transverse_mercator_attributes()));
+    let store = ZarrStore::Path(dir.path().to_path_buf());
+    let src = ZarrSrc::open(&store, &layer("t")).unwrap();
+    let chunk = read(&src, PROJECTED_WINDOW, 100.0, None).await;
+    assert_eq!(chunk.crs.epsg(), None);
+    assert!(!chunk.crs.is_geographic().unwrap());
+    let (lon, lat) = lon_lat(&chunk.crs, 400_000.0, 0.0);
+    assert!(
+        (lon - 9.5).abs() < 1e-9 && lat.abs() < 1e-9,
+        "the false origin projects to {lon} {lat}"
+    );
+    assert_values(&chunk, &[1.0, 2.0, 3.0, 4.0]);
+}
+
+#[tokio::test]
+async fn the_layer_crs_wins_over_the_grid_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    write_v3_projected(dir.path(), Some(transverse_mercator_attributes()));
+    let store = ZarrStore::Path(dir.path().to_path_buf());
+    let mut t = layer("t");
+    t.crs = Some(Crs::from_epsg(32632).unwrap());
+    let chunk = read(
+        &ZarrSrc::open(&store, &t).unwrap(),
+        PROJECTED_WINDOW,
+        100.0,
+        None,
+    )
+    .await;
+    assert_eq!(chunk.crs, Crs::from_epsg(32632).unwrap());
+}
+
+#[test]
+fn projection_coordinates_without_a_grid_mapping_or_a_crs_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    write_v3_projected(dir.path(), None);
+    let store = ZarrStore::Path(dir.path().to_path_buf());
+    let error = ZarrSrc::open(&store, &layer("t"))
+        .err()
+        .expect("x/y coordinates with no crs fail");
+    let message = error.to_string();
+    assert!(
+        message.contains(&dir.path().display().to_string()),
+        "{message}"
+    );
+    assert!(message.contains("pass a crs"), "{message}");
+}
+
+#[tokio::test]
+async fn a_v2_grid_mapping_crs_wkt_with_an_authority_gives_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = filesystem_store(dir.path());
+    let x = v2_array(
+        &store,
+        "/x",
+        (vec![2], vec![2]),
+        "<f8",
+        FillValueMetadata::Null,
+        json!({"_ARRAY_DIMENSIONS": ["x"]}),
+    );
+    x.store_array_subset(&x.subset_all(), vec![400_050.0f64, 400_150.0])
+        .unwrap();
+    let y = v2_array(
+        &store,
+        "/y",
+        (vec![2], vec![2]),
+        "<f8",
+        FillValueMetadata::Null,
+        json!({"_ARRAY_DIMENSIONS": ["y"]}),
+    );
+    y.store_array_subset(&y.subset_all(), vec![150.0f64, 50.0])
+        .unwrap();
+    let t = v2_array(
+        &store,
+        "/t",
+        (vec![2, 2], vec![2, 2]),
+        "<f8",
+        FillValueMetadata::Null,
+        json!({"_ARRAY_DIMENSIONS": ["y", "x"], "grid_mapping": "crs"}),
+    );
+    t.store_array_subset(&t.subset_all(), vec![1.0f64, 2.0, 3.0, 4.0])
+        .unwrap();
+    v2_array(
+        &store,
+        "/crs",
+        (vec![1], vec![1]),
+        "<i8",
+        FillValueMetadata::Null,
+        json!({"crs_wkt": UTM_32N_WKT, "spatial_ref": UTM_32N_WKT}),
+    );
+    let src = ZarrSrc::open(&ZarrStore::Path(dir.path().to_path_buf()), &layer("t")).unwrap();
+    let chunk = read(&src, PROJECTED_WINDOW, 100.0, None).await;
+    assert_eq!(chunk.crs.epsg(), Some(32632));
+    assert_eq!(chunk.crs, Crs::from_epsg(32632).unwrap());
+}
+
+const UTM_32N_WKT: &str = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","32632"]]"#;

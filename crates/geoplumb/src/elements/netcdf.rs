@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use projicio_core::iso19111::{self, CfAttributeValue};
 use terrano_core::Raster;
 use terrano_core::netcdf::{
     AttributeValue, NetCdfMetadata, Variable, read_netcdf_metadata, read_netcdf_values,
@@ -97,26 +98,12 @@ impl NetcdfSrc {
         };
         let x_coordinate = coordinate_of(x_name.as_str())?;
         let y_coordinate = coordinate_of(y_name.as_str())?;
-        let (crs, x_is_longitude) = match (
+        let x_is_longitude = match (
             variable_axis(x_coordinate).map_err(named)?,
             variable_axis(y_coordinate).map_err(named)?,
         ) {
-            (Axis::Longitude, Axis::Latitude) => match crs {
-                None => (Crs::wgs84(), true),
-                Some(named_crs) if named_crs == Crs::wgs84() => (named_crs, true),
-                Some(other) => {
-                    return Err(named(format!(
-                        "lat/lon coordinates are {}, the layer names {other}",
-                        Crs::wgs84()
-                    )));
-                }
-            },
-            (Axis::ProjectionX, Axis::ProjectionY) => (
-                crs.ok_or_else(|| {
-                    named("x/y projection coordinates need a crs in the layer".into())
-                })?,
-                false,
-            ),
+            (Axis::Longitude, Axis::Latitude) => true,
+            (Axis::ProjectionX, Axis::ProjectionY) => false,
             _ => {
                 return Err(named(format!(
                     "the last two dimensions {y_name} and {x_name} are neither latitude and \
@@ -124,6 +111,50 @@ impl NetcdfSrc {
                 )));
             }
         };
+        let file_crs = match (&crs, x_is_longitude) {
+            (Some(_), _) => None,
+            (None, true) => variable_grid_mapping_crs(&metadata, target, None).map_err(named)?,
+            (None, false) => {
+                // gdal passes importFromCF1 the units only when x and y agree, and importFromCF1 ignores any but these
+                let read_units = [
+                    "m",
+                    "metre",
+                    "meter",
+                    "km",
+                    "US_survey_foot",
+                    "US_survey_feet",
+                ];
+                let units = match (
+                    text_attribute(x_coordinate, "units").map_err(named)?,
+                    text_attribute(y_coordinate, "units").map_err(named)?,
+                ) {
+                    (Some(x_units), Some(y_units))
+                        if x_units.eq_ignore_ascii_case(y_units)
+                            && read_units.iter().any(|u| u.eq_ignore_ascii_case(x_units)) =>
+                    {
+                        Some(x_units)
+                    }
+                    _ => None,
+                };
+                variable_grid_mapping_crs(&metadata, target, units).map_err(named)?
+            }
+        };
+        let crs = match (crs.or(file_crs), x_is_longitude) {
+            (Some(crs), _) => crs,
+            (None, true) => Crs::wgs84(),
+            (None, false) => {
+                return Err(named(
+                    "has no grid_mapping that gives the crs of its x/y projection coordinates, \
+                     pass a crs"
+                        .into(),
+                ));
+            }
+        };
+        if x_is_longitude && !crs.is_geographic().map_err(|e| named(e.to_string()))? {
+            return Err(named(format!(
+                "lat/lon coordinates need a geographic crs, not {crs}"
+            )));
+        }
         let mut values_of = |coordinate: &Variable| {
             read_netcdf_values(&mut reader, &metadata, &coordinate.name, &[])
                 .map_err(|e| named(e.to_string()))
@@ -609,6 +640,64 @@ fn parse_time_units(units: &str) -> core::result::Result<(f64, i64), String> {
     );
     let reference_ms = parse_rfc3339(&rfc3339).map_err(|_| invalid())?;
     Ok((unit_ms, reference_ms))
+}
+
+pub(crate) fn grid_mapping_crs(
+    name: &str,
+    attributes: &BTreeMap<String, CfAttributeValue>,
+    projection_coordinate_units: Option<&str>,
+) -> core::result::Result<Option<Crs>, String> {
+    let named = |detail: String| format!("grid mapping {name}: {detail}");
+    let crs = match iso19111::Crs::from_cf_grid_mapping(attributes, projection_coordinate_units) {
+        Ok(crs) => crs,
+        // gdal's netcdf and zarr drivers keep no crs when importFromCF1 or importFromWkt fails
+        Err(
+            projicio_core::Error::InvalidCfGridMapping(_) | projicio_core::Error::InvalidWkt(_),
+        ) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(named(e.to_string())),
+    };
+    Crs::from_projicio(&crs)
+        .map(Some)
+        .map_err(|e| named(e.to_string()))
+}
+
+fn variable_grid_mapping_crs(
+    metadata: &NetCdfMetadata,
+    variable: &Variable,
+    projection_coordinate_units: Option<&str>,
+) -> core::result::Result<Option<Crs>, String> {
+    let Some(AttributeValue::Text(name)) = variable.attributes.get("grid_mapping") else {
+        return Ok(None);
+    };
+    // gdal's NCDFResolveVar finds no variable and SetProjectionFromVar goes on without a crs
+    let Some(grid_mapping) = metadata.variables.iter().find(|v| &v.name == name) else {
+        return Ok(None);
+    };
+    let attributes: BTreeMap<String, CfAttributeValue> = grid_mapping
+        .attributes
+        .iter()
+        .map(|(key, value)| (key.clone(), cf_attribute_value(value)))
+        .collect();
+    grid_mapping_crs(name, &attributes, projection_coordinate_units)
+}
+
+fn cf_attribute_value(value: &AttributeValue) -> CfAttributeValue {
+    // gdal's NCDFGetAttr1 prints a float attribute with %.8g and a double with %.16g, and importFromCF1 reads that text
+    let printed = |value: f64, significant_digits: usize| -> f64 {
+        format!("{:.*e}", significant_digits - 1, value)
+            .parse()
+            .expect("rust parses the exponent form it prints")
+    };
+    CfAttributeValue::Numbers(match value {
+        AttributeValue::Text(text) => return CfAttributeValue::Text(text.clone()),
+        AttributeValue::Byte(values) => values.iter().map(|&v| f64::from(v)).collect(),
+        AttributeValue::Short(values) => values.iter().map(|&v| f64::from(v)).collect(),
+        AttributeValue::Int(values) => values.iter().map(|&v| f64::from(v)).collect(),
+        AttributeValue::Float(values) => values.iter().map(|&v| printed(f64::from(v), 8)).collect(),
+        AttributeValue::Double(values) => values.iter().map(|&v| printed(v, 16)).collect(),
+    })
 }
 
 fn text_attribute<'a>(

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use futures::future::BoxFuture;
+use projicio_core::iso19111::CfAttributeValue;
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
 use terrano_core::{RangeRead, SampleFormat};
@@ -40,8 +41,8 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::cog::{HttpRange, decimate_band};
 use crate::elements::netcdf::{
-    Axis, LeadingIndices, TimeSteps, coordinate_axis, leading_indices, regular_grid, step_in,
-    time_instants, time_pairing, time_steps,
+    Axis, LeadingIndices, TimeSteps, coordinate_axis, grid_mapping_crs, leading_indices,
+    regular_grid, step_in, time_instants, time_pairing, time_steps,
 };
 use crate::elements::stored_grid::{CELL_TOLERANCE, StoredGrid};
 use crate::error::{Error, Result};
@@ -152,7 +153,7 @@ impl ZarrSrc {
                 named("the x dimension has no name, name its coordinate in x_coordinate".into())
             })?;
         let required_coordinate = |name: &str| {
-            coordinate_array(&storage, group, name)
+            sibling_array(&storage, group, name)
                 .and_then(|found| {
                     found.ok_or_else(|| format!("coordinate array {name} is not in the store"))
                 })
@@ -169,16 +170,25 @@ impl ZarrSrc {
             )));
         }
         let geographic = matches!((&x_axis, &y_axis), (Axis::Longitude, Axis::Latitude));
-        let crs = match (&layer.crs, geographic) {
-            (Some(crs), _) => crs.clone(),
+        let file_crs = match &layer.crs {
+            Some(_) => None,
+            None => array_grid_mapping_crs(&storage, group, &array).map_err(named)?,
+        };
+        let crs = match (layer.crs.clone().or(file_crs), geographic) {
+            (Some(crs), _) => crs,
             (None, true) => Crs::wgs84(),
             (None, false) => {
                 return Err(named(format!(
-                    "coordinates {y_name} and {x_name} are not latitude and longitude, \
-                     name the crs in the layer"
+                    "coordinates {y_name} and {x_name} are not latitude and longitude and the \
+                     array has no grid_mapping that gives their crs, pass a crs"
                 )));
             }
         };
+        if geographic && !crs.is_geographic().map_err(|e| named(e.to_string()))? {
+            return Err(named(format!(
+                "latitude and longitude coordinates need a geographic crs, not {crs}"
+            )));
+        }
         let x_values =
             coordinate_values(&x_array, &x_name, shape[dimension_count - 1]).map_err(named)?;
         let y_values =
@@ -198,7 +208,7 @@ impl ZarrSrc {
             .map_err(named)?;
         let leading_coordinates = leading_names
             .iter()
-            .map(|name| coordinate_array(&storage, group, name))
+            .map(|name| sibling_array(&storage, group, name))
             .collect::<core::result::Result<Vec<Option<ZarrArray>>, String>>()
             .map_err(named)?;
         let time_flags = leading_coordinates
@@ -671,7 +681,7 @@ fn dimension_names(array: &ZarrArray) -> core::result::Result<Vec<Option<String>
     Ok(names)
 }
 
-fn coordinate_array(
+fn sibling_array(
     storage: &ReadableStorage,
     group: &str,
     name: &str,
@@ -679,8 +689,43 @@ fn coordinate_array(
     match ZarrArray::open(storage.clone(), &format!("{group}/{name}")) {
         Ok(array) => Ok(Some(array)),
         Err(ArrayCreateError::MissingMetadata) => Ok(None),
-        Err(e) => Err(format!("coordinate {name}: {e}")),
+        Err(e) => Err(format!("array {name}: {e}")),
     }
+}
+
+fn array_grid_mapping_crs(
+    storage: &ReadableStorage,
+    group: &str,
+    array: &ZarrArray,
+) -> core::result::Result<Option<Crs>, String> {
+    // gdal's ZarrArray::ParseSpecialAttributes keeps no crs when grid_mapping is not a name or names no array
+    let Some(Value::String(name)) = array.attributes().get("grid_mapping") else {
+        return Ok(None);
+    };
+    let Some(grid_mapping) = sibling_array(storage, group, name)? else {
+        return Ok(None);
+    };
+    // gdal's ZarrArray::ParseSpecialAttributes hands importFromCF1 the string and numeric attributes and skips the rest
+    let attributes: BTreeMap<String, CfAttributeValue> = grid_mapping
+        .attributes()
+        .iter()
+        .filter_map(|(key, value)| {
+            let value = match value {
+                Value::String(text) => CfAttributeValue::Text(text.clone()),
+                Value::Number(number) => CfAttributeValue::Numbers(vec![number.as_f64()?]),
+                Value::Array(values) => CfAttributeValue::Numbers(
+                    values
+                        .iter()
+                        .map(Value::as_f64)
+                        .collect::<Option<Vec<f64>>>()?,
+                ),
+                _ => return None,
+            };
+            Some((key.clone(), value))
+        })
+        .collect();
+    // gdal's zarr driver passes importFromCF1 no coordinate units
+    grid_mapping_crs(name, &attributes, None)
 }
 
 fn coordinate_values(

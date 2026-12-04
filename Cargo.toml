@@ -18,3 +18,6 @@ nubis-core = { git = "https://github.com/GeoLang/nubis.git", branch = "master" }
 topoi-core = { git = "https://github.com/GeoLang/topoi.git", branch = "master" }
 jung-mvt = { git = "https://github.com/GeoLang/jung.git", branch = "master" }
 jung-core = { git = "https://github.com/GeoLang/jung.git", branch = "master" }
+copc-core = { git = "https://github.com/GeoLang/copc-rust.git", branch = "wkt-crs" }
+copc-reader = { git = "https://github.com/GeoLang/copc-rust.git", branch = "wkt-crs" }
+copc-writer = { git = "https://github.com/GeoLang/copc-rust.git", branch = "wkt-crs" }

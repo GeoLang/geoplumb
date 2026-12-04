@@ -194,11 +194,12 @@ pub enum SourceConfig {
         crs: CrsConfig,
     },
     // a cloud-optimized point cloud read node by node, from a local `path` or
-    // a `url` that answers range requests. like `las` the chain needs an `idw`
+    // a `url` that answers range requests. like `las` the chain needs an `idw`.
+    // crs defaults to the file's wkt crs record
     Copc {
         path: Option<PathBuf>,
         url: Option<String>,
-        crs: CrsConfig,
+        crs: Option<CrsConfig>,
     },
     // one variable of a netcdf classic or 64-bit offset file, its last two
     // dimensions y and x

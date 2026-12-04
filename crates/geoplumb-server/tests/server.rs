@@ -2057,6 +2057,20 @@ fn a_copc_source_names_exactly_one_of_path_and_url() {
 }
 
 #[test]
+fn a_copc_layer_without_a_crs_takes_it_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // heights_las carries no crs, so the converted file's wkt crs record is empty
+    let text = copc_layer_file(dir.path()).replace(", crs = 3857", "");
+    let config = Config::parse(&text).expect("a copc source parses without a crs");
+    let error = match Layer::build_all(config, 64 << 20, None, None) {
+        Ok(_) => panic!("a copc file without a wkt crs built without a crs"),
+        Err(error) => error,
+    };
+    assert!(error.contains("heights.copc.laz"), "{error}");
+    assert!(error.contains("pass a crs"), "{error}");
+}
+
+#[test]
 fn a_layer_file_crs_is_an_epsg_number_or_any_crs_text() {
     let lambert_wkt = r#"PROJCS["Custom Lambert",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",31.5],PARAMETER["standard_parallel_2",47.25],PARAMETER["latitude_of_origin",39],PARAMETER["central_meridian",-91.75],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
     let lambert_projjson = geoplumb::Crs::parse(lambert_wkt)

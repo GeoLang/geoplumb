@@ -114,12 +114,13 @@ is adapted in its own commit and takes the change at its next lock bump.
       stays resident.
 - [x] COPC. `CopcSrc` reads the octree hierarchy at open and fetches only
       the nodes a window at a ladder level touches, through `copc-reader`
-      0.9 over a local file or geoplumb's `HttpRange`, so a remote COPC over
+      0.10 over a local file or geoplumb's `HttpRange`, so a remote COPC over
       HTTP works. The COPC level maps onto the ladder level directly, which
       replaces the per-level voxel thinning for this source. copc-reader
       merges chunk fetches less than 64 KiB apart, so a tile of a small
-      file reads most of it. The crs comes from the layer, nothing in the
-      org parses the WKT CRS VLR.
+      file reads most of it. The crs comes from the layer, or else from the
+      file's WKT CRS record through copc-reader's `wkt_crs`, which the
+      GeoLang fork of copc-rust adds.
 
 ## 4. Windowed vector source
 
@@ -427,13 +428,14 @@ only after a proof script passes on real input, recorded in
       channel interpolation). A raster layer takes `ramp = "<colour file>"`
       in place of `gray`, and a layer ending in `color_relief` (9.4) serves
       RGBA PNG. Both colour through `ColorRelief::rgba`, which the 9.4 proof
-      checks against gdaldem. CRS input beyond EPSG codes is track H. Its
-      wave H3 is written: `--crs`, `/export?crs=` and every layer-file `crs`
-      take WKT, PROJJSON and PROJ strings, GeoTIFF geokeys, a shapefile
-      `.prj`, a GeoPackage srs and a GDAL dataset give a CRS without a code,
-      and GeoTIFF and GeoPackage export write one.
-      Left: NetCDF and Zarr CF, COPC WKT VLR and STAC (H4 to H6), and the
-      proofs against GDAL.
+      checks against gdaldem. CRS input beyond EPSG codes is track H:
+      `--crs`, `/export?crs=` and every layer-file `crs` take WKT, PROJJSON
+      and PROJ strings. GeoTIFF geokeys, a shapefile `.prj`, a GeoPackage
+      srs, a GDAL dataset, NetCDF and Zarr CF attributes, the COPC WKT
+      record and STAC `proj:` fields give a CRS without a code, and GeoTIFF
+      and GeoPackage export write one. Proofs custom-crs.sh and
+      custom-crs-sources.sh compare against GDAL.
+      Left: geodukt and panoptes move onto this geoplumb (H7).
 
 ## 9. Routine use: what makes a user pick geoplumb over GDAL
 

@@ -370,7 +370,7 @@ struct Found {
     datetime: String,
     /// lon/lat footprint straight from the stac feature
     bbox: [f64; 4],
-    epsg: u32,
+    crs: Crs,
     /// band count each asset declares, `None` when it declares none
     bands: Vec<Option<u16>>,
 }
@@ -568,7 +568,7 @@ fn search_page(
             )));
         }
         for f in features {
-            if let Some(item) = parse_found(f, &item_assets) {
+            if let Some(item) = parse_found(f, &item_assets)? {
                 found.push(item);
             }
         }
@@ -587,12 +587,67 @@ fn search_page(
     Ok(found)
 }
 
-fn parse_found(f: &serde_json::Value, assets: &[String]) -> Option<Found> {
+fn asset_crs_text(asset: &serde_json::Value, properties: &serde_json::Value) -> Option<String> {
+    // stac projection fields on an asset override the item properties, a null on the asset included
+    let field = move |name: &str| {
+        asset
+            .get(name)
+            .or_else(|| properties.get(name))
+            .filter(|value| !value.is_null())
+    };
+    // gdal's json_object_get_string gives a number's digits and an object's json text
+    let text = |value: &serde_json::Value| match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    // gdal's stacit ParseAsset takes the first of proj:code, proj:epsg, proj:wkt2 and proj:projjson
+    if let Some(code) = field("proj:code") {
+        return Some(text(code));
+    }
+    if let Some(epsg) = field("proj:epsg") {
+        return Some(format!("EPSG:{}", text(epsg)));
+    }
+    if let Some(wkt2) = field("proj:wkt2").and_then(|value| value.as_str()) {
+        return Some(wkt2.to_string());
+    }
+    field("proj:projjson")
+        .filter(|value| value.is_object())
+        .map(text)
+}
+
+fn item_crs(f: &serde_json::Value, assets: &[String]) -> Result<Option<Crs>> {
+    let item = &f["id"];
+    // gdal's stacit ParseAsset skips an asset with no crs field, so the item loses that asset
+    let Some(texts) = assets
+        .iter()
+        .map(|asset| {
+            asset_crs_text(&f["assets"][asset], &f["properties"]).map(|text| (asset, text))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let (first_asset, first_text) = &texts[0];
+    if let Some((asset, _)) = texts.iter().find(|(_, text)| text != first_text) {
+        return Err(Error::Source(format!(
+            "stac item {item} gives asset {first_asset} and asset {asset} different crs, \
+             every asset of an item is read on one crs"
+        )));
+    }
+    Crs::parse(first_text)
+        .map(Some)
+        .map_err(|e| Error::Source(format!("stac item {item} asset {first_asset}: {e}")))
+}
+
+fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>> {
     // every asset or none: a partial item cannot serve a full band stack
-    let hrefs: Vec<String> = assets
+    let Some(hrefs) = assets
         .iter()
         .map(|a| f["assets"][a]["href"].as_str().map(s3_to_https))
-        .collect::<Option<_>>()?;
+        .collect::<Option<Vec<String>>>()
+    else {
+        return Ok(None);
+    };
     let datetime = f["properties"]["datetime"]
         .as_str()
         .unwrap_or("")
@@ -602,16 +657,11 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Option<Found> {
         .map(|a| a.iter().filter_map(|v| v.as_f64()).collect())
         .unwrap_or_default();
     if bbox.len() < 4 {
-        return None;
+        return Ok(None);
     }
-    let epsg = f["properties"]["proj:epsg"]
-        .as_u64()
-        .or_else(|| {
-            assets
-                .iter()
-                .find_map(|a| f["assets"][a]["proj:epsg"].as_u64())
-        })
-        .unwrap_or(0) as u32;
+    let Some(crs) = item_crs(f, assets)? else {
+        return Ok(None);
+    };
     // raster:bands is the per-asset one, eo:bands the spectral list, both
     // one entry per band. an asset declaring neither is not filtered
     let bands = assets
@@ -623,13 +673,13 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Option<Found> {
                 .and_then(|arr| u16::try_from(arr.len()).ok())
         })
         .collect();
-    Some(Found {
+    Ok(Some(Found {
         hrefs,
         datetime,
         bbox: [bbox[0], bbox[1], bbox[2], bbox[3]],
-        epsg,
+        crs,
         bands,
-    })
+    }))
 }
 
 fn open_asset(asset: &str, href: &str) -> Result<CogReader<HttpRange>> {
@@ -655,11 +705,10 @@ impl StacSrc {
         }
         // most recent first, so it anchors crs and grid
         found.sort_by(|a, b| b.datetime.cmp(&a.datetime));
-        let epsg = found[0].epsg;
-        let crs = Crs::from_epsg(epsg)?;
+        let crs = found[0].crs.clone();
         let anchor_key = found[0].hrefs[0].clone();
 
-        let (to_native, to_lonlat) = if epsg == 4326 {
+        let (to_native, to_lonlat) = if crs == Crs::wgs84() {
             (None, None)
         } else {
             let auth = crs.transform_input();
@@ -866,9 +915,6 @@ impl Inner {
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
         for f in found {
-            if f.epsg == 0 {
-                continue;
-            }
             if f.bands
                 .iter()
                 .zip(&self.asset_bands)
@@ -890,9 +936,9 @@ impl Inner {
                 candidates.push((key, item));
                 continue;
             }
-            let reprojection = match Some(f.epsg) == self.crs.epsg() {
+            let reprojection = match f.crs == self.crs {
                 true => None,
-                false => Some(Reprojection::new(&self.crs, Crs::from_epsg(f.epsg)?)?),
+                false => Some(Reprojection::new(&self.crs, f.crs)?),
             };
             let candidate = Arc::new(Item {
                 bbox: self.native_bbox(&f.bbox)?,
@@ -2072,5 +2118,102 @@ mod cache_tests {
                 .unwrap()
                 .contains_key("https://example.test/0.tif")
         );
+    }
+}
+
+#[cfg(test)]
+mod item_crs_tests {
+    use super::*;
+    use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+    use projicio_core::iso19111::{Criterion, WktDialect, WktLayout};
+    use serde_json::json;
+
+    fn utm_32_without_its_code() -> projicio_core::iso19111::Crs {
+        let mut crs = create_coordinate_reference_system(32632).unwrap();
+        let projicio_core::iso19111::Crs::Projected(projected) = &mut crs else {
+            panic!("EPSG:32632 is projected");
+        };
+        projected.identifiers.clear();
+        projected.name = "UTM 32N renamed".to_string();
+        crs
+    }
+
+    fn feature(properties: serde_json::Value, assets: serde_json::Value) -> serde_json::Value {
+        json!({ "id": "scene", "properties": properties, "assets": assets })
+    }
+
+    fn asset_names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn assert_utm_32_without_its_code(crs: &Crs) {
+        assert_eq!(crs.epsg(), None);
+        let read = crs.projicio().unwrap();
+        assert!(
+            read.is_equivalent_to(&utm_32_without_its_code(), Criterion::Equivalent),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn proj_code_comes_before_proj_epsg() {
+        let f = feature(
+            json!({ "proj:code": "EPSG:32633", "proj:epsg": 32632 }),
+            json!({ "data": {} }),
+        );
+        let crs = item_crs(&f, &asset_names(&["data"])).unwrap().unwrap();
+        assert_eq!(crs.epsg(), Some(32633));
+    }
+
+    #[test]
+    fn a_null_proj_epsg_falls_through_to_a_wkt2_without_a_code() {
+        let wkt2 = utm_32_without_its_code()
+            .to_wkt(WktDialect::Wkt2_2019, WktLayout::SingleLine)
+            .unwrap();
+        let f = feature(
+            json!({ "proj:epsg": null, "proj:wkt2": wkt2 }),
+            json!({ "data": {} }),
+        );
+        assert_utm_32_without_its_code(&item_crs(&f, &asset_names(&["data"])).unwrap().unwrap());
+    }
+
+    #[test]
+    fn an_asset_field_overrides_the_item_property_even_when_null() {
+        let projjson: serde_json::Value =
+            serde_json::from_str(&utm_32_without_its_code().to_projjson()).unwrap();
+        let f = feature(
+            json!({ "proj:epsg": 32633 }),
+            json!({ "data": { "proj:epsg": null, "proj:projjson": projjson } }),
+        );
+        assert_utm_32_without_its_code(&item_crs(&f, &asset_names(&["data"])).unwrap().unwrap());
+    }
+
+    #[test]
+    fn an_item_with_an_asset_lacking_a_crs_field_gives_no_crs() {
+        let f = feature(
+            json!({ "datetime": "2024-06-01T00:00:00Z" }),
+            json!({ "red": { "proj:code": "EPSG:32632" }, "nir": {} }),
+        );
+        assert_eq!(
+            item_crs(&f, &asset_names(&["red"])).unwrap(),
+            Some(Crs::from_epsg(32632).unwrap())
+        );
+        assert_eq!(item_crs(&f, &asset_names(&["red", "nir"])).unwrap(), None);
+        assert_eq!(item_crs(&f, &asset_names(&["nir"])).unwrap(), None);
+    }
+
+    #[test]
+    fn assets_giving_different_crss_fail() {
+        let f = feature(
+            json!({}),
+            json!({
+                "red": { "proj:code": "EPSG:32632" },
+                "nir": { "proj:code": "EPSG:32633" }
+            }),
+        );
+        let message = item_crs(&f, &asset_names(&["red", "nir"]))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("different crs"), "{message}");
     }
 }

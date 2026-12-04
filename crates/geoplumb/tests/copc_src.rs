@@ -6,7 +6,9 @@ use std::sync::{Arc, LazyLock};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
+use copc_core::Bounds;
 use copc_reader::{CopcRangeReader, PointQuery, RangeRead};
+use copc_writer::{CopcPointFields, CopcPointSource, CopcWriteMetadata, CopcWriterParams};
 use geoplumb::element::Source;
 use geoplumb::elements::{CopcSrc, LasSrc};
 use geoplumb::window::GridSpec;
@@ -132,7 +134,7 @@ fn fixture_spans_at_least_three_octree_levels() {
 #[tokio::test]
 async fn base_level_tile_matches_the_resident_las_source() {
     let dir = tempfile::tempdir().unwrap();
-    let copc = CopcSrc::open_path(write_copc(dir.path()), Crs::web_mercator()).unwrap();
+    let copc = CopcSrc::open_path(write_copc(dir.path()), Some(Crs::web_mercator())).unwrap();
     let las = LasSrc::new(FIXTURE.cloud.clone(), Crs::web_mercator()).unwrap();
     let req = tile(&copc.grid(), 0, 1, 1);
     // a point within one quantisation step of an edge could land on either side
@@ -163,7 +165,7 @@ async fn base_level_tile_matches_the_resident_las_source() {
 #[tokio::test]
 async fn coarse_tile_reads_a_subset_of_the_base_level() {
     let dir = tempfile::tempdir().unwrap();
-    let copc = CopcSrc::open_path(write_copc(dir.path()), Crs::web_mercator()).unwrap();
+    let copc = CopcSrc::open_path(write_copc(dir.path()), Some(Crs::web_mercator())).unwrap();
     let coarse = tile(&copc.grid(), deepest_level() - 1, 0, 0);
     let fine = WindowReq {
         resolution: copc.grid().base_resolution,
@@ -223,7 +225,7 @@ impl RangeRead for RecordingRange {
 async fn bytes_fetched(req: impl Fn(&GridSpec) -> WindowReq) -> u64 {
     let range = RecordingRange::new();
     let fetched = range.fetched.clone();
-    let src = CopcSrc::open(range, Crs::web_mercator()).unwrap();
+    let src = CopcSrc::open(range, Some(Crs::web_mercator())).unwrap();
     let before = fetched.load(Ordering::SeqCst);
     pull(&src, &req(&src.grid())).await;
     fetched.load(Ordering::SeqCst) - before
@@ -277,14 +279,117 @@ async fn remote_tile_matches_the_local_file() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let url = format!("http://{address}/lattice.copc.laz");
-    let remote = tokio::task::spawn_blocking(move || CopcSrc::open_url(url, Crs::web_mercator()))
-        .await
-        .unwrap()
-        .unwrap();
+    let remote =
+        tokio::task::spawn_blocking(move || CopcSrc::open_url(url, Some(Crs::web_mercator())))
+            .await
+            .unwrap()
+            .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let local = CopcSrc::open_path(write_copc(dir.path()), Crs::web_mercator()).unwrap();
+    let local = CopcSrc::open_path(write_copc(dir.path()), Some(Crs::web_mercator())).unwrap();
     let req = tile(&local.grid(), 0, 1, 1);
     let from_remote = pull(&remote, &req).await;
     assert!(!from_remote.is_empty());
     assert_eq!(from_remote, pull(&local, &req).await);
+}
+
+const CUSTOM_LAMBERT_WKT: &str = r#"PROJCS["Custom Lambert",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",31.5],PARAMETER["standard_parallel_2",47.25],PARAMETER["latitude_of_origin",39],PARAMETER["central_meridian",-91.75],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+const NAD83_WKT: &str = r#"GEOGCS["NAD83",DATUM["North_American_Datum_1983",SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4269"]]"#;
+
+struct FieldsSource(Vec<CopcPointFields>);
+
+impl CopcPointSource for FieldsSource {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn xyz(&self, index: usize) -> copc_core::Result<(f64, f64, f64)> {
+        let point = &self.0[index];
+        Ok((point.x, point.y, point.z))
+    }
+
+    fn fields_into(&self, index: usize, out: &mut CopcPointFields) -> copc_core::Result<()> {
+        out.clone_from(&self.0[index]);
+        Ok(())
+    }
+}
+
+fn write_copc_with_wkt(dir: &Path, wkt: &str) -> PathBuf {
+    let points: Vec<CopcPointFields> = (0..16)
+        .map(|i| {
+            let f = f64::from(i);
+            CopcPointFields {
+                x: f,
+                y: (f * 3.0) % 7.0,
+                z: f / 2.0,
+                return_number: 1,
+                number_of_returns: 1,
+                ..CopcPointFields::default()
+            }
+        })
+        .collect();
+    let mut bounds = Bounds::point(points[0].x, points[0].y, points[0].z);
+    for point in &points {
+        bounds.extend(point.x, point.y, point.z);
+    }
+    let mut metadata = CopcWriteMetadata::default();
+    metadata.wkt_crs = Some(wkt.to_string());
+    let path = dir.join("crs.copc.laz");
+    copc_writer::write_source(
+        &path,
+        &FieldsSource(points),
+        false,
+        bounds,
+        &CopcWriterParams::default(),
+        &metadata,
+    )
+    .unwrap();
+    path
+}
+
+async fn chunk_crs(src: &impl Source) -> Crs {
+    let req = WindowReq {
+        bbox: src.extent().unwrap(),
+        resolution: src.grid().base_resolution,
+        time: None,
+    };
+    src.read(&req).await.unwrap().into_points().unwrap().crs
+}
+
+#[tokio::test]
+async fn a_codeless_wkt_crs_comes_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_copc_with_wkt(dir.path(), CUSTOM_LAMBERT_WKT);
+    let copc = CopcSrc::open_path(path, None).unwrap();
+    let crs = chunk_crs(&copc).await;
+    assert_eq!(crs.epsg(), None);
+    assert_eq!(crs, Crs::parse(CUSTOM_LAMBERT_WKT).unwrap());
+}
+
+#[tokio::test]
+async fn an_epsg_authority_in_the_file_wkt_gives_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_copc_with_wkt(dir.path(), NAD83_WKT);
+    let copc = CopcSrc::open_path(path, None).unwrap();
+    assert_eq!(chunk_crs(&copc).await.epsg(), Some(4269));
+}
+
+#[tokio::test]
+async fn a_passed_crs_wins_over_the_file_wkt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_copc_with_wkt(dir.path(), CUSTOM_LAMBERT_WKT);
+    let copc = CopcSrc::open_path(path, Some(Crs::web_mercator())).unwrap();
+    assert_eq!(chunk_crs(&copc).await, Crs::web_mercator());
+}
+
+#[test]
+fn a_file_without_a_wkt_crs_needs_one_passed() {
+    let dir = tempfile::tempdir().unwrap();
+    // the lattice comes from a las 1.2 file with no crs, so copc-writer leaves its wkt record empty
+    let path = write_copc(dir.path());
+    let error = CopcSrc::open_path(&path, None)
+        .err()
+        .expect("a copc file with no wkt crs opened without a crs")
+        .to_string();
+    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(error.contains("pass a crs"), "{error}");
 }

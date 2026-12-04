@@ -46,7 +46,7 @@ struct CopcDataset<S: RangeRead> {
 
 impl<S: RangeRead + Clone + Send + Sync + 'static> CopcSrc<S> {
     // blocking, call it off the async runtime when one is running
-    pub fn open(source: S, crs: Crs) -> Result<Self> {
+    pub fn open(source: S, crs: Option<Crs>) -> Result<Self> {
         Self::open_with(
             "copc".into(),
             None,
@@ -57,7 +57,7 @@ impl<S: RangeRead + Clone + Send + Sync + 'static> CopcSrc<S> {
 }
 
 impl CopcSrc<File> {
-    pub fn open_path(path: impl AsRef<Path>, crs: Crs) -> Result<Self> {
+    pub fn open_path(path: impl AsRef<Path>, crs: Option<Crs>) -> Result<Self> {
         let path: PathBuf = path.as_ref().to_path_buf();
         let name = path.display().to_string();
         let opener_name = name.clone();
@@ -75,23 +75,41 @@ impl CopcSrc<File> {
 
 impl CopcSrc<CopcHttpRange> {
     // blocking like `open`, and the fetches run on the cog transport's runtime
-    pub fn open_url(url: impl Into<String>, crs: Crs) -> Result<Self> {
+    pub fn open_url(url: impl Into<String>, crs: Option<Crs>) -> Result<Self> {
         let url = url.into();
         let source = CopcHttpRange::new(&url)?;
         Self::open_with(url, None, Box::new(move || Ok(source.clone())), crs)
     }
 }
 
+fn file_crs(name: &str, wkt: Option<&[u8]>) -> Result<Crs> {
+    // copc forbids geotiff geokeys, and pdal's CopcReader::fetchSrsVlrs reads only the wkt records
+    let wkt = wkt.ok_or_else(|| {
+        Error::Source(format!(
+            "{name}: the copc file has no wkt crs record, pass a crs"
+        ))
+    })?;
+    let wkt = std::str::from_utf8(wkt).map_err(|e| {
+        Error::Source(format!(
+            "{name}: the wkt crs record is not utf-8: {e}, pass a crs"
+        ))
+    })?;
+    Crs::parse(wkt).map_err(|e| Error::Source(format!("{name}: {e}, pass a crs")))
+}
+
 impl<S: RangeRead + Send + 'static> CopcSrc<S> {
-    // the crs comes from the caller since nothing in the org parses the file's wkt vlr
     fn open_with(
         name: String,
         path: Option<PathBuf>,
         open_source: SourceOpener<S>,
-        crs: Crs,
+        crs: Option<Crs>,
     ) -> Result<Self> {
         let named = |e: copc_core::Error| Error::Source(format!("{name}: {e}"));
         let mut reader = CopcRangeReader::open(open_source()?).map_err(named)?;
+        let crs = match crs {
+            Some(crs) => crs,
+            None => file_crs(&name, reader.wkt_crs())?,
+        };
         let deepest = reader
             .hierarchy_for(PointQuery::all())
             .map_err(named)?

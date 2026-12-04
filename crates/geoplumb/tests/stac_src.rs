@@ -19,6 +19,8 @@ use geoplumb::elements::{
 };
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
 use projicio_core::Coord3d;
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::iso19111::{Criterion, WktDialect, WktLayout};
 use terrano_core::{
     BandedRaster, CogParams, GeoKeyDirectory, Raster, SampleFormat, write_cog, write_cog_bands,
 };
@@ -247,6 +249,10 @@ async fn start_mock_with(build: impl FnOnce(&str) -> Scene) -> (String, Arc<Mock
 }
 
 async fn start_mock() -> (String, Arc<Mock>) {
+    start_mock_declaring(|_| {}).await
+}
+
+async fn start_mock_declaring(declare: impl Fn(&mut serde_json::Value)) -> (String, Arc<Mock>) {
     start_mock_with(|base| {
         let mut cogs = std::collections::HashMap::new();
         // the 2024 pair covers lon 7.0..7.3 (with a nodata hole) and 7.3..7.6
@@ -254,7 +260,7 @@ async fn start_mock() -> (String, Arc<Mock>) {
         cogs.insert("right.tif".into(), cog(300, 300, 400, 0.0, false));
         // the 2020 item covers everything, values shifted so wins are visible
         cogs.insert("old.tif".into(), cog(0, 600, 400, 1000.0, false));
-        let features = vec![
+        let mut features = vec![
             item(
                 "old",
                 "2020-01-01T00:00:00Z",
@@ -277,6 +283,9 @@ async fn start_mock() -> (String, Arc<Mock>) {
                 4326,
             ),
         ];
+        for feature in &mut features {
+            declare(feature);
+        }
         (cogs, features)
     })
     .await
@@ -448,6 +457,27 @@ async fn recent_items_win_and_old_fills_their_holes() {
     let engine = Engine::new(g, 64 << 20).unwrap();
     let chunk = engine.pull(n, SEAM).await.unwrap().into_raster().unwrap();
     assert_seam_mosaic(&chunk);
+}
+
+fn without_projection_fields(f: &mut serde_json::Value) {
+    f["properties"].as_object_mut().unwrap().remove("proj:epsg");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_with_no_crs_field_is_skipped_and_the_rest_composite() {
+    let (base, _mock) = start_mock_declaring(|f| {
+        if f["id"] == "old" {
+            without_projection_fields(f);
+        }
+    })
+    .await;
+    let src = open_src(&base).await;
+    assert_eq!(src.item_count(), 2, "the item with no crs was kept");
+    let chunk = src.read(&SEAM).await.unwrap().into_raster().unwrap();
+    assert_seam_at(&chunk, |in_hole| match in_hole {
+        true => f64::NAN,
+        false => 0.0,
+    });
 }
 
 /// a pull carrying an interval overrides the source's own datetime, and
@@ -1787,13 +1817,19 @@ impl UtmGrid {
 /// the grid on zone 32 and holes out rows 100..120, the zone 33 item covers
 /// all of it plus a margin, shifted so a warped pixel is recognisable
 async fn start_mixed_crs_mock() -> (String, UtmGrid) {
+    start_mixed_crs_mock_declaring(|_, _| {}).await
+}
+
+async fn start_mixed_crs_mock_declaring(
+    declare: impl Fn(&mut serde_json::Value, u16),
+) -> (String, UtmGrid) {
     let anchor = UtmGrid::at(ZONE_32, MIXED_LON, MIXED_LAT, MIXED_COLS, MIXED_ROWS);
     let other = anchor.covering(ZONE_33, MIXED_MARGIN);
     let (base, _mock) = start_mock_with(|base| {
         let mut cogs = std::collections::HashMap::new();
         cogs.insert("zone32.tif".into(), anchor.cog(0.0, true));
         cogs.insert("zone33.tif".into(), other.cog(MIXED_SHIFT, false));
-        let features = vec![
+        let mut features = vec![
             item(
                 "zone32",
                 "2024-06-01T00:00:00Z",
@@ -1809,6 +1845,8 @@ async fn start_mixed_crs_mock() -> (String, UtmGrid) {
                 u32::from(ZONE_33),
             ),
         ];
+        declare(&mut features[0], ZONE_32);
+        declare(&mut features[1], ZONE_33);
         (cogs, features)
     })
     .await;
@@ -1843,7 +1881,10 @@ async fn an_item_in_another_crs_fills_the_anchor_items_nodata() {
     let src = open_mixed(&base).await;
     assert_eq!(src.item_count(), 2, "the zone 33 item was dropped");
     assert_eq!(*src.crs(), Crs::from_epsg(u32::from(ZONE_32)).unwrap());
+    assert_the_zone_33_item_fills_the_holed_rows(&src, &anchor).await;
+}
 
+async fn assert_the_zone_33_item_fills_the_holed_rows(src: &StacSrc, anchor: &UtmGrid) {
     // a hundred cells square over the holed rows, well inside both items
     let req = anchor.window(100, 50, 100, 100);
     let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
@@ -1860,6 +1901,60 @@ async fn an_item_in_another_crs_fills_the_anchor_items_nodata() {
         close_warped(got, elevation(lon, lat) + shift, (x, y));
     });
     assert_eq!((plain, holed), (8000, 2000), "window missed a case");
+}
+
+fn utm_without_its_code(zone: u16) -> projicio_core::iso19111::Crs {
+    let mut crs = create_coordinate_reference_system(u32::from(zone)).unwrap();
+    let projicio_core::iso19111::Crs::Projected(projected) = &mut crs else {
+        panic!("EPSG:{zone} is projected");
+    };
+    projected.identifiers.clear();
+    projected.name = format!("UTM {zone} renamed");
+    crs
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn items_without_a_code_read_their_crs_from_proj_wkt2_and_proj_projjson() {
+    let (base, anchor) = start_mixed_crs_mock_declaring(|f, zone| {
+        without_projection_fields(f);
+        let codeless = utm_without_its_code(zone);
+        match zone {
+            ZONE_32 => {
+                f["properties"]["proj:wkt2"] = codeless
+                    .to_wkt(WktDialect::Wkt2_2019, WktLayout::SingleLine)
+                    .unwrap()
+                    .into();
+            }
+            _ => {
+                f["assets"]["data"]["proj:projjson"] =
+                    serde_json::from_str(&codeless.to_projjson()).unwrap();
+            }
+        }
+    })
+    .await;
+    let src = open_mixed(&base).await;
+    assert_eq!(src.item_count(), 2, "the zone 33 item was dropped");
+    assert_eq!(src.crs().epsg(), None);
+    let anchor_crs = src.crs().projicio().unwrap();
+    assert!(
+        anchor_crs.is_equivalent_to(&utm_without_its_code(ZONE_32), Criterion::Equivalent),
+        "{anchor_crs:?}"
+    );
+    assert_the_zone_33_item_fills_the_holed_rows(&src, &anchor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_asset_proj_code_overrides_the_item_properties() {
+    let (base, anchor) = start_mixed_crs_mock_declaring(|f, zone| {
+        without_projection_fields(f);
+        f["properties"]["proj:code"] = format!("EPSG:{ZONE_32}").into();
+        f["assets"]["data"]["proj:code"] = format!("EPSG:{zone}").into();
+    })
+    .await;
+    let src = open_mixed(&base).await;
+    assert_eq!(src.item_count(), 2, "the zone 33 item was dropped");
+    assert_eq!(*src.crs(), Crs::from_epsg(u32::from(ZONE_32)).unwrap());
+    assert_the_zone_33_item_fills_the_holed_rows(&src, &anchor).await;
 }
 
 /// a window straddling the two items' coverage composites both: the zone

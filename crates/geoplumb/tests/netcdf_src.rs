@@ -7,6 +7,7 @@ use geoplumb::elements::stac::parse_rfc3339;
 use geoplumb::elements::{NetcdfSrc, Reproject};
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
+use projicio_core::Coord3d;
 
 enum Values {
     Short(Vec<i16>),
@@ -36,6 +37,7 @@ enum Attribute {
     Text(&'static str),
     Short(i16),
     Float(f32),
+    Double(f64),
 }
 
 struct Variable {
@@ -103,6 +105,7 @@ fn classic_netcdf(
                 Attribute::Text(text) => (2u32, text.len(), text.as_bytes().to_vec()),
                 Attribute::Short(v) => (3, 1, v.to_be_bytes().to_vec()),
                 Attribute::Float(v) => (5, 1, v.to_be_bytes().to_vec()),
+                Attribute::Double(v) => (6, 1, v.to_be_bytes().to_vec()),
             };
             out.extend(nc_type.to_be_bytes());
             out.extend((count as u32).to_be_bytes());
@@ -497,4 +500,217 @@ async fn a_global_grid_with_edges_on_180_keeps_its_columns() {
     let values = values.data();
     assert_eq!(values.len(), 360);
     assert_eq!((values[0], values[359]), (0.0, 100.0));
+}
+
+const UTM_32N_WKT: &str = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","32632"]]"#;
+
+fn transverse_mercator_attributes() -> Vec<(&'static str, Attribute)> {
+    // no epsg code has central meridian 9.5 and false easting 400000
+    vec![
+        ("grid_mapping_name", Attribute::Text("transverse_mercator")),
+        ("longitude_of_central_meridian", Attribute::Double(9.5)),
+        ("latitude_of_projection_origin", Attribute::Double(0.0)),
+        ("scale_factor_at_central_meridian", Attribute::Float(0.9996)),
+        ("false_easting", Attribute::Double(400_000.0)),
+        ("false_northing", Attribute::Double(0.0)),
+        ("semi_major_axis", Attribute::Double(6_378_137.0)),
+        ("inverse_flattening", Attribute::Double(298.257223563)),
+    ]
+}
+
+fn with_grid_mapping(
+    mut variables: Vec<Variable>,
+    data_variable: usize,
+    grid_mapping: Vec<(&'static str, Attribute)>,
+) -> Vec<Variable> {
+    variables[data_variable]
+        .attributes
+        .push(("grid_mapping", Attribute::Text("crs")));
+    variables.push(Variable {
+        name: "crs",
+        dimensions: vec![],
+        attributes: grid_mapping,
+        values: Values::Short(vec![0]),
+    });
+    variables
+}
+
+fn projected_variables() -> Vec<Variable> {
+    // two by two 100 m cells whose south west corner is x 400000, y 0
+    vec![
+        coordinate("y", 0, "m", vec![150.0, 50.0]),
+        coordinate("x", 1, "m", vec![400_050.0, 400_150.0]),
+        Variable {
+            name: "t",
+            dimensions: vec![0, 1],
+            attributes: vec![],
+            values: Values::Float(vec![1.0, 2.0, 3.0, 4.0]),
+        },
+    ]
+}
+
+fn projected_grid(variables: Vec<Variable>) -> Vec<u8> {
+    classic_netcdf(&[("y", 2), ("x", 2)], None, &variables)
+}
+
+fn open_t(path: &Path, crs: Option<Crs>) -> geoplumb::Result<NetcdfSrc> {
+    NetcdfSrc::open(
+        path,
+        "t",
+        &BTreeMap::new(),
+        crs,
+        None,
+        ValueKind::Continuous,
+    )
+}
+
+async fn read_projected(src: &NetcdfSrc) -> RasterChunk {
+    read(
+        src,
+        &request(Bbox::new(400_000.0, 0.0, 400_200.0, 200.0), 100.0, None),
+    )
+    .await
+}
+
+fn lon_lat(crs: &Crs, x: f64, y: f64) -> (f64, f64) {
+    let to_lon_lat = projicio_core::Transform::new(&crs.transform_input(), "EPSG:4326").unwrap();
+    let Coord3d { x: lon, y: lat, .. } = to_lon_lat.convert(Coord3d::new(x, y, 0.0)).unwrap();
+    (lon, lat)
+}
+
+#[tokio::test]
+async fn cf_grid_mapping_attributes_give_a_crs_without_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let variables = with_grid_mapping(projected_variables(), 2, transverse_mercator_attributes());
+    let path = write(dir.path(), &projected_grid(variables));
+    let src = open_t(&path, None).unwrap();
+    let chunk = read_projected(&src).await;
+    assert_eq!(chunk.crs.epsg(), None);
+    assert!(!chunk.crs.is_geographic().unwrap());
+    let (lon, lat) = lon_lat(&chunk.crs, 400_000.0, 0.0);
+    assert!(
+        (lon - 9.5).abs() < 1e-9 && lat.abs() < 1e-9,
+        "the false origin projects to {lon} {lat}"
+    );
+    assert_values(&chunk, &[1.0, 2.0, 3.0, 4.0]);
+}
+
+#[tokio::test]
+async fn a_grid_mapping_crs_wkt_with_an_authority_gives_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let variables = with_grid_mapping(
+        projected_variables(),
+        2,
+        vec![("crs_wkt", Attribute::Text(UTM_32N_WKT))],
+    );
+    let path = write(dir.path(), &projected_grid(variables));
+    let chunk = read_projected(&open_t(&path, None).unwrap()).await;
+    assert_eq!(chunk.crs.epsg(), Some(32632));
+    assert_eq!(chunk.crs, Crs::from_epsg(32632).unwrap());
+}
+
+#[tokio::test]
+async fn the_layer_crs_wins_over_the_grid_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let variables = with_grid_mapping(projected_variables(), 2, transverse_mercator_attributes());
+    let path = write(dir.path(), &projected_grid(variables));
+    let src = open_t(&path, Some(Crs::from_epsg(32632).unwrap())).unwrap();
+    let chunk = read_projected(&src).await;
+    assert_eq!(chunk.crs, Crs::from_epsg(32632).unwrap());
+}
+
+#[test]
+fn projection_coordinates_without_a_grid_mapping_or_a_crs_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), &projected_grid(projected_variables()));
+    let error = open_t(&path, None)
+        .err()
+        .expect("x/y coordinates with no crs fail");
+    let message = error.to_string();
+    assert!(message.contains("fixture.nc"), "{message}");
+    assert!(message.contains("pass a crs"), "{message}");
+}
+
+#[tokio::test]
+async fn a_latitude_longitude_grid_mapping_gives_its_datum() {
+    let dir = tempfile::tempdir().unwrap();
+    // the GRS 1980 authalic sphere, which no epsg geographic crs is
+    let variables = with_grid_mapping(
+        vec![
+            coordinate("lat", 0, "degrees_north", vec![1.0, 0.0]),
+            coordinate("lon", 1, "degrees_east", vec![0.0, 1.0]),
+            Variable {
+                name: "u",
+                dimensions: vec![0, 1],
+                attributes: vec![],
+                values: Values::Float(vec![1.0, 2.0, 3.0, 4.0]),
+            },
+        ],
+        2,
+        vec![
+            ("grid_mapping_name", Attribute::Text("latitude_longitude")),
+            ("semi_major_axis", Attribute::Double(6_371_007.0)),
+        ],
+    );
+    let bytes = classic_netcdf(&[("lat", 2), ("lon", 2)], None, &variables);
+    let path = write(dir.path(), &bytes);
+    let open = |crs: Option<Crs>| {
+        NetcdfSrc::open(
+            &path,
+            "u",
+            &BTreeMap::new(),
+            crs,
+            None,
+            ValueKind::Continuous,
+        )
+    };
+    let src = open(None).unwrap();
+    let chunk = read(&src, &request(Bbox::new(-0.5, -0.5, 1.5, 1.5), 1.0, None)).await;
+    assert_eq!(chunk.crs.epsg(), None);
+    assert!(chunk.crs.is_geographic().unwrap());
+    assert!(
+        chunk.crs.definition().contains("6371007"),
+        "{}",
+        chunk.crs.definition()
+    );
+
+    let error = open(Some(Crs::from_epsg(32632).unwrap()))
+        .err()
+        .expect("a projected crs on lat/lon coordinates fails");
+    assert!(error.to_string().contains("geographic"), "{error}");
+}
+
+#[tokio::test]
+async fn a_grid_mapping_without_a_grid_mapping_name_leaves_lat_lon_on_wgs84() {
+    let dir = tempfile::tempdir().unwrap();
+    // gdal's importFromCF1 fails on it and the netcdf driver goes on without a crs
+    let variables = with_grid_mapping(
+        vec![
+            coordinate("lat", 0, "degrees_north", vec![1.0, 0.0]),
+            coordinate("lon", 1, "degrees_east", vec![0.0, 1.0]),
+            Variable {
+                name: "u",
+                dimensions: vec![0, 1],
+                attributes: vec![],
+                values: Values::Float(vec![1.0, 2.0, 3.0, 4.0]),
+            },
+        ],
+        2,
+        vec![("semi_major_axis", Attribute::Double(6_371_007.0))],
+    );
+    let path = write(
+        dir.path(),
+        &classic_netcdf(&[("lat", 2), ("lon", 2)], None, &variables),
+    );
+    let src = NetcdfSrc::open(
+        &path,
+        "u",
+        &BTreeMap::new(),
+        None,
+        None,
+        ValueKind::Continuous,
+    )
+    .unwrap();
+    let chunk = read(&src, &request(Bbox::new(-0.5, -0.5, 1.5, 1.5), 1.0, None)).await;
+    assert_eq!(chunk.crs, Crs::wgs84());
 }
