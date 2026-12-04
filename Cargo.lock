@@ -997,7 +997,7 @@ dependencies = [
 [[package]]
 name = "geotiff-reader"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/geotiff-reader?rev=34b82a5b7ca6157de261cb46dcb6389613ab0a09#34b82a5b7ca6157de261cb46dcb6389613ab0a09"
+source = "git+https://github.com/GeoLang/geotiff-reader?rev=5ae9d4455ccef25515b814a61f2d94cbd900f410#5ae9d4455ccef25515b814a61f2d94cbd900f410"
 dependencies = [
  "flate2",
  "image-webp",
@@ -1440,6 +1440,42 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "js-sys"
@@ -2144,9 +2180,10 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "projicio-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#6171a53bece2b3065ae929fe7c1a31cd8ca4a5c6"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#aa80cd94a6b7a4110626031eb6de97abb8ccaa03"
 dependencies = [
  "geotiff-reader",
+ "jiff",
  "projicio-epsg-format",
  "serde_json",
  "thiserror 2.0.21",
@@ -2155,7 +2192,7 @@ dependencies = [
 [[package]]
 name = "projicio-epsg-format"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#6171a53bece2b3065ae929fe7c1a31cd8ca4a5c6"
+source = "git+https://github.com/GeoLang/projicio.git?branch=master#aa80cd94a6b7a4110626031eb6de97abb8ccaa03"
 
 [[package]]
 name = "pyo3"
@@ -2931,7 +2968,7 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#c814f8e3d5f69304e0dbdc832b846a476d46a18b"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#adb2417c68af97bf83a74bda6c03ffcb34185d8a"
 dependencies = [
  "flate2",
  "geotiff-reader",

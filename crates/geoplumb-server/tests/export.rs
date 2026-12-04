@@ -1102,7 +1102,7 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
     let output = geoplumb(&["info", &layers]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        stderr(&output).contains("not a little-endian tiff"),
+        stderr(&output).contains("not a tiff"),
         "{}",
         stderr(&output)
     );
