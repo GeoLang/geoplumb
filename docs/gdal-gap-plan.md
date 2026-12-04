@@ -421,7 +421,7 @@ only after a proof script passes on real input, recorded in
       and `GdalSrc` serve the file's own format through export and `.tif`
       tiles, palette included. Proven on WorldCover and Copernicus GLO-30
       against `gdal_translate` and `gdalwarp` (`native-dtype.sh`).
-- [ ] 8.10 Colour ramps on png tiles, dogfooding `jung-core`'s `ColorRamp`,
+- [x] 8.10 Colour ramps on png tiles, dogfooding `jung-core`'s `ColorRamp`,
       and CRS input beyond EPSG codes in projicio.
       Built: jung-core reads gdaldem colour files (`ColorFile`) and colours
       values with them (`ValueRamp`, beside `ColorRamp` and sharing its
@@ -435,7 +435,6 @@ only after a proof script passes on real input, recorded in
       record and STAC `proj:` fields give a CRS without a code, and GeoTIFF
       and GeoPackage export write one. Proofs custom-crs.sh and
       custom-crs-sources.sh compare against GDAL.
-      Left: geodukt and panoptes move onto this geoplumb (H7).
 
 ## 9. Routine use: what makes a user pick geoplumb over GDAL
 
