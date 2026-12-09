@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use futures::{FutureExt, StreamExt};
 use terrano_core::{
-    CogParams, CogTile, TypedBand, cog_tile_order, encoded_tile, typed_tile_bytes,
-    write_cog_encoded_tiles,
+    CogParams, CogTile, Compression, Predictor, TypedBand, cog_tile_order, encoded_tile,
+    typed_tile_bytes, write_cog_encoded_tiles,
 };
 
-use crate::caps::{BandKinds, Caps, Dtype};
+use crate::caps::{BandKinds, Caps, Crs, Dtype};
 use crate::chunk::RasterChunk;
+use crate::encode::{jpeg_image, png_image, webp_image};
 use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::graph::NodeId;
@@ -17,6 +18,30 @@ use crate::resample::resample_to_grid;
 use crate::window::{Bbox, TimeInterval, WindowReq};
 
 pub const COG_TILE_PX: usize = 512;
+// gdal's GTiff driver writes 256 px tiles under TILED=YES
+const GEOTIFF_TILE_PX: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TiffLayout {
+    Cog,
+    Tiled,
+    Striped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TiffOptions {
+    pub layout: TiffLayout,
+    pub compression: Compression,
+    pub predictor: Predictor,
+}
+
+impl TiffOptions {
+    pub const DEFLATE_COG: TiffOptions = TiffOptions {
+        layout: TiffLayout::Cog,
+        compression: Compression::Deflate,
+        predictor: Predictor::None,
+    };
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExportGrid {
@@ -47,15 +72,16 @@ impl ExportGrid {
         }
     }
 
-    fn tile(&self, tile_col: usize, tile_row: usize) -> ExportGrid {
-        let first_col = tile_col * COG_TILE_PX;
-        let first_row = tile_row * COG_TILE_PX;
+    fn block(&self, params: &CogParams, tile: CogTile) -> ExportGrid {
+        let (block_width, block_height) = (params.tile_width as usize, params.tile_height as usize);
+        let first_col = tile.col * block_width;
+        let first_row = tile.row * block_height;
         ExportGrid {
             origin_x: self.origin_x + first_col as f64 * self.pixel_size,
             origin_y: self.origin_y - first_row as f64 * self.pixel_size,
             pixel_size: self.pixel_size,
-            cols: (self.cols - first_col).min(COG_TILE_PX),
-            rows: (self.rows - first_row).min(COG_TILE_PX),
+            cols: (self.cols - first_col).min(block_width),
+            rows: (self.rows - first_row).min(block_height),
         }
     }
 }
@@ -88,11 +114,17 @@ fn tile_from_chunk(chunk: &RasterChunk, tile: &ExportGrid, value_kinds: &BandKin
     resample_to_grid(chunk, &bbox, tile.cols, tile.rows, value_kinds)
 }
 
-pub async fn write_cog<W: Write + Seek + Send + 'static>(
+fn rows_per_strip(grid: &ExportGrid) -> usize {
+    // a strip of about as many pixels as a cog tile keeps each pull the size of a tile pull
+    (COG_TILE_PX * COG_TILE_PX / grid.cols).clamp(1, grid.rows)
+}
+
+pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     engine: Arc<Engine>,
     node: NodeId,
     grid: ExportGrid,
     time: Option<TimeInterval>,
+    options: TiffOptions,
     mut writer: W,
 ) -> Result<W> {
     let Caps::Raster(caps) = engine.caps(node) else {
@@ -105,16 +137,27 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
     let one_dtype = (1..bands).all(|band| caps.dtypes.band(band) == first);
     // a cog level has one sample format and one nodata value for every band
     let dtype = if one_dtype { first } else { Dtype::F64 };
+    let (block_width, block_height, levels) = match options.layout {
+        TiffLayout::Cog => (
+            COG_TILE_PX,
+            COG_TILE_PX,
+            overview_levels(grid.cols, grid.rows),
+        ),
+        TiffLayout::Tiled => (GEOTIFF_TILE_PX, GEOTIFF_TILE_PX, 0),
+        TiffLayout::Striped => (grid.cols, rows_per_strip(&grid), 0),
+    };
     let params = CogParams {
-        tile_width: COG_TILE_PX as u32,
-        tile_height: COG_TILE_PX as u32,
-        overview_levels: overview_levels(grid.cols, grid.rows),
+        tile_width: block_width as u32,
+        tile_height: block_height as u32,
+        overview_levels: levels,
         geo_keys,
         origin_x: grid.origin_x,
         origin_y: grid.origin_y,
         pixel_width: grid.pixel_size,
         pixel_height: grid.pixel_size,
-        deflate: true,
+        compression: options.compression,
+        predictor: options.predictor,
+        striped: options.layout == TiffLayout::Striped,
         format: dtype.format(),
         nodata: dtype.integer_nodata(),
         palette: engine.palette(node).map(<[[u16; 3]]>::to_vec),
@@ -137,7 +180,7 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
         let params = Arc::clone(&params);
         let value_kinds = Arc::clone(&value_kinds);
         let (task, handle) = async move {
-            let tile_grid = grid.level(tile.level).tile(tile.col, tile.row);
+            let tile_grid = grid.level(tile.level).block(&params, tile);
             let bbox = tile_grid.bbox();
             let request = WindowReq {
                 bbox,
@@ -146,7 +189,8 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
             };
             let chunk = engine.pull(node, request).await?;
             let exact = tile_from_chunk(chunk.raster()?, &tile_grid, &value_kinds);
-            Ok::<_, Error>(encoded_tile(tile_bytes(exact, dtype, &params)?, &params)?)
+            let raw = tile_bytes(exact, dtype, &params)?;
+            Ok::<_, Error>(encoded_tile(raw, bands, &params)?)
         }
         .remote_handle();
         tokio::spawn(task);
@@ -171,7 +215,7 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
     }
     drop(tiles);
     drop(sender);
-    let written = writing.await.expect("cog export task panicked");
+    let written = writing.await.expect("geotiff export task panicked");
     if let Some(error) = failed_tile {
         return Err(error);
     }
@@ -194,4 +238,65 @@ fn tile_bytes(
     };
     // typed_tile_bytes fills cells past the band edge with nodata, or nan for floats
     typed_tile_bytes(&bands, 0, 0, params)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+}
+
+pub struct EncodedImage {
+    pub image: Vec<u8>,
+    pub aux_xml: String,
+}
+
+pub async fn encoded_image(
+    engine: &Engine,
+    node: NodeId,
+    grid: ExportGrid,
+    time: Option<TimeInterval>,
+    format: ImageFormat,
+) -> Result<EncodedImage> {
+    let Caps::Raster(caps) = engine.caps(node) else {
+        return Err(Error::Kind("raster"));
+    };
+    let request = WindowReq {
+        bbox: grid.bbox(),
+        resolution: grid.pixel_size,
+        time,
+    };
+    let pulled = engine.pull(node, request).await?;
+    let chunk = tile_from_chunk(pulled.raster()?, &grid, &caps.value_kinds);
+    let image = match format {
+        ImageFormat::Png => png_image(&chunk, engine.palette(node))?,
+        ImageFormat::Jpeg => jpeg_image(&chunk)?,
+        ImageFormat::Webp => webp_image(&chunk)?,
+    };
+    Ok(EncodedImage {
+        image,
+        aux_xml: pam_dataset_xml(&grid, &caps.crs, chunk.bands.bands()),
+    })
+}
+
+fn pam_dataset_xml(grid: &ExportGrid, crs: &Crs, bands: &[TypedBand]) -> String {
+    let srs = crs
+        .transform_input()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let mut xml = format!(
+        "<PAMDataset>\n  <SRS>{srs}</SRS>\n  <GeoTransform>{}, {}, 0, {}, 0, {}</GeoTransform>\n",
+        grid.origin_x, grid.pixel_size, grid.origin_y, -grid.pixel_size
+    );
+    for (index, band) in bands.iter().enumerate() {
+        if let Some(nodata) = band.integer_nodata() {
+            xml += &format!(
+                "  <PAMRasterBand band=\"{}\">\n    <NoDataValue>{nodata}</NoDataValue>\n  </PAMRasterBand>\n",
+                index + 1
+            );
+        }
+    }
+    xml + "</PAMDataset>\n"
 }

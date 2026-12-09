@@ -15,7 +15,7 @@ use projicio_core::iso19111::authority_factory::create_coordinate_reference_syst
 use projicio_core::iso19111::{Criterion, WktDialect, WktLayout};
 use projicio_core::{Coord3d, Transform};
 use terrano_core::{
-    CogParams, CogReader, GeoKeyDirectory, RangeRead, Raster, SampleFormat, write_cog,
+    CogParams, CogReader, Compression, GeoKeyDirectory, RangeRead, Raster, SampleFormat, write_cog,
 };
 use topoi_core::Point;
 use topoi_core::geojson::{FeatureGeometry, read_geojson};
@@ -55,7 +55,7 @@ fn write_cog_of(dir: &Path, name: &str, value: impl Fn(usize, usize) -> f64) -> 
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: true,
+        compression: Compression::Deflate,
         ..CogParams::default()
     };
     let path = dir.join(name);
@@ -1038,7 +1038,7 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
             &utm_bbox,
             "EPSG:32632",
             "dem.tiff.txt",
-            ".tif for a raster layer",
+            ".webp for a raster layer",
         ),
         (
             &missing,
@@ -1121,10 +1121,11 @@ fn geoplumb_info_prints_what_the_cog_declares() {
         origin_y: 5190000.0,
         pixel_width: 20.0,
         pixel_height: 20.0,
-        deflate: true,
+        compression: Compression::Deflate,
         format: SampleFormat::U16,
         nodata: Some(0.0),
         palette: None,
+        ..CogParams::default()
     };
     let path = dir.path().join("dem-u16.tif");
     write_cog(&raster, &params, &mut std::fs::File::create(&path).unwrap()).unwrap();

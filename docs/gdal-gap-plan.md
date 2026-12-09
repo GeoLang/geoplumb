@@ -562,8 +562,9 @@ estimates in weeks and include the proof.
 Covered with a parity row: `gdalinfo` on a raster, `gdalwarp` near and
 bilinear with `-cutline`, `gdaldem hillshade` and `color-relief`,
 `gdal_contour`, `gdal_polygonize`, `gdal_viewshed`, `gdal_translate -of COG`,
-the STAC median against `gdal raster mosaic`, GeoTIFF as GDAL writes it, and
-GeoJSON, GeoPackage, shapefile and CSV I/O. Built with no parity row:
+the STAC median against `gdal raster mosaic`, GeoTIFF read and written as
+GDAL writes it, PNG, JPEG and WebP output, and GeoJSON, GeoPackage,
+shapefile and CSV I/O. Built with no parity row:
 `rasterize`, `idw`, `bandmath`, `mosaic`, `slope`, `aspect`,
 `geoplumb pyramid`, and the NetCDF classic, Zarr, GRIB2 simple packing, LAS
 and COPC readers.
@@ -583,10 +584,10 @@ and COPC readers.
       `-outsize` and `-a_nodata` as `geoplumb run` options. One to two
       weeks.
 - [ ] 10.7 `gdallocationinfo` and `gdaltindex`. Days.
-- [ ] 10.8 Plain GeoTIFF output: LZW, ZSTD, predictors 2 and 3, strips, no
+- [x] 10.8 Plain GeoTIFF output: LZW, ZSTD, predictors 2 and 3, strips, no
       overviews, as `gdal_translate -co` writes them. terrano writes deflate
       COGs only. One to two weeks.
-- [ ] 10.9 PNG, JPEG and WebP output, against `gdal_translate -of`. Under a
+- [x] 10.9 PNG, JPEG and WebP output, against `gdal_translate -of`. Under a
       week.
 - [ ] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
       week.

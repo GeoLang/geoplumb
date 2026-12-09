@@ -25,8 +25,8 @@ use rusqlite::types::Value;
 use shapefile::PolygonRing;
 use shapefile::dbase::{FieldValue, Record, TableWriterBuilder};
 use terrano_core::{
-    BandedRaster, CogParams, CogReader, GeoKeyDirectory, GeoTiffMetadata, Raster, write_cog,
-    write_cog_bands,
+    BandedRaster, CogParams, CogReader, Compression, GeoKeyDirectory, GeoTiffMetadata, Raster,
+    write_cog, write_cog_bands,
 };
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
@@ -61,7 +61,7 @@ fn cog_params() -> CogParams {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: true,
+        compression: Compression::Deflate,
         ..CogParams::default()
     }
 }

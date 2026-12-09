@@ -11,7 +11,7 @@ use axum::http::{Request, StatusCode, header};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
 use serde_json::{Value, json};
-use terrano_core::{CogParams, GeoKeyDirectory, Raster, write_cog};
+use terrano_core::{CogParams, Compression, GeoKeyDirectory, Raster, write_cog};
 use tower::ServiceExt;
 
 const WIDTH: usize = 600;
@@ -73,7 +73,7 @@ fn split_cog() -> Vec<u8> {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: true,
+        compression: Compression::Deflate,
         ..CogParams::default()
     };
     let mut buf = std::io::Cursor::new(Vec::new());

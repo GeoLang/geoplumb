@@ -5,14 +5,25 @@ use crate::caps::Dtype;
 use crate::chunk::RasterChunk;
 use crate::elements::ColorRelief;
 use crate::error::{Error, Result};
-use terrano_core::{CogParams, TypedBand, typed_tile_bytes, write_cog_tiles};
+use terrano_core::{
+    CogParams, Compression, Predictor, TypedBand, typed_tile_bytes, write_cog_tiles,
+};
 
-fn encoded_png(chunk: &RasterChunk, color: png::ColorType, pixels: &[u8]) -> Result<Vec<u8>> {
+fn encoded_png(
+    chunk: &RasterChunk,
+    color: png::ColorType,
+    depth: png::BitDepth,
+    palette: Option<Vec<u8>>,
+    pixels: &[u8],
+) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, chunk.width() as u32, chunk.height() as u32);
         enc.set_color(color);
-        enc.set_depth(png::BitDepth::Eight);
+        enc.set_depth(depth);
+        if let Some(palette) = palette {
+            enc.set_palette(palette);
+        }
         let mut writer = enc
             .write_header()
             .map_err(|e| Error::Source(format!("png header: {e}")))?;
@@ -44,15 +55,27 @@ pub fn png_gray(chunk: &RasterChunk, min: f64, max: f64) -> Result<Vec<u8>> {
             }
         }
     }
-    encoded_png(chunk, png::ColorType::GrayscaleAlpha, &pixels)
+    encoded_png(
+        chunk,
+        png::ColorType::GrayscaleAlpha,
+        png::BitDepth::Eight,
+        None,
+        &pixels,
+    )
 }
 
 pub fn png_color_relief(chunk: &RasterChunk, relief: &ColorRelief) -> Result<Vec<u8>> {
     let pixels = relief.rgba(first_band(chunk)?)?;
-    encoded_png(chunk, png::ColorType::Rgba, pixels.as_flattened())
+    encoded_png(
+        chunk,
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        None,
+        pixels.as_flattened(),
+    )
 }
 
-pub fn png_rgba(chunk: &RasterChunk) -> Result<Vec<u8>> {
+fn interleaved_u8(chunk: &RasterChunk, image: &str) -> Result<Vec<u8>> {
     let channels = chunk
         .bands
         .bands()
@@ -60,21 +83,143 @@ pub fn png_rgba(chunk: &RasterChunk) -> Result<Vec<u8>> {
         .map(|band| match band {
             TypedBand::U8 { samples, .. } => Ok(samples.values()),
             other => Err(Error::InvalidGraph(format!(
-                "an rgba png takes u8 bands, got {}",
+                "{image} takes u8 bands, got {}",
                 other.format().name()
             ))),
         })
         .collect::<Result<Vec<&[u8]>>>()?;
-    let [r, g, b, a] = channels.as_slice() else {
+    Ok((0..chunk.width() * chunk.height())
+        .flat_map(|index| channels.iter().map(move |channel| channel[index]))
+        .collect())
+}
+
+pub fn png_rgba(chunk: &RasterChunk) -> Result<Vec<u8>> {
+    let pixels = interleaved_u8(chunk, "an rgba png")?;
+    let bands = chunk.bands.bands().len();
+    if bands != 4 {
         return Err(Error::InvalidGraph(format!(
-            "an rgba png takes four bands, got {}",
-            channels.len()
+            "an rgba png takes four bands, got {bands}"
         )));
+    }
+    encoded_png(
+        chunk,
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        None,
+        &pixels,
+    )
+}
+
+pub fn png_image(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<u8>> {
+    let bands = chunk.bands.bands();
+    let color = match bands.len() {
+        1 if palette.is_some() => png::ColorType::Indexed,
+        1 => png::ColorType::Grayscale,
+        2 => png::ColorType::GrayscaleAlpha,
+        3 => png::ColorType::Rgb,
+        4 => png::ColorType::Rgba,
+        count => {
+            return Err(Error::InvalidGraph(format!(
+                "a png takes one to four bands, got {count}"
+            )));
+        }
     };
-    let pixels: Vec<u8> = (0..chunk.width() * chunk.height())
-        .flat_map(|index| [r[index], g[index], b[index], a[index]])
+    let u16_channels: Option<Vec<&[u16]>> = bands
+        .iter()
+        .map(|band| match band {
+            TypedBand::U16 { samples, .. } => Some(samples.values()),
+            _ => None,
+        })
         .collect();
-    encoded_png(chunk, png::ColorType::Rgba, &pixels)
+    let Some(channels) = u16_channels else {
+        // tiff ColorMap entries run to 65535 and png PLTE entries to 255
+        let palette = palette.map(|palette| {
+            palette
+                .iter()
+                .flat_map(|entry| entry.map(|channel| (channel / 257) as u8))
+                .collect()
+        });
+        let pixels = interleaved_u8(chunk, "a png")?;
+        return encoded_png(chunk, color, png::BitDepth::Eight, palette, &pixels);
+    };
+    if palette.is_some() {
+        return Err(Error::InvalidGraph(
+            "a png palette indexes u8 samples, this band is u16".into(),
+        ));
+    }
+    // png stores 16 bit samples big-endian
+    let pixels: Vec<u8> = (0..chunk.width() * chunk.height())
+        .flat_map(|index| {
+            channels
+                .iter()
+                .flat_map(move |channel| channel[index].to_be_bytes())
+        })
+        .collect();
+    encoded_png(chunk, color, png::BitDepth::Sixteen, None, &pixels)
+}
+
+pub fn jpeg_image(chunk: &RasterChunk) -> Result<Vec<u8>> {
+    let pixels = interleaved_u8(chunk, "a jpeg")?;
+    let (format, subsampling) = match chunk.bands.bands().len() {
+        1 => (turbojpeg::PixelFormat::GRAY, turbojpeg::Subsamp::Gray),
+        // libjpeg's defaults, which gdal's JPEG driver keeps, subsample chroma 2 by 2
+        3 => (turbojpeg::PixelFormat::RGB, turbojpeg::Subsamp::Sub2x2),
+        count => {
+            return Err(Error::InvalidGraph(format!(
+                "a jpeg takes one or three bands, got {count}"
+            )));
+        }
+    };
+    let image = turbojpeg::Image {
+        pixels: pixels.as_slice(),
+        width: chunk.width(),
+        pitch: chunk.width() * format.size(),
+        height: chunk.height(),
+        format,
+    };
+    // gdal's JPEG driver writes QUALITY=75 by default
+    let jpeg = turbojpeg::compress(image, 75, subsampling)
+        .map_err(|e| Error::Write(format!("jpeg: {e}")))?;
+    Ok(jpeg.to_vec())
+}
+
+pub fn webp_image(chunk: &RasterChunk) -> Result<Vec<u8>> {
+    let pixels = interleaved_u8(chunk, "a webp")?;
+    let encode = match chunk.bands.bands().len() {
+        3 => libwebp_sys::WebPEncodeRGB,
+        4 => libwebp_sys::WebPEncodeRGBA,
+        count => {
+            return Err(Error::InvalidGraph(format!(
+                "a webp takes three or four bands, got {count}"
+            )));
+        }
+    };
+    let bands = chunk.bands.bands().len();
+    let (width, height) = (chunk.width() as i32, chunk.height() as i32);
+    let mut output = std::ptr::null_mut();
+    // gdal's WEBP driver writes lossy QUALITY=75 through this libwebp call by default
+    let written = unsafe {
+        encode(
+            pixels.as_ptr(),
+            width,
+            height,
+            width * bands as i32,
+            75.0,
+            &mut output,
+        )
+    };
+    if written == 0 {
+        return Err(Error::Write(format!(
+            "libwebp encodes no {width} x {height} image, its sides stop at 16383"
+        )));
+    }
+    // libwebp allocates output, and only WebPFree may free it
+    let image = unsafe {
+        let image = std::slice::from_raw_parts(output, written).to_vec();
+        libwebp_sys::WebPFree(output.cast());
+        image
+    };
+    Ok(image)
 }
 
 pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<u8>> {
@@ -104,7 +249,9 @@ pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<
         origin_y: chunk.bbox.max_y,
         pixel_width: chunk.resolution,
         pixel_height: chunk.resolution,
-        deflate: false,
+        compression: Compression::None,
+        predictor: Predictor::None,
+        striped: false,
         format: dtype.format(),
         nodata: dtype.integer_nodata(),
         palette: palette.map(<[[u16; 3]]>::to_vec),

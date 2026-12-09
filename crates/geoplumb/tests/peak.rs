@@ -5,10 +5,12 @@ use geoplumb::caps::{BandKinds, ValueKind};
 use geoplumb::element::Source;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::{CogSrc, MapAlgebra, Mosaic, RasterSrc, Reproject};
-use geoplumb::export::{ExportGrid, write_cog};
+use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, RasterBands, RasterChunk, WindowReq};
-use terrano_core::{BandedRaster, CogParams, CogReader, GeoKeyDirectory, Raster, UnaryOp};
+use terrano_core::{
+    BandedRaster, CogParams, CogReader, Compression, GeoKeyDirectory, Raster, UnaryOp,
+};
 
 const W: usize = 1100;
 const H: usize = 600;
@@ -120,7 +122,7 @@ fn line_cog(dir: &std::path::Path) -> std::path::PathBuf {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: false,
+        compression: Compression::None,
         ..CogParams::default()
     };
     terrano_core::write_cog(
@@ -341,10 +343,17 @@ async fn an_export_keeps_a_peak_line_on_every_overview() {
     };
     let export = |value_kind| async move {
         let (engine, node) = engine_over(Box::new(line_src(ORIGIN_X, ORIGIN_Y, value_kind)));
-        write_cog(Arc::new(engine), node, grid, None, Cursor::new(Vec::new()))
-            .await
-            .expect("the export must write")
-            .into_inner()
+        write_geotiff(
+            Arc::new(engine),
+            node,
+            grid,
+            None,
+            TiffOptions::DEFLATE_COG,
+            Cursor::new(Vec::new()),
+        )
+        .await
+        .expect("the export must write")
+        .into_inner()
     };
 
     let bytes = export(ValueKind::Peak).await;
