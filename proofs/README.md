@@ -26,6 +26,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |
+| `resampling.sh` | `geoplumb run --resampling` against `gdalwarp -r` for all ten methods, in EPSG:4326 at 2.5 arcseconds and in UTM 32N, on float32, int16 and float32 with nodata |
 | `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |

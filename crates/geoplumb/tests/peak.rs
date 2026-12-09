@@ -201,6 +201,7 @@ async fn warped_onto_mercator(mut graph: Graph, input: NodeId) -> (BandKinds, Ra
             origin_x,
             origin_y,
             resolution,
+            None,
         )),
     );
     let engine = Engine::new(graph, 64 << 20).unwrap();

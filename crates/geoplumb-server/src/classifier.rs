@@ -122,7 +122,7 @@ pub(crate) fn train_classifier(
     });
     let mut graph = graph;
     let image = add_layer_chain(&mut graph, image_layer, files)?;
-    let onto_grid = Reproject::onto_grid(training.crs.clone(), 0.0, 0.0, training.resolution);
+    let onto_grid = Reproject::onto_grid(training.crs.clone(), 0.0, 0.0, training.resolution, None);
     let node = graph.add_transform(image.node, Box::new(onto_grid));
     let engine = Engine::new(graph, DEFAULT_CACHE_BYTES).map_err(|e| e.to_string())?;
     let forest_path = files

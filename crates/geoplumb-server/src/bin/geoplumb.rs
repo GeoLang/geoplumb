@@ -45,6 +45,11 @@ enum Command {
         )]
         t: Option<String>,
         #[arg(
+            long,
+            help = "gdalwarp's -r onto the output grid of a raster layer: near, bilinear, cubic, cubicspline, lanczos, average, mode, min, max or med. Each band is resampled by its value kind when absent"
+        )]
+        resampling: Option<String>,
+        #[arg(
             short = 'o',
             long = "output",
             help = "a .tif, .geojson or .gpkg path, an existing .gpkg keeps its other layers"
@@ -153,6 +158,7 @@ async fn main() {
             crs,
             resolution,
             t,
+            resampling,
             output,
         } => {
             let query = ExportQuery {
@@ -160,6 +166,7 @@ async fn main() {
                 crs,
                 resolution,
                 t,
+                resampling,
             };
             write_layer(&layers, &layer, query, &output).await
         }
@@ -207,6 +214,7 @@ async fn main() {
                         crs,
                         resolution,
                         t,
+                        resampling: None,
                     },
                     size,
                 },

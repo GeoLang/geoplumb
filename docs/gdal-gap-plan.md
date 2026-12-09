@@ -573,7 +573,7 @@ and COPC readers.
       against `gdal_calc`, `mosaic` against `gdal_merge`, `slope` and
       `aspect` against `gdaldem`, `geoplumb pyramid` against `gdal2tiles`.
       One week.
-- [ ] 10.2 `gdalwarp -r` cubic, cubicspline, lanczos, average, mode, min,
+- [x] 10.2 `gdalwarp -r` cubic, cubicspline, lanczos, average, mode, min,
       max and med. One to two weeks.
 - [ ] 10.3 `gdaldem TRI`, `TPI` and `roughness`. Under a week.
 - [ ] 10.4 `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity`, the rest

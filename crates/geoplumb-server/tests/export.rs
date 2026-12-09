@@ -1186,6 +1186,7 @@ fn chips_query(sampling: Sampling, seed: u64, validation: f64, block: usize) -> 
                 crs: "EPSG:4326".into(),
                 resolution: CELL,
                 t: None,
+                resampling: None,
             },
             size: CHIP_PX,
         },

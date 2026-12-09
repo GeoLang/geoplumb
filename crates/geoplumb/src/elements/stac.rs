@@ -1172,7 +1172,7 @@ fn read_warped(
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
     let (origin_x, origin_y) = (reader.meta().origin_x, reader.meta().origin_y);
-    let (region, _) = inverse_window(&reprojection.from_anchor, &req.bbox, req.resolution)?;
+    let (region, _) = inverse_window(&reprojection.from_anchor, &req.bbox, req.resolution, 2.0)?;
     // the source resolution comes from the whole pull window, so a strip of
     // a chunked read picks the overview the whole window picks and two
     // strips cannot land on different ones

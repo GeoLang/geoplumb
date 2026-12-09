@@ -8,7 +8,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::Transform;
 use crate::error::{Error, Result};
-use crate::resample::{OutputGrid, resampled_band};
+use crate::resample::{OutputGrid, Resampling, ScaleWindow, resampled_band, resampled_bands};
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
@@ -22,7 +22,14 @@ use topoi_core::{
 pub struct Reproject {
     to: Crs,
     output_anchor: Option<GridAnchor>,
+    resampling: Option<GridResampling>,
     configured: Option<ConfiguredReprojection>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GridResampling {
+    pub method: Resampling,
+    pub scale_extent: Bbox,
 }
 
 struct ConfiguredReprojection {
@@ -90,17 +97,25 @@ impl Reproject {
         Reproject {
             to,
             output_anchor: None,
+            resampling: None,
             configured: None,
         }
     }
 
-    pub fn onto_grid(to: Crs, origin_x: f64, origin_y: f64, base_resolution: f64) -> Self {
+    pub fn onto_grid(
+        to: Crs,
+        origin_x: f64,
+        origin_y: f64,
+        base_resolution: f64,
+        resampling: Option<GridResampling>,
+    ) -> Self {
         Reproject {
             output_anchor: Some(GridAnchor {
                 origin_x,
                 origin_y,
                 base_resolution,
             }),
+            resampling,
             ..Reproject::new(to)
         }
     }
@@ -225,18 +240,22 @@ pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f6
 }
 
 /// the source window a warp reads to fill `bbox` at `resolution`: the
-/// inverse-projected envelope widened for the bilinear kernel, and the
-/// source resolution the local scale factor asks for
+/// inverse-projected envelope widened by `margin_cells` for the kernel, and
+/// the source resolution the local scale factor asks for
 pub(crate) fn inverse_window(
     inverse: &projicio_core::Transform,
     bbox: &Bbox,
     resolution: f64,
+    margin_cells: f64,
 ) -> Result<(Bbox, f64)> {
     let envelope = envelope(inverse, bbox, resolution / 2.0)?;
     let cx = (bbox.min_x + bbox.max_x) / 2.0;
     let cy = (bbox.min_y + bbox.max_y) / 2.0;
     let source_resolution = local_scale(inverse, cx, cy, resolution)?;
-    Ok((envelope.expand(2.0 * source_resolution), source_resolution))
+    Ok((
+        envelope.expand(margin_cells * source_resolution),
+        source_resolution,
+    ))
 }
 
 pub(crate) fn warp_to_grid(
@@ -293,6 +312,50 @@ pub(crate) fn warp_to_grid(
     })
 }
 
+fn warp_by_method(
+    input: &RasterChunk,
+    out: &WindowReq,
+    inverse: &projicio_core::Transform,
+    to: &Crs,
+    resampling: GridResampling,
+) -> Result<RasterChunk> {
+    let res = out.resolution;
+    let cols = (out.bbox.width() / res).round() as usize;
+    let rows = (out.bbox.height() / res).round() as usize;
+    let to_input_pixel = |col: f64, row: f64| {
+        let output_point =
+            Coord3d::new(out.bbox.min_x + col * res, out.bbox.max_y - row * res, 0.0);
+        let point = inverse.convert(output_point).ok()?;
+        (!point.x.is_nan() && !point.y.is_nan()).then(|| {
+            (
+                (point.x - input.bbox.min_x) / input.resolution,
+                (input.bbox.max_y - point.y) / input.resolution,
+            )
+        })
+    };
+    let extent = resampling.scale_extent;
+    let scale_window = ScaleWindow {
+        first_column: (extent.min_x - out.bbox.min_x) / res,
+        first_row: (out.bbox.max_y - extent.max_y) / res,
+        columns: ((extent.width() / res).round() as usize).max(1),
+        rows: ((extent.height() / res).round() as usize).max(1),
+    };
+    let bands = resampled_bands(
+        resampling.method,
+        input,
+        (cols, rows),
+        res,
+        &scale_window,
+        to_input_pixel,
+    );
+    Ok(RasterChunk {
+        bands: RasterBands::new(bands)?,
+        bbox: out.bbox,
+        resolution: res,
+        crs: to.clone(),
+    })
+}
+
 /// canonical grid anchors for the common target crs
 fn canonical_origin(crs: &Crs) -> Option<(f64, f64)> {
     if *crs == Crs::web_mercator() {
@@ -306,10 +369,14 @@ fn canonical_origin(crs: &Crs) -> Option<(f64, f64)> {
 
 impl Transform for Reproject {
     fn identity(&self) -> String {
+        let resampling = self
+            .resampling
+            .map(|resampling| format!(" resampling={resampling:?}"))
+            .unwrap_or_default();
         match self.output_anchor {
-            None => format!("Reproject to={:?}", self.to),
+            None => format!("Reproject to={:?}{resampling}", self.to),
             Some(anchor) => format!(
-                "Reproject to={:?} grid={},{},{}",
+                "Reproject to={:?} grid={},{},{}{resampling}",
                 self.to, anchor.origin_x, anchor.origin_y, anchor.base_resolution
             ),
         }
@@ -331,6 +398,12 @@ impl Transform for Reproject {
             Caps::Raster(raster) => ReprojectedKind::Raster {
                 value_kinds: raster.value_kinds.clone(),
             },
+            Caps::Vector(_) if self.resampling.is_some() => {
+                return Err(Error::InvalidGraph(
+                    "a resampling method applies to a raster, and the input is features"
+                        .to_string(),
+                ));
+            }
             Caps::Vector(_) => ReprojectedKind::Vector {
                 latitude_band: latitude_band(from, to)?,
             },
@@ -423,8 +496,15 @@ impl Transform for Reproject {
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
-        let (bbox, resolution) =
-            inverse_window(&self.configured().inverse, &out.bbox, out.resolution)?;
+        let margin_cells = self
+            .resampling
+            .map_or(2.0, |resampling| resampling.method.margin_cells());
+        let (bbox, resolution) = inverse_window(
+            &self.configured().inverse,
+            &out.bbox,
+            out.resolution,
+            margin_cells,
+        )?;
         Ok(out.with_window(bbox, resolution))
     }
 
@@ -439,13 +519,22 @@ impl Transform for Reproject {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let configured = self.configured();
         match &configured.kind {
-            ReprojectedKind::Raster { value_kinds } => warp_to_grid(
-                input.raster()?,
-                out,
-                &configured.inverse,
-                &self.to,
-                value_kinds,
-            )
+            ReprojectedKind::Raster { value_kinds } => match self.resampling {
+                None => warp_to_grid(
+                    input.raster()?,
+                    out,
+                    &configured.inverse,
+                    &self.to,
+                    value_kinds,
+                ),
+                Some(resampling) => warp_by_method(
+                    input.raster()?,
+                    out,
+                    &configured.inverse,
+                    &self.to,
+                    resampling,
+                ),
+            }
             .map(Chunk::Raster),
             ReprojectedKind::Vector { latitude_band } => project_features(
                 input.vector()?,

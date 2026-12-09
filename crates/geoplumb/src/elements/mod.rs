@@ -60,7 +60,7 @@ pub use mosaic::Mosaic;
 pub use netcdf::NetcdfSrc;
 pub use points::{IdwGrid, LasSrc};
 pub use raster_vector::{Contours, Polygonize};
-pub use reproject::Reproject;
+pub use reproject::{GridResampling, Reproject};
 pub use shapefile_reader::read_shapefile;
 pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};

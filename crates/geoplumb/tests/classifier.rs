@@ -91,7 +91,7 @@ fn training_engine() -> (Engine, NodeId) {
     let source = graph.add_source(Box::new(image()));
     let node = graph.add_transform(
         source,
-        Box::new(Reproject::onto_grid(utm_32n(), 0.0, 0.0, 1.0)),
+        Box::new(Reproject::onto_grid(utm_32n(), 0.0, 0.0, 1.0, None)),
     );
     (Engine::new(graph, 64 << 20).unwrap(), node)
 }

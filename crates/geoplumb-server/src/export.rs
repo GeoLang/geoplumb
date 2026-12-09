@@ -6,8 +6,9 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use geoplumb::elements::Reproject;
+use geoplumb::elements::{GridResampling, Reproject};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, write_cog};
+use geoplumb::resample::Resampling;
 use geoplumb::{Bbox, Caps, Crs, Engine, NodeId, TimeInterval};
 use projicio_core::Transform;
 use serde::Deserialize;
@@ -33,6 +34,7 @@ pub struct ExportQuery {
     pub crs: String,
     pub resolution: f64,
     pub t: Option<String>,
+    pub resampling: Option<String>,
 }
 
 #[derive(Clone)]
@@ -40,6 +42,7 @@ pub(crate) struct Plan {
     pub(crate) crs: Crs,
     pub(crate) grid: ExportGrid,
     pub(crate) time: Option<TimeInterval>,
+    pub(crate) resampling: Option<Resampling>,
 }
 
 impl Plan {
@@ -53,6 +56,7 @@ impl Plan {
             ));
         }
         let crs = parse_crs(&query.crs, chain_crs)?;
+        let resampling = query.resampling.as_deref().map(str::parse).transpose()?;
 
         // gdalwarp's -te with -tr rounds the pixel count and keeps at least one
         let cols = (bbox.width() / resolution).round().max(1.0);
@@ -76,6 +80,7 @@ impl Plan {
                 rows: rows as usize,
             },
             time,
+            resampling,
         })
     }
 }
@@ -91,7 +96,7 @@ pub(crate) fn engine_onto_grid(
         chain_crs,
         ..
     } = layer_graph;
-    let node = if plan.crs == chain_crs {
+    let node = if plan.crs == chain_crs && plan.resampling.is_none() {
         node
     } else {
         let onto_grid = Reproject::onto_grid(
@@ -99,6 +104,10 @@ pub(crate) fn engine_onto_grid(
             plan.grid.origin_x,
             plan.grid.origin_y,
             plan.grid.pixel_size,
+            plan.resampling.map(|method| GridResampling {
+                method,
+                scale_extent: plan.grid.bbox(),
+            }),
         );
         graph.add_transform(node, Box::new(onto_grid))
     };
