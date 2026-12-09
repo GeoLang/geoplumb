@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use geoplumb::Crs;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::geometry_envelope;
-use geoplumb::elements::{GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::elements::{FlatgeobufSrc, GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::{Bbox, Crs, Source};
 use serde_json::Value;
 use topoi_core::geojson::{FeatureCollection, read_geojson};
 
@@ -44,6 +44,40 @@ impl FieldType {
     }
 }
 
+fn summary_text<'a>(
+    name: &str,
+    geometry: &str,
+    features: u64,
+    extent: Option<Bbox>,
+    crs: Option<&Crs>,
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let extent = match extent {
+        Some(extent) => format!(
+            "{}, {}, {}, {}",
+            extent.min_x, extent.min_y, extent.max_x, extent.max_y
+        ),
+        None => "none".to_string(),
+    };
+    let mut lines = vec![
+        format!("layer: {name}"),
+        format!("geometry: {geometry}"),
+        format!("features: {features}"),
+        format!("extent: {extent}"),
+        format!(
+            "crs: {}",
+            crs.map_or("none".to_string(), |crs| crs.to_string())
+        ),
+        "fields:".to_string(),
+    ];
+    lines.extend(
+        fields
+            .into_iter()
+            .map(|(field, kind)| format!("- {field}: {kind}")),
+    );
+    lines.join("\n") + "\n"
+}
+
 fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) -> String {
     let geometries: Vec<_> = collection
         .features
@@ -61,14 +95,15 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
         .iter()
         .map(|geometry| geometry_envelope(geometry))
         .filter(|envelope| envelope.min_x.is_finite())
-        .reduce(|a, b| a.union(&b));
-    let extent = match extent {
-        Some(envelope) => format!(
-            "{}, {}, {}, {}",
-            envelope.min_x, envelope.min_y, envelope.max_x, envelope.max_y
-        ),
-        None => "none".to_string(),
-    };
+        .reduce(|a, b| a.union(&b))
+        .map(|envelope| {
+            Bbox::new(
+                envelope.min_x,
+                envelope.min_y,
+                envelope.max_x,
+                envelope.max_y,
+            )
+        });
     let mut fields: BTreeMap<&str, Option<FieldType>> = BTreeMap::new();
     for feature in &collection.features {
         for (field, value) in &feature.properties {
@@ -77,25 +112,18 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
             *seen = (*seen).max(FieldType::of(value));
         }
     }
-    let mut lines = vec![
-        format!("layer: {name}"),
-        format!("geometry: {geometry}"),
-        format!("features: {}", collection.features.len()),
-        format!("extent: {extent}"),
-        format!(
-            "crs: {}",
-            crs.map_or("none".to_string(), |crs| crs.to_string())
-        ),
-        "fields:".to_string(),
-    ];
     // ogr types a field holding only nulls as a string
-    lines.extend(fields.into_iter().map(|(field, kind)| {
-        format!(
-            "- {field}: {}",
-            kind.unwrap_or(FieldType::String).ogr_name()
-        )
-    }));
-    lines.join("\n") + "\n"
+    let fields = fields
+        .into_iter()
+        .map(|(field, kind)| (field, kind.unwrap_or(FieldType::String).ogr_name()));
+    summary_text(
+        name,
+        geometry,
+        collection.features.len() as u64,
+        extent,
+        crs,
+        fields,
+    )
 }
 
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
@@ -128,6 +156,18 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         (Some("shp"), None) => {
             let (collection, crs) = read_shapefile(path, None).map_err(|e| e.to_string())?;
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
+        }
+        (Some("fgb"), None) => {
+            let source = FlatgeobufSrc::open_path(path, None).map_err(|e| e.to_string())?;
+            let fields = source.ogr_field_types().map_err(|e| e.to_string())?;
+            Ok(summary_text(
+                source.layer(),
+                source.ogr_geometry_type(),
+                source.features_count(),
+                source.extent(),
+                Some(source.crs()),
+                fields,
+            ))
         }
         (Some("gpkg"), None) => {
             let summaries = feature_tables(path)

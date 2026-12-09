@@ -177,6 +177,13 @@ pub enum SourceConfig {
         path: PathBuf,
         crs: Option<CrsConfig>,
     },
+    // a flatgeobuf file read window by window through its spatial index, from a
+    // local `path` or a `url` that answers range requests. crs defaults to the header's
+    Flatgeobuf {
+        path: Option<PathBuf>,
+        url: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -708,6 +715,9 @@ pub(crate) const COG_NEEDS_ONE_LOCATION: &str = "the cog source names exactly on
 pub(crate) const COPC_NEEDS_ONE_LOCATION: &str =
     "the copc source names exactly one of path and url";
 
+pub(crate) const FLATGEOBUF_NEEDS_ONE_LOCATION: &str =
+    "the flatgeobuf source names exactly one of path and url";
+
 pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
     "the zarr source names exactly one of path and url";
 
@@ -814,6 +824,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
             return Err("the copc source has no idw op, so the chain hands \
                         points to a png encoder that wants pixels"
                 .into());
+        }
+        SourceConfig::Flatgeobuf { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(FLATGEOBUF_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Gdal { .. } if cfg!(not(feature = "gdal")) => {
             return Err(GDAL_NOT_BUILT.into());
@@ -1140,6 +1153,7 @@ impl SourceConfig {
             | SourceConfig::Geojson { .. }
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Shapefile { .. }
+            | SourceConfig::Flatgeobuf { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }

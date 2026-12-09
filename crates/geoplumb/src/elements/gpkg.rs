@@ -12,11 +12,11 @@ use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 
 use super::file_stamp;
-use super::vector::{geometry_envelope, simplify_geometry};
+use super::vector::{geometry_envelope, window_fragments};
 use crate::caps::{
     CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern, epsg_identifier,
 };
-use crate::chunk::{Chunk, VectorChunk, VectorFeature, clip_geometry};
+use crate::chunk::{Chunk, VectorChunk, VectorFeature};
 use crate::element::Source;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
@@ -298,26 +298,7 @@ impl FeatureTable {
             pool.push(connection);
         }
         drop(pool);
-
-        let coarse = req.resolution > base_resolution;
-        let mut fragments = Vec::new();
-        for f in features? {
-            let geometry = if coarse {
-                match simplify_geometry(&f.geometry, req.resolution) {
-                    Some(g) => g,
-                    None => continue,
-                }
-            } else {
-                f.geometry
-            };
-            for geometry in clip_geometry(&geometry, &req.bbox) {
-                fragments.push(VectorFeature {
-                    id: f.id,
-                    geometry,
-                    properties: f.properties.clone(),
-                });
-            }
-        }
+        let fragments = window_fragments(features?, req, base_resolution);
         Ok(VectorChunk::new(fragments, req.bbox, req.resolution, crs))
     }
 

@@ -42,10 +42,10 @@ use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
-    FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc,
-    LiveSource, MapAlgebra, Mosaic, NetcdfSrc, OpenedSource, Polygonize, QualityMask, RasterSrc,
-    Rasterize, Reproject, Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor, VecClip,
-    VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc,
+    FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
+    LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfSrc, OpenedSource, Polygonize, QualityMask,
+    RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor,
+    VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc,
     ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
@@ -156,7 +156,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `shapefile`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `grib`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `shapefile`, `flatgeobuf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `grib`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -849,6 +849,25 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "shapefile",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Flatgeobuf { path, url, crs } => {
+            let crs = crs.as_ref().map(|crs| crs.0.clone());
+            let src = match (path, url) {
+                (Some(path), None) => FlatgeobufSrc::open_path(path, crs),
+                (None, Some(url)) => FlatgeobufSrc::open_url(url, crs),
+                _ => return Err(config::FLATGEOBUF_NEEDS_ONE_LOCATION.into()),
+            }
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "flatgeobuf",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,
