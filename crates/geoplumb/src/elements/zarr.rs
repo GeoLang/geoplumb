@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
-use futures::future::BoxFuture;
 use projicio_core::iso19111::CfAttributeValue;
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
@@ -32,21 +31,17 @@ use zarrs::storage::{
     StoreKey,
 };
 
-use crate::bands::{RasterBands, narrowed};
-use crate::caps::{
-    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
-    SetField, ValueKind,
-};
-use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Source;
-use crate::elements::cog::{HttpRange, decimate_band};
+use crate::caps::{Crs, Dtype, ValueKind};
+use crate::elements::cog::HttpRange;
 use crate::elements::netcdf::{
-    Axis, LeadingIndices, TimeSteps, coordinate_axis, grid_mapping_crs, leading_indices,
-    regular_grid, step_in, time_instants, time_pairing, time_steps,
+    Axis, LeadingIndices, coordinate_axis, grid_mapping_crs, leading_indices, regular_grid,
+    time_instants, time_pairing, time_steps,
 };
-use crate::elements::stored_grid::{CELL_TOLERANCE, StoredGrid};
+use crate::elements::stored_grid::{
+    CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks,
+};
 use crate::error::{Error, Result};
-use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
+use crate::window::{Bbox, TimeInterval};
 
 type ZarrArray = Array<dyn ReadableStorageTraits>;
 
@@ -65,25 +60,11 @@ pub struct ZarrLayer {
     pub value_kind: ValueKind,
 }
 
-pub struct ZarrSrc {
-    dataset: Arc<ZarrDataset>,
-    time: Option<TimeSteps>,
-    identity: String,
-}
+pub type ZarrSrc = GridArraySrc<ZarrBlocks>;
 
-struct ZarrDataset {
-    label: String,
+pub struct ZarrBlocks {
     array: ZarrArray,
     stored_type: StoredType,
-    grid: StoredGrid,
-    origin_x: f64,
-    origin_y: f64,
-    crs: Crs,
-    value_kind: ValueKind,
-    dtype: Dtype,
-    packing: Packing,
-    fixed_indices: Vec<usize>,
-    time_position: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -100,13 +81,7 @@ enum StoredType {
     F64,
 }
 
-struct Packing {
-    scale_factor: Option<f64>,
-    add_offset: Option<f64>,
-    missing_values: Vec<f64>,
-}
-
-impl ZarrSrc {
+impl GridArraySrc<ZarrBlocks> {
     // blocking, an http store fetches metadata and coordinates here
     pub fn open(store: &ZarrStore, layer: &ZarrLayer) -> Result<ZarrSrc> {
         let array_path = format!("/{}", layer.array.trim_start_matches('/'));
@@ -249,7 +224,7 @@ impl ZarrSrc {
             }
         };
 
-        let packing = Packing::of(&array, stored_type).map_err(named)?;
+        let packing = packing_of(&array, stored_type).map_err(named)?;
         let scaled = packing.scale_factor.is_some() || packing.add_offset.is_some();
         let dtype = match (
             stored_type.format(),
@@ -290,230 +265,43 @@ impl ZarrSrc {
             layer.datetime,
             array.metadata()
         );
-        Ok(ZarrSrc {
-            dataset: Arc::new(ZarrDataset {
+        let origin_y = north_center + cell_size / 2.0;
+        let extent = Bbox::new(
+            origin_x,
+            origin_y - grid.rows as f64 * cell_size,
+            origin_x + grid.columns as f64 * cell_size,
+            origin_y,
+        );
+        Ok(GridArraySrc::new(
+            GridArray {
                 label,
-                array,
-                stored_type,
+                blocks: ZarrBlocks { array, stored_type },
                 grid,
-                origin_x,
-                origin_y: north_center + cell_size / 2.0,
+                extent,
                 crs,
                 value_kind: layer.value_kind,
                 dtype,
                 packing,
                 fixed_indices,
                 time_position,
-            }),
+            },
             time,
             identity,
-        })
-    }
-
-    pub fn step_instants_ms(&self) -> &[i64] {
-        match &self.time {
-            Some(time) => &time.instants_ms,
-            None => &[],
-        }
-    }
-}
-
-impl Source for ZarrSrc {
-    fn identity(&self) -> String {
-        self.identity.clone()
-    }
-
-    fn constraint(&self) -> Constraint {
-        let dataset = &self.dataset;
-        Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
-            dtypes: SetField::one(BandDtypes::from(dataset.dtype)),
-            bands: SetField::one(1),
-            crs: SetField::one(dataset.crs.clone()),
-            resolution: ResRange::at_least(dataset.grid.cell_size),
-            chunk_px: SetField::Any,
-            value_kinds: SetField::one(BandKinds::from(dataset.value_kind)),
-        })))
-    }
-
-    fn grid(&self) -> GridSpec {
-        GridSpec {
-            origin_x: self.dataset.origin_x,
-            origin_y: self.dataset.origin_y,
-            base_resolution: self.dataset.grid.cell_size,
-            chunk_px: 256,
-        }
-    }
-
-    fn extent(&self) -> Option<Bbox> {
-        let dataset = &self.dataset;
-        let width = dataset.grid.columns as f64 * dataset.grid.cell_size;
-        let height = dataset.grid.rows as f64 * dataset.grid.cell_size;
-        Some(Bbox::new(
-            dataset.origin_x,
-            dataset.origin_y - height,
-            dataset.origin_x + width,
-            dataset.origin_y,
+            None,
         ))
     }
-
-    fn time_varying(&self) -> bool {
-        self.time.is_some()
-    }
-
-    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
-        let dataset = self.dataset.clone();
-        let req = *req;
-        let step = match &self.time {
-            None => Some(0),
-            Some(time) => step_in(&time.instants_ms, req.time.unwrap_or(time.datetime)),
-        };
-        Box::pin(async move {
-            crate::engine::offload(move || dataset.read_window(&req, step).map(Chunk::Raster)).await
-        })
-    }
 }
 
-impl ZarrDataset {
-    fn read_window(&self, req: &WindowReq, step: Option<usize>) -> Result<RasterChunk> {
-        let factor = (req.resolution / self.grid.cell_size).round().max(1.0) as usize;
-        let columns = (req.bbox.width() / req.resolution).round() as usize;
-        let rows = (req.bbox.height() / req.resolution).round() as usize;
-        let (fine_columns, fine_rows) = (columns * factor, rows * factor);
-        let fine_cell = req.resolution / factor as f64;
-        let fine = match step {
-            None => vec![f64::NAN; fine_columns * fine_rows],
-            Some(step) => self.window_values(req, step, (fine_columns, fine_rows), fine_cell)?,
-        };
-        let band = narrowed(self.dtype, fine_columns, fine_rows, fine_cell, fine);
-        let band = match factor {
-            1 => band,
-            _ => decimate_band(&band, factor, self.value_kind, req.resolution),
-        };
-        Ok(RasterChunk {
-            bands: RasterBands::new(vec![band])?,
-            bbox: req.bbox,
-            resolution: req.resolution,
-            crs: self.crs.clone(),
-        })
-    }
-
-    fn window_values(
-        &self,
-        req: &WindowReq,
-        step: usize,
-        (fine_columns, fine_rows): (usize, usize),
-        fine_cell: f64,
-    ) -> Result<Vec<f64>> {
-        let stored_columns: Vec<Option<usize>> = (0..fine_columns)
-            .map(|column| {
-                stored_column(
-                    &self.grid,
-                    req.bbox.min_x + (column as f64 + 0.5) * fine_cell,
-                )
-            })
-            .collect();
-        let stored_rows: Vec<Option<usize>> = (0..fine_rows)
-            .map(|row| stored_row(&self.grid, req.bbox.max_y - (row as f64 + 0.5) * fine_cell))
-            .collect();
-        let first_row = stored_rows.iter().flatten().min();
-        let last_row = stored_rows.iter().flatten().max();
-        let column_runs = contiguous_runs(&stored_columns);
-        let (Some(&first_row), Some(&last_row)) = (first_row, last_row) else {
-            return Ok(vec![f64::NAN; fine_columns * fine_rows]);
-        };
-        let row_span = first_row..last_row + 1;
-        let blocks = column_runs
+impl StoredBlocks for ZarrBlocks {
+    fn read_block(&self, subset: &[Range<usize>]) -> core::result::Result<Vec<f64>, String> {
+        let subset: Vec<Range<u64>> = subset
             .iter()
-            .map(|run| self.read_block(step, &row_span, run))
-            .collect::<Result<Vec<Vec<f64>>>>()?;
-        let column_slots: Vec<Option<(usize, usize)>> = stored_columns
-            .iter()
-            .map(|column| {
-                column.map(|column| {
-                    let run = column_runs
-                        .iter()
-                        .position(|run| run.contains(&column))
-                        .expect("every stored column is in a run");
-                    (run, column - column_runs[run].start)
-                })
-            })
+            .map(|range| range.start as u64..range.end as u64)
             .collect();
-        let mut values = Vec::with_capacity(fine_columns * fine_rows);
-        for row in &stored_rows {
-            for slot in &column_slots {
-                let value = match (row, slot) {
-                    (Some(row), Some((run, offset))) => {
-                        let width = column_runs[*run].len();
-                        self.packing
-                            .unpack(blocks[*run][(row - row_span.start) * width + offset])
-                    }
-                    _ => f64::NAN,
-                };
-                values.push(value);
-            }
-        }
-        Ok(values)
-    }
-
-    fn read_block(
-        &self,
-        step: usize,
-        rows: &Range<usize>,
-        columns: &Range<usize>,
-    ) -> Result<Vec<f64>> {
-        let mut subset: Vec<Range<u64>> = self
-            .fixed_indices
-            .iter()
-            .map(|&index| index as u64..index as u64 + 1)
-            .collect();
-        if let Some(position) = self.time_position {
-            subset[position] = step as u64..step as u64 + 1;
-        }
-        subset.push(rows.start as u64..rows.end as u64);
-        subset.push(columns.start as u64..columns.end as u64);
         self.stored_type
             .read(&self.array, &subset)
-            .map_err(|e| Error::Source(format!("{}: {e}", self.label)))
+            .map_err(|e| e.to_string())
     }
-}
-
-fn stored_index(first: f64, step: f64, count: usize, coordinate: f64) -> Option<usize> {
-    let index = ((coordinate - first) / step).round();
-    (index >= 0.0 && index < count as f64).then_some(index as usize)
-}
-
-fn stored_column(grid: &StoredGrid, x: f64) -> Option<usize> {
-    let step = match grid.columns_run_west {
-        true => -grid.cell_size,
-        false => grid.cell_size,
-    };
-    let at = |x: f64| stored_index(grid.first_column_x, step, grid.columns, x);
-    if !grid.x_is_longitude {
-        return at(x);
-    }
-    at(x).or_else(|| at(x + 360.0)).or_else(|| at(x - 360.0))
-}
-
-fn stored_row(grid: &StoredGrid, y: f64) -> Option<usize> {
-    let step = match grid.rows_run_north {
-        true => grid.cell_size,
-        false => -grid.cell_size,
-    };
-    stored_index(grid.first_row_y, step, grid.rows, y)
-}
-
-fn contiguous_runs(indices: &[Option<usize>]) -> Vec<Range<usize>> {
-    let mut sorted: Vec<usize> = indices.iter().flatten().copied().collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    for index in sorted {
-        match runs.last_mut() {
-            Some(run) if run.end == index => run.end += 1,
-            _ => runs.push(index..index + 1),
-        }
-    }
-    runs
 }
 
 impl StoredType {
@@ -584,30 +372,21 @@ fn widened<T: ElementOwned>(
         .collect())
 }
 
-impl Packing {
-    fn of(array: &ZarrArray, stored_type: StoredType) -> core::result::Result<Packing, String> {
-        let attributes = array.attributes();
-        let mut missing_values = attribute_numbers(array, "missing_value")?;
-        missing_values.extend(fill_value_attribute(array, stored_type)?);
-        // xarray masks a zarr v2 array's fill_value as its _FillValue and ignores a v3 one
-        if let ArrayMetadata::V2(metadata) = array.metadata()
-            && !attributes.contains_key("_FillValue")
-        {
-            missing_values.extend(metadata.fill_value.as_f64());
-        }
-        Ok(Packing {
-            scale_factor: single_number(array, "scale_factor")?,
-            add_offset: single_number(array, "add_offset")?,
-            missing_values,
-        })
+fn packing_of(array: &ZarrArray, stored_type: StoredType) -> core::result::Result<Packing, String> {
+    let attributes = array.attributes();
+    let mut missing_values = attribute_numbers(array, "missing_value")?;
+    missing_values.extend(fill_value_attribute(array, stored_type)?);
+    // xarray masks a zarr v2 array's fill_value as its _FillValue and ignores a v3 one
+    if let ArrayMetadata::V2(metadata) = array.metadata()
+        && !attributes.contains_key("_FillValue")
+    {
+        missing_values.extend(metadata.fill_value.as_f64());
     }
-
-    fn unpack(&self, raw: f64) -> f64 {
-        if raw.is_nan() || self.missing_values.contains(&raw) {
-            return f64::NAN;
-        }
-        raw * self.scale_factor.unwrap_or(1.0) + self.add_offset.unwrap_or(0.0)
-    }
+    Ok(Packing {
+        scale_factor: single_number(array, "scale_factor")?,
+        add_offset: single_number(array, "add_offset")?,
+        missing_values,
+    })
 }
 
 fn attribute_numbers(array: &ZarrArray, name: &str) -> core::result::Result<Vec<f64>, String> {

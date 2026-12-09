@@ -219,12 +219,11 @@ like today, by what the org already touches:
 
 - COG tile compressions beyond deflate, LZW, ZSTD, JPEG and WebP: LERC has a
   C binding crate and no pure-Rust decoder that I know of.
-- NetCDF-4 and HDF5, the largest raster gap. HDF5 is a C library with no
-  complete pure-Rust reader. Zarr is the way around it, and the EO catalogs
-  that matter publish Zarr beside NetCDF. `ZarrSrc` over `zarrs` is built
-  (8.8). zarrs is built with its pure-Rust codecs only, zstd decodes
-  through `ruzstd`, and blosc is not read. NetCDF-4 stays on GDAL
-  or is converted at ingest.
+- NetCDF-4 and HDF5, the largest raster gap. The `netcdf` source reads
+  them in pure Rust through netcdf-reader and hdf5-reader 0.13 (10.20).
+  Neither decodes zstd, blosc or bzip2 chunks, and those stay on GDAL or
+  Zarr. `ZarrSrc` over `zarrs` is built (8.8), with zstd through `ruzstd`
+  and no blosc.
 - GRIB2 complex and JPEG 2000 packing. JPEG 2000 has no pure-Rust decoder
   that I know of, so GRIB2 JPEG 2000 messages stay on a C codec or GDAL.
 - FileGDB, the one verne needs. OpenFileGDB is a documented
@@ -623,9 +622,17 @@ and COPC readers.
 - [ ] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
 - [ ] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
 - [ ] 10.19 PostGIS vector and raster read. One to two weeks.
-- [ ] 10.20 NetCDF-4 and HDF5 read. A few weeks over the HDF5 C library
-      behind a feature. No complete pure-Rust HDF5 reader is known
-      (section 7), so pure Rust is months.
+- [x] 10.20 NetCDF-4 and HDF5 read.
+      Built: the `netcdf` source reads NetCDF-4 and plain HDF5 with
+      dimension scales through netcdf-reader and hdf5-reader 0.13, pure
+      Rust, from a path or a `url` by range requests, and a pull reads only
+      the chunks its window touches. Classic files go through the same
+      reader. Proof: `proofs/netcdf4.sh`, 7 comparisons with
+      `gdal_translate NETCDF:` equal in every cell on OISST, ERA5, a
+      chunked stack and h5py files at superblock 0 and 3. Left: zstd, blosc
+      and bzip2 chunks, compound and enum variables, HDF5 datasets without
+      dimension scales, 2-D lat/lon coordinates, and a default NetCDF fill
+      value when a variable declares no `_FillValue`.
 
 The total is about 21 to 32 weeks single track. Section 8 closed about ten
 items in eight days with parallel worktrees, which puts this list at 6 to 10

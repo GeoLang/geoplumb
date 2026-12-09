@@ -34,6 +34,7 @@ copc-reader.workspace = true
 copc-core.workspace = true
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "gzip", "zlib", "crc32c", "sharding", "transpose"] }
 ruzstd = "0.9"
+netcdf-reader = { version = "=0.13.0", default-features = false, features = ["netcdf4"] }
 inventory = "0.3"
 base64 = "0.22"
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
@@ -57,6 +58,8 @@ tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tempfile = "3"
 copc-writer.workspace = true
+netcdf-writer = "0.13"
+hdf5-writer = "0.13"
 
 [[example]]
 name = "tile_server"

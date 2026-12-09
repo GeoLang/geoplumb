@@ -1,56 +1,53 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::fs::File;
-use std::io::BufReader;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use futures::future::BoxFuture;
-use projicio_core::iso19111::{self, CfAttributeValue};
-use terrano_core::Raster;
-use terrano_core::netcdf::{
-    AttributeValue, NetCdfMetadata, Variable, read_netcdf_metadata, read_netcdf_values,
+use netcdf_reader::{
+    BlockCacheStorage, NcAttrValue, NcFile, NcGroup, NcSliceInfo, NcSliceInfoElem, NcType,
+    NcVariable, RangeRequestStorage,
 };
+use projicio_core::iso19111::{self, CfAttributeValue};
+use terrano_core::RangeRead;
 
-use crate::bands::RasterBands;
-use crate::caps::{Constraint, Crs, ValueKind};
-use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Source;
-use crate::elements::RasterSrc;
-use crate::elements::file_stamp;
+use crate::caps::{Crs, Dtype, ValueKind};
+use crate::elements::HttpRange;
 use crate::elements::stac::{format_rfc3339, parse_rfc3339};
-use crate::elements::stored_grid::{CELL_TOLERANCE, StoredGrid, north_up_source};
+use crate::elements::stored_grid::{
+    CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid, north_up_extent,
+};
 use crate::error::{Error, Result};
-use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
-
-const DECODED_STEP_CAPACITY: usize = 8;
+use crate::window::TimeInterval;
 
 const GREGORIAN_START: &str = "1582-10-15T00:00:00Z";
 
-type DecodedStep = Arc<Mutex<Option<Arc<RasterSrc>>>>;
+// hdf5-reader reads metadata a few hundred bytes at a time, one http request each without this cache
+const HTTP_BLOCK_BYTES: usize = 64 << 10;
+const HTTP_BLOCK_COUNT: usize = 512;
 
-pub struct NetcdfSrc {
-    grid: Arc<NetcdfGrid>,
-    time: Option<TimeSteps>,
-    resident_step: usize,
-    resident: Arc<RasterSrc>,
-    decoded_steps: Mutex<VecDeque<(usize, DecodedStep)>>,
+pub enum NetcdfFile {
+    Path(PathBuf),
+    Url(String),
+}
+
+pub struct NetcdfLayer {
+    pub variable: String,
+    pub select: BTreeMap<String, usize>,
+    pub crs: Option<Crs>,
+    pub datetime: Option<TimeInterval>,
+    pub value_kind: ValueKind,
+}
+
+pub type NetcdfSrc = GridArraySrc<NetcdfBlocks>;
+
+pub struct NetcdfBlocks {
+    file: NcFile,
+    variable: String,
 }
 
 pub(crate) struct TimeSteps {
     pub(crate) datetime: TimeInterval,
     pub(crate) instants_ms: Vec<i64>,
-}
-
-struct NetcdfGrid {
-    path: PathBuf,
-    variable: String,
-    select: BTreeMap<String, usize>,
-    crs: Crs,
-    value_kind: ValueKind,
-    stored: StoredGrid,
-    metadata: NetCdfMetadata,
-    select_indices: Vec<usize>,
-    time_position: Option<usize>,
 }
 
 pub(crate) enum Axis {
@@ -62,42 +59,84 @@ pub(crate) enum Axis {
     Other,
 }
 
-impl NetcdfSrc {
-    pub fn open(
-        path: impl AsRef<Path>,
-        variable: &str,
-        select: &BTreeMap<String, usize>,
-        crs: Option<Crs>,
-        datetime: Option<TimeInterval>,
-        value_kind: ValueKind,
-    ) -> Result<NetcdfSrc> {
-        let path = path.as_ref();
-        let named = |detail: String| {
-            Error::Source(format!("{} variable {variable}: {detail}", path.display()))
+impl GridArraySrc<NetcdfBlocks> {
+    // blocking, a url fetches metadata and coordinates here
+    pub fn open(file: &NetcdfFile, layer: &NetcdfLayer) -> Result<NetcdfSrc> {
+        let variable_path = &layer.variable;
+        let location = match file {
+            NetcdfFile::Path(path) => path.display().to_string(),
+            NetcdfFile::Url(url) => url.clone(),
         };
-        let file = File::open(path).map_err(|e| named(e.to_string()))?;
-        let mut reader = BufReader::new(file);
-        let metadata = read_netcdf_metadata(&mut reader).map_err(|e| named(e.to_string()))?;
-        let target = metadata
-            .variables
+        let label = format!("{location} variable {variable_path}");
+        let named = |detail: String| Error::Source(format!("{label}: {detail}"));
+        let (netcdf, version, stamped_file) = match file {
+            NetcdfFile::Path(path) => (
+                NcFile::open(path).map_err(|e| named(e.to_string()))?,
+                String::new(),
+                Some(path.clone()),
+            ),
+            NetcdfFile::Url(url) => {
+                let range = HttpRange::new(url.clone());
+                let length = range.content_length()?;
+                let version = range.version()?;
+                let storage = RangeRequestStorage::new(length, move |offset, len| {
+                    range
+                        .read_range(offset, len as u64)
+                        .map_err(|e| std::io::Error::other(e.to_string()).into())
+                });
+                let cached =
+                    BlockCacheStorage::new(Arc::new(storage), HTTP_BLOCK_BYTES, HTTP_BLOCK_COUNT);
+                let netcdf =
+                    NcFile::from_storage(Arc::new(cached)).map_err(|e| named(e.to_string()))?;
+                (netcdf, version, None)
+            }
+        };
+        let root = netcdf.root_group().map_err(|e| named(e.to_string()))?;
+        let target = netcdf
+            .variable(variable_path)
+            .map_err(|e| named(e.to_string()))?;
+        if !matches!(
+            target.dtype(),
+            NcType::Byte
+                | NcType::Short
+                | NcType::Int
+                | NcType::Float
+                | NcType::Double
+                | NcType::UByte
+                | NcType::UShort
+                | NcType::UInt
+                | NcType::Int64
+                | NcType::UInt64
+        ) {
+            return Err(named(format!(
+                "holds {:?}, only integers and floats are read",
+                target.dtype()
+            )));
+        }
+        let group_path = variable_path
+            .trim_matches('/')
+            .rsplit_once('/')
+            .map_or("", |(group, _)| group);
+        let dimensions: Vec<&str> = target
+            .dimensions()
             .iter()
-            .find(|v| v.name == variable)
-            .ok_or_else(|| named("the file has no such variable".into()))?;
-        let sizes = &target.shape;
-        let dimension_count = target.dimensions.len();
+            .map(|d| d.name.as_str())
+            .collect();
+        let sizes: Vec<usize> = target.shape().iter().map(|&size| size as usize).collect();
+        let dimension_count = dimensions.len();
         if dimension_count < 2 {
             return Err(named(format!(
                 "has {dimension_count} dimensions, a grid needs y and x"
             )));
         }
-        let y_name = &target.dimensions[dimension_count - 2];
-        let x_name = &target.dimensions[dimension_count - 1];
+        let y_name = dimensions[dimension_count - 2];
+        let x_name = dimensions[dimension_count - 1];
         let coordinate_of = |dimension: &str| {
-            coordinate_variable(&metadata, dimension)
+            coordinate_variable(root, group_path, dimension)
                 .ok_or_else(|| named(format!("dimension {dimension} has no coordinate variable")))
         };
-        let x_coordinate = coordinate_of(x_name.as_str())?;
-        let y_coordinate = coordinate_of(y_name.as_str())?;
+        let (x_path, x_coordinate) = coordinate_of(x_name)?;
+        let (y_path, y_coordinate) = coordinate_of(y_name)?;
         let x_is_longitude = match (
             variable_axis(x_coordinate).map_err(named)?,
             variable_axis(y_coordinate).map_err(named)?,
@@ -111,9 +150,11 @@ impl NetcdfSrc {
                 )));
             }
         };
-        let file_crs = match (&crs, x_is_longitude) {
+        let file_crs = match (&layer.crs, x_is_longitude) {
             (Some(_), _) => None,
-            (None, true) => variable_grid_mapping_crs(&metadata, target, None).map_err(named)?,
+            (None, true) => {
+                variable_grid_mapping_crs(root, group_path, target, None).map_err(named)?
+            }
             (None, false) => {
                 // gdal passes importFromCF1 the units only when x and y agree, and importFromCF1 ignores any but these
                 let read_units = [
@@ -129,17 +170,18 @@ impl NetcdfSrc {
                     text_attribute(y_coordinate, "units").map_err(named)?,
                 ) {
                     (Some(x_units), Some(y_units))
-                        if x_units.eq_ignore_ascii_case(y_units)
-                            && read_units.iter().any(|u| u.eq_ignore_ascii_case(x_units)) =>
+                        if x_units.eq_ignore_ascii_case(&y_units)
+                            && read_units.iter().any(|u| u.eq_ignore_ascii_case(&x_units)) =>
                     {
                         Some(x_units)
                     }
                     _ => None,
                 };
-                variable_grid_mapping_crs(&metadata, target, units).map_err(named)?
+                variable_grid_mapping_crs(root, group_path, target, units.as_deref())
+                    .map_err(named)?
             }
         };
-        let crs = match (crs.or(file_crs), x_is_longitude) {
+        let crs = match (layer.crs.clone().or(file_crs), x_is_longitude) {
             (Some(crs), _) => crs,
             (None, true) => Crs::wgs84(),
             (None, false) => {
@@ -155,21 +197,29 @@ impl NetcdfSrc {
                 "lat/lon coordinates need a geographic crs, not {crs}"
             )));
         }
-        let mut values_of = |coordinate: &Variable| {
-            read_netcdf_values(&mut reader, &metadata, &coordinate.name, &[])
-                .map_err(|e| named(e.to_string()))
+        let values_of = |path: &str| -> Result<Vec<f64>> {
+            Ok(netcdf
+                .read_variable_as_f64(path)
+                .map_err(|e| named(format!("coordinate {path}: {e}")))?
+                .iter()
+                .copied()
+                .collect())
         };
-        let x_values = values_of(x_coordinate)?;
-        let y_values = values_of(y_coordinate)?;
+        let x_values = values_of(&x_path)?;
+        let y_values = values_of(&y_path)?;
         let stored =
             regular_grid(x_name, &x_values, y_name, &y_values, x_is_longitude).map_err(named)?;
+        let extent = north_up_extent(&stored).map_err(|e| named(e.to_string()))?;
 
-        let leading = &target.dimensions[..dimension_count - 2];
+        let leading: Vec<String> = dimensions[..dimension_count - 2]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
         let time_flags = leading
             .iter()
             .map(
-                |dimension| match coordinate_variable(&metadata, dimension) {
-                    Some(coordinate) => Ok(matches!(variable_axis(coordinate)?, Axis::Time)),
+                |dimension| match coordinate_variable(root, group_path, dimension) {
+                    Some((_, coordinate)) => Ok(matches!(variable_axis(coordinate)?, Axis::Time)),
                     None => Ok(false),
                 },
             )
@@ -178,89 +228,89 @@ impl NetcdfSrc {
         let LeadingIndices {
             time_position,
             fixed_indices,
-        } = leading_indices(leading, &sizes[..dimension_count - 2], &time_flags, select)
-            .map_err(named)?;
-
-        let time = match time_pairing(time_position, datetime).map_err(named)? {
+        } = leading_indices(
+            &leading,
+            &sizes[..dimension_count - 2],
+            &time_flags,
+            &layer.select,
+        )
+        .map_err(named)?;
+        let time = match time_pairing(time_position, layer.datetime).map_err(named)? {
             None => None,
             Some((position, datetime)) => {
-                let coordinate = coordinate_of(leading[position].as_str())?;
-                let values = values_of(coordinate)?;
+                let (path, coordinate) = coordinate_of(&leading[position])?;
                 let instants_ms = time_instants(
-                    &coordinate.name,
-                    text_attribute(coordinate, "units").map_err(named)?,
-                    text_attribute(coordinate, "calendar").map_err(named)?,
-                    &values,
+                    coordinate.name(),
+                    text_attribute(coordinate, "units")
+                        .map_err(named)?
+                        .as_deref(),
+                    text_attribute(coordinate, "calendar")
+                        .map_err(named)?
+                        .as_deref(),
+                    &values_of(&path)?,
                 )
                 .map_err(named)?;
                 Some(time_steps(datetime, instants_ms).map_err(named)?)
             }
         };
-        let resident_step = match &time {
-            None => 0,
-            Some(time) => {
-                step_in(&time.instants_ms, time.datetime).expect("time_steps found a step")
-            }
+        let packing = Packing {
+            scale_factor: single_number(target, "scale_factor").map_err(named)?,
+            add_offset: single_number(target, "add_offset").map_err(named)?,
+            missing_values: [
+                number_attribute(target, "missing_value").map_err(named)?,
+                single_number(target, "_FillValue")
+                    .map_err(named)?
+                    .into_iter()
+                    .collect(),
+            ]
+            .concat(),
         };
-        let grid = Arc::new(NetcdfGrid {
-            path: path.to_path_buf(),
-            variable: variable.to_string(),
-            select: select.clone(),
-            crs,
-            value_kind,
-            stored,
-            metadata: metadata.clone(),
-            select_indices: fixed_indices,
-            time_position,
-        });
-        let resident = Arc::new(grid.decode(resident_step)?);
-        Ok(NetcdfSrc {
-            grid,
+        let identity = format!(
+            "NetcdfSrc file={location:?} version={version:?} variable={variable_path:?} \
+             select={:?} crs={crs:?} value_kind={:?} datetime={:?} metadata={target:?}",
+            layer.select, layer.value_kind, layer.datetime
+        );
+        let target_path = variable_path.clone();
+        Ok(GridArraySrc::new(
+            GridArray {
+                label,
+                blocks: NetcdfBlocks {
+                    file: netcdf,
+                    variable: target_path,
+                },
+                grid: stored,
+                extent,
+                crs,
+                value_kind: layer.value_kind,
+                dtype: Dtype::F64,
+                packing,
+                fixed_indices,
+                time_position,
+            },
             time,
-            resident_step,
-            resident,
-            decoded_steps: Mutex::new(VecDeque::new()),
-        })
+            identity,
+            stamped_file,
+        ))
     }
+}
 
-    pub fn step_instants_ms(&self) -> &[i64] {
-        match &self.time {
-            Some(time) => &time.instants_ms,
-            None => &[],
-        }
-    }
-
-    fn decoded_step(&self, step: usize) -> DecodedStep {
-        let mut decoded = self.decoded_steps.lock().unwrap();
-        if let Some(position) = decoded.iter().position(|(s, _)| *s == step) {
-            let entry = decoded.remove(position).expect("position is in range");
-            decoded.push_back(entry.clone());
-            return entry.1;
-        }
-        let slot = DecodedStep::default();
-        decoded.push_back((step, slot.clone()));
-        if decoded.len() > DECODED_STEP_CAPACITY {
-            decoded.pop_front();
-        }
-        slot
-    }
-
-    async fn step_source(&self, step: usize) -> Result<Arc<RasterSrc>> {
-        if step == self.resident_step {
-            return Ok(self.resident.clone());
-        }
-        let slot = self.decoded_step(step);
-        let grid = self.grid.clone();
-        crate::engine::offload(move || -> Result<Arc<RasterSrc>> {
-            let mut decoded = slot.lock().unwrap();
-            if let Some(source) = decoded.as_ref() {
-                return Ok(source.clone());
-            }
-            let source = Arc::new(grid.decode(step)?);
-            *decoded = Some(source.clone());
-            Ok(source)
-        })
-        .await
+impl StoredBlocks for NetcdfBlocks {
+    fn read_block(&self, subset: &[Range<usize>]) -> core::result::Result<Vec<f64>, String> {
+        let selection = NcSliceInfo {
+            selections: subset
+                .iter()
+                .map(|range| NcSliceInfoElem::Slice {
+                    start: range.start as u64,
+                    end: range.end as u64,
+                    step: 1,
+                })
+                .collect(),
+        };
+        let values = self
+            .file
+            .read_variable_slice_as_f64(&self.variable, &selection)
+            .map_err(|e| e.to_string())?;
+        Ok(values.iter().copied().collect())
     }
 }
 
@@ -271,110 +321,6 @@ pub(crate) fn step_in(instants_ms: &[i64], interval: TimeInterval) -> Option<usi
         .filter(|(_, instant)| (interval.start_ms..interval.end_ms).contains(*instant))
         .max_by_key(|(step, instant)| (**instant, *step))
         .map(|(step, _)| step)
-}
-
-fn empty_window(req: &WindowReq, crs: Crs) -> Result<RasterChunk> {
-    let columns = (req.bbox.width() / req.resolution).round() as usize;
-    let rows = (req.bbox.height() / req.resolution).round() as usize;
-    let band = Raster::from_vec(
-        columns,
-        rows,
-        vec![f64::NAN; columns * rows],
-        req.resolution,
-        f64::NAN,
-    )?;
-    Ok(RasterChunk {
-        bands: RasterBands::from_rasters(vec![band])?,
-        bbox: req.bbox,
-        resolution: req.resolution,
-        crs,
-    })
-}
-
-impl Source for NetcdfSrc {
-    fn identity(&self) -> String {
-        let grid = &self.grid;
-        format!(
-            "NetcdfSrc path={:?} variable={:?} select={:?} crs={:?} value_kind={:?} datetime={:?} {}",
-            grid.path,
-            grid.variable,
-            grid.select,
-            grid.crs,
-            grid.value_kind,
-            self.time.as_ref().map(|time| time.datetime),
-            file_stamp(&grid.path)
-        )
-    }
-
-    fn constraint(&self) -> Constraint {
-        self.resident.constraint()
-    }
-
-    fn grid(&self) -> GridSpec {
-        self.resident.grid()
-    }
-
-    fn extent(&self) -> Option<Bbox> {
-        self.resident.extent()
-    }
-
-    fn time_varying(&self) -> bool {
-        self.time.is_some()
-    }
-
-    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
-        Box::pin(async move {
-            let step = match &self.time {
-                None => Some(self.resident_step),
-                Some(time) => step_in(&time.instants_ms, req.time.unwrap_or(time.datetime)),
-            };
-            let Some(step) = step else {
-                return Ok(Chunk::Raster(empty_window(req, self.grid.crs.clone())?));
-            };
-            let source = self.step_source(step).await?;
-            source.read(req).await
-        })
-    }
-}
-
-impl NetcdfGrid {
-    fn decode(&self, step: usize) -> Result<RasterSrc> {
-        let named = |detail: String| {
-            Error::Source(format!(
-                "{} variable {} step {step}: {detail}",
-                self.path.display(),
-                self.variable
-            ))
-        };
-        let file = File::open(&self.path).map_err(|e| named(e.to_string()))?;
-        let mut indices = self.select_indices.clone();
-        if let Some(position) = self.time_position {
-            indices[position] = step;
-        }
-        let values = read_netcdf_values(
-            &mut BufReader::new(file),
-            &self.metadata,
-            &self.variable,
-            &indices,
-        )
-        .map_err(|e| named(e.to_string()))?;
-        north_up_source(&values, &self.stored, self.crs.clone(), self.value_kind)
-    }
-}
-
-fn coordinate_variable<'a>(metadata: &'a NetCdfMetadata, dimension: &str) -> Option<&'a Variable> {
-    metadata
-        .variables
-        .iter()
-        .find(|v| v.name == dimension && v.dimensions.len() == 1 && v.dimensions[0] == dimension)
-}
-
-fn variable_axis(coordinate: &Variable) -> core::result::Result<Axis, String> {
-    Ok(coordinate_axis(
-        &coordinate.name,
-        text_attribute(coordinate, "standard_name")?,
-        text_attribute(coordinate, "units")?,
-    ))
 }
 
 pub(crate) fn coordinate_axis(
@@ -663,50 +609,116 @@ pub(crate) fn grid_mapping_crs(
         .map_err(|e| named(e.to_string()))
 }
 
+fn coordinate_variable<'a>(
+    root: &'a NcGroup,
+    group_path: &str,
+    dimension: &str,
+) -> Option<(String, &'a NcVariable)> {
+    // netcdf-4 lets a variable use a dimension, and its coordinate variable, from any enclosing group
+    let mut path = group_path;
+    loop {
+        if let Some(coordinate) = root.group(path)?.coordinate_variable(dimension) {
+            let coordinate_path = match path {
+                "" => dimension.to_string(),
+                _ => format!("{path}/{dimension}"),
+            };
+            return Some((coordinate_path, coordinate));
+        }
+        if path.is_empty() {
+            return None;
+        }
+        path = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+}
+
+fn variable_axis(coordinate: &NcVariable) -> core::result::Result<Axis, String> {
+    Ok(coordinate_axis(
+        coordinate.name(),
+        text_attribute(coordinate, "standard_name")?.as_deref(),
+        text_attribute(coordinate, "units")?.as_deref(),
+    ))
+}
+
 fn variable_grid_mapping_crs(
-    metadata: &NetCdfMetadata,
-    variable: &Variable,
+    root: &NcGroup,
+    group_path: &str,
+    variable: &NcVariable,
     projection_coordinate_units: Option<&str>,
 ) -> core::result::Result<Option<Crs>, String> {
-    let Some(AttributeValue::Text(name)) = variable.attributes.get("grid_mapping") else {
+    let Some(name) = text_attribute(variable, "grid_mapping")? else {
         return Ok(None);
     };
     // gdal's NCDFResolveVar finds no variable and SetProjectionFromVar goes on without a crs
-    let Some(grid_mapping) = metadata.variables.iter().find(|v| &v.name == name) else {
+    let Some(grid_mapping) = root
+        .group(group_path)
+        .and_then(|group| group.variable(&name))
+        .or_else(|| root.variable(&name))
+    else {
         return Ok(None);
     };
     let attributes: BTreeMap<String, CfAttributeValue> = grid_mapping
-        .attributes
+        .attributes()
         .iter()
-        .map(|(key, value)| (key.clone(), cf_attribute_value(value)))
+        .filter_map(|attribute| {
+            Some((
+                attribute.name.clone(),
+                cf_attribute_value(&attribute.value)?,
+            ))
+        })
         .collect();
-    grid_mapping_crs(name, &attributes, projection_coordinate_units)
+    grid_mapping_crs(&name, &attributes, projection_coordinate_units)
 }
 
-fn cf_attribute_value(value: &AttributeValue) -> CfAttributeValue {
+fn cf_attribute_value(value: &NcAttrValue) -> Option<CfAttributeValue> {
     // gdal's NCDFGetAttr1 prints a float attribute with %.8g and a double with %.16g, and importFromCF1 reads that text
     let printed = |value: f64, significant_digits: usize| -> f64 {
         format!("{:.*e}", significant_digits - 1, value)
             .parse()
             .expect("rust parses the exponent form it prints")
     };
-    CfAttributeValue::Numbers(match value {
-        AttributeValue::Text(text) => return CfAttributeValue::Text(text.clone()),
-        AttributeValue::Byte(values) => values.iter().map(|&v| f64::from(v)).collect(),
-        AttributeValue::Short(values) => values.iter().map(|&v| f64::from(v)).collect(),
-        AttributeValue::Int(values) => values.iter().map(|&v| f64::from(v)).collect(),
-        AttributeValue::Float(values) => values.iter().map(|&v| printed(f64::from(v), 8)).collect(),
-        AttributeValue::Double(values) => values.iter().map(|&v| printed(v, 16)).collect(),
-    })
+    let numbers = match value {
+        NcAttrValue::Floats(values) => values.iter().map(|&v| printed(f64::from(v), 8)).collect(),
+        NcAttrValue::Doubles(values) => values.iter().map(|&v| printed(v, 16)).collect(),
+        other => match other.as_string() {
+            Some(text) => return Some(CfAttributeValue::Text(text)),
+            None => other.as_f64_vec()?,
+        },
+    };
+    Some(CfAttributeValue::Numbers(numbers))
 }
 
-fn text_attribute<'a>(
-    variable: &'a Variable,
+fn text_attribute(
+    variable: &NcVariable,
     name: &str,
-) -> core::result::Result<Option<&'a str>, String> {
-    match variable.attributes.get(name) {
+) -> core::result::Result<Option<String>, String> {
+    match variable.attribute(name) {
         None => Ok(None),
-        Some(AttributeValue::Text(text)) => Ok(Some(text.as_str())),
-        Some(_) => Err(format!("{} attribute {name} is not text", variable.name)),
+        Some(attribute) => attribute
+            .value
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| format!("{} attribute {name} is not text", variable.name())),
+    }
+}
+
+fn number_attribute(variable: &NcVariable, name: &str) -> core::result::Result<Vec<f64>, String> {
+    match variable.attribute(name) {
+        None => Ok(Vec::new()),
+        Some(attribute) => attribute
+            .value
+            .as_f64_vec()
+            .ok_or_else(|| format!("{} attribute {name} is not a number", variable.name())),
+    }
+}
+
+fn single_number(variable: &NcVariable, name: &str) -> core::result::Result<Option<f64>, String> {
+    match number_attribute(variable, name)?.as_slice() {
+        [] => Ok(None),
+        [value] => Ok(Some(*value)),
+        values => Err(format!(
+            "attribute {name} of {} holds {} values, CF packing takes one",
+            variable.name(),
+            values.len()
+        )),
     }
 }

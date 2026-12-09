@@ -43,10 +43,10 @@ use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
     FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid, LasSrc,
-    LiveSource, MapAlgebra, Mosaic, NetcdfSrc, OpenedSource, Polygonize, QualityMask, RasterSrc,
-    Rasterize, Reproject, Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor, VecClip,
-    VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc,
-    ZarrStore, file_stamp,
+    LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource, Polygonize,
+    QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder, TensorConv,
+    ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, Watershed,
+    ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -907,26 +907,30 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
         }
         SourceConfig::Netcdf {
             path,
+            url,
             variable,
             crs,
             datetime,
             select,
             value_kind,
         } => {
-            let interval = datetime
-                .as_deref()
-                .map(TimeInterval::parse)
-                .transpose()
-                .map_err(|e| e.to_string())?;
-            let src = NetcdfSrc::open(
-                path,
-                variable,
-                select,
-                crs.as_ref().map(|crs| crs.0.clone()),
-                interval,
-                (*value_kind).into(),
-            )
-            .map_err(|e| e.to_string())?;
+            let file = match (path, url) {
+                (Some(path), None) => NetcdfFile::Path(path.clone()),
+                (None, Some(url)) => NetcdfFile::Url(url.clone()),
+                _ => return Err(config::NETCDF_NEEDS_ONE_LOCATION.into()),
+            };
+            let layer = NetcdfLayer {
+                variable: variable.clone(),
+                select: select.clone(),
+                crs: crs.as_ref().map(|crs| crs.0.clone()),
+                datetime: datetime
+                    .as_deref()
+                    .map(TimeInterval::parse)
+                    .transpose()
+                    .map_err(|e| e.to_string())?,
+                value_kind: (*value_kind).into(),
+            };
+            let src = NetcdfSrc::open(&file, &layer).map_err(|e| e.to_string())?;
             let temporal_extent = step_extent(src.step_instants_ms());
             Ok((
                 Box::new(src),
