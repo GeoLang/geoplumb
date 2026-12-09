@@ -71,15 +71,17 @@ measure() {
 measure geoplumb-hillshade "$work/out.tif" "$geoplumb" run "$work/layers.toml" hillshade "${own_grid[@]}" -o "$work/out.tif"
 # gdal reads and writes geotiff blocks on GDAL_NUM_THREADS threads, gdaldem and gdal_contour have no thread option of their own
 all_cpus=(--config GDAL_NUM_THREADS ALL_CPUS)
+# the layout geoplumb run writes: deflate, 512 px tiles, no predictor, overviews down to one tile
+as_geoplumb_writes=(-of COG -co COMPRESS=DEFLATE -co NUM_THREADS=ALL_CPUS)
 
-measure gdal-hillshade "$work/out.tif" gdaldem hillshade -q -az 315 -alt 45 "${all_cpus[@]}" "$dem" "$work/out.tif"
+measure gdal-hillshade "$work/out.tif" gdaldem hillshade -q -az 315 -alt 45 "${as_geoplumb_writes[@]}" "${all_cpus[@]}" "$dem" "$work/out.tif"
 measure geoplumb-warp "$work/out.tif" "$geoplumb" run "$work/layers.toml" dem "${utm_grid[@]}" -o "$work/out.tif"
 measure gdal-warp "$work/out.tif" gdalwarp -q -t_srs EPSG:32632 -te "$utm_west" "$utm_south" "$utm_east" "$utm_north" -tr 30 30 \
-  -r bilinear -ovr NONE -et 0 -multi -wo NUM_THREADS=ALL_CPUS "${all_cpus[@]}" "$dem" "$work/out.tif"
+  -r bilinear -ovr NONE -et 0 -multi -wo NUM_THREADS=ALL_CPUS "${as_geoplumb_writes[@]}" "${all_cpus[@]}" "$dem" "$work/out.tif"
 measure geoplumb-contours "$work/out.geojson" "$geoplumb" run "$work/layers.toml" contours "${own_grid[@]}" -o "$work/out.geojson"
 measure gdal-contours "$work/out.geojson" gdal_contour -q -i 100 -a elevation -f GeoJSON "${all_cpus[@]}" "$dem" "$work/out.geojson"
 measure geoplumb-cog "$work/out.tif" "$geoplumb" run "$work/layers.toml" dem "${own_grid[@]}" -o "$work/out.tif"
-measure gdal-cog "$work/out.tif" gdal_translate -q -of COG -co NUM_THREADS=ALL_CPUS "${all_cpus[@]}" "$dem" "$work/out.tif"
+measure gdal-cog "$work/out.tif" gdal_translate -q "${as_geoplumb_writes[@]}" "${all_cpus[@]}" "$dem" "$work/out.tif"
 
 python3 -I - "$work" "$runs" <<'EOF'
 import re
@@ -93,7 +95,7 @@ operations = [
     ("hillshade", "gdaldem hillshade -az 315 -alt 45"),
     ("warp", "gdalwarp -r bilinear -et 0 -multi -wo NUM_THREADS=ALL_CPUS, utm 32n at 30 m"),
     ("contours", "gdal_contour -i 100"),
-    ("cog", "gdal_translate -of COG -co NUM_THREADS=ALL_CPUS"),
+    ("cog", "gdal_translate"),
 ]
 
 
@@ -124,7 +126,7 @@ for operation, command in operations:
     theirs_seconds, theirs_megabytes = medians(f"gdal-{operation}")
     print(f"| {operation} | `{command}` | {ours_seconds:.2f} | {theirs_seconds:.2f} | {ours_megabytes:.0f} | {theirs_megabytes:.0f} |")
 print()
-print("geoplumb run writes every raster as a deflate COG with overviews. gdaldem and gdalwarp write a GeoTIFF without "
-      "overviews, gdal_translate -of COG writes an LZW COG with overviews. Every GDAL command runs with "
+print("Both sides write every raster as a deflate COG with 512 px tiles and overviews, GDAL through "
+      "-of COG -co COMPRESS=DEFLATE -co NUM_THREADS=ALL_CPUS. Every GDAL command runs with "
       "--config GDAL_NUM_THREADS ALL_CPUS, and gdaldem and gdal_contour have no other thread option.")
 EOF
