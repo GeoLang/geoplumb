@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-09
+
+- projicio-core is 0.2.1 from crates.io, where it was locked to aa80cd9 from git, and terrano-core takes geotiff-reader from crates.io as `geolang-geotiff-reader` 0.1.0. A `.prj` with no EPSG code is still matched against EPSG CRSs only, through `identify_in(OperationAuthority::Epsg)`
+
 ## 2026-12-04
 
 - projicio-core locked to aa80cd9, the PROJ 9.9.0 port, and terrano-core to adb2417, so both take geotiff-reader 5ae9d44

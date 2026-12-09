@@ -15,7 +15,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -921,6 +920,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "geolang-geotiff-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d05c3ce4cff4b88e2257cd9dca004271a7b91eff977bb5b0da622999c7c3f20"
+dependencies = [
+ "flate2",
+ "image-webp",
+ "ruzstd",
+ "thiserror 2.0.21",
+ "turbojpeg",
+ "weezl",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "geoplumb"
 version = "0.1.0"
 dependencies = [
@@ -992,20 +1006,6 @@ dependencies = [
  "toml",
  "topoi-core",
  "tower",
-]
-
-[[package]]
-name = "geotiff-reader"
-version = "0.1.0"
-source = "git+https://github.com/GeoLang/geotiff-reader?rev=5ae9d4455ccef25515b814a61f2d94cbd900f410#5ae9d4455ccef25515b814a61f2d94cbd900f410"
-dependencies = [
- "flate2",
- "image-webp",
- "ruzstd",
- "thiserror 2.0.21",
- "turbojpeg",
- "weezl",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2179,10 +2179,11 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "projicio-core"
-version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#aa80cd94a6b7a4110626031eb6de97abb8ccaa03"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d83cdd0c689d5763821935d8ff7b4773faedadd27b48611cd40872138ec9f2d4"
 dependencies = [
- "geotiff-reader",
+ "geolang-geotiff-reader",
  "jiff",
  "projicio-epsg-format",
  "serde_json",
@@ -2191,8 +2192,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.1.0"
-source = "git+https://github.com/GeoLang/projicio.git?branch=master#aa80cd94a6b7a4110626031eb6de97abb8ccaa03"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fb0342dbaa832793e292383f2143ccc1c4f80a641549aee00e6a383c2e3b0f6"
 
 [[package]]
 name = "pyo3"
@@ -2959,7 +2961,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2968,10 +2970,10 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#adb2417c68af97bf83a74bda6c03ffcb34185d8a"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#d2966f0161e9a5183ae5acd5f2d58bae1c2c9231"
 dependencies = [
  "flate2",
- "geotiff-reader",
+ "geolang-geotiff-reader",
  "thiserror 2.0.21",
 ]
 

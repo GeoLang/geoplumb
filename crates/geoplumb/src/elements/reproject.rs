@@ -586,7 +586,7 @@ fn is_greenwich_mercator_1sp(crs: &iso19111::Crs) -> bool {
         .iter()
         .find(|identifier| identifier.code_space == "EPSG")
         .and_then(|identifier| identifier.code.parse::<i32>().ok());
-    let on_a_sphere = projected.base_crs.datum.ellipsoid().is_sphere();
+    let on_a_sphere = projected.base_crs.datum().ellipsoid().is_sphere();
     // gdal writes these as WKT1's Mercator_1SP, the projection gdalwarp's latitude clamp checks for
     let written_as_mercator_1sp = match method {
         Some(MERCATOR_VARIANT_A_METHOD | POPULAR_VISUALISATION_PSEUDO_MERCATOR_METHOD) => true,

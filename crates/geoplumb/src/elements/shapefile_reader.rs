@@ -150,7 +150,9 @@ fn prj_crs(shp: &Path) -> Result<Crs> {
     }
     let projicio_error = |e: projicio_core::Error| Error::Source(format!("{}: {e}", prj.display()));
     let parsed = projicio_core::iso19111::Crs::from_wkt(&wkt).map_err(projicio_error)?;
-    let identified = parsed.identify().map_err(projicio_error)?;
+    let identified = parsed
+        .identify_in(projicio_core::operation_factory::OperationAuthority::Epsg)
+        .map_err(projicio_error)?;
     // gdal's FindBestMatch takes the only match at confidence 90 or more
     let confident: Vec<_> = identified.iter().filter(|m| m.confidence >= 90).collect();
     let code = match confident.as_slice() {
