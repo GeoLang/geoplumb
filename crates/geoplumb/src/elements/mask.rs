@@ -8,7 +8,7 @@ use crate::caps::{Caps, CapsPattern, CapsSet, Constraint, RasterPattern, SetFiel
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::{Error, Result};
-use crate::window::WindowReq;
+use crate::window::{Bbox, WindowReq};
 use terrano_core::TypedBand;
 
 pub struct QualityMask {
@@ -55,7 +55,12 @@ impl Transform for QualityMask {
         })))
     }
 
-    fn configure(&mut self, input: &Caps, _output: &Caps) -> Result<()> {
+    fn configure(
+        &mut self,
+        input: &Caps,
+        _input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
         let input = input.raster();
         for band in 0..usize::from(input.bands) {
             let dtype = input.dtypes.band(band);

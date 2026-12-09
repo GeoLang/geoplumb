@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use geoplumb::caps::{Constraint, ValueKind};
 use geoplumb::element::Source;
-use geoplumb::elements::{Hillshade, RasterSrc, Reproject};
+use geoplumb::elements::{GroundMetres, Hillshade, RasterSrc, Reproject, gdaldem_hillshade};
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
 use terrano_core::{BandedRaster, Raster};
@@ -59,6 +59,10 @@ impl Source for CountingSrc {
 
     fn grid(&self) -> GridSpec {
         self.inner.grid()
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        self.inner.extent()
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, geoplumb::Result<geoplumb::Chunk>> {
@@ -154,7 +158,8 @@ async fn hillshade_is_seam_free_across_chunks() {
         }
     }
     let patch = Raster::from_vec(cols, rows, data, CELL, f64::NAN).unwrap();
-    let reference = terrano_core::hillshade(&patch, 315.0, 45.0);
+    let ground = GroundMetres::of(&Crs::wgs84(), dem_src().extent()).unwrap();
+    let reference = gdaldem_hillshade(&patch, ground, CELL, 315.0, 45.0);
 
     let band = got.bands.band(0).unwrap().to_raster();
     assert_eq!(band.width(), 320);
@@ -162,11 +167,8 @@ async fn hillshade_is_seam_free_across_chunks() {
     for r in 0..210 {
         for c in 0..320 {
             let a = band.data()[r * 320 + c];
-            let b = reference.data()[(r + pad) * cols + (c + pad)];
-            assert!(
-                (a - b).abs() < 1e-9,
-                "seam at ({c},{r}): chunked {a} vs reference {b}"
-            );
+            let b = f64::from(reference[(r + pad) * cols + (c + pad)]);
+            assert_eq!(a, b, "seam at ({c},{r}): chunked {a} vs reference {b}");
         }
     }
 }

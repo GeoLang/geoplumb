@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use tokio::sync::{broadcast, oneshot};
 
-use crate::bands::{RasterBands, gathered, narrowed};
+use crate::bands::{PixelOffset, RasterBands, mosaicked, narrowed};
 use crate::caps::{Caps, Domain, TensorCaps};
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use crate::chunk::WindowCopy;
@@ -150,8 +150,8 @@ impl Engine {
                     parent,
                     mut element,
                 } => {
-                    element.configure(&caps[parent.0], &caps[i])?;
                     let input = built(parent.0);
+                    element.configure(&caps[parent.0], input.extent, &caps[i])?;
                     let (grid, extent) = element.output_grid(&input.grid, input.extent)?;
                     (
                         RtElem::Transform {
@@ -1098,30 +1098,13 @@ fn assemble_raster(
 ) -> Result<RasterChunk> {
     let cols = (window.width() / res).round() as usize;
     let rows = (window.height() / res).round() as usize;
-    let mut sources: Vec<Option<(u32, u32)>> = vec![None; cols * rows];
-    for (k, (cb, chunk)) in chunk_bboxes.iter().zip(chunks).enumerate() {
-        let w = chunk.width();
-        for row in 0..chunk.height() {
-            let y = cb.max_y - (row as f64 + 0.5) * res;
-            if y > window.max_y || y < window.min_y {
-                continue;
-            }
-            let out_row = ((window.max_y - y) / res).floor() as usize;
-            if out_row >= rows {
-                continue;
-            }
-            for col in 0..w {
-                let x = cb.min_x + (col as f64 + 0.5) * res;
-                if x < window.min_x || x > window.max_x {
-                    continue;
-                }
-                let out_col = ((x - window.min_x) / res).floor() as usize;
-                if out_col < cols {
-                    sources[out_row * cols + out_col] = Some((k as u32, (row * w + col) as u32));
-                }
-            }
-        }
-    }
+    let offsets: Vec<PixelOffset> = chunk_bboxes
+        .iter()
+        .map(|chunk_bbox| PixelOffset {
+            col: ((chunk_bbox.min_x - window.min_x) / res).round() as isize,
+            row: ((window.max_y - chunk_bbox.max_y) / res).round() as isize,
+        })
+        .collect();
     let raster_caps = caps.raster();
     let band_count = chunks
         .first()
@@ -1139,13 +1122,12 @@ fn assemble_raster(
                     absent,
                 ));
             }
-            let band: Vec<_> = chunks
+            let placed: Vec<_> = chunks
                 .iter()
-                .map(|chunk| chunk.bands.band(bi).expect("negotiated bands"))
+                .zip(&offsets)
+                .map(|(chunk, offset)| (chunk.bands.band(bi).expect("negotiated bands"), *offset))
                 .collect();
-            gathered(&band, cols, rows, res, |index| {
-                sources[index].map(|(k, at)| (k as usize, at as usize))
-            })
+            mosaicked(&placed, cols, rows, res)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(RasterChunk {

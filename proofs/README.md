@@ -26,6 +26,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |
+| `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |

@@ -67,6 +67,10 @@ impl Source for CountingSrc {
         self.inner.grid()
     }
 
+    fn extent(&self) -> Option<Bbox> {
+        self.inner.extent()
+    }
+
     fn time_varying(&self) -> bool {
         self.time_varying
     }

@@ -68,8 +68,8 @@ pub trait Transform: Send + Sync {
     fn identity(&self) -> String;
 
     /// called once after the solve with the fixated link caps
-    fn configure(&mut self, input: &Caps, output: &Caps) -> Result<()> {
-        let _ = (input, output);
+    fn configure(&mut self, input: &Caps, input_extent: Option<Bbox>, output: &Caps) -> Result<()> {
+        let _ = (input, input_extent, output);
         Ok(())
     }
 

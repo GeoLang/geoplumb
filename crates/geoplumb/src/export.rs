@@ -8,7 +8,7 @@ use terrano_core::{
     write_cog_encoded_tiles,
 };
 
-use crate::caps::{Caps, Dtype};
+use crate::caps::{BandKinds, Caps, Dtype};
 use crate::chunk::RasterChunk;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -70,6 +70,24 @@ pub fn overview_levels(cols: usize, rows: usize) -> u32 {
         .clamp(0.0, MAX_OVERVIEW_LEVELS) as u32
 }
 
+fn tile_from_chunk(chunk: &RasterChunk, tile: &ExportGrid, value_kinds: &BandKinds) -> RasterChunk {
+    let bbox = tile.bbox();
+    let resolution = chunk.resolution;
+    let col0 = (bbox.min_x - chunk.bbox.min_x) / resolution;
+    let row0 = (chunk.bbox.max_y - bbox.max_y) / resolution;
+    let same_resolution = (tile.pixel_size / resolution - 1.0).abs() < 1e-9;
+    let whole_pixel_offset =
+        (col0 - col0.round()).abs() < 1e-6 && (row0 - row0.round()).abs() < 1e-6;
+    let covers_tile = col0.round() >= 0.0
+        && row0.round() >= 0.0
+        && col0.round() as usize + tile.cols <= chunk.width()
+        && row0.round() as usize + tile.rows <= chunk.height();
+    if same_resolution && whole_pixel_offset && covers_tile {
+        return chunk.crop_to(&bbox);
+    }
+    resample_to_grid(chunk, &bbox, tile.cols, tile.rows, value_kinds)
+}
+
 pub async fn write_cog<W: Write + Seek + Send + 'static>(
     engine: Arc<Engine>,
     node: NodeId,
@@ -127,13 +145,7 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
                 time,
             };
             let chunk = engine.pull(node, request).await?;
-            let exact = resample_to_grid(
-                chunk.raster()?,
-                &bbox,
-                tile_grid.cols,
-                tile_grid.rows,
-                &value_kinds,
-            );
+            let exact = tile_from_chunk(chunk.raster()?, &tile_grid, &value_kinds);
             Ok::<_, Error>(encoded_tile(tile_bytes(exact, dtype, &params)?, &params)?)
         }
         .remote_handle();

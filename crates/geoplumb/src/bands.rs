@@ -311,6 +311,17 @@ pub(crate) fn picked(
     )
 }
 
+fn shared_dtype<'a>(mut bands: impl Iterator<Item = &'a TypedBand>) -> Result<Dtype> {
+    let dtype = Dtype::of(bands.next().expect("callers pass at least one band"));
+    match bands.find(|band| Dtype::of(band) != dtype) {
+        Some(other) => Err(Error::InvalidGraph(format!(
+            "bands of {dtype:?} and {:?} cannot fill one band",
+            Dtype::of(other)
+        ))),
+        None => Ok(dtype),
+    }
+}
+
 pub(crate) fn gathered(
     sources: &[&TypedBand],
     width: usize,
@@ -318,16 +329,60 @@ pub(crate) fn gathered(
     cell_size: f64,
     pick: impl Fn(usize) -> Option<(usize, usize)>,
 ) -> Result<TypedBand> {
-    let dtype = Dtype::of(sources[0]);
-    if let Some(other) = sources.iter().find(|band| Dtype::of(band) != dtype) {
-        return Err(Error::InvalidGraph(format!(
-            "bands of {dtype:?} and {:?} cannot fill one band",
-            Dtype::of(other)
-        )));
-    }
+    let dtype = shared_dtype(sources.iter().copied())?;
     Ok(by_format!(
         dtype.format(),
         gathered_samples(sources, width, height, cell_size, &pick)
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PixelOffset {
+    pub(crate) col: isize,
+    pub(crate) row: isize,
+}
+
+fn mosaicked_samples<T: Sample>(
+    sources: &[(&TypedBand, PixelOffset)],
+    width: usize,
+    height: usize,
+    cell_size: f64,
+) -> TypedBand {
+    let nodata = T::view(sources[0].0)
+        .expect("callers pass bands of one format")
+        .1;
+    let mut values = vec![T::fill(nodata); width * height];
+    for (band, offset) in sources {
+        let samples = T::view(band).expect("callers pass bands of one format").0;
+        let source_width = band.width();
+        let first_col = (-offset.col).max(0) as usize;
+        let end_col = (width as isize - offset.col).clamp(0, source_width as isize) as usize;
+        if end_col <= first_col {
+            continue;
+        }
+        let first_row = (-offset.row).max(0) as usize;
+        let end_row = (height as isize - offset.row).clamp(0, band.height() as isize) as usize;
+        for source_row in first_row..end_row {
+            let source_start = source_row * source_width;
+            let out_start = (source_row as isize + offset.row) as usize * width
+                + (first_col as isize + offset.col) as usize;
+            values[out_start..out_start + end_col - first_col]
+                .copy_from_slice(&samples[source_start + first_col..source_start + end_col]);
+        }
+    }
+    T::build(width, height, cell_size, values, nodata)
+}
+
+pub(crate) fn mosaicked(
+    sources: &[(&TypedBand, PixelOffset)],
+    width: usize,
+    height: usize,
+    cell_size: f64,
+) -> Result<TypedBand> {
+    let dtype = shared_dtype(sources.iter().map(|(band, _)| *band))?;
+    Ok(by_format!(
+        dtype.format(),
+        mosaicked_samples(sources, width, height, cell_size)
     ))
 }
 
@@ -545,6 +600,27 @@ mod tests {
         let picked = gathered(&[&codes, &codes], 2, 1, 1.0, |index| Some((index, index)));
         assert_eq!(u8_values(&picked.unwrap()), &[1, 2]);
         assert!(gathered(&[&codes, &other_sentinel], 2, 1, 1.0, |_| None).is_err());
+    }
+
+    #[test]
+    fn mosaicking_clips_each_source_and_lets_later_sources_overwrite() {
+        let dtype = Dtype::U8 { nodata: Some(0) };
+        let first = narrowed(dtype, 3, 2, 1.0, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let second = narrowed(dtype, 2, 2, 1.0, vec![7.0, 8.0, 9.0, 10.0]);
+        let third = row(dtype, &[11.0, 12.0]);
+        let sources = [
+            (&first, PixelOffset { col: -1, row: -1 }),
+            (&second, PixelOffset { col: 1, row: 0 }),
+            (&third, PixelOffset { col: 3, row: 2 }),
+        ];
+        let mosaic = mosaicked(&sources, 4, 3, 1.0).unwrap();
+        #[rustfmt::skip]
+        let expected = [
+            5, 7, 8, 0,
+            0, 9, 10, 0,
+            0, 0, 0, 11,
+        ];
+        assert_eq!(u8_values(&mosaic), &expected);
     }
 
     #[test]

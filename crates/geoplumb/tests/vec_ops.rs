@@ -919,7 +919,7 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         })
     };
     element
-        .configure(&caps(Crs::wgs84()), &caps(Crs::web_mercator()))
+        .configure(&caps(Crs::wgs84()), None, &caps(Crs::web_mercator()))
         .unwrap();
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();

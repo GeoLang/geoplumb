@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use rayon::prelude::*;
 use terrano_core::{Raster, TypedBand};
 
 use crate::bands::{RasterBands, finite_value, narrowed_like, picked};
@@ -56,7 +57,7 @@ pub(crate) fn resampled_band(
     value_kind: ValueKind,
     chunk: &RasterChunk,
     grid: &OutputGrid,
-    point: impl Fn(usize) -> Option<(f64, f64)>,
+    point: impl Fn(usize) -> Option<(f64, f64)> + Sync,
 ) -> TypedBand {
     match value_kind {
         ValueKind::Categorical => picked(band, grid.cols, grid.rows, grid.cell_size, |index| {
@@ -72,6 +73,7 @@ pub(crate) fn resampled_band(
         ValueKind::Continuous => {
             let raster = band.to_raster();
             let values = (0..grid.cols * grid.rows)
+                .into_par_iter()
                 .map(|index| {
                     point(index)
                         .and_then(|(x, y)| sample_bilinear(&raster, chunk, x, y))

@@ -80,7 +80,12 @@ impl Transform for ToTensor {
         raster_to_tensor(SetField::one(self.scales.len() as u16))
     }
 
-    fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
+    fn configure(
+        &mut self,
+        _input: &Caps,
+        _input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
         if self.scales.len() != self.offsets.len() {
             return Err(Error::Source(format!(
                 "to tensor: {} scales against {} offsets",

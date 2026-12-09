@@ -312,6 +312,7 @@ fn halo_and_reproject_plans_carry_the_pull_time() {
     reproject
         .configure(
             &raster_caps(Crs::wgs84()),
+            None,
             &raster_caps(Crs::web_mercator()),
         )
         .unwrap();

@@ -74,7 +74,7 @@ pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
 pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
     vec![Reproject::adapter(), Cast::adapter(), ToTensor::adapter()]
 }
-pub use terrain::{Aspect, Hillshade, Slope};
+pub use terrain::{Aspect, GroundMetres, Hillshade, Slope, gdaldem_hillshade};
 pub mod mask;
 pub use mask::QualityMask;
 pub mod focal;

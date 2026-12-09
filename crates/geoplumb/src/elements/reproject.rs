@@ -13,6 +13,7 @@ use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
 use projicio_core::iso19111::operation::ParameterValue;
+use rayon::prelude::*;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -248,20 +249,16 @@ pub(crate) fn warp_to_grid(
     let res = out.resolution;
     let cols = (out.bbox.width() / res).round() as usize;
     let rows = (out.bbox.height() / res).round() as usize;
-    let mut centers = Vec::with_capacity(cols * rows);
-    for row in 0..rows {
-        for col in 0..cols {
-            centers.push(Coord3d::new(
+    // gdal's warp kernel leaves pixels whose center fails to transform at nodata
+    let src_pts: Vec<Option<(f64, f64)>> = (0..cols * rows)
+        .into_par_iter()
+        .map(|index| {
+            let (row, col) = (index / cols, index % cols);
+            let center = Coord3d::new(
                 out.bbox.min_x + (col as f64 + 0.5) * res,
                 out.bbox.max_y - (row as f64 + 0.5) * res,
                 0.0,
-            ));
-        }
-    }
-    // gdal's warp kernel leaves pixels whose center fails to transform at nodata
-    let src_pts: Vec<Option<(f64, f64)>> = centers
-        .iter()
-        .map(|&center| {
+            );
             inverse
                 .convert(center)
                 .ok()
@@ -322,7 +319,12 @@ impl Transform for Reproject {
         reproject_constraint(SetField::one(self.to.clone()))
     }
 
-    fn configure(&mut self, input: &Caps, output: &Caps) -> Result<()> {
+    fn configure(
+        &mut self,
+        input: &Caps,
+        _input_extent: Option<Bbox>,
+        output: &Caps,
+    ) -> Result<()> {
         let from = input.crs();
         let to = output.crs();
         let kind = match input {
@@ -1007,7 +1009,7 @@ mod tests {
             })
         };
         let mut reproject = Reproject::new(to.clone());
-        reproject.configure(&caps(from), &caps(to)).unwrap();
+        reproject.configure(&caps(from), None, &caps(to)).unwrap();
         reproject
     }
 
@@ -1073,7 +1075,9 @@ mod tests {
             })
         };
         let mut reproject = Reproject::new(to.clone());
-        reproject.configure(&caps(Crs::wgs84()), &caps(to)).unwrap();
+        reproject
+            .configure(&caps(Crs::wgs84()), None, &caps(to))
+            .unwrap();
         // a 3600 by 1800 pixel globe, as gdal_create -a_ullr -180 90 180 -90 makes it
         let input = GridSpec {
             origin_x: -180.0,

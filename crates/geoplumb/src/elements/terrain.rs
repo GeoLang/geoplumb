@@ -3,13 +3,16 @@
 //! crops it back off, which is what keeps chunk borders seam-free
 
 use crate::bands::RasterBands;
-use crate::caps::{CapsPattern, CapsSet, Constraint, Dtype, RasterPattern, SetField, ValueKind};
+use crate::caps::{
+    Caps, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, SetField, ValueKind,
+};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
+use projicio_core::iso19111;
 use std::borrow::Cow;
-use terrano_core::Raster;
+use terrano_core::{Raster, SampleGrid, TypedBand};
 
 const HALO_CELLS: f64 = 1.0;
 
@@ -44,24 +47,178 @@ fn dem_band(input: &RasterChunk) -> Result<Cow<'_, Raster>> {
 pub struct Hillshade {
     pub azimuth: f64,
     pub altitude: f64,
+    ground_metres: Option<GroundMetres>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundMetres {
+    pub per_x_unit: f64,
+    pub per_y_unit: f64,
 }
 
 impl Hillshade {
     pub fn new(azimuth: f64, altitude: f64) -> Self {
-        Hillshade { azimuth, altitude }
+        Hillshade {
+            azimuth,
+            altitude,
+            ground_metres: None,
+        }
     }
+}
+
+impl GroundMetres {
+    pub fn of(crs: &Crs, extent: Option<Bbox>) -> Result<GroundMetres> {
+        let definition = crs.projicio()?;
+        let horizontal = match &definition {
+            iso19111::Crs::Bound(bound) => &*bound.source_crs,
+            iso19111::Crs::Compound(compound) => &compound.components[0],
+            other => other,
+        };
+        match horizontal {
+            iso19111::Crs::Geographic(geographic) => {
+                let extent = extent.ok_or_else(|| {
+                Error::Crs(format!(
+                    "hillshade over {crs} needs its input's extent for the latitude that scales degrees to metres"
+                ))
+            })?;
+                let radians_per_unit = geographic.coordinate_system.axes[0].unit.conversion_to_si;
+                let semi_major = &geographic.datum.ellipsoid().semi_major_axis;
+                // gdaldem scales degrees to metres once for the whole input, east-west at the latitude of its centre
+                let per_y_unit =
+                    radians_per_unit * semi_major.value * semi_major.unit.conversion_to_si;
+                let centre_latitude = (extent.min_y + extent.max_y) / 2.0 * radians_per_unit;
+                Ok(GroundMetres {
+                    per_x_unit: per_y_unit * centre_latitude.cos(),
+                    per_y_unit,
+                })
+            }
+            iso19111::Crs::Projected(projected) => {
+                let metres = projected.coordinate_system.axes[0].unit.conversion_to_si;
+                Ok(GroundMetres {
+                    per_x_unit: metres,
+                    per_y_unit: metres,
+                })
+            }
+            _ => Err(Error::Crs(format!(
+                "hillshade needs a geographic or projected crs, {crs} is neither"
+            ))),
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn divide_by_approximate_square_root(numerator: f32, value: f32) -> f32 {
+    use std::arch::x86_64::{_mm_cvtss_f32, _mm_rsqrt_ss, _mm_set_ss};
+    // gdaldem's GDALHillshadeAlg_same_res_multisample refines _mm_rsqrt_ps by one newton step, and an exact sqrt moves some cells by one grey level
+    // sse is part of every x86_64 target, so these intrinsics are always available
+    let estimate = unsafe { _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(value))) };
+    numerator * (estimate * (1.5 - value * 0.5 * (estimate * estimate)))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn divide_by_approximate_square_root(numerator: f32, value: f32) -> f32 {
+    numerator / value.sqrt()
+}
+
+pub fn gdaldem_hillshade(
+    dem: &Raster,
+    ground: GroundMetres,
+    resolution: f64,
+    azimuth: f64,
+    altitude: f64,
+) -> Vec<u8> {
+    // gdaldem's GDALCreateHillshadeData and hillshade kernels in float, with a z factor of 1
+    let inverse_x_metres = (1.0 / (resolution * ground.per_x_unit)) as f32;
+    let inverse_y_metres = (1.0 / (-resolution * ground.per_y_unit)) as f32;
+    let degrees_to_radians = (std::f64::consts::PI / 180.0) as f32;
+    let altitude = altitude as f32 * degrees_to_radians;
+    let azimuth = azimuth as f32 * degrees_to_radians;
+    let z_factor = 1.0f32 / 8.0;
+    let cos_altitude_z = altitude.cos() * z_factor;
+    let sin_altitude_254 = 254.0 * altitude.sin();
+    let cos_azimuth_254 = 254.0 * (azimuth.cos() * cos_altitude_z);
+    let sin_azimuth_254 = 254.0 * (azimuth.sin() * cos_altitude_z);
+    let square_z = z_factor * z_factor;
+    // gdaldem runs GDALHillshadeAlg_same_res_multisample when pixels are square and both scales agree
+    let same_scale = ground.per_x_unit == ground.per_y_unit;
+    let sin_azimuth_254_inverse = sin_azimuth_254 * inverse_x_metres;
+    let cos_azimuth_254_inverse = cos_azimuth_254 * -inverse_x_metres;
+    let square_z_inverse = square_z * inverse_x_metres * inverse_x_metres;
+    let (width, height) = (dem.width(), dem.height());
+    let data = dem.data();
+    let mut shade = vec![0u8; width * height];
+    for row in 1..height.saturating_sub(1) {
+        for col in 1..width.saturating_sub(1) {
+            let at = |r: usize, c: usize| data[r * width + c];
+            let window = [
+                at(row - 1, col - 1),
+                at(row - 1, col),
+                at(row - 1, col + 1),
+                at(row, col - 1),
+                at(row, col),
+                at(row, col + 1),
+                at(row + 1, col - 1),
+                at(row + 1, col),
+                at(row + 1, col + 1),
+            ];
+            if window.iter().any(|v| v.is_nan() || *v == dem.nodata) {
+                continue;
+            }
+            // gdal reads every non-integer dem into a float buffer
+            let w = window.map(|v| v as f32);
+            let cang = if same_scale {
+                let three_minus_five = w[3] - w[5];
+                let one_minus_seven = w[1] - w[7];
+                let six_minus_two = w[6] - w[2];
+                let x = w[0] - w[8] + three_minus_five + three_minus_five + six_minus_two;
+                let y = w[0] - w[8] + one_minus_seven + one_minus_seven - six_minus_two;
+                let numerator =
+                    sin_altitude_254 + sin_azimuth_254_inverse * x + cos_azimuth_254_inverse * y;
+                let denominator = 1.0 + square_z_inverse * (x * x + y * y);
+                (divide_by_approximate_square_root(numerator, denominator) + 1.0).max(1.0)
+            } else {
+                let x =
+                    ((w[0] + w[3] + w[3] + w[6]) - (w[2] + w[5] + w[5] + w[8])) * inverse_x_metres;
+                let y =
+                    ((w[6] + w[7] + w[7] + w[8]) - (w[0] + w[1] + w[1] + w[2])) * inverse_y_metres;
+                let cang_254 = (sin_altitude_254 - (y * cos_azimuth_254 - x * sin_azimuth_254))
+                    / (1.0 + square_z * (x * x + y * y)).sqrt();
+                if cang_254 <= 0.0 { 1.0 } else { 1.0 + cang_254 }
+            };
+            // gdal's GDALCopyWord from float to byte adds a half and clamps before truncating
+            shade[row * width + col] = (cang + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+    shade
 }
 
 impl Transform for Hillshade {
     fn identity(&self) -> String {
         format!(
-            "Hillshade azimuth={:?} altitude={:?}",
+            "Hillshade u8 azimuth={:?} altitude={:?}",
             self.azimuth, self.altitude
         )
     }
 
     fn constraint(&self) -> Constraint {
-        Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
+        Constraint::pinned_value_kind_and_dtype(
+            single_band(),
+            ValueKind::Continuous,
+            Dtype::U8 { nodata: Some(0) },
+        )
+    }
+
+    fn configure(
+        &mut self,
+        input: &Caps,
+        input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
+        let Caps::Raster(raster) = input else {
+            return Err(Error::Kind("raster"));
+        };
+        self.ground_metres = Some(GroundMetres::of(&raster.crs, input_extent)?);
+        Ok(())
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -74,8 +231,22 @@ impl Transform for Hillshade {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let shaded = terrano_core::hillshade(&*dem_band(input)?, self.azimuth, self.altitude);
-        crop(shaded, input, out)
+        let ground = self
+            .ground_metres
+            .expect("the engine configures every transform before it computes");
+        let dem = dem_band(input)?;
+        let shade = gdaldem_hillshade(&dem, ground, input.resolution, self.azimuth, self.altitude);
+        let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, shade)?;
+        let full = RasterChunk {
+            bands: RasterBands::new(vec![TypedBand::U8 {
+                samples,
+                nodata: Some(0),
+            }])?,
+            bbox: input.bbox,
+            resolution: input.resolution,
+            crs: input.crs.clone(),
+        };
+        Ok(Chunk::Raster(full.crop_to(&out.bbox)))
     }
 }
 

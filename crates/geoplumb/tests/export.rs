@@ -1,6 +1,6 @@
 use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use geoplumb::caps::{
@@ -418,9 +418,8 @@ async fn a_grid_off_the_tile_size_keeps_the_pixels_of_its_edge_tiles() {
 
 struct GatedSrc {
     inner: RasterSrc,
-    reads: Arc<AtomicUsize>,
     entered: mpsc::UnboundedSender<()>,
-    gate: Arc<Semaphore>,
+    closed_gate: Semaphore,
 }
 
 impl Source for GatedSrc {
@@ -445,9 +444,8 @@ impl Source for GatedSrc {
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, geoplumb::Result<Chunk>> {
         Box::pin(async move {
-            self.reads.fetch_add(1, Ordering::SeqCst);
             self.entered.send(()).unwrap();
-            let _open = self.gate.acquire().await.unwrap();
+            let _open = self.closed_gate.acquire().await.unwrap();
             self.inner.read(req).await
         })
     }
@@ -484,8 +482,6 @@ impl Drop for SignalOnDrop {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_export_stops_pulling_tiles() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let gate = Arc::new(Semaphore::new(0));
     let (entered_sender, mut entered) = mpsc::unbounded_channel();
     let src = GatedSrc {
         inner: RasterSrc::new(
@@ -495,9 +491,8 @@ async fn a_dropped_export_stops_pulling_tiles() {
             utm_32n(),
             ValueKind::Continuous,
         ),
-        reads: Arc::clone(&reads),
         entered: entered_sender,
-        gate: Arc::clone(&gate),
+        closed_gate: Semaphore::new(0),
     };
     let mut graph = Graph::new();
     let node = graph.add_source(Box::new(src));
@@ -520,12 +515,10 @@ async fn a_dropped_export_stops_pulling_tiles() {
     entered.recv().await.unwrap();
     export.abort();
     assert!(export.await.is_err_and(|error| error.is_cancelled()));
-    let reads_when_dropped = reads.load(Ordering::SeqCst);
-    gate.add_permits(16);
     dropped.await.unwrap();
-    assert_eq!(
-        reads.load(Ordering::SeqCst),
-        reads_when_dropped,
-        "the export pulled more tiles after it was dropped"
-    );
+    // mpsc closes the channel once GatedSrc drops, after the last tile task holding the engine drops
+    let every_pull_dropped = async { while entered.recv().await.is_some() {} };
+    tokio::time::timeout(Duration::from_secs(10), every_pull_dropped)
+        .await
+        .expect("a tile pull kept running after the export was dropped");
 }

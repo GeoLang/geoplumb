@@ -91,7 +91,12 @@ impl Transform for Contours {
         raster_to_features(ValueKind::Continuous)
     }
 
-    fn configure(&mut self, _input: &Caps, _output: &Caps) -> Result<()> {
+    fn configure(
+        &mut self,
+        _input: &Caps,
+        _input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
         if !(self.interval.is_finite() && self.interval > 0.0) {
             return Err(Error::InvalidGraph(format!(
                 "contours need a positive interval, got {}",

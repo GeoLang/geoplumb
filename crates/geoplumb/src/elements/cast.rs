@@ -5,7 +5,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Adapter, Transform};
 use crate::error::{Error, Result};
-use crate::window::WindowReq;
+use crate::window::{Bbox, WindowReq};
 
 pub struct Cast {
     to: BandDtypes,
@@ -63,7 +63,12 @@ impl Transform for Cast {
         cast_constraint(SetField::one(self.to.clone()))
     }
 
-    fn configure(&mut self, input: &Caps, _output: &Caps) -> Result<()> {
+    fn configure(
+        &mut self,
+        input: &Caps,
+        _input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
         let input = input.raster();
         for band in 0..usize::from(input.bands) {
             let (from, to) = (input.dtypes.band(band), self.to.band(band));
