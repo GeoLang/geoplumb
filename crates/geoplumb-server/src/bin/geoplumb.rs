@@ -22,7 +22,7 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Write one layer of a layer TOML : a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON or a GeoPackage. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
+        about = "Write one layer of a layer TOML: a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON or a GeoPackage. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
     )]
     Run {
         #[arg(help = "the layer TOML geoplumb-server reads")]

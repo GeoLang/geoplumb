@@ -453,21 +453,6 @@ fn footprint_value(
     }
 }
 
-fn narrowed_halves_up(
-    band: &TypedBand,
-    (cols, rows): (usize, usize),
-    cell_size: f64,
-    mut values: Vec<f64>,
-) -> TypedBand {
-    // gdal's GWKRoundValueT rounds halves up, and narrowing rounds them away from zero
-    if !matches!(band, TypedBand::F32(_) | TypedBand::F64(_)) {
-        for value in &mut values {
-            *value = (*value + 0.5).floor();
-        }
-    }
-    narrowed_like(band, cols, rows, cell_size, values)
-}
-
 pub(crate) fn resampled_bands(
     resampling: Resampling,
     input: &RasterChunk,
@@ -515,7 +500,7 @@ pub(crate) fn resampled_bands(
                             },
                         )
                         .collect();
-                    narrowed_halves_up(band, (cols, rows), cell_size, values)
+                    narrowed_like(band, cols, rows, cell_size, values)
                 })
                 .collect()
         }
@@ -556,7 +541,7 @@ pub(crate) fn resampled_bands(
                                 .unwrap_or(f64::NAN)
                         })
                         .collect();
-                    narrowed_halves_up(band, (cols, rows), cell_size, values)
+                    narrowed_like(band, cols, rows, cell_size, values)
                 })
                 .collect()
         }

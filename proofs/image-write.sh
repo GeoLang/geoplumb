@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/image-write.sh
+# usage: GEOPLUMB_BIN=<geoplumb built with --features webp> GEOPLUMB_PROOF_DATA=<directory> proofs/image-write.sh
 # writes png, jpeg and webp with geoplumb run, chosen by the output extension, and the same with
 # gdal_translate -of PNG, JPEG and WEBP at their defaults, from sources on their own grid: a 2400 x 2401 worldcover
 # window (byte, palette, nodata 0), and a 900 px copernicus glo-30 window as uint16, as one grey byte band, and as three

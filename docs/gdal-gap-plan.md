@@ -631,6 +631,47 @@ The total is about 21 to 32 weeks single track. Section 8 closed about ten
 items in eight days with parallel worktrees, which puts this list at 6 to 10
 weeks if its items run alike. 10.14 and 10.20 are the two most likely not to.
 
+## 11. Peak memory
+
+`proofs/bench.sh` on the 48 thread machine at 3a2fc25 has geoplumb faster
+than GDAL on all four jobs and peaking higher: hillshade 518 MB against
+281, warp 1022 against 684, contours 825 against 192, COG export 291
+against 286. heaptrack on a 16 thread machine puts the peak in the places
+below. Each saving was measured there with the change behind a switch and
+the output byte-identical. The switches are in
+`/home/aaron/tmp/geolang-fix/memory/exp/`.
+
+- [ ] 11.1 `cli.rs` builds a contour GeoJSON as a `serde_json::Value` tree
+      (425 MB) and a whole-file string (128 MB for 74 MB) before writing.
+      Streaming the features to the file: contours 800 to 420 MB.
+- [ ] 11.2 `pull_assembled` pulls every chunk key a window covers, so a one
+      pixel halo or a warp source window reads and caches whole 1024 px
+      chunks of NaN past the raster's edge, 48 of hillshade's 70 reads.
+      Dropping keys outside the node's extent: hillshade 475 to 255 MB and
+      faster, warp 770 to 550.
+- [ ] 11.3 `warp_to_grid` holds the source point of every output pixel,
+      24 bytes each, about 126 MB. Computing them in the resample loop:
+      warp 770 to 570 MB.
+- [ ] 11.4 glibc keeps freed buffers in per-thread arenas, 8 per core, so
+      the peak grows with the core count. `mallopt(M_MMAP_THRESHOLD, 1 MiB)`
+      in `main`: hillshade 475 to 335 MB, warp 770 to 485, with about 1.7
+      times the minor page faults.
+- [ ] 11.5 Nothing bounds how many chunks compute at once: `offload` runs on
+      tokio's blocking pool of up to 512 threads and a pull starts every key
+      through `try_join_all`. A semaphore of `available_parallelism` around
+      `offload` bounds contours' 16 chunks in flight, about 200 MB.
+- [ ] 11.6 Kernels widen f32 bands to f64: hillshade (`terrain.rs`) 34 MB,
+      contours (`raster_vector.rs`, needs terrano's `contours` to take f32)
+      135 MB, warp (`resample.rs`) about 60 MB.
+- [ ] 11.7 The CLI cache budget is 256 MB, more than any bench job, so
+      nothing is evicted. 64 MB saves 10 to 40 MB more, but the budget also
+      sets the hydrology and viewshed region cap, so the two need separating
+      first.
+
+11.1 to 11.4 with 11.7 on a 16 thread machine: hillshade 475 to 145 MB, warp 770 to
+225, COG 200 to 133, contours 800 to about 300. 11.5 and 11.6 should take
+contours under GDAL's 192.
+
 ## Order
 
 1. Section 1, the `gdal` source: the coverage, and the driver name that
@@ -643,4 +684,4 @@ weeks if its items run alike. 10.14 and 10.20 are the two most likely not to.
 5. Section 6, GPU, when a workload needs it. Nothing above depends on it.
 
 Every box in sections 1 to 6 is ticked. What remains is `OgrSrc` (section 1),
-the inference decision (section 6), section 7 and section 10.
+the inference decision (section 6), section 7, section 10 and section 11.

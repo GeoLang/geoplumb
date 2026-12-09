@@ -183,6 +183,14 @@ pub fn jpeg_image(chunk: &RasterChunk) -> Result<Vec<u8>> {
     Ok(jpeg.to_vec())
 }
 
+#[cfg(not(feature = "webp"))]
+pub fn webp_image(_chunk: &RasterChunk) -> Result<Vec<u8>> {
+    Err(Error::InvalidGraph(
+        "this geoplumb is built without the webp feature, so it writes no .webp".into(),
+    ))
+}
+
+#[cfg(feature = "webp")]
 pub fn webp_image(chunk: &RasterChunk) -> Result<Vec<u8>> {
     let pixels = interleaved_u8(chunk, "a webp")?;
     let encode = match chunk.bands.bands().len() {

@@ -5,7 +5,7 @@ Scripts that compare the current geoplumb with GDAL on public data. [docs/gdal-p
 Needs bash, curl, GDAL 3.12 or later with its Python bindings and numpy, and GNU time for `bench.sh`. The warp check in `cli.sh` passes against gdalwarp 3.13 and fails against 3.12, see the reprojection row of the parity table.
 
 ```sh
-cargo build --release -p geoplumb-server --bin geoplumb
+cargo build --release -p geoplumb-server --bin geoplumb --features webp
 export GEOPLUMB_BIN=$PWD/target/release/geoplumb
 export GEOPLUMB_PROOF_DATA=$HOME/geoplumb-proof-data
 proofs/fetch.sh

@@ -37,6 +37,7 @@ clap = { version = "4", features = ["derive"] }
 
 [features]
 gdal = ["geoplumb/gdal"]
+webp = ["geoplumb/webp"]
 onnx = ["geoplumb/onnx"]
 cuda = ["onnx", "geoplumb/cuda"]
 
