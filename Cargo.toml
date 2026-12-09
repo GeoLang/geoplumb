@@ -21,6 +21,3 @@ jung-core = { git = "https://github.com/GeoLang/jung.git", branch = "master" }
 copc-core = { git = "https://github.com/GeoLang/copc-rust.git", branch = "wkt-crs" }
 copc-reader = { git = "https://github.com/GeoLang/copc-rust.git", branch = "wkt-crs" }
 copc-writer = { git = "https://github.com/GeoLang/copc-rust.git", branch = "wkt-crs" }
-
-[patch."https://github.com/GeoLang/terrano.git"]
-terrano-core = { path = "../terrano-geotiff-output/crates/terrano-core" }

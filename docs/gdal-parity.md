@@ -48,9 +48,9 @@ GDAL 3.12 has no single command for the last row. The STACIT driver mosaics a se
 
 | operation | GDAL command | geoplumb wall s | GDAL wall s | geoplumb peak MB | GDAL peak MB |
 | --- | --- | ---: | ---: | ---: | ---: |
-| hillshade | `gdaldem hillshade -az 315 -alt 45` | 0.67 | 0.65 | 739 | 273 |
-| warp | `gdalwarp -r bilinear -et 0 -multi -wo NUM_THREADS=ALL_CPUS`, UTM 32N at 30 m | 0.99 | 0.73 | 1181 | 676 |
-| contours | `gdal_contour -i 100` | 1.81 | 4.87 | 936 | 192 |
-| COG | `gdal_translate` | 0.34 | 0.44 | 369 | 285 |
+| hillshade | `gdaldem hillshade -az 315 -alt 45` | 0.39 | 0.70 | 518 | 281 |
+| warp | `gdalwarp -r bilinear -et 0 -multi -wo NUM_THREADS=ALL_CPUS`, UTM 32N at 30 m | 0.55 | 0.71 | 1022 | 684 |
+| contours | `gdal_contour -i 100` | 1.82 | 4.86 | 825 | 192 |
+| COG | `gdal_translate` | 0.28 | 0.44 | 291 | 286 |
 
-Both sides write every raster as a deflate COG with 512 px tiles and overviews, GDAL through `-of COG -co COMPRESS=DEFLATE -co NUM_THREADS=ALL_CPUS`. Every GDAL command runs with `--config GDAL_NUM_THREADS ALL_CPUS`, and gdaldem and gdal_contour have no other thread option. gdaldem and gdalwarp write a GeoTIFF without overviews, and `gdal_translate -of COG` writes an LZW COG with overviews. gdaldem and gdalwarp write a GeoTIFF without overviews, and `gdal_translate -of COG` writes an LZW COG with overviews.
+Both sides write every raster as a deflate COG with 512 px tiles and overviews, GDAL through `-of COG -co COMPRESS=DEFLATE -co NUM_THREADS=ALL_CPUS`. Every GDAL command runs with `--config GDAL_NUM_THREADS ALL_CPUS`, and gdaldem and gdal_contour have no other thread option.
