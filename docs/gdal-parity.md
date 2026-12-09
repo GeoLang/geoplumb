@@ -26,13 +26,13 @@ GDAL 3.12 has no single command for the last row. The STACIT driver mosaics a se
 
 ## Speed
 
-`bench.sh`, median of three runs over Copernicus GLO-30 N46E007 (3600 x 3600 float32) on a 48 thread machine:
+`bench.sh`, median of three runs over Copernicus GLO-30 N46E007 (3600 x 3600 float32) on a 48 thread machine with GDAL 3.13.3:
 
 | operation | GDAL command | geoplumb wall s | GDAL wall s | geoplumb peak MB | GDAL peak MB |
 | --- | --- | ---: | ---: | ---: | ---: |
-| hillshade | `gdaldem hillshade -az 315 -alt 45` | 10.34 | 0.37 | 309 | 154 |
-| warp | `gdalwarp -r bilinear -et 0`, UTM 32N at 30 m | 8.47 | 2.49 | 289 | 188 |
-| contours | `gdal_contour -i 100` | 1.40 | 4.63 | 2197 | 189 |
-| COG | `gdal_translate -of COG` | 5.71 | 0.94 | 125 | 155 |
+| hillshade | `gdaldem hillshade -az 315 -alt 45` | 0.63 | 0.38 | 768 | 160 |
+| warp | `gdalwarp -r bilinear -et 0 -multi -wo NUM_THREADS=ALL_CPUS`, UTM 32N at 30 m | 1.04 | 0.32 | 1225 | 243 |
+| contours | `gdal_contour -i 100` | 1.80 | 4.85 | 945 | 192 |
+| COG | `gdal_translate -of COG -co NUM_THREADS=ALL_CPUS` | 0.35 | 0.42 | 367 | 289 |
 
-`geoplumb run` writes every raster as a deflate COG with overviews. gdaldem and gdalwarp write a GeoTIFF without overviews, and `gdal_translate -of COG` writes an LZW COG with overviews.
+Every GDAL command runs with `--config GDAL_NUM_THREADS ALL_CPUS`, and gdaldem and gdal_contour have no other thread option. `geoplumb run` writes every raster as a deflate COG with overviews. gdaldem and gdalwarp write a GeoTIFF without overviews, and `gdal_translate -of COG` writes an LZW COG with overviews. gdaldem and gdalwarp write a GeoTIFF without overviews, and `gdal_translate -of COG` writes an LZW COG with overviews.
