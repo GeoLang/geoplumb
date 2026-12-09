@@ -191,7 +191,7 @@ impl Source for VecSrc {
     }
 }
 
-pub(crate) fn geometry_envelope(geometry: &FeatureGeometry) -> Envelope {
+pub fn geometry_envelope(geometry: &FeatureGeometry) -> Envelope {
     let mut env = Envelope::new(
         f64::INFINITY,
         f64::INFINITY,

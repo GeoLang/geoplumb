@@ -216,9 +216,23 @@ impl GpkgSrc {
         })
     }
 
+    pub fn crs(&self) -> &Crs {
+        &self.crs
+    }
+
     pub fn rows_read(&self) -> u64 {
         self.table.rows_read.load(Ordering::Relaxed)
     }
+}
+
+pub fn feature_tables(path: &Path) -> Result<Vec<String>> {
+    connect(path)?
+        .prepare(
+            "SELECT table_name FROM gpkg_contents WHERE data_type = 'features' \
+             ORDER BY table_name",
+        )
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(|e| Error::Source(format!("{}: {e}", path.display())))
 }
 
 fn connect(path: &Path) -> Result<Connection> {

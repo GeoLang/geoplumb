@@ -419,7 +419,13 @@ fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
         clip_polygon_rect(coords, bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y)
     };
     // sutherland-hodgman leaves a zero-area ring along the window edge for a polygon that only touches it
-    let enclosing = |coords: Vec<Coord>| {
+    let enclosing = |mut coords: Vec<Coord>| {
+        // sutherland-hodgman leaves a ring open when its first vertex is cut away, and geopackage and geojson rings repeat it
+        if let Some(&first) = coords.first()
+            && coords.last() != Some(&first)
+        {
+            coords.push(first);
+        }
         let ring = Ring::new(coords);
         (ring.area() > 0.0).then_some(ring)
     };

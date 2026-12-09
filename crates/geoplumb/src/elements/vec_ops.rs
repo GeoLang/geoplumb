@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::where_clause::WhereClause;
 use crate::caps::{CapsPattern, CapsSet, Constraint, VectorPattern};
 use crate::chunk::{Chunk, VectorChunk, VectorFeature};
 use crate::element::Transform;
@@ -30,42 +31,23 @@ fn same_window(out: &WindowReq, input: &VectorChunk, features: Vec<VectorFeature
     ))
 }
 
-/// keep the fragments whose property equals a value. strings, integers and
-/// bools compare exactly, floats within an epsilon, and a missing property
-/// or a type mismatch drops the feature
 pub struct VecFilter {
-    pub field: String,
-    pub equals: Value,
+    clause_text: String,
+    clause: WhereClause,
 }
 
 impl VecFilter {
-    pub fn new(field: impl Into<String>, equals: Value) -> Self {
-        VecFilter {
-            field: field.into(),
-            equals,
-        }
-    }
-
-    fn keeps(&self, properties: &HashMap<String, Value>) -> bool {
-        match (properties.get(&self.field), &self.equals) {
-            (Some(Value::String(a)), Value::String(b)) => a == b,
-            (Some(Value::Bool(a)), Value::Bool(b)) => a == b,
-            (Some(Value::Number(a)), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
-                (Some(x), Some(y)) => x == y,
-                (None, None) => match (a.as_f64(), b.as_f64()) {
-                    (Some(x), Some(y)) => (x - y).abs() < f64::EPSILON,
-                    _ => false,
-                },
-                _ => false,
-            },
-            _ => false,
-        }
+    pub fn new(where_clause: &str) -> Result<Self> {
+        Ok(VecFilter {
+            clause_text: where_clause.to_string(),
+            clause: WhereClause::parse(where_clause)?,
+        })
     }
 }
 
 impl Transform for VecFilter {
     fn identity(&self) -> String {
-        format!("VecFilter field={:?} equals={}", self.field, self.equals)
+        format!("VecFilter where={:?}", self.clause_text)
     }
 
     fn constraint(&self) -> Constraint {
@@ -78,20 +60,19 @@ impl Transform for VecFilter {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.vector()?;
-        let features = input
-            .features
-            .iter()
-            .filter(|f| self.keeps(&f.properties))
-            .cloned()
-            .collect();
+        let mut features = Vec::new();
+        for feature in &input.features {
+            if self.clause.matches(&feature.properties)? {
+                features.push(feature.clone());
+            }
+        }
         Ok(same_window(out, input, features))
     }
 }
 
-/// property rewrite: drop first, then rename what survives, then add the
-/// defaults a fragment does not already carry. geometry is untouched
 #[derive(Default)]
 pub struct VecSchema {
+    pub select: Option<Vec<String>>,
     pub rename: HashMap<String, String>,
     pub drop: Vec<String>,
     pub add: HashMap<String, Value>,
@@ -99,9 +80,15 @@ pub struct VecSchema {
 
 impl VecSchema {
     fn map(&self, properties: &HashMap<String, Value>) -> HashMap<String, Value> {
+        // ogr2ogr -select matches field names ignoring case
+        let selected = |name: &str| {
+            self.select
+                .as_ref()
+                .is_none_or(|select| select.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+        };
         let mut mapped: HashMap<String, Value> = properties
             .iter()
-            .filter(|(k, _)| !self.drop.contains(k))
+            .filter(|(k, _)| selected(k) && !self.drop.contains(k))
             .map(|(k, v)| {
                 let key = self.rename.get(k).unwrap_or(k);
                 (key.clone(), v.clone())
@@ -119,8 +106,8 @@ impl Transform for VecSchema {
         let rename: BTreeMap<_, _> = self.rename.iter().collect();
         let add: BTreeMap<_, _> = self.add.iter().map(|(k, v)| (k, v.to_string())).collect();
         format!(
-            "VecSchema rename={rename:?} drop={:?} add={add:?}",
-            self.drop
+            "VecSchema select={:?} rename={rename:?} drop={:?} add={add:?}",
+            self.select, self.drop
         )
     }
 
@@ -241,7 +228,7 @@ fn vertex_count(geometry: &FeatureGeometry) -> usize {
     }
 }
 
-fn geometry_type(geometry: &FeatureGeometry) -> &'static str {
+pub fn geometry_type(geometry: &FeatureGeometry) -> &'static str {
     match geometry {
         FeatureGeometry::Point(_) => "Point",
         FeatureGeometry::LineString(_) => "LineString",

@@ -9,6 +9,7 @@ use geoplumb::caps::{
 use geoplumb::element::Transform;
 use geoplumb::elements::{
     Expression, RasterSrc, Reproject, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    WhereClause,
 };
 use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Graph, VectorChunk, WindowReq};
 use projicio_core::Coord3d;
@@ -549,46 +550,137 @@ async fn pull_through(element: Box<dyn Transform>) -> (VectorChunk, VectorChunk)
 
 #[tokio::test]
 async fn filter_keeps_matching_features_chunk_by_chunk() {
-    let (chunked, source) = pull_through(Box::new(VecFilter::new("kind", json!("zone")))).await;
+    let filter = || VecFilter::new("kind = 'zone'").unwrap();
+    let (chunked, source) = pull_through(Box::new(filter())).await;
     let ids: Vec<u64> = chunked.dissolve().features.iter().map(|f| f.id).collect();
     assert_eq!(ids, vec![0, 3], "only the zone-kind features survive");
 
-    let reference = whole_window(&VecFilter::new("kind", json!("zone")), &source);
+    let reference = whole_window(&filter(), &source);
     assert_eq!(fingerprint(&chunked), fingerprint(&reference));
 }
 
+fn ogr_probe_rows() -> Vec<HashMap<String, serde_json::Value>> {
+    vec![
+        props(&[
+            ("name", json!("France")),
+            ("n", json!(10)),
+            ("r", json!(1.5)),
+            ("b", json!(true)),
+        ]),
+        props(&[
+            ("name", json!("france")),
+            ("n", json!(20)),
+            ("r", json!(2.5)),
+            ("b", json!(false)),
+        ]),
+        props(&[
+            ("name", json!("Fr_nce")),
+            ("n", json!(null)),
+            ("r", json!(null)),
+        ]),
+        props(&[
+            ("name", json!("O'Brien")),
+            ("n", json!(30)),
+            ("r", json!(-100.0)),
+            ("b", json!(true)),
+        ]),
+    ]
+}
+
+fn kept_names(clause: &str) -> Vec<String> {
+    let clause = WhereClause::parse(clause).unwrap_or_else(|e| panic!("{clause}: {e}"));
+    ogr_probe_rows()
+        .iter()
+        .filter(|row| clause.matches(row).unwrap())
+        .map(|row| row["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
 #[test]
-fn filter_drops_missing_properties_and_type_mismatches() {
-    let chunk = |properties: HashMap<String, serde_json::Value>| {
-        VectorChunk::new(
-            vec![geoplumb::VectorFeature {
-                id: 0,
-                geometry: FeatureGeometry::Point(Point::new(1.0, 1.0)),
-                properties,
-            }],
-            WINDOW,
-            1.0,
-            Crs::wgs84(),
-        )
-    };
-    let kept = |filter: &VecFilter, properties: HashMap<String, serde_json::Value>| {
-        whole_window(filter, &chunk(properties)).features.len()
-    };
-    let by_number = VecFilter::new("v", json!(3));
-    assert_eq!(kept(&by_number, props(&[("v", json!(3))])), 1);
-    assert_eq!(kept(&by_number, props(&[("v", json!(4))])), 0);
-    assert_eq!(kept(&by_number, props(&[("other", json!(3))])), 0);
-    assert_eq!(
-        kept(&by_number, props(&[("v", json!("3"))])),
-        0,
-        "a string is not the integer three"
-    );
-    let by_float = VecFilter::new("v", json!(2.5));
-    assert_eq!(kept(&by_float, props(&[("v", json!(2.5))])), 1);
-    assert_eq!(kept(&by_float, props(&[("v", json!(2.5000001))])), 0);
-    let by_flag = VecFilter::new("ok", json!(true));
-    assert_eq!(kept(&by_flag, props(&[("ok", json!(true))])), 1);
-    assert_eq!(kept(&by_flag, props(&[("ok", json!(false))])), 0);
+fn where_clause_keeps_what_ogr2ogr_keeps() {
+    // each expected list is what ogr2ogr -where kept from the same four rows in a geojson file, gdal 3.13.3
+    let cases: &[(&str, &[&str])] = &[
+        ("name = 'france'", &["France", "france"]),
+        ("name <> 'france'", &["Fr_nce", "O'Brien"]),
+        ("name != 'FRANCE'", &["Fr_nce", "O'Brien"]),
+        ("NAME = 'france'", &["France", "france"]),
+        ("\"name\" = 'France'", &["France", "france"]),
+        ("name < 'f'", &[]),
+        ("name < 'G'", &["France", "france", "Fr_nce"]),
+        ("name >= 'france'", &["France", "france", "O'Brien"]),
+        ("name BETWEEN 'A' AND 'G'", &["France", "france", "Fr_nce"]),
+        ("name IN ('FRANCE')", &["France", "france"]),
+        ("name LIKE 'fr%'", &["france"]),
+        ("name LIKE 'FR%'", &[]),
+        ("name LIKE 'Fr_nce'", &["France", "Fr_nce"]),
+        ("name LIKE 'Fr\\_nce' ESCAPE '\\'", &["Fr_nce"]),
+        ("name LIKE 'Fr%nce'", &["France", "Fr_nce"]),
+        ("name LIKE '%'", &["France", "france", "Fr_nce", "O'Brien"]),
+        ("name ILIKE 'fr%'", &["France", "france", "Fr_nce"]),
+        ("name NOT LIKE 'fr%'", &["France", "Fr_nce", "O'Brien"]),
+        ("name = 'O''Brien'", &["O'Brien"]),
+        ("n > 15", &["france", "O'Brien"]),
+        ("10 = n", &["France"]),
+        ("n <> 10", &["france", "O'Brien"]),
+        ("NOT n = 10", &["france", "O'Brien"]),
+        ("NOT (n = 10)", &["france", "O'Brien"]),
+        ("NOT n > 15", &["France"]),
+        ("n IS NULL", &["Fr_nce"]),
+        ("n IS NOT NULL", &["France", "france", "O'Brien"]),
+        ("NOT n IS NULL", &["France", "france", "O'Brien"]),
+        ("n = NULL", &[]),
+        ("n BETWEEN 10 AND 20", &["France", "france"]),
+        ("n NOT BETWEEN 10 AND 20", &["O'Brien"]),
+        ("n BETWEEN 20 AND 10", &[]),
+        ("n BETWEEN NULL AND 20", &[]),
+        ("n NOT IN (10, 20)", &["O'Brien"]),
+        ("n IN (10, NULL)", &["France"]),
+        ("n IN (20, NULL)", &["france"]),
+        ("n NOT IN (20, NULL)", &[]),
+        ("n = 10 OR n = 20 AND name = 'x'", &["France"]),
+        ("(n = 10 OR n = 20) AND name = 'x'", &[]),
+        (
+            "n = 10 AND NOT name = 'x' OR n = 30",
+            &["France", "O'Brien"],
+        ),
+        (
+            "NOT (n = 10 AND name = 'x')",
+            &["France", "france", "Fr_nce", "O'Brien"],
+        ),
+        ("NOT (n = 10 OR name = 'x')", &["france", "O'Brien"]),
+        ("n = 10 OR NOT n = 10", &["France", "france", "O'Brien"]),
+        ("name LIKE 'fr%' OR n IS NULL", &["france", "Fr_nce"]),
+        ("n IS NOT NULL AND NOT (n = 10 OR n = 20)", &["O'Brien"]),
+        ("r < 0", &["O'Brien"]),
+        ("r = -100", &["O'Brien"]),
+        ("r > 1e0", &["France", "france"]),
+        ("n = 1e1", &["France"]),
+        ("n = 10.0", &["France"]),
+        ("r IN (1.5)", &["France"]),
+        ("b = 1", &["France", "O'Brien"]),
+        ("n = r", &[]),
+    ];
+    for (clause, expected) in cases {
+        assert_eq!(kept_names(clause), *expected, "{clause}");
+    }
+}
+
+#[test]
+fn where_clause_refuses_what_it_cannot_evaluate() {
+    for clause in [
+        "n + 1 = 11",
+        "b = TRUE",
+        "n = 10 garbage",
+        "upper(name) = 'X'",
+        "n IN (SELECT 1)",
+    ] {
+        assert!(WhereClause::parse(clause).is_err(), "{clause} parsed");
+    }
+    let row = props(&[("name", json!("France")), ("tags", json!(["a"]))]);
+    for clause in ["name > 10", "name = 10", "tags = 'a'"] {
+        let parsed = WhereClause::parse(clause).unwrap();
+        assert!(parsed.matches(&row).is_err(), "{clause} evaluated");
+    }
 }
 
 fn schema() -> VecSchema {
@@ -596,7 +688,31 @@ fn schema() -> VecSchema {
         rename: HashMap::from([("kind".to_string(), "class".to_string())]),
         drop: vec!["v".to_string()],
         add: HashMap::from([("src".to_string(), json!("vec"))]),
+        ..VecSchema::default()
     }
+}
+
+#[test]
+fn schema_select_keeps_the_named_fields_ignoring_case() {
+    let schema = VecSchema {
+        select: Some(vec!["KIND".to_string(), "absent".to_string()]),
+        ..VecSchema::default()
+    };
+    let chunk = VectorChunk::new(
+        vec![geoplumb::VectorFeature {
+            id: 0,
+            geometry: FeatureGeometry::Point(Point::new(1.0, 1.0)),
+            properties: props(&[("kind", json!("zone")), ("v", json!(3))]),
+        }],
+        WINDOW,
+        1.0,
+        Crs::wgs84(),
+    );
+    let selected = whole_window(&schema, &chunk);
+    assert_eq!(
+        selected.features[0].properties,
+        props(&[("kind", json!("zone"))])
+    );
 }
 
 #[tokio::test]

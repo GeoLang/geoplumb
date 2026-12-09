@@ -22,7 +22,7 @@ A served layer file can name these:
 - Sources: `stac` (a STAC collection), `cog` (a COG file, local or over HTTP), `gdal` (any raster GDAL opens, in a build with the `gdal` feature), `geojson`, `gpkg` (a GeoPackage feature table), `shapefile`, `csv` (points in two coordinate columns), `las`, `copc` (a cloud-optimized point cloud, local or over HTTP), `netcdf` (one variable of a NetCDF classic or 64-bit offset file), `zarr` (one array of a Zarr v2 or v3 store, local or over HTTP) and `grib` (one simple-packed GRIB2 field on a regular lat/lon grid).
 - Raster ops: `hillshade`, `slope`, `aspect`, `bandmath`, `focal`, `mask`, `reclassify`, `unary`, `convolve`, `viewshed`, `cast` and `color_relief`. `viewshed` takes `lon`, `lat`, `height` and `radius` and marks each cell an observer at `lon`, `lat` with an eye `height` above the ground can see 1 and each hidden one 0, with nodata past `radius`, which is in the source CRS units. `cast` takes `dtype`, one of `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32` and `f64`, and for an integer `dtype` an optional `nodata`. `color_relief` colours a one-band raster as `gdaldem color-relief -alpha` does, see below.
 - Raster to vector ops: `contours`, lines every `interval` elevation units counted from `base` (0 when absent), one feature per level with an `elevation` property, and `polygonize`, one feature per class code of a categorical raster with a `value` property. A layer ending in either is a vector layer, and a `rasterize` after them burns the features back into a raster.
-- Vector ops: `vec_filter`, `vec_schema`, `vec_expression` and `vec_clip`, and `rasterize`, which burns a constant or a numeric property per feature into a raster.
+- Vector ops: `vec_filter`, `vec_schema`, `vec_expression` and `vec_clip`, and `rasterize`, which burns a constant or a numeric property per feature into a raster. See below.
 - Raster clip: `clip_raster`, which turns every pixel whose centre lies outside the polygons of another layer of the file into nodata, as `gdalwarp -cutline` does without `-crop_to_cutline`. See below.
 - Point op: `idw`, which grids LAS or COPC points into one raster band.
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, and `classifier`, a random forest trained on labelled points or polygons when the layer starts. See below.
@@ -113,6 +113,8 @@ source = { kind = "cog", path = "/data/before.tif" }
 [[layer.input]]
 source = { kind = "cog", path = "/data/after.tif" }
 ```
+
+`vec_filter` keeps the features its `where` clause is true for, as `ogr2ogr -where` does on a GeoJSON or shapefile source: `where = "CONTINENT = 'Europe' AND POP_EST > 1e7"`. The clause is the WHERE subset of OGR SQL: `=`, `<>` or `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `NOT`, `[NOT] IN (...)`, `[NOT] BETWEEN ... AND ...`, `[NOT] LIKE` and `[NOT] ILIKE` with `%`, `_` and an optional `ESCAPE`, and `IS [NOT] NULL`, over field names, strings in single quotes and numbers. A field name in double quotes may be a keyword, and field names match ignoring ASCII case. Strings compare ignoring ASCII case, `LIKE` excepted. GDAL 3.13 compares `<` and `>` ignoring case too, where the OGR SQL page has them case sensitive. A comparison with a null or missing property is unknown, and only a true clause keeps a feature, so `NOT n = 10` drops a feature without `n`. A JSON boolean compares as 1 or 0. A number compared with a string, or an array or object property compared with anything, fails the pull, where OGR fails the command up front from the field's declared type, and a field no feature has reads as null where OGR fails. Arithmetic, functions and subqueries fail when the layer starts. `ogr2ogr -where` on a GeoPackage source runs in SQLite instead, whose `=` is case sensitive. `vec_schema` keeps the properties `select` names, matched ignoring ASCII case as `ogr2ogr -select` does, and not named in `drop`, then renames them per `rename` and adds the `add` defaults a feature lacks. `vec_clip` cuts every feature to the polygons of the GeoJSON file `boundary` names, in the CRS of the chain before it.
 
 `classifier` trains a random forest when the layer starts and classifies every pixel of the chain before it into one categorical band. `labels` is a `geojson`, `gpkg`, `shapefile` or `csv` source of points and polygons, and `property` names the integer class code of each feature, from 0 to 254. The chain before the op is pulled in `crs` at `resolution` under the labels: a point trains on the pixel under it, a polygon on every pixel whose centre it covers, and a pixel with any band nodata is skipped. Each class keeps at most `max_samples_per_class` pixels (5000 when absent), chosen by `seed` (0). The forest has `trees` trees (100) at scikit-learn's defaults otherwise. A label feature with another geometry or a bad class code, or a class left with no usable pixel, fails the layer. The out-of-bag accuracy, overall and per class, goes to stderr when the layer starts, and it reads high for polygon labels, whose neighbouring pixels are alike. A pixel with any band nodata classifies to nodata, and so does every pixel of a request coarser than twice `resolution`. With `GEOPLUMB_DISK_CACHE` set, the trained forest and its accuracy report are saved there as `classifier-<key>.json` and read at the next start instead of training again. The key covers the chain before the op, its sources' identities included, the label features and the op's settings, so editing any of them trains a new forest. A chain with a time-varying source such as `stac` trains at every start and saves nothing. `geoplumb run` and `geoplumb chips` have no disk cache and always train. The op goes in the layer's own chain, after any fanin, and like `reclassify` the layer names its own `gray` or `ramp`.
 
@@ -228,7 +230,8 @@ geoplumb run ... [--bands 3,1] [--dtype <type>] [--scale[=src_min,src_max[,dst_m
 geoplumb run ... [--format cog|gtiff] [--compress none|deflate|lzw|zstd] [--predictor 1|2|3] [--tiled]
 geoplumb pyramid <layers.toml> <layer> --bbox west,south,east,north [--min-zoom <z>] --max-zoom <z> [--t <start>/<end>] -o <dir>
 geoplumb chips <layers.toml> --image <layer> --label <layer> --bbox minx,miny,maxx,maxy --crs <crs> --resolution <r> [--t <start>/<end>] --size <px> [--count <n> [--balanced]] --seed <s> --validation <fraction> --block <chips> -o <dir>
-geoplumb info <file.tif>
+geoplumb info <file.tif | file.geojson | file.gpkg | file.shp>
+geoplumb info <file.csv> --x <column> --y <column>
 geoplumb pixel-info <file.tif> <x> <y> [--geoloc | --crs <crs>] [--bands 1,2]
 geoplumb tile-index -o <index.gpkg|index.geojson> <file.tif>...
 ```
@@ -265,6 +268,22 @@ overviews:
 - 300 x 200
 - 150 x 100
 ```
+
+On a `.geojson`, `.gpkg`, `.shp` or `.csv` file `info` prints what `ogrinfo -so -al` does, for each layer: the name (the file stem, or each feature table of a GeoPackage), the geometry type every feature shares or `Geometry` when they differ, the feature count, the extent as min x, min y, max x, max y, the CRS (`EPSG:4326` for GeoJSON, the table's srs, the `.prj`'s, `none` for a CSV) and every field with its type, in alphabetical order. A GeoPackage's layers are separated by a blank line. A CSV needs `--x` and `--y` naming its coordinate columns, as its layer source does. A field's type comes from its values, as OGR's GeoJSON driver types one: `Integer` while every number is whole and fits 32 bits, `Integer64` past that, `Real` once one has a fraction, `String` once one is text, an array or an object or when every value is null, and `Integer(Boolean)` when all are booleans. So a GeoPackage `INTEGER` column or a 10 digit shapefile number that ogrinfo calls `Integer64` reads `Integer` here when its values fit, and a shapefile number column with decimals whose values are all whole reads `Integer` where ogrinfo says `Real`. ogrinfo calls a polygon shapefile `Polygon`, which is `Geometry` here when it holds multipolygons too. A date reads as a `String`.
+
+```
+layer: ne_110m_admin_0_countries
+geometry: Geometry
+features: 177
+extent: -180, -90, 180, 83.64513
+crs: EPSG:4326
+fields:
+- ABBREV: String
+- ABBREV_LEN: Integer
+...
+```
+
+`ogr2ogr` options map onto a vector layer and `run`. `-where` is `vec_filter`, `-select` is the `select` of `vec_schema`, and `-sql "SELECT a, b FROM t WHERE c"` on one table is the two together, as geoplumb takes no SQL statement. `-t_srs` is `--crs`. `--bbox` cuts the features as `-clipdst` with a rectangle does, which is `-clipsrc` when the source is already in `--crs`. A `-clipsrc` in the source CRS is a `vec_clip`, cut before the reprojection. `--resolution` is still required, and one at or below the source's base resolution, the median segment length for a file read whole, reads the source unsimplified. In a projected `--crs` the output keeps the points where geoplumb cut features at its tile edges in the source CRS, projected onto the curve of the source segment, where ogr2ogr keeps the straight chord between the projected vertices. Over Natural Earth 1:110m countries in UTM 32N the two differ by up to 0.3% of a country's area, and every ogr2ogr vertex is on geoplumb's outline.
 
 Routine GDAL jobs, each with the `geoplumb` command that does the same over this layer file:
 
@@ -319,6 +338,30 @@ geoplumb pixel-info dem.tif 7.65 46.645 --crs EPSG:4326
 
 # gdaltindex -f GPKG index.gpkg tiles/*.tif
 geoplumb tile-index -o index.gpkg tiles/*.tif
+
+# ogrinfo -so -al countries.geojson
+geoplumb info countries.geojson
+```
+
+and over a vector layer file:
+
+```toml
+[[layer]]
+name = "europe"
+source = { kind = "geojson", path = "/data/countries.geojson" }
+
+[[layer.op]]
+kind = "vec_filter"
+where = "CONTINENT = 'Europe' AND POP_EST > 1e7"
+
+[[layer.op]]
+kind = "vec_schema"
+select = ["NAME", "POP_EST"]
+```
+
+```sh
+# ogr2ogr -t_srs EPSG:3035 -clipdst 2000000 1000000 7000000 6000000 -sql "SELECT NAME, POP_EST FROM countries WHERE CONTINENT = 'Europe' AND POP_EST > 1e7" europe.gpkg countries.geojson
+geoplumb run layers.toml europe --bbox 2000000,1000000,7000000,6000000 --crs EPSG:3035 --resolution 1000 -o europe.gpkg
 ```
 
 The Docker image holds `geoplumb-server` only.

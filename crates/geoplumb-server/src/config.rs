@@ -388,15 +388,12 @@ pub enum OpConfig {
         #[serde(default = "identity_offsets")]
         offsets: Vec<f32>,
     },
-    /// keep the features whose `field` equals a value, everything else
-    /// dropped. `equals = "residential"` and `equals = 3` both work
     VecFilter {
-        field: String,
-        equals: Value,
+        #[serde(rename = "where")]
+        where_clause: String,
     },
-    /// rewrite feature properties, geometry untouched: drop first, then
-    /// rename what survives, then add the defaults a feature lacks
     VecSchema {
+        select: Option<Vec<String>>,
         #[serde(default)]
         drop: Vec<String>,
         #[serde(default)]
