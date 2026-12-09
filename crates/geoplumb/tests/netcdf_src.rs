@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
 use geoplumb::elements::stac::parse_rfc3339;
-use geoplumb::elements::{NetcdfSrc, Reproject};
+use geoplumb::elements::{NetcdfFile, NetcdfLayer, NetcdfSrc, Reproject};
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
 use projicio_core::Coord3d;
@@ -176,6 +176,25 @@ fn coordinate(
     }
 }
 
+fn open_netcdf(
+    path: impl AsRef<Path>,
+    variable: &str,
+    select: &BTreeMap<String, usize>,
+    crs: Option<Crs>,
+    datetime: Option<TimeInterval>,
+) -> geoplumb::Result<NetcdfSrc> {
+    NetcdfSrc::open(
+        &NetcdfFile::Path(path.as_ref().to_path_buf()),
+        &NetcdfLayer {
+            variable: variable.into(),
+            select: select.clone(),
+            crs,
+            datetime,
+            value_kind: ValueKind::Continuous,
+        },
+    )
+}
+
 fn request(bbox: Bbox, resolution: f64, time: Option<TimeInterval>) -> WindowReq {
     WindowReq {
         bbox,
@@ -225,13 +244,12 @@ async fn south_to_north_rows_flip_and_longitudes_past_180_rotate() {
         ],
     );
     let dir = tempfile::tempdir().unwrap();
-    let src = NetcdfSrc::open(
+    let src = open_netcdf(
         write(dir.path(), &bytes),
         "sst",
         &BTreeMap::new(),
         None,
         None,
-        ValueKind::Continuous,
     )
     .unwrap();
     let grid = src.grid();
@@ -309,15 +327,7 @@ async fn packed_time_steps_resolve_per_pull_interval() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), &packed_time_series());
     let day = interval("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z");
-    let src = NetcdfSrc::open(
-        &path,
-        "t2m",
-        &BTreeMap::new(),
-        None,
-        Some(day),
-        ValueKind::Continuous,
-    )
-    .unwrap();
+    let src = open_netcdf(&path, "t2m", &BTreeMap::new(), None, Some(day)).unwrap();
     assert!(src.time_varying());
     let hour = 3_600_000;
     let start = parse_rfc3339("2024-01-01T00:00:00Z").unwrap();
@@ -353,16 +363,9 @@ async fn packed_time_steps_resolve_per_pull_interval() {
 fn a_time_dimension_needs_a_datetime() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), &packed_time_series());
-    let error = NetcdfSrc::open(
-        &path,
-        "t2m",
-        &BTreeMap::new(),
-        None,
-        None,
-        ValueKind::Continuous,
-    )
-    .err()
-    .expect("open without datetime fails");
+    let error = open_netcdf(&path, "t2m", &BTreeMap::new(), None, None)
+        .err()
+        .expect("open without datetime fails");
     assert!(error.to_string().contains("datetime"), "{error}");
 }
 
@@ -391,20 +394,13 @@ fn levelled() -> Vec<u8> {
 async fn an_extra_dimension_needs_a_select_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), &levelled());
-    let error = NetcdfSrc::open(
-        &path,
-        "u",
-        &BTreeMap::new(),
-        None,
-        None,
-        ValueKind::Continuous,
-    )
-    .err()
-    .expect("open without select fails");
+    let error = open_netcdf(&path, "u", &BTreeMap::new(), None, None)
+        .err()
+        .expect("open without select fails");
     assert!(error.to_string().contains("level"), "{error}");
 
     let select = BTreeMap::from([("level".to_string(), 1)]);
-    let src = NetcdfSrc::open(&path, "u", &select, None, None, ValueKind::Continuous).unwrap();
+    let src = open_netcdf(&path, "u", &select, None, None).unwrap();
     let chunk = read(&src, &request(Bbox::new(-0.5, -0.5, 1.5, 1.5), 1.0, None)).await;
     assert_values(&chunk, &[10.0, 11.0, 12.0, 13.0]);
 }
@@ -436,15 +432,7 @@ fn global_grid(first_lon: f32, marked_column: usize) -> Vec<u8> {
 async fn a_cell_centred_on_180_serves_both_sides_of_the_antimeridian() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), &global_grid(0.0, 180));
-    let src = NetcdfSrc::open(
-        &path,
-        "u",
-        &BTreeMap::new(),
-        None,
-        None,
-        ValueKind::Continuous,
-    )
-    .unwrap();
+    let src = open_netcdf(&path, "u", &BTreeMap::new(), None, None).unwrap();
     // the cell centred on 180 sits at both ends, so the raster spans -180.5 to 180.5
     assert_eq!(src.grid().origin_x, -180.5);
     let row = read(
@@ -481,15 +469,7 @@ async fn a_cell_centred_on_180_serves_both_sides_of_the_antimeridian() {
 async fn a_global_grid_with_edges_on_180_keeps_its_columns() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), &global_grid(0.5, 179));
-    let src = NetcdfSrc::open(
-        &path,
-        "u",
-        &BTreeMap::new(),
-        None,
-        None,
-        ValueKind::Continuous,
-    )
-    .unwrap();
+    let src = open_netcdf(&path, "u", &BTreeMap::new(), None, None).unwrap();
     assert_eq!(src.grid().origin_x, -180.0);
     let row = read(
         &src,
@@ -554,14 +534,7 @@ fn projected_grid(variables: Vec<Variable>) -> Vec<u8> {
 }
 
 fn open_t(path: &Path, crs: Option<Crs>) -> geoplumb::Result<NetcdfSrc> {
-    NetcdfSrc::open(
-        path,
-        "t",
-        &BTreeMap::new(),
-        crs,
-        None,
-        ValueKind::Continuous,
-    )
+    open_netcdf(path, "t", &BTreeMap::new(), crs, None)
 }
 
 async fn read_projected(src: &NetcdfSrc) -> RasterChunk {
@@ -654,16 +627,7 @@ async fn a_latitude_longitude_grid_mapping_gives_its_datum() {
     );
     let bytes = classic_netcdf(&[("lat", 2), ("lon", 2)], None, &variables);
     let path = write(dir.path(), &bytes);
-    let open = |crs: Option<Crs>| {
-        NetcdfSrc::open(
-            &path,
-            "u",
-            &BTreeMap::new(),
-            crs,
-            None,
-            ValueKind::Continuous,
-        )
-    };
+    let open = |crs: Option<Crs>| open_netcdf(&path, "u", &BTreeMap::new(), crs, None);
     let src = open(None).unwrap();
     let chunk = read(&src, &request(Bbox::new(-0.5, -0.5, 1.5, 1.5), 1.0, None)).await;
     assert_eq!(chunk.crs.epsg(), None);
@@ -702,15 +666,7 @@ async fn a_grid_mapping_without_a_grid_mapping_name_leaves_lat_lon_on_wgs84() {
         dir.path(),
         &classic_netcdf(&[("lat", 2), ("lon", 2)], None, &variables),
     );
-    let src = NetcdfSrc::open(
-        &path,
-        "u",
-        &BTreeMap::new(),
-        None,
-        None,
-        ValueKind::Continuous,
-    )
-    .unwrap();
+    let src = open_netcdf(&path, "u", &BTreeMap::new(), None, None).unwrap();
     let chunk = read(&src, &request(Bbox::new(-0.5, -0.5, 1.5, 1.5), 1.0, None)).await;
     assert_eq!(chunk.crs, Crs::wgs84());
 }

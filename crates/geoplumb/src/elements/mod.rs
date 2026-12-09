@@ -61,7 +61,7 @@ pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
-pub use netcdf::NetcdfSrc;
+pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
 pub use points::{IdwGrid, LasSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use reproject::{GridResampling, Reproject};

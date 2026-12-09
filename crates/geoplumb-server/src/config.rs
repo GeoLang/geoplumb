@@ -208,10 +208,11 @@ pub enum SourceConfig {
         url: Option<String>,
         crs: Option<CrsConfig>,
     },
-    // one variable of a netcdf classic or 64-bit offset file, its last two
-    // dimensions y and x
+    // one variable of a netcdf classic, 64-bit offset or netcdf-4 file or an
+    // hdf5 file, from a local `path` or a `url`, its last two dimensions y and x
     Netcdf {
-        path: PathBuf,
+        path: Option<PathBuf>,
+        url: Option<String>,
         variable: String,
         crs: Option<CrsConfig>,
         datetime: Option<String>,
@@ -720,6 +721,8 @@ pub(crate) const FLATGEOBUF_NEEDS_ONE_LOCATION: &str =
 
 pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
     "the zarr source names exactly one of path and url";
+pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
+    "the netcdf source names exactly one of path and url";
 
 pub(crate) const GDAL_NOT_BUILT: &str =
     "the gdal source needs a server built with the gdal feature, this one was built without it";
@@ -830,6 +833,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Gdal { .. } if cfg!(not(feature = "gdal")) => {
             return Err(GDAL_NOT_BUILT.into());
+        }
+        SourceConfig::Netcdf { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(NETCDF_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Netcdf {
             datetime: Some(datetime),

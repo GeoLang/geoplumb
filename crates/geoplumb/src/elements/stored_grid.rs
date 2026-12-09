@@ -1,8 +1,22 @@
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
 use terrano_core::{BandedRaster, Raster};
 
-use crate::caps::{Crs, ValueKind};
-use crate::elements::RasterSrc;
+use crate::bands::{RasterBands, narrowed};
+use crate::caps::{
+    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
+    SetField, ValueKind,
+};
+use crate::chunk::{Chunk, RasterChunk};
+use crate::element::Source;
+use crate::elements::cog::decimate_band;
+use crate::elements::netcdf::{TimeSteps, step_in};
+use crate::elements::{RasterSrc, file_stamp};
 use crate::error::{Error, Result};
+use crate::window::{Bbox, GridSpec, WindowReq};
 
 pub(crate) const CELL_TOLERANCE: f64 = 1e-3;
 
@@ -41,22 +55,12 @@ pub(crate) fn north_up_source(
             values.len()
         )));
     }
-    let west_x = match grid.columns_run_west {
-        true => grid.first_column_x - (columns - 1) as f64 * cell_size,
-        false => grid.first_column_x,
-    };
-    let north_y = match grid.rows_run_north {
-        true => grid.first_row_y + (rows - 1) as f64 * cell_size,
-        false => grid.first_row_y,
-    };
-    let (first_column, west_x) = match grid.x_is_longitude {
-        true => antimeridian_split(west_x, cell_size, columns)?,
-        false => (0, west_x),
-    };
-    let (west_to_east_columns, west_x) = match grid.x_is_longitude {
-        true => antimeridian_wrap(west_x, cell_size, columns),
-        false => ((0..columns).collect(), west_x),
-    };
+    let NorthUpLayout {
+        first_column,
+        west_to_east_columns,
+        west_x,
+        north_y,
+    } = north_up_layout(grid)?;
     let mut north_up = Vec::with_capacity(rows * west_to_east_columns.len());
     for row in 0..rows {
         let stored_row = if grid.rows_run_north {
@@ -86,6 +90,55 @@ pub(crate) fn north_up_source(
         north_y + cell_size / 2.0,
         crs,
         value_kind,
+    ))
+}
+
+struct NorthUpLayout {
+    first_column: usize,
+    west_to_east_columns: Vec<usize>,
+    west_x: f64,
+    north_y: f64,
+}
+
+fn north_up_layout(grid: &StoredGrid) -> Result<NorthUpLayout> {
+    let StoredGrid {
+        columns,
+        rows,
+        cell_size,
+        ..
+    } = *grid;
+    let west_x = match grid.columns_run_west {
+        true => grid.first_column_x - (columns - 1) as f64 * cell_size,
+        false => grid.first_column_x,
+    };
+    let north_y = match grid.rows_run_north {
+        true => grid.first_row_y + (rows - 1) as f64 * cell_size,
+        false => grid.first_row_y,
+    };
+    let (first_column, west_x) = match grid.x_is_longitude {
+        true => antimeridian_split(west_x, cell_size, columns)?,
+        false => (0, west_x),
+    };
+    let (west_to_east_columns, west_x) = match grid.x_is_longitude {
+        true => antimeridian_wrap(west_x, cell_size, columns),
+        false => ((0..columns).collect(), west_x),
+    };
+    Ok(NorthUpLayout {
+        first_column,
+        west_to_east_columns,
+        west_x,
+        north_y,
+    })
+}
+
+pub(crate) fn north_up_extent(grid: &StoredGrid) -> Result<Bbox> {
+    let layout = north_up_layout(grid)?;
+    let half_cell = grid.cell_size / 2.0;
+    Ok(Bbox::new(
+        layout.west_x - half_cell,
+        layout.north_y + half_cell - grid.rows as f64 * grid.cell_size,
+        layout.west_x - half_cell + layout.west_to_east_columns.len() as f64 * grid.cell_size,
+        layout.north_y + half_cell,
     ))
 }
 
@@ -126,4 +179,259 @@ fn antimeridian_split(west_x: f64, cell_size: f64, columns: usize) -> Result<(us
         first_column,
         west_x + first_column as f64 * cell_size - 360.0,
     ))
+}
+
+pub(crate) struct Packing {
+    pub scale_factor: Option<f64>,
+    pub add_offset: Option<f64>,
+    pub missing_values: Vec<f64>,
+}
+
+impl Packing {
+    fn unpack(&self, raw: f64) -> f64 {
+        if raw.is_nan() || self.missing_values.contains(&raw) {
+            return f64::NAN;
+        }
+        raw * self.scale_factor.unwrap_or(1.0) + self.add_offset.unwrap_or(0.0)
+    }
+}
+
+pub trait StoredBlocks: Send + Sync + 'static {
+    fn read_block(&self, subset: &[Range<usize>]) -> core::result::Result<Vec<f64>, String>;
+}
+
+pub(crate) struct GridArray<B> {
+    pub label: String,
+    pub blocks: B,
+    pub grid: StoredGrid,
+    pub extent: Bbox,
+    pub crs: Crs,
+    pub value_kind: ValueKind,
+    pub dtype: Dtype,
+    pub packing: Packing,
+    pub fixed_indices: Vec<usize>,
+    pub time_position: Option<usize>,
+}
+
+pub struct GridArraySrc<B> {
+    array: Arc<GridArray<B>>,
+    time: Option<TimeSteps>,
+    identity: String,
+    stamped_file: Option<PathBuf>,
+}
+
+impl<B: StoredBlocks> GridArraySrc<B> {
+    pub(crate) fn new(
+        array: GridArray<B>,
+        time: Option<TimeSteps>,
+        identity: String,
+        stamped_file: Option<PathBuf>,
+    ) -> GridArraySrc<B> {
+        GridArraySrc {
+            array: Arc::new(array),
+            time,
+            identity,
+            stamped_file,
+        }
+    }
+
+    pub fn step_instants_ms(&self) -> &[i64] {
+        match &self.time {
+            Some(time) => &time.instants_ms,
+            None => &[],
+        }
+    }
+}
+
+impl<B: StoredBlocks> Source for GridArraySrc<B> {
+    fn identity(&self) -> String {
+        match &self.stamped_file {
+            Some(path) => format!("{} {}", self.identity, file_stamp(path)),
+            None => self.identity.clone(),
+        }
+    }
+
+    fn constraint(&self) -> Constraint {
+        let array = &self.array;
+        Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
+            dtypes: SetField::one(BandDtypes::from(array.dtype)),
+            bands: SetField::one(1),
+            crs: SetField::one(array.crs.clone()),
+            resolution: ResRange::at_least(array.grid.cell_size),
+            chunk_px: SetField::Any,
+            value_kinds: SetField::one(BandKinds::from(array.value_kind)),
+        })))
+    }
+
+    fn grid(&self) -> GridSpec {
+        GridSpec {
+            origin_x: self.array.extent.min_x,
+            origin_y: self.array.extent.max_y,
+            base_resolution: self.array.grid.cell_size,
+            chunk_px: 256,
+        }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.array.extent)
+    }
+
+    fn time_varying(&self) -> bool {
+        self.time.is_some()
+    }
+
+    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
+        let array = self.array.clone();
+        let req = *req;
+        let step = match &self.time {
+            None => Some(0),
+            Some(time) => step_in(&time.instants_ms, req.time.unwrap_or(time.datetime)),
+        };
+        Box::pin(async move {
+            crate::engine::offload(move || array.read_window(&req, step).map(Chunk::Raster)).await
+        })
+    }
+}
+
+impl<B: StoredBlocks> GridArray<B> {
+    fn read_window(&self, req: &WindowReq, step: Option<usize>) -> Result<RasterChunk> {
+        let factor = (req.resolution / self.grid.cell_size).round().max(1.0) as usize;
+        let columns = (req.bbox.width() / req.resolution).round() as usize;
+        let rows = (req.bbox.height() / req.resolution).round() as usize;
+        let (fine_columns, fine_rows) = (columns * factor, rows * factor);
+        let fine_cell = req.resolution / factor as f64;
+        let fine = match step {
+            None => vec![f64::NAN; fine_columns * fine_rows],
+            Some(step) => self.window_values(req, step, (fine_columns, fine_rows), fine_cell)?,
+        };
+        let band = narrowed(self.dtype, fine_columns, fine_rows, fine_cell, fine);
+        let band = match factor {
+            1 => band,
+            _ => decimate_band(&band, factor, self.value_kind, req.resolution),
+        };
+        Ok(RasterChunk {
+            bands: RasterBands::new(vec![band])?,
+            bbox: req.bbox,
+            resolution: req.resolution,
+            crs: self.crs.clone(),
+        })
+    }
+
+    fn window_values(
+        &self,
+        req: &WindowReq,
+        step: usize,
+        (fine_columns, fine_rows): (usize, usize),
+        fine_cell: f64,
+    ) -> Result<Vec<f64>> {
+        let stored_columns: Vec<Option<usize>> = (0..fine_columns)
+            .map(|column| {
+                stored_column(
+                    &self.grid,
+                    req.bbox.min_x + (column as f64 + 0.5) * fine_cell,
+                )
+            })
+            .collect();
+        let stored_rows: Vec<Option<usize>> = (0..fine_rows)
+            .map(|row| stored_row(&self.grid, req.bbox.max_y - (row as f64 + 0.5) * fine_cell))
+            .collect();
+        let first_row = stored_rows.iter().flatten().min();
+        let last_row = stored_rows.iter().flatten().max();
+        let column_runs = contiguous_runs(&stored_columns);
+        let (Some(&first_row), Some(&last_row)) = (first_row, last_row) else {
+            return Ok(vec![f64::NAN; fine_columns * fine_rows]);
+        };
+        let row_span = first_row..last_row + 1;
+        let blocks = column_runs
+            .iter()
+            .map(|run| self.read_block(step, &row_span, run))
+            .collect::<Result<Vec<Vec<f64>>>>()?;
+        let column_slots: Vec<Option<(usize, usize)>> = stored_columns
+            .iter()
+            .map(|column| {
+                column.map(|column| {
+                    let run = column_runs
+                        .iter()
+                        .position(|run| run.contains(&column))
+                        .expect("every stored column is in a run");
+                    (run, column - column_runs[run].start)
+                })
+            })
+            .collect();
+        let mut values = Vec::with_capacity(fine_columns * fine_rows);
+        for row in &stored_rows {
+            for slot in &column_slots {
+                let value = match (row, slot) {
+                    (Some(row), Some((run, offset))) => {
+                        let width = column_runs[*run].len();
+                        self.packing
+                            .unpack(blocks[*run][(row - row_span.start) * width + offset])
+                    }
+                    _ => f64::NAN,
+                };
+                values.push(value);
+            }
+        }
+        Ok(values)
+    }
+
+    fn read_block(
+        &self,
+        step: usize,
+        rows: &Range<usize>,
+        columns: &Range<usize>,
+    ) -> Result<Vec<f64>> {
+        let mut subset: Vec<Range<usize>> = self
+            .fixed_indices
+            .iter()
+            .map(|&index| index..index + 1)
+            .collect();
+        if let Some(position) = self.time_position {
+            subset[position] = step..step + 1;
+        }
+        subset.push(rows.clone());
+        subset.push(columns.clone());
+        self.blocks
+            .read_block(&subset)
+            .map_err(|e| Error::Source(format!("{}: {e}", self.label)))
+    }
+}
+
+fn stored_index(first: f64, step: f64, count: usize, coordinate: f64) -> Option<usize> {
+    let index = ((coordinate - first) / step).round();
+    (index >= 0.0 && index < count as f64).then_some(index as usize)
+}
+
+fn stored_column(grid: &StoredGrid, x: f64) -> Option<usize> {
+    let step = match grid.columns_run_west {
+        true => -grid.cell_size,
+        false => grid.cell_size,
+    };
+    let at = |x: f64| stored_index(grid.first_column_x, step, grid.columns, x);
+    if !grid.x_is_longitude {
+        return at(x);
+    }
+    at(x).or_else(|| at(x + 360.0)).or_else(|| at(x - 360.0))
+}
+
+fn stored_row(grid: &StoredGrid, y: f64) -> Option<usize> {
+    let step = match grid.rows_run_north {
+        true => grid.cell_size,
+        false => -grid.cell_size,
+    };
+    stored_index(grid.first_row_y, step, grid.rows, y)
+}
+
+fn contiguous_runs(indices: &[Option<usize>]) -> Vec<Range<usize>> {
+    let mut sorted: Vec<usize> = indices.iter().flatten().copied().collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for index in sorted {
+        match runs.last_mut() {
+            Some(run) if run.end == index => run.end += 1,
+            _ => runs.push(index..index + 1),
+        }
+    }
+    runs
 }
