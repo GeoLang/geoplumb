@@ -580,10 +580,22 @@ and COPC readers.
 - [ ] 10.4 `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity`, the rest
       of 9.4. One to two weeks.
 - [ ] 10.5 `gdal_grid` nearest, average, invdistnn and linear. One week.
-- [ ] 10.6 `gdal_translate` `-ot`, `-scale`, `-srcwin`, `-projwin`, `-b`,
+- [x] 10.6 `gdal_translate` `-ot`, `-scale`, `-srcwin`, `-projwin`, `-b`,
       `-outsize` and `-a_nodata` as `geoplumb run` options. One to two
       weeks.
-- [ ] 10.7 `gdallocationinfo` and `gdaltindex`. Days.
+      Built: `run` without `--crs` and `--resolution` writes a raster layer
+      on its own grid, cut by `--bbox` (widened as `-projwin`) or
+      `--srcwin`, sized by `--outsize`, and `--bands`, `--dtype`,
+      `--scale` and `--nodata` run in the `translate` element before any
+      reprojection. Proof: `proofs/translate.sh`, every cell equal in 15
+      cases. Left: fractional `-srcwin`, non-square `-outsize` pixels, GDAL's
+      nearest neighbour at sizes between overviews, a nodata on float
+      outputs, and per-band `-scale_n`.
+- [x] 10.7 `gdallocationinfo` and `gdaltindex`. Days.
+      Built: `geoplumb pixel-info` and `geoplumb tile-index` on files, as
+      `info` takes them. Proof: `proofs/translate.sh`, 9 points and 4
+      footprints equal. Left: `gdaltindex -t_srs` and footprints in mixed
+      CRSs.
 - [x] 10.8 Plain GeoTIFF output: LZW, ZSTD, predictors 2 and 3, strips, no
       overviews, as `gdal_translate -co` writes them. terrano writes deflate
       COGs only. One to two weeks.

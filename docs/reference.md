@@ -222,13 +222,26 @@ source = { kind = "gdal", path = "/data/dem.tif", band = 1 }
 
 ```sh
 cargo install --path crates/geoplumb-server --bin geoplumb
-geoplumb run <layers.toml> <layer> --bbox minx,miny,maxx,maxy --crs <crs> --resolution <r> [--t <start>/<end>] [--resampling <method>] [--format cog|gtiff] [--compress none|deflate|lzw|zstd] [--predictor 1|2|3] [--tiled] -o <out>
+geoplumb run <layers.toml> <layer> --bbox minx,miny,maxx,maxy --crs <crs> --resolution <r> [--t <start>/<end>] [--resampling <method>] -o <out>
+geoplumb run <layers.toml> <layer> [--bbox minx,miny,maxx,maxy | --srcwin xoff,yoff,xsize,ysize] [--outsize width,height] [--t <start>/<end>] [--resampling <method>] -o <out>
+geoplumb run ... [--bands 3,1] [--dtype <type>] [--scale[=src_min,src_max[,dst_min,dst_max]]] [--nodata <value>|none]
+geoplumb run ... [--format cog|gtiff] [--compress none|deflate|lzw|zstd] [--predictor 1|2|3] [--tiled]
 geoplumb pyramid <layers.toml> <layer> --bbox west,south,east,north [--min-zoom <z>] --max-zoom <z> [--t <start>/<end>] -o <dir>
 geoplumb chips <layers.toml> --image <layer> --label <layer> --bbox minx,miny,maxx,maxy --crs <crs> --resolution <r> [--t <start>/<end>] --size <px> [--count <n> [--balanced]] --seed <s> --validation <fraction> --block <chips> -o <dir>
 geoplumb info <file.tif>
+geoplumb pixel-info <file.tif> <x> <y> [--geoloc | --crs <crs>] [--bands 1,2]
+geoplumb tile-index -o <index.gpkg|index.geojson> <file.tif>...
 ```
 
 `run` builds the one layer it names. `--bbox`, `--crs`, `--resolution`, `--t` and `--resampling` mean what they mean on `GET /export/{layer}`, with `--crs` text not URL-encoded, and the grid is sized the same way. A raster layer writes a `.tif` or `.tiff` path as a deflate COG, in the layout the export route writes, or with `--format gtiff` as a GeoTIFF without overviews, uncompressed and striped by default as `gdal_translate` writes it. `--compress` and `--predictor` take GDAL's `COMPRESS` and `PREDICTOR` values on either format: `none`, `deflate`, `lzw` or `zstd`, and `1`, `2` for horizontal differencing or `3` for floating point, which takes float bands only. A predictor needs compression. `--tiled` writes the GeoTIFF in 256 px tiles, GDAL's `TILED=YES`. A strip holds about 262144 pixels, where GDAL's holds about 8 KB, and ZSTD is written at zstd's fastest level, where GDAL writes level 9, so GDAL's ZSTD file is smaller. A `.png`, `.jpg` or `.jpeg`, or `.webp` path gets the image `gdal_translate -of PNG`, `JPEG` or `WEBP` writes at its defaults, with the CRS, geotransform and nodata in `<out>.aux.xml`, where GDAL reads them. A PNG takes one to four u8 or u16 bands as grey, grey and alpha, RGB or RGBA, and a one-band u8 layer's colour table. A JPEG takes one or three u8 bands at quality 75, and a WebP three or four u8 bands, lossy at quality 75. Any other band count or sample type fails the run, where GDAL refuses some and converts others to bytes. A vector layer writes GeoJSON to a `.geojson` path or a GeoPackage to a `.gpkg` path: the features in the bbox, clipped to it and merged back where chunk seams cut them. GeoJSON coordinates are lon/lat, so a `.geojson` output takes `--crs EPSG:4326` only. A `.gpkg` path takes any `--crs`. A CRS without an EPSG code goes into `gpkg_spatial_ref_sys` as WKT1 GDAL with organization `NONE`, under the `srs_id` of a row with the same definition or else the first one free from 100000, as ogr2ogr writes it. The file gets one feature table named after the layer, with a `fid` key, a `geom` column declared as the one geometry type every feature shares or `GEOMETRY`, a column per property typed `INTEGER`, `REAL`, `BOOLEAN` or `TEXT` from the values it takes, the extent in `gpkg_contents`, and the rtree index and triggers GDAL writes for GeoPackage 1.4. A property named `fid` or `geom` in any case is refused, and so is an empty layer or property name or one holding a NUL or a double quote. When the `.gpkg` path already holds a GeoPackage, the run writes into it in one SQLite transaction: a feature table of the same name, matched ignoring ASCII case, is dropped with its rtree, triggers and rows in `gpkg_contents`, `gpkg_geometry_columns`, `gpkg_extensions`, `gpkg_data_columns` and `gpkg_ogr_contents`, and every other table is kept. A failed run leaves that file as it was. An existing file that is not a GeoPackage, or a table of that name that is tiles or attributes, fails the run and is left alone. Any other extension is an error. Every other output is written under a temporary name in the output's directory and renamed when it is complete, so a failed run leaves no file. There is no time limit and no pixel cap. The COG is a classic TIFF, so a run whose compressed tiles pass 4 GiB fails after its last tile.
+
+Without `--crs` and `--resolution`, `run` writes a raster layer on its own grid, the pixel size and corner of its source, as `gdal_translate` does. The whole layer is written unless a window is given. `--bbox` is then in the layer's CRS and is widened to whole pixels, as `gdal_translate -projwin` widens it for nearest resampling. `--srcwin` names the window in whole pixels from the layer's top left corner, as `-srcwin` does, and a window reaching past the layer is filled with nodata, or zero without one. `--outsize` sets the output size in pixels, as a percent of the window such as `50%`, truncated, or `0` to keep the window's aspect, rounded, as `-outsize` does. The pixels have to come out square, and a size that gives other pixels fails. The output is pulled from the layer at the coarser resolution, so a `cog` source reads the overview of that size where it has one, as GDAL does. At sizes between overviews the cells are resampled as any coarser pull is, not by GDAL's nearest neighbour.
+
+`--bands`, `--dtype`, `--scale` and `--nodata` apply to a raster layer with or without `--crs`, and run before any reprojection. `--bands` picks bands counted from 1, in the order given, as `-b`. `--dtype` is one of `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32` and `f64`, and converts as `-ot` does: half away from zero, clamped to the type's range, NaN to 0, a nodata cell as the value it holds. `--scale=src_min,src_max,dst_min,dst_max` maps one range linearly onto the other without clamping the source, as `-scale` does, in float32 unless a band is 32 bit integer or the output is `i32`, `u32` or `f64`. Without the destination range it is the output type's range, or 0 to 1 for a float type. `--scale` alone takes each band's minimum and maximum over the whole layer, not the window. GDAL takes them from precomputed statistics where the file has them, such as a `.aux.xml` from `gdalinfo -stats`, and otherwise from an overview or a sample of blocks, so its range can be narrower. Nodata cells stay at the output nodata, or zero without one. The output declares the source nodata when the output type holds it, as GDAL does. `--nodata` declares another value instead, without changing any cell, as `-a_nodata` does, and `--nodata none` declares none. Float outputs mark absent cells with NaN and declare no nodata, where GDAL keeps the source nodata value in the cell and declares it, and `--nodata` on a float output fails. These options drop a source palette.
+
+`pixel-info` prints the value of each band at one point of a GeoTIFF, one line per band, what `gdallocationinfo -valonly` prints. The point is pixel and line, the file's CRS with `--geoloc`, or another CRS with `--crs`, as `-l_srs` takes it, x first. The value is the stored sample of the pixel the point falls in, the nodata value included, and a point up to 1e-5 pixels past the right or bottom edge reads the last pixel, as GDAL reads it. A point off the file fails. `pixel-info` and `tile-index` take files rather than layers because they describe a file's own pixels and extent, as `info` does.
+
+`tile-index` writes one polygon per GeoTIFF, its four corners from the top left, with the path as given in a `location` field, what `gdaltindex` writes. A `.gpkg` index gets one table named after the file, and a `.geojson` index takes files in EPSG:4326 only. Every file has to be in one CRS, where `gdaltindex` warns and adds a footprint in another CRS unchanged.
 
 `pyramid` writes every xyz tile covering a lon/lat bbox from `--min-zoom`, 0 by default, to `--max-zoom`, as `<dir>/z/x/y.png` for a raster layer and `<dir>/z/x/y.mvt` for a vector layer. Each file holds the bytes `GET /tiles/{layer}/{z}/{x}/{y}` serves for that tile, so any static file server serves the directory as the layer.
 
@@ -292,8 +305,20 @@ geoplumb run layers.toml s2-red-median --bbox 380000,5170000,400000,5190000 --cr
 # gdal2tiles.py -z 8-12 over a lon/lat window, png tiles stretched over the layer's gray range
 geoplumb pyramid layers.toml dem --bbox 7.2,46.5,7.6,46.8 --min-zoom 8 --max-zoom 12 -o tiles
 
+# gdal_translate -projwin 7.2 46.8 7.6 46.5 -ot Int16 dem.tif dem-window.tif
+geoplumb run layers.toml dem --bbox 7.2,46.5,7.6,46.8 --dtype i16 -o dem-window.tif
+
+# gdal_translate -outsize 50% 50% -scale -ot Byte dem.tif dem-preview.tif
+geoplumb run layers.toml dem --outsize 50%,50% --scale --dtype u8 -o dem-preview.tif
+
 # gdalinfo dem-utm.tif
 geoplumb info dem-utm.tif
+
+# gdallocationinfo -valonly -wgs84 dem.tif 7.65 46.645
+geoplumb pixel-info dem.tif 7.65 46.645 --crs EPSG:4326
+
+# gdaltindex -f GPKG index.gpkg tiles/*.tif
+geoplumb tile-index -o index.gpkg tiles/*.tif
 ```
 
 The Docker image holds `geoplumb-server` only.

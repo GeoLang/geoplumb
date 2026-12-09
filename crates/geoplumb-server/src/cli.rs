@@ -5,13 +5,17 @@ use std::sync::Arc;
 use geoplumb::elements::write_geopackage;
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
-use geoplumb::{Caps, Crs, Engine, NodeId, VectorChunk, WindowReq};
+use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
 use terrano_core::{CogReader, Compression, Predictor};
 use topoi_core::geojson::{Feature, FeatureCollection, write_geojson};
 
 use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox};
+use crate::translate::{
+    SourceImage, TranslateQuery, layer_translate, output_size, parse_outsize, parse_source_window,
+    projected_window, source_grid,
+};
 use crate::{
     DEFAULT_CACHE_BYTES, DEFAULT_GPU_CACHE_BYTES, Layer, LayerOutput, MAX_ZOOM, TileError,
     TileFormat, build_layer_graph, encode_tile, open_cuda_graphs, parse_time,
@@ -161,10 +165,57 @@ pub(crate) fn read_layer_file(
     Ok((named, config.layers.into()))
 }
 
+pub struct RunQuery {
+    pub bbox: Option<String>,
+    pub crs: Option<String>,
+    pub resolution: Option<f64>,
+    pub t: Option<String>,
+    pub resampling: Option<String>,
+    pub translate: TranslateQuery,
+}
+
+fn translate_window(
+    query: &RunQuery,
+    engine: &Engine,
+    node: NodeId,
+    time: Option<TimeInterval>,
+) -> Result<Plan, String> {
+    let (Some(extent), Caps::Raster(_)) = (engine.extent(node), engine.caps(node)) else {
+        return Err(
+            "without --crs and --resolution the output is the layer's own raster grid, and \
+             this layer has none"
+                .into(),
+        );
+    };
+    let image = SourceImage {
+        left: extent.min_x,
+        top: extent.max_y,
+        pixel_size: engine.grid(node).base_resolution,
+    };
+    let window = match (&query.translate.srcwin, &query.bbox) {
+        (Some(srcwin), _) => parse_source_window(srcwin)?,
+        (None, Some(bbox)) => projected_window(&parse_bbox(bbox)?, &image),
+        (None, None) => projected_window(&extent, &image),
+    };
+    let outsize = query
+        .translate
+        .outsize
+        .as_deref()
+        .map(parse_outsize)
+        .transpose()?;
+    let grid = source_grid(&image, &window, output_size(&window, outsize)?)?;
+    Ok(Plan {
+        crs: engine.caps(node).crs().clone(),
+        grid,
+        time,
+        resampling: query.resampling.as_deref().map(str::parse).transpose()?,
+    })
+}
+
 pub async fn write_layer(
     layers: &Path,
     layer: &str,
-    query: ExportQuery,
+    query: RunQuery,
     tiff_arguments: TiffArguments,
     output: &Path,
 ) -> Result<(), String> {
@@ -180,13 +231,69 @@ pub async fn write_layer(
         ));
     }
     let (layer_config, layer_file) = read_layer_file(layers, layer)?;
+    let time = parse_time(query.t.as_deref())?;
+    let warp = match (&query.bbox, &query.crs, query.resolution) {
+        (Some(bbox), Some(crs), Some(resolution)) => Some(ExportQuery {
+            bbox: bbox.clone(),
+            crs: crs.clone(),
+            resolution,
+            t: query.t.clone(),
+            resampling: query.resampling.clone(),
+        }),
+        (_, None, None) => None,
+        _ => return Err("--crs and --resolution go together, and with --bbox".into()),
+    };
+    let probed = warp.is_none() || query.translate.changes_values();
 
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
-    let job = tokio::task::spawn_blocking(move || {
+    let (layer_config, layer_file, cuda_graphs, probe) = tokio::task::spawn_blocking(move || {
         let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
-        let layer_graph = build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
-            .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
-        let plan = Plan::from_query(&query, &layer_graph.chain_crs)?;
+        let probe = match probed {
+            true => {
+                let layer_graph =
+                    build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
+                        .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
+                let engine = Engine::new(layer_graph.graph, DEFAULT_CACHE_BYTES)
+                    .map_err(|e| e.to_string())?;
+                Some((engine, layer_graph.node))
+            }
+            false => None,
+        };
+        Ok::<_, String>((layer_config, layer_file, cuda_graphs, probe))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let (translate, own_plan) = match &probe {
+        Some((engine, node)) => {
+            let translate = match query.translate.changes_values() {
+                true => Some(layer_translate(&query.translate, engine, *node, time).await?),
+                false => None,
+            };
+            let own_plan = match warp {
+                Some(_) => None,
+                None => Some(translate_window(&query, engine, *node, time)?),
+            };
+            (translate, own_plan)
+        }
+        None => (None, None),
+    };
+    drop(probe);
+
+    let job = tokio::task::spawn_blocking(move || {
+        let mut layer_graph =
+            build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
+                .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
+        let plan = match (own_plan, warp) {
+            (Some(plan), _) => plan,
+            (None, Some(warp)) => Plan::from_query(&warp, &layer_graph.chain_crs)?,
+            (None, None) => unreachable!("a run without --crs probes its layer for a plan"),
+        };
+        if let Some(translate) = translate {
+            layer_graph.node = layer_graph
+                .graph
+                .add_transform(layer_graph.node, Box::new(translate));
+        }
         let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
         Ok::<_, String>(LayerJob { engine, node, plan })
     })

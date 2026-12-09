@@ -17,6 +17,9 @@ pub mod cli;
 pub mod config;
 mod export;
 mod mvt;
+pub mod pixel_info;
+pub mod tile_index;
+pub mod translate;
 mod zonal;
 
 use std::path::{Path, PathBuf};
