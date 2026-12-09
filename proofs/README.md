@@ -12,7 +12,7 @@ proofs/fetch.sh
 proofs/cutline.sh
 ```
 
-`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006 and Natural Earth 1:110m countries, about 150 MB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch.
+`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, about 190 MB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch.
 
 Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and ends with `PROOF PASS`, `PROOF FAIL` or `INCONCLUSIVE`. It exits 0 only on `PROOF PASS`. `INCONCLUSIVE` means an input did not have the property the comparison depends on, such as a GDAL file that is not striped.
 
@@ -34,7 +34,8 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `translate.sh` | `run --srcwin`, `--bbox` on the layer's grid, `--bands`, `--dtype`, `--scale`, `--outsize` and `--nodata` against `gdal_translate`, `pixel-info` against `gdallocationinfo` and `tile-index` against `gdaltindex` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
 | `vector-convert.sh` | `geoplumb info` on GeoJSON, GeoPackage, shapefile and CSV against `ogrinfo -so -al`, and `vec_filter`, `vec_schema`, `vec_clip`, `--crs` and `--bbox` against `ogr2ogr -where`, `-select`, `-sql`, `-t_srs`, `-clipsrc` and `-clipdst` |
+| `geoparquet.sh` | `geoplumb info` on GeoParquet against `ogrinfo -so -al`, the `geoparquet` source against OGR's read, `.parquet` output against OGR's read of the source, and a windowed read over HTTP against `ogr2ogr -spat`, with the row groups it fetches |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 
-`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, and `vector-convert.sh` one whose `vec_filter` takes `where`. On a build without them the run fails at the layer file.
+`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, and `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver. On a build without them the run fails at the layer file.

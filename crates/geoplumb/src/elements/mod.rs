@@ -12,6 +12,8 @@ pub mod cuda;
 mod device_transfer;
 #[cfg(feature = "gdal")]
 pub mod gdal;
+#[cfg(feature = "geoparquet")]
+pub mod geoparquet;
 pub mod gpkg;
 mod grib;
 pub mod hydrology;
@@ -55,6 +57,8 @@ pub use cog::{CogSrc, HttpRange};
 pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
+#[cfg(feature = "geoparquet")]
+pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use live::{LiveSource, OpenedSource};

@@ -32,6 +32,10 @@ sqlparser = { version = "0.64", default-features = false, features = ["std"] }
 gdal = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", optional = true }
 copc-reader.workspace = true
 copc-core.workspace = true
+parquet = { version = "60.2", optional = true, default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2-zlib-rs"] }
+arrow-array = { version = "60.2", optional = true, default-features = false }
+arrow-schema = { version = "60.2", optional = true, default-features = false }
+bytes = { version = "1", optional = true }
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "gzip", "zlib", "crc32c", "sharding", "transpose"] }
 ruzstd = "0.9"
 inventory = "0.3"
@@ -46,6 +50,8 @@ cudarc = { version = "0.19.10", optional = true, default-features = false, featu
 libc = "0.2"
 
 [features]
+default = ["geoparquet"]
+geoparquet = ["dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes"]
 gdal = ["dep:gdal"]
 wgpu = ["dep:wgpu"]
 onnx = ["dep:ort"]

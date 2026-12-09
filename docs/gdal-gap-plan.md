@@ -603,8 +603,15 @@ and COPC readers.
       week.
 - [ ] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
       week.
-- [ ] 10.11 GeoParquet read and write. `ptolemy-api` already depends on
+- [x] 10.11 GeoParquet read and write. `ptolemy-api` already depends on
       `parquet` (section 7). One to two weeks.
+      Built: a `geoparquet` source, local or over HTTP, that reads only
+      the row groups whose bbox covering statistics touch a pull, `.parquet`
+      output as `ogr2ogr -f Parquet` writes it, and `geoplumb info` on a
+      `.parquet`, over the `parquet` crate behind the default `geoparquet`
+      feature. Proof: `proofs/geoparquet.sh`. Left: native GeoArrow
+      encodings, date, binary, list and struct columns, and polygon ring
+      orientation on write.
 - [ ] 10.12 KML read and write. verne reads KML. One week.
 - [x] 10.13 `ogrinfo`, as `geoplumb info` on a vector file. Days.
       Built: `geoplumb info` on a `.geojson`, `.gpkg`, `.shp` or `.csv`,

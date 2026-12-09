@@ -38,6 +38,8 @@ use tokio::sync::Semaphore;
 use geoplumb::caps::{BandDtypes, ValueKind};
 #[cfg(feature = "gdal")]
 use geoplumb::elements::GdalSrc;
+#[cfg(feature = "geoparquet")]
+use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
@@ -156,7 +158,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `shapefile`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `grib`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `grib`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -841,6 +843,28 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
+        #[cfg(feature = "geoparquet")]
+        SourceConfig::Geoparquet { path, url, crs } => {
+            let crs = crs.as_ref().map(|crs| crs.0.clone());
+            let src = match (path, url) {
+                (Some(path), None) => GeoparquetSrc::open_path(path, crs),
+                (None, Some(url)) => GeoparquetSrc::open_url(url, crs),
+                _ => return Err(config::GEOPARQUET_NEEDS_ONE_LOCATION.into()),
+            }
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "geoparquet",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        #[cfg(not(feature = "geoparquet"))]
+        SourceConfig::Geoparquet { .. } => Err(config::GEOPARQUET_NOT_BUILT.into()),
         SourceConfig::Shapefile { path, crs } => {
             let src = VecSrc::from_shapefile(path, crs.as_ref().map(|crs| crs.0.clone()))
                 .map_err(|e| e.to_string())?;

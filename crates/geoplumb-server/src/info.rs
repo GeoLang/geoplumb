@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use geoplumb::Crs;
+#[cfg(feature = "geoparquet")]
+use geoplumb::Source;
+#[cfg(feature = "geoparquet")]
+use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::geometry_envelope;
 use geoplumb::elements::{GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::{Bbox, Crs};
 use serde_json::Value;
 use topoi_core::geojson::{FeatureCollection, read_geojson};
 
@@ -44,6 +48,33 @@ impl FieldType {
     }
 }
 
+fn summary_header(
+    name: &str,
+    geometry: &str,
+    features: usize,
+    extent: Option<Bbox>,
+    crs: Option<&Crs>,
+) -> Vec<String> {
+    let extent = match extent {
+        Some(extent) => format!(
+            "{}, {}, {}, {}",
+            extent.min_x, extent.min_y, extent.max_x, extent.max_y
+        ),
+        None => "none".to_string(),
+    };
+    vec![
+        format!("layer: {name}"),
+        format!("geometry: {geometry}"),
+        format!("features: {features}"),
+        format!("extent: {extent}"),
+        format!(
+            "crs: {}",
+            crs.map_or("none".to_string(), |crs| crs.to_string())
+        ),
+        "fields:".to_string(),
+    ]
+}
+
 fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) -> String {
     let geometries: Vec<_> = collection
         .features
@@ -61,14 +92,15 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
         .iter()
         .map(|geometry| geometry_envelope(geometry))
         .filter(|envelope| envelope.min_x.is_finite())
-        .reduce(|a, b| a.union(&b));
-    let extent = match extent {
-        Some(envelope) => format!(
-            "{}, {}, {}, {}",
-            envelope.min_x, envelope.min_y, envelope.max_x, envelope.max_y
-        ),
-        None => "none".to_string(),
-    };
+        .reduce(|a, b| a.union(&b))
+        .map(|envelope| {
+            Bbox::new(
+                envelope.min_x,
+                envelope.min_y,
+                envelope.max_x,
+                envelope.max_y,
+            )
+        });
     let mut fields: BTreeMap<&str, Option<FieldType>> = BTreeMap::new();
     for feature in &collection.features {
         for (field, value) in &feature.properties {
@@ -77,17 +109,7 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
             *seen = (*seen).max(FieldType::of(value));
         }
     }
-    let mut lines = vec![
-        format!("layer: {name}"),
-        format!("geometry: {geometry}"),
-        format!("features: {}", collection.features.len()),
-        format!("extent: {extent}"),
-        format!(
-            "crs: {}",
-            crs.map_or("none".to_string(), |crs| crs.to_string())
-        ),
-        "fields:".to_string(),
-    ];
+    let mut lines = summary_header(name, geometry, collection.features.len(), extent, crs);
     // ogr types a field holding only nulls as a string
     lines.extend(fields.into_iter().map(|(field, kind)| {
         format!(
@@ -143,6 +165,28 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 })
                 .map_err(|e| e.to_string())?;
             Ok(summaries.join("\n"))
+        }
+        #[cfg(not(feature = "geoparquet"))]
+        (Some("parquet"), None) => Err(crate::config::GEOPARQUET_NOT_BUILT.to_string()),
+        #[cfg(feature = "geoparquet")]
+        (Some("parquet"), None) => {
+            let source = GeoparquetSrc::open_path(path, None).map_err(|e| e.to_string())?;
+            let features = usize::try_from(source.feature_count())
+                .map_err(|_| in_file("the parquet footer has a negative row count".to_string()))?;
+            let mut lines = summary_header(
+                stem()?,
+                source.geometry_type(),
+                features,
+                source.extent(),
+                Some(source.crs()),
+            );
+            lines.extend(
+                source
+                    .property_types()
+                    .iter()
+                    .map(|(field, kind)| format!("- {field}: {}", kind.ogr_name())),
+            );
+            Ok(lines.join("\n") + "\n")
         }
         _ => cog_info(path),
     }

@@ -171,6 +171,13 @@ pub enum SourceConfig {
         table: Option<String>,
         crs: Option<CrsConfig>,
     },
+    // a geoparquet file read row group by row group, from a local `path` or a
+    // `url` that answers range requests. crs defaults to the file's crs
+    Geoparquet {
+        path: Option<PathBuf>,
+        url: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     // a shapefile read whole at startup, `path` naming the .shp. crs defaults
     // to the crs the .prj beside it holds
     Shapefile {
@@ -708,6 +715,12 @@ pub(crate) const COG_NEEDS_ONE_LOCATION: &str = "the cog source names exactly on
 pub(crate) const COPC_NEEDS_ONE_LOCATION: &str =
     "the copc source names exactly one of path and url";
 
+pub(crate) const GEOPARQUET_NEEDS_ONE_LOCATION: &str =
+    "the geoparquet source names exactly one of path and url";
+
+pub(crate) const GEOPARQUET_NOT_BUILT: &str = "geoparquet needs a geoplumb built with the geoparquet feature, \
+     this one was built without it";
+
 pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
     "the zarr source names exactly one of path and url";
 
@@ -814,6 +827,12 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
             return Err("the copc source has no idw op, so the chain hands \
                         points to a png encoder that wants pixels"
                 .into());
+        }
+        SourceConfig::Geoparquet { .. } if cfg!(not(feature = "geoparquet")) => {
+            return Err(GEOPARQUET_NOT_BUILT.into());
+        }
+        SourceConfig::Geoparquet { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(GEOPARQUET_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Gdal { .. } if cfg!(not(feature = "gdal")) => {
             return Err(GDAL_NOT_BUILT.into());
@@ -1139,6 +1158,7 @@ impl SourceConfig {
             | SourceConfig::Gdal { .. }
             | SourceConfig::Geojson { .. }
             | SourceConfig::Gpkg { .. }
+            | SourceConfig::Geoparquet { .. }
             | SourceConfig::Shapefile { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }

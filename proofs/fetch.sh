@@ -22,4 +22,7 @@ fetch https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_Wor
 # natural earth 1:110m admin 0 countries at release v5.1.2 of the natural earth vector repository
 fetch https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson \
   "$countries" 6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f
+# natural earth 1:10m admin 1 states and provinces at the same release
+fetch https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_10m_admin_1_states_provinces.geojson \
+  "$provinces" 22d0e3ad85eb3e27f17cabf8ba2d50e554fbc27a87796ff891d958185da62fb5
 echo "inputs in $GEOPLUMB_PROOF_DATA"

@@ -9,7 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-geoplumb = { path = "../geoplumb" }
+geoplumb = { path = "../geoplumb", default-features = false }
 terrano-core.workspace = true
 topoi-core.workspace = true
 projicio-core.workspace = true
@@ -36,6 +36,8 @@ tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 
 [features]
+default = ["geoparquet"]
+geoparquet = ["geoplumb/geoparquet"]
 gdal = ["geoplumb/gdal"]
 onnx = ["geoplumb/onnx"]
 cuda = ["onnx", "geoplumb/cuda"]
