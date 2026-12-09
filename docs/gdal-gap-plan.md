@@ -551,6 +551,65 @@ that opens the user's file and writes it back in its own dtype.
 geoplumb is AGPL and GDAL is MIT. That does not matter for command line use,
 it does for anyone linking the crate. It is a licence decision, not a task.
 
+## 10. Half of routine GDAL use
+
+The target is half of what people run GDAL for, counted as the programs and
+formats below, not as GDAL's 240 or so drivers. A box is ticked when a script
+in `proofs/` compares geoplumb's result with the GDAL command on its line and
+the result is a row in `docs/gdal-parity.md`. Sizes are single-track
+estimates in weeks and include the proof.
+
+Covered with a parity row: `gdalinfo` on a raster, `gdalwarp` near and
+bilinear with `-cutline`, `gdaldem hillshade` and `color-relief`,
+`gdal_contour`, `gdal_polygonize`, `gdal_viewshed`, `gdal_translate -of COG`,
+the STAC median against `gdal raster mosaic`, GeoTIFF as GDAL writes it, and
+GeoJSON, GeoPackage, shapefile and CSV I/O. Built with no parity row:
+`rasterize`, `idw`, `bandmath`, `mosaic`, `slope`, `aspect`,
+`geoplumb pyramid`, and the NetCDF classic, Zarr, GRIB2 simple packing, LAS
+and COPC readers.
+
+- [ ] 10.1 Parity rows for what is built: `rasterize` against
+      `gdal_rasterize`, `idw` against `gdal_grid -a invdist`, `bandmath`
+      against `gdal_calc`, `mosaic` against `gdal_merge`, `slope` and
+      `aspect` against `gdaldem`, `geoplumb pyramid` against `gdal2tiles`.
+      One week.
+- [ ] 10.2 `gdalwarp -r` cubic, cubicspline, lanczos, average, mode, min,
+      max and med. One to two weeks.
+- [ ] 10.3 `gdaldem TRI`, `TPI` and `roughness`. Under a week.
+- [ ] 10.4 `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity`, the rest
+      of 9.4. One to two weeks.
+- [ ] 10.5 `gdal_grid` nearest, average, invdistnn and linear. One week.
+- [ ] 10.6 `gdal_translate` `-ot`, `-scale`, `-srcwin`, `-projwin`, `-b`,
+      `-outsize` and `-a_nodata` as `geoplumb run` options. One to two
+      weeks.
+- [ ] 10.7 `gdallocationinfo` and `gdaltindex`. Days.
+- [ ] 10.8 Plain GeoTIFF output: LZW, ZSTD, predictors 2 and 3, strips, no
+      overviews, as `gdal_translate -co` writes them. terrano writes deflate
+      COGs only. One to two weeks.
+- [ ] 10.9 PNG, JPEG and WebP output, against `gdal_translate -of`. Under a
+      week.
+- [ ] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
+      week.
+- [ ] 10.11 GeoParquet read and write. `ptolemy-api` already depends on
+      `parquet` (section 7). One to two weeks.
+- [ ] 10.12 KML read and write. verne reads KML. One week.
+- [ ] 10.13 `ogrinfo`, as `geoplumb info` on a vector file. Days.
+- [ ] 10.14 `ogr2ogr` `-where`, `-select`, `-t_srs`, `-clipsrc`, and `-sql`
+      limited to a SELECT with WHERE on one table. Two to three weeks.
+- [ ] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
+      feature binds. One to two weeks.
+- [ ] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.
+- [ ] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
+- [ ] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
+- [ ] 10.19 PostGIS vector and raster read. One to two weeks.
+- [ ] 10.20 NetCDF-4 and HDF5 read. A few weeks over the HDF5 C library
+      behind a feature. No complete pure-Rust HDF5 reader is known
+      (section 7), so pure Rust is months.
+
+The total is about 21 to 32 weeks single track. Section 8 closed about ten
+items in eight days with parallel worktrees, which puts this list at 6 to 10
+weeks if its items run alike. 10.14 and 10.20 are the two most likely not to.
+
 ## Order
 
 1. Section 1, the `gdal` source: the coverage, and the driver name that
@@ -563,4 +622,4 @@ it does for anyone linking the crate. It is a licence decision, not a task.
 5. Section 6, GPU, when a workload needs it. Nothing above depends on it.
 
 Every box in sections 1 to 6 is ticked. What remains is `OgrSrc` (section 1),
-the inference decision (section 6) and section 7.
+the inference decision (section 6), section 7 and section 10.

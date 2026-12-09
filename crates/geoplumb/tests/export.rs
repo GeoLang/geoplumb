@@ -520,11 +520,12 @@ async fn a_dropped_export_stops_pulling_tiles() {
     entered.recv().await.unwrap();
     export.abort();
     assert!(export.await.is_err_and(|error| error.is_cancelled()));
+    let reads_when_dropped = reads.load(Ordering::SeqCst);
     gate.add_permits(16);
     dropped.await.unwrap();
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        1,
+        reads_when_dropped,
         "the export pulled more tiles after it was dropped"
     );
 }

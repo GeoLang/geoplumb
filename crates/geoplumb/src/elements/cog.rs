@@ -120,14 +120,28 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
     }
 
     fn constraint(&self) -> Constraint {
-        Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
-            dtypes: SetField::one(BandDtypes::from(self.dtype)),
-            bands: SetField::one(self.bands),
-            crs: SetField::one(self.crs.clone()),
-            resolution: ResRange::at_least(self.base_resolution),
-            chunk_px: SetField::Any,
-            value_kinds: SetField::one(self.value_kinds.clone()),
-        })))
+        let pattern = |chunk_px| {
+            CapsPattern::Raster(RasterPattern {
+                dtypes: SetField::one(BandDtypes::from(self.dtype)),
+                bands: SetField::one(self.bands),
+                crs: SetField::one(self.crs.clone()),
+                resolution: ResRange::at_least(self.base_resolution),
+                chunk_px,
+                value_kinds: SetField::one(self.value_kinds.clone()),
+            })
+        };
+        let base = &self.reader.levels()[0];
+        let square_tiles = base.tiled() && base.tile_width == base.tile_height;
+        if !square_tiles {
+            return Constraint::Produces(CapsSet::one(pattern(SetField::Any)));
+        }
+        // chunks smaller than the file's tiles decode the same tile again for every chunk inside it
+        Constraint::Produces(CapsSet {
+            alternatives: vec![
+                pattern(SetField::one(base.tile_width as u32)),
+                pattern(SetField::Any),
+            ],
+        })
     }
 
     fn grid(&self) -> GridSpec {

@@ -2,6 +2,8 @@
 
 ## 2026-12-09
 
+- `write_cog` pulls and encodes as many tiles at once as the machine has threads and writes them in order, where it pulled, deflated and wrote one tile at a time on one thread. Dropping the export cancels the pulls in flight. A `cog` source asks for chunks the size of its file's tiles when they are square, and takes any size when a consumer such as `onnx` pins one, so each tile of the file is decoded once where a 256 px chunk decoded its 1024 px tile again for each of the 16 chunks inside it. Deflate runs through zlib-rs, which terrano-core enables. On a 48 thread machine `proofs/bench.sh` went from 10.39 s to 0.62 s for hillshade, 8.61 s to 1.01 s for warp and 5.73 s to 0.32 s for COG export, with peak memory 2 to 4 times higher, and contours went from 1.23 s to 1.84 s
+- `docs/gdal-gap-plan.md` section 10 lists the GDAL programs and formats that make up half of routine GDAL use, each with the GDAL command its proof compares against
 - projicio-core is 0.2.1 from crates.io, where it was locked to aa80cd9 from git, and terrano-core takes geotiff-reader from crates.io as `geolang-geotiff-reader` 0.1.0. A `.prj` with no EPSG code is still matched against EPSG CRSs only, through `identify_in(OperationAuthority::Epsg)`
 
 ## 2026-12-04

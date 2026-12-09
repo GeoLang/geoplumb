@@ -1,8 +1,12 @@
 use std::io::{Seek, Write};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use terrano_core::{CogParams, TypedBand, typed_tile_bytes, write_cog_tiles};
+use futures::{FutureExt, StreamExt};
+use terrano_core::{
+    CogParams, CogTile, TypedBand, cog_tile_order, encoded_tile, typed_tile_bytes,
+    write_cog_encoded_tiles,
+};
 
 use crate::caps::{Caps, Dtype};
 use crate::chunk::RasterChunk;
@@ -66,14 +70,6 @@ pub fn overview_levels(cols: usize, rows: usize) -> u32 {
         .clamp(0.0, MAX_OVERVIEW_LEVELS) as u32
 }
 
-struct SetWhenDropped(Arc<AtomicBool>);
-
-impl Drop for SetWhenDropped {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 pub async fn write_cog<W: Write + Seek + Send + 'static>(
     engine: Arc<Engine>,
     node: NodeId,
@@ -105,60 +101,69 @@ pub async fn write_cog<W: Write + Seek + Send + 'static>(
         nodata: dtype.integer_nodata(),
         palette: engine.palette(node).map(<[[u16; 3]]>::to_vec),
     };
-    let runtime = tokio::runtime::Handle::current();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let _set_when_dropped = SetWhenDropped(Arc::clone(&dropped));
-    tokio::task::spawn_blocking(move || -> Result<W> {
-        let mut failed_pull = None;
-        let written = write_cog_tiles(
-            grid.cols,
-            grid.rows,
-            bands,
-            &params,
-            |level, tile_col, tile_row| {
-                if dropped.load(Ordering::Relaxed) {
-                    return Err(terrano_core::Error::InvalidInput(
-                        "the export was dropped before its last tile".into(),
-                    ));
-                }
-                let tile = grid.level(level).tile(tile_col, tile_row);
-                let bbox = tile.bbox();
-                let request = WindowReq {
-                    bbox,
-                    resolution: tile.pixel_size,
-                    time,
-                };
-                let exact = runtime
-                    .block_on(engine.pull(node, request))
-                    .and_then(|chunk| {
-                        let raster = chunk.raster()?;
-                        Ok(resample_to_grid(
-                            raster,
-                            &bbox,
-                            tile.cols,
-                            tile.rows,
-                            &value_kinds,
-                        ))
-                    });
-                match exact {
-                    Ok(exact) => tile_bytes(exact, dtype, &params),
-                    Err(error) => {
-                        let message = error.to_string();
-                        failed_pull = Some(error);
-                        Err(terrano_core::Error::InvalidInput(message))
-                    }
-                }
-            },
-            &mut writer,
-        );
-        if let Some(error) = failed_pull {
-            return Err(error);
+    let order = cog_tile_order(grid.cols, grid.rows, &params);
+    let params = Arc::new(params);
+    let value_kinds = Arc::new(value_kinds);
+    let in_flight = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(in_flight);
+    let writing = {
+        let params = Arc::clone(&params);
+        tokio::task::spawn_blocking(move || -> Result<W> {
+            let tiles = std::iter::from_fn(|| receiver.blocking_recv().map(Ok));
+            write_cog_encoded_tiles(grid.cols, grid.rows, bands, &params, tiles, &mut writer)?;
+            Ok(writer)
+        })
+    };
+    let encode_tile = |tile: CogTile| {
+        let engine = Arc::clone(&engine);
+        let params = Arc::clone(&params);
+        let value_kinds = Arc::clone(&value_kinds);
+        let (task, handle) = async move {
+            let tile_grid = grid.level(tile.level).tile(tile.col, tile.row);
+            let bbox = tile_grid.bbox();
+            let request = WindowReq {
+                bbox,
+                resolution: tile_grid.pixel_size,
+                time,
+            };
+            let chunk = engine.pull(node, request).await?;
+            let exact = resample_to_grid(
+                chunk.raster()?,
+                &bbox,
+                tile_grid.cols,
+                tile_grid.rows,
+                &value_kinds,
+            );
+            Ok::<_, Error>(encoded_tile(tile_bytes(exact, dtype, &params)?, &params)?)
         }
-        written?;
-        Ok(writer)
-    })
-    .await
-    .expect("cog export task panicked")
+        .remote_handle();
+        tokio::spawn(task);
+        handle
+    };
+    // futures cancels a remote_handle task when its handle is dropped, so a dropped export stops pulling
+    let mut tiles = futures::stream::iter(order)
+        .map(encode_tile)
+        .buffered(in_flight);
+    let mut failed_tile = None;
+    while let Some(tile) = tiles.next().await {
+        let sent = match tile {
+            Ok(bytes) => sender.send(bytes).await.is_ok(),
+            Err(error) => {
+                failed_tile = Some(error);
+                false
+            }
+        };
+        if !sent {
+            break;
+        }
+    }
+    drop(tiles);
+    drop(sender);
+    let written = writing.await.expect("cog export task panicked");
+    if let Some(error) = failed_tile {
+        return Err(error);
+    }
+    written
 }
 
 fn tile_bytes(
