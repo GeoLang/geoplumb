@@ -553,8 +553,7 @@ gray = { min = 0.0, max = 4.0 }
 
 [[layer.op]]
 kind = "vec_filter"
-field = "zone"
-equals = "shallow"
+where = "zone = 'shallow'"
 
 [[layer.op]]
 kind = "rasterize"
@@ -1745,8 +1744,7 @@ source = { kind = "csv", path = "CSV_PATH", x = "lon", y = "lat", crs = 4326 }
 
 [[layer.op]]
 kind = "vec_filter"
-field = "count"
-equals = 3
+where = "count = 3"
 "#;
 
 #[tokio::test]
@@ -1860,18 +1858,17 @@ fn config_parses_every_vector_op() {
 
     match &ops_of("filtered")[..] {
         [
-            OpConfig::VecFilter { field, equals },
+            OpConfig::VecFilter { where_clause },
             OpConfig::Rasterize { .. },
-        ] => {
-            assert_eq!(field, "zone");
-            assert_eq!(equals, "shallow");
-        }
+        ] => assert_eq!(where_clause, "zone = 'shallow'"),
         other => panic!("unexpected ops: {other:?}"),
     }
 
     match &ops_of("renamed")[..] {
         [
-            OpConfig::VecSchema { drop, rename, add },
+            OpConfig::VecSchema {
+                drop, rename, add, ..
+            },
             OpConfig::Rasterize { .. },
         ] => {
             assert_eq!(rename["depth"], "elevation");
@@ -3084,8 +3081,7 @@ source = { kind = "geojson", path = "GEOJSON_PATH" }
 
 [[layer.op]]
 kind = "vec_filter"
-field = "zone"
-equals = "shallow"
+where = "zone = 'shallow'"
 "#;
 
 fn vector_layer_file(dir: &Path) -> String {

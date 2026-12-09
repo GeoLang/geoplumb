@@ -35,6 +35,7 @@ pub mod vector;
 pub mod viewshed;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
+mod where_clause;
 pub mod zarr;
 
 #[cfg(feature = "cuda")]
@@ -53,7 +54,7 @@ pub use cog::{CogSrc, HttpRange};
 pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
-pub use gpkg::{GpkgSrc, write_geopackage};
+pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
@@ -69,6 +70,7 @@ pub use time_stack::TimeStack;
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
 pub use viewshed::Viewshed;
+pub use where_clause::WhereClause;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
 
 pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {

@@ -635,3 +635,37 @@ async fn a_tile_read_keeps_its_fragments_in_id_order() {
         (0..12).collect::<Vec<u64>>()
     );
 }
+
+#[test]
+fn crop_closes_rings_whose_first_vertex_is_cut_away() {
+    let square = Polygon::new(
+        Ring::new(vec![
+            Coord::new(0.0, 0.0),
+            Coord::new(10.0, 0.0),
+            Coord::new(10.0, 10.0),
+            Coord::new(0.0, 10.0),
+            Coord::new(0.0, 0.0),
+        ]),
+        vec![],
+    );
+    let chunk = geoplumb::VectorChunk::new(
+        vec![geoplumb::VectorFeature {
+            id: 0,
+            geometry: FeatureGeometry::Polygon(square),
+            properties: HashMap::new(),
+        }],
+        Bbox::new(0.0, 0.0, 10.0, 10.0),
+        1.0,
+        Crs::wgs84(),
+    );
+    let cropped = chunk.crop_to(&Bbox::new(5.0, -1.0, 11.0, 11.0));
+    let FeatureGeometry::Polygon(half) = &cropped.features[0].geometry else {
+        panic!("a square cut in half is one polygon");
+    };
+    assert!(
+        half.exterior().is_closed(),
+        "{:?}",
+        half.exterior().coords()
+    );
+    assert_eq!(half.exterior().area().abs(), 50.0);
+}

@@ -16,6 +16,7 @@ mod classifier;
 pub mod cli;
 pub mod config;
 mod export;
+pub mod info;
 mod mvt;
 mod zonal;
 
@@ -555,13 +556,19 @@ fn add_ops(
                     graph.add_transform(tensor, Box::new(TensorConv { kernel: *kernel }));
                 graph.add_transform(convolved, Box::new(ToRaster))
             }
-            OpConfig::VecFilter { field, equals } => graph.add_transform(
-                node,
-                Box::new(VecFilter::new(field.clone(), equals.clone())),
-            ),
-            OpConfig::VecSchema { drop, rename, add } => graph.add_transform(
+            OpConfig::VecFilter { where_clause } => {
+                let filter = VecFilter::new(where_clause).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(filter))
+            }
+            OpConfig::VecSchema {
+                select,
+                drop,
+                rename,
+                add,
+            } => graph.add_transform(
                 node,
                 Box::new(VecSchema {
+                    select: select.clone(),
                     drop: drop.clone(),
                     rename: rename.clone(),
                     add: add.clone(),

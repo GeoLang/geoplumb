@@ -29,7 +29,8 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
+| `vector-convert.sh` | `geoplumb info` on GeoJSON, GeoPackage, shapefile and CSV against `ogrinfo -so -al`, and `vec_filter`, `vec_schema`, `vec_clip`, `--crs` and `--bbox` against `ogr2ogr -where`, `-select`, `-sql`, `-t_srs`, `-clipsrc` and `-clipdst` |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 
-`color-relief.sh` needs a geoplumb with the `color_relief` op and `vector-io.sh` one with shapefile, CSV and `.gpkg` support. On a build without them the run fails at the layer file.
+`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, and `vector-convert.sh` one whose `vec_filter` takes `where`. On a build without them the run fails at the layer file.

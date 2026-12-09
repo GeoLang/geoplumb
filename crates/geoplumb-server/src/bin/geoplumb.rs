@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
-use geoplumb_server::cli::{PyramidQuery, cog_info, write_layer, write_pyramid};
+use geoplumb_server::cli::{PyramidQuery, write_layer, write_pyramid};
+use geoplumb_server::info::file_info;
 
 #[derive(Parser)]
 #[command(
     name = "geoplumb",
-    about = "Write a geoplumb layer to disk, or print what a COG declares"
+    about = "Write a geoplumb layer to disk, or print what a COG or a vector file declares"
 )]
 struct Arguments {
     #[command(subcommand)]
@@ -135,11 +136,15 @@ enum Command {
         output: PathBuf,
     },
     #[command(
-        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG"
+        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
     )]
     Info {
-        #[arg(help = "a COG terrano reads")]
+        #[arg(help = "a COG terrano reads, or a .geojson, .gpkg, .shp or .csv")]
         file: PathBuf,
+        #[arg(long, requires = "y", help = "the x column of a csv")]
+        x: Option<String>,
+        #[arg(long, requires = "x", help = "the y column of a csv")]
+        y: Option<String>,
     },
 }
 
@@ -228,7 +233,9 @@ async fn main() {
                 )
             })
         }
-        Command::Info { file } => cog_info(&file).map(|text| print!("{text}")),
+        Command::Info { file, x, y } => {
+            file_info(&file, x.as_deref().zip(y.as_deref())).map(|text| print!("{text}"))
+        }
     };
     if let Err(message) = result {
         eprintln!("geoplumb: {message}");

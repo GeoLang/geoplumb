@@ -593,9 +593,17 @@ and COPC readers.
 - [ ] 10.11 GeoParquet read and write. `ptolemy-api` already depends on
       `parquet` (section 7). One to two weeks.
 - [ ] 10.12 KML read and write. verne reads KML. One week.
-- [ ] 10.13 `ogrinfo`, as `geoplumb info` on a vector file. Days.
-- [ ] 10.14 `ogr2ogr` `-where`, `-select`, `-t_srs`, `-clipsrc`, and `-sql`
+- [x] 10.13 `ogrinfo`, as `geoplumb info` on a vector file. Days.
+      Built: `geoplumb info` on a `.geojson`, `.gpkg`, `.shp` or `.csv`,
+      field types from the values as OGR's GeoJSON driver types them.
+- [x] 10.14 `ogr2ogr` `-where`, `-select`, `-t_srs`, `-clipsrc`, and `-sql`
       limited to a SELECT with WHERE on one table. Two to three weeks.
+      Built: `vec_filter` takes an OGR SQL WHERE clause, parsed by
+      sqlparser, and `vec_schema` a `select` list. `-sql` is the two
+      together, `-t_srs` was already `--crs`, `-clipdst` with a rectangle
+      `--bbox` and `-clipsrc` `vec_clip`. In a projected CRS geoplumb keeps
+      its tile cut points on the projected curve, up to 0.3% of a
+      country's area away from ogr2ogr's chords.
 - [ ] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
       feature binds. One to two weeks.
 - [ ] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.

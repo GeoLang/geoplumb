@@ -624,8 +624,7 @@ source = {{ kind = "geojson", path = "{sites}" }}
 
 [[layer.op]]
 kind = "vec_filter"
-field = "kind"
-equals = "keep"
+where = "kind = 'keep'"
 "#,
         dem = write_dem(dir),
         sites = sites_path.display().to_string().replace('\\', "/"),

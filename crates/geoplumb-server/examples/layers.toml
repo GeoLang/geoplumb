@@ -201,8 +201,7 @@ gray = { min = 0.0, max = 4.0 }
 
 [[layer.op]]
 kind = "vec_filter"
-field = "highway"
-equals = "residential"
+where = "highway = 'residential'"
 
 [[layer.op]]
 kind = "vec_schema"
@@ -223,8 +222,7 @@ source = { kind = "geojson", path = "/data/roads.geojson" }
 
 [[layer.op]]
 kind = "vec_filter"
-field = "highway"
-equals = "residential"
+where = "highway = 'residential'"
 
 # a las point cloud gridded to a raster. the file is read whole at startup
 # and `crs` names the epsg its coordinates are in, which las does not
