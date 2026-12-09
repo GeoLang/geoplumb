@@ -1760,6 +1760,11 @@ impl Source for StacSrc {
         Some(self.extent)
     }
 
+    fn data_bounds(&self) -> Option<Bbox> {
+        // stac pulls search past the anchor bbox, so items lie outside the extent
+        None
+    }
+
     fn time_varying(&self) -> bool {
         true
     }

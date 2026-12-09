@@ -559,9 +559,24 @@ impl Engine {
                 let chunk = self.chunk(node, key).await?;
                 return assemble_pulled(vec![region_window], vec![chunk], aligned, res, caps).await;
             }
+            let data_bounds = match &self.nodes[node].elem {
+                RtElem::Source(source) => source.data_bounds(),
+                _ => None,
+            };
             let keys: Vec<ChunkKey> = grid
                 .cover(&aligned, level)
                 .into_iter()
+                .filter(|k| {
+                    let chunk = grid.chunk_bbox(*k);
+                    // tile membership is half-open, x in [min, max) and y in (min, max], so a feature on the
+                    // extent's right or bottom edge belongs to the chunk past it
+                    data_bounds.is_none_or(|bounds| {
+                        chunk.min_x <= bounds.max_x
+                            && bounds.min_x < chunk.max_x
+                            && chunk.min_y < bounds.max_y
+                            && bounds.min_y <= chunk.max_y
+                    })
+                })
                 .map(|k| k.at_time(time))
                 .collect();
             let chunks =

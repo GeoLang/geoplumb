@@ -41,6 +41,10 @@ pub trait Source: Send + Sync {
         None
     }
 
+    fn data_bounds(&self) -> Option<Bbox> {
+        self.extent()
+    }
+
     /// does `read` resolve different data per `req.time`? the engine ors
     /// this up the graph and keys the cache by time only where it holds,
     /// so a source ignoring time costs no extra entries

@@ -655,17 +655,19 @@ than GDAL on all four jobs and peaking higher: hillshade 518 MB against
 against 286. heaptrack on a 16 thread machine puts the peak in the places
 below. Each saving was measured there with the change behind a switch and
 the output byte-identical. The switches are in
-`/home/aaron/tmp/geolang-fix/memory/exp/`.
+`/home/aaron/tmp/geolang-fix/memory/exp/`. With 11.1 to 11.3 built, the
+48 thread machine measures hillshade 364 MB against GDAL's 301, warp 513
+against 643, contours 323 against 192 and COG export 288 against 285.
 
-- [ ] 11.1 `cli.rs` builds a contour GeoJSON as a `serde_json::Value` tree
+- [x] 11.1 `cli.rs` builds a contour GeoJSON as a `serde_json::Value` tree
       (425 MB) and a whole-file string (128 MB for 74 MB) before writing.
       Streaming the features to the file: contours 800 to 420 MB.
-- [ ] 11.2 `pull_assembled` pulls every chunk key a window covers, so a one
+- [x] 11.2 `pull_assembled` pulls every chunk key a window covers, so a one
       pixel halo or a warp source window reads and caches whole 1024 px
       chunks of NaN past the raster's edge, 48 of hillshade's 70 reads.
       Dropping keys outside the node's extent: hillshade 475 to 255 MB and
       faster, warp 770 to 550.
-- [ ] 11.3 `warp_to_grid` holds the source point of every output pixel,
+- [x] 11.3 `warp_to_grid` holds the source point of every output pixel,
       24 bytes each, about 126 MB. Computing them in the resample loop:
       warp 770 to 570 MB.
 - [ ] 11.4 glibc keeps freed buffers in per-thread arenas, 8 per core, so

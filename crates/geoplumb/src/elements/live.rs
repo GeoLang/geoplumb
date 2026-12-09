@@ -110,6 +110,10 @@ impl Source for LiveSource {
         Some(self.watched.loaded.read().unwrap().extent)
     }
 
+    fn data_bounds(&self) -> Option<Bbox> {
+        self.current().data_bounds()
+    }
+
     fn time_varying(&self) -> bool {
         self.current().time_varying()
     }

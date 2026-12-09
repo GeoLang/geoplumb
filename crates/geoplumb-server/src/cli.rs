@@ -10,7 +10,7 @@ use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
 use terrano_core::{CogReader, Compression, Predictor};
-use topoi_core::geojson::{Feature, FeatureCollection, write_geojson};
+use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
 
 use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox};
@@ -367,8 +367,11 @@ pub async fn write_layer(
                     })
                     .collect(),
             };
-            file.write_all(write_geojson(&collection).as_bytes())
-                .map_err(|e| format!("{}: {e}", file.path().display()))?;
+            let path = file.path().to_path_buf();
+            let mut writer = std::io::BufWriter::new(file.as_file_mut());
+            write_geojson_to(&collection, &mut writer)
+                .and_then(|()| writer.flush())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         (LayerKind::Vector, OutputFormat::Gpkg) => {
             let chunk = features(&job).await?;

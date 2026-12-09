@@ -7,7 +7,7 @@ use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::element::Source;
 use geoplumb::elements::stac::parse_rfc3339;
 use geoplumb::elements::{ZarrLayer, ZarrSrc, ZarrStore};
-use geoplumb::{Bbox, Crs, RasterChunk, TimeInterval, WindowReq};
+use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
 use projicio_core::Coord3d;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use serde_json::{Map, Value, json};
@@ -355,6 +355,55 @@ async fn longitudes_past_180_serve_west_of_the_antimeridian() {
     assert_eq!(Dtype::of(&chunk.bands.bands()[0]), Dtype::F64);
     // north row first, columns from -135 east: stored 225, 315, 45, 135
     assert_values(&chunk, &[12.0, 13.0, 10.0, 11.0, 2.0, 3.0, 0.0, 1.0]);
+}
+
+#[tokio::test]
+async fn an_engine_pull_east_of_180_reads_the_wrapped_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = filesystem_store(dir.path());
+    let columns = 1440;
+    v3_coordinate(
+        &store,
+        "lat",
+        vec![-0.125, 0.125],
+        json!({"units": "degrees_north"}),
+    );
+    let longitudes = (0..columns).map(|column| -179.875 + 0.25 * column as f64);
+    v3_coordinate(
+        &store,
+        "lon",
+        longitudes.collect(),
+        json!({"units": "degrees_east"}),
+    );
+    let sst = ArrayBuilder::new(
+        vec![2, columns],
+        vec![2, columns],
+        data_type::float64(),
+        f64::NAN,
+    )
+    .dimension_names(Some(["lat", "lon"]))
+    .build(store.clone(), "/sst")
+    .unwrap();
+    sst.store_metadata().unwrap();
+    let values: Vec<f64> = (0..2)
+        .flat_map(|_| (0..columns).map(|column| column as f64))
+        .collect();
+    sst.store_array_subset(&[0..2, 0..columns], values).unwrap();
+    let src = ZarrSrc::open(&ZarrStore::Path(dir.path().to_path_buf()), &layer("/sst")).unwrap();
+    let mut graph = Graph::new();
+    let node = graph.add_source(Box::new(src));
+    let engine = Engine::new(graph, 64 << 20).unwrap();
+    let req = WindowReq {
+        bbox: Bbox::new(0.0, -0.25, 360.0, 0.25),
+        resolution: 0.25,
+        time: None,
+    };
+    let chunk = engine.pull(node, req).await.unwrap().into_raster().unwrap();
+    // stored column 720 is the one at 0.125 east, past 180 the columns start again from the west
+    let expected: Vec<f64> = (0..2)
+        .flat_map(|_| (720..columns).chain(0..720).map(|column| column as f64))
+        .collect();
+    assert_values(&chunk, &expected);
 }
 
 #[test]

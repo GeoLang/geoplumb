@@ -276,6 +276,14 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
         Some(self.array.extent)
     }
 
+    fn data_bounds(&self) -> Option<Bbox> {
+        // stored_column reads a longitude 360 degrees east or west, so windows past the extent hold data
+        match self.array.grid.x_is_longitude {
+            true => None,
+            false => self.extent(),
+        }
+    }
+
     fn time_varying(&self) -> bool {
         self.time.is_some()
     }
