@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use geoplumb::caps::{Dtype, RasterCaps, ValueKind};
-use geoplumb::export::{ExportGrid, write_cog};
+use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::random::{cell_hash, splitmix64};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, WindowReq};
@@ -433,9 +433,16 @@ async fn write_chip(
     let directory = path.parent().expect("chip paths sit in a split directory");
     let file = NamedTempFile::new_in(directory)
         .map_err(|e| format!("no temp file in {}: {e}", directory.display()))?;
-    let file = write_cog(Arc::clone(&layer.engine), layer.node, grid, time, file)
-        .await
-        .map_err(|e| e.to_string())?;
+    let file = write_geotiff(
+        Arc::clone(&layer.engine),
+        layer.node,
+        grid,
+        time,
+        TiffOptions::DEFLATE_COG,
+        file,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     file.persist(path)
         .map_err(|e| format!("{}: {}", path.display(), e.error))?;
     Ok(())

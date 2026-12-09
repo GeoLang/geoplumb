@@ -17,7 +17,8 @@ use geoplumb::element::Source;
 use geoplumb::elements::{CogSrc, Hillshade, HttpRange, RasterSrc, Reproject};
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
 use terrano_core::{
-    BandedRaster, CogParams, GeoKeyDirectory, RangeRead, Raster, write_cog, write_cog_bands,
+    BandedRaster, CogParams, Compression, GeoKeyDirectory, RangeRead, Raster, write_cog,
+    write_cog_bands,
 };
 
 const W: usize = 600;
@@ -61,7 +62,7 @@ fn params(overview_levels: u32) -> CogParams {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: false,
+        compression: Compression::None,
         ..CogParams::default()
     }
 }

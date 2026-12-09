@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
-use geoplumb_server::cli::{PyramidQuery, cog_info, write_layer, write_pyramid};
+use geoplumb_server::cli::{PyramidQuery, TiffArguments, cog_info, write_layer, write_pyramid};
 
 #[derive(Parser)]
 #[command(
@@ -18,7 +18,7 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Write one layer of a layer TOML over a window: a raster layer as a COG, a vector layer as GeoJSON or a GeoPackage"
+        about = "Write one layer of a layer TOML over a window: a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON or a GeoPackage"
     )]
     Run {
         #[arg(help = "the layer TOML geoplumb-server reads")]
@@ -44,10 +44,12 @@ enum Command {
             help = "rfc 3339 start/end interval, the source's own when absent"
         )]
         t: Option<String>,
+        #[command(flatten)]
+        tiff: TiffArguments,
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .geojson or .gpkg path, an existing .gpkg keeps its other layers"
+            help = "a .tif, .png, .jpg, .webp, .geojson or .gpkg path, an existing .gpkg keeps its other layers"
         )]
         output: PathBuf,
     },
@@ -153,6 +155,7 @@ async fn main() {
             crs,
             resolution,
             t,
+            tiff,
             output,
         } => {
             let query = ExportQuery {
@@ -161,7 +164,7 @@ async fn main() {
                 resolution,
                 t,
             };
-            write_layer(&layers, &layer, query, &output).await
+            write_layer(&layers, &layer, query, tiff, &output).await
         }
         Command::Pyramid {
             layers,

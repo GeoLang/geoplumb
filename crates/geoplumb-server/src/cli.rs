@@ -3,11 +3,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use geoplumb::elements::write_geopackage;
-use geoplumb::export::write_cog;
+use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
-use terrano_core::CogReader;
+use terrano_core::{CogReader, Compression, Predictor};
 use topoi_core::geojson::{Feature, FeatureCollection, write_geojson};
 
 use crate::config::{Config, LayerConfig};
@@ -19,7 +19,8 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum OutputFormat {
-    Cog,
+    Tiff,
+    Image(ImageFormat),
     Geojson,
     Gpkg,
 }
@@ -36,14 +37,88 @@ fn output_format(output: &Path) -> Result<OutputFormat, String> {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
-        Some("tif" | "tiff") => Ok(OutputFormat::Cog),
+        Some("tif" | "tiff") => Ok(OutputFormat::Tiff),
+        Some("png") => Ok(OutputFormat::Image(ImageFormat::Png)),
+        Some("jpg" | "jpeg") => Ok(OutputFormat::Image(ImageFormat::Jpeg)),
+        Some("webp") => Ok(OutputFormat::Image(ImageFormat::Webp)),
         Some("geojson") => Ok(OutputFormat::Geojson),
         Some("gpkg") => Ok(OutputFormat::Gpkg),
         _ => Err(format!(
-            "{}: the output is a .tif for a raster layer, or a .geojson or .gpkg for a vector layer",
+            "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson or \
+             .gpkg for a vector layer",
             output.display()
         )),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum TiffFormat {
+    Cog,
+    Gtiff,
+}
+
+#[derive(clap::Args)]
+pub struct TiffArguments {
+    #[arg(
+        long,
+        value_enum,
+        help = "for a .tif output, cog (the default) or gtiff, a plain GeoTIFF without overviews"
+    )]
+    pub format: Option<TiffFormat>,
+    #[arg(
+        long,
+        value_parser = parse_compression,
+        help = "none, deflate, lzw or zstd, deflate by default for a cog and none for a gtiff"
+    )]
+    pub compress: Option<Compression>,
+    #[arg(
+        long,
+        value_parser = parse_predictor,
+        help = "1 for none (the default), 2 for horizontal differencing, 3 for floating point"
+    )]
+    pub predictor: Option<Predictor>,
+    #[arg(long, help = "write a gtiff in 256 px tiles instead of strips")]
+    pub tiled: bool,
+}
+
+fn parse_compression(text: &str) -> Result<Compression, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "none" => Ok(Compression::None),
+        "deflate" => Ok(Compression::Deflate),
+        "lzw" => Ok(Compression::Lzw),
+        "zstd" => Ok(Compression::Zstd),
+        _ => Err(format!("{text} is not none, deflate, lzw or zstd")),
+    }
+}
+
+fn parse_predictor(text: &str) -> Result<Predictor, String> {
+    match text {
+        "1" => Ok(Predictor::None),
+        "2" => Ok(Predictor::Horizontal),
+        "3" => Ok(Predictor::FloatingPoint),
+        _ => Err(format!("{text} is not 1, 2 or 3")),
+    }
+}
+
+fn tiff_options(arguments: &TiffArguments) -> Result<TiffOptions, String> {
+    let gtiff = arguments.format == Some(TiffFormat::Gtiff);
+    if arguments.tiled && !gtiff {
+        return Err("--tiled applies to --format gtiff, a cog is always tiled".into());
+    }
+    let layout = match (gtiff, arguments.tiled) {
+        (false, _) => TiffLayout::Cog,
+        (true, true) => TiffLayout::Tiled,
+        (true, false) => TiffLayout::Striped,
+    };
+    let default_compression = match gtiff {
+        true => Compression::None,
+        false => TiffOptions::DEFLATE_COG.compression,
+    };
+    Ok(TiffOptions {
+        layout,
+        compression: arguments.compress.unwrap_or(default_compression),
+        predictor: arguments.predictor.unwrap_or(Predictor::None),
+    })
 }
 
 struct LayerJob {
@@ -90,9 +165,20 @@ pub async fn write_layer(
     layers: &Path,
     layer: &str,
     query: ExportQuery,
+    tiff_arguments: TiffArguments,
     output: &Path,
 ) -> Result<(), String> {
     let format = output_format(output)?;
+    let tiff_arguments_given = tiff_arguments.format.is_some()
+        || tiff_arguments.compress.is_some()
+        || tiff_arguments.predictor.is_some()
+        || tiff_arguments.tiled;
+    if tiff_arguments_given && !matches!(format, OutputFormat::Tiff) {
+        return Err(format!(
+            "--format, --compress, --predictor and --tiled apply to a .tif output, not {}",
+            output.display()
+        ));
+    }
     let (layer_config, layer_file) = read_layer_file(layers, layer)?;
 
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
@@ -126,12 +212,28 @@ pub async fn write_layer(
             directory.display()
         )
     })?;
+    let mut aux_xml = None;
     match (layer_kind, format) {
-        (LayerKind::Raster, OutputFormat::Cog) => {
+        (LayerKind::Raster, OutputFormat::Tiff) => {
+            let options = tiff_options(&tiff_arguments)?;
             let LayerJob { engine, node, plan } = job;
-            file = write_cog(Arc::new(engine), node, plan.grid, plan.time, file)
+            file = write_geotiff(Arc::new(engine), node, plan.grid, plan.time, options, file)
                 .await
                 .map_err(|e| e.to_string())?;
+        }
+        (LayerKind::Raster, OutputFormat::Image(image_format)) => {
+            let encoded = encoded_image(
+                &job.engine,
+                job.node,
+                job.plan.grid,
+                job.plan.time,
+                image_format,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            file.write_all(&encoded.image)
+                .map_err(|e| format!("{}: {e}", file.path().display()))?;
+            aux_xml = Some(encoded.aux_xml);
         }
         (LayerKind::Vector, OutputFormat::Geojson) => {
             if job.plan.crs != Crs::wgs84() {
@@ -167,10 +269,10 @@ pub async fn write_layer(
         }
         (LayerKind::Raster, OutputFormat::Geojson | OutputFormat::Gpkg) => {
             return Err(format!(
-                "layer {layer} is a raster layer, its output is a .tif"
+                "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
             ));
         }
-        (LayerKind::Vector, OutputFormat::Cog) => {
+        (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => {
             return Err(format!(
                 "layer {layer} is a vector layer, its output is a .geojson or a .gpkg"
             ));
@@ -178,6 +280,12 @@ pub async fn write_layer(
     }
     file.persist(output)
         .map_err(|e| format!("{}: {}", output.display(), e.error))?;
+    if let Some(aux_xml) = aux_xml {
+        let mut aux_path = output.as_os_str().to_owned();
+        aux_path.push(".aux.xml");
+        std::fs::write(&aux_path, aux_xml)
+            .map_err(|e| format!("{}: {e}", Path::new(&aux_path).display()))?;
+    }
     Ok(())
 }
 

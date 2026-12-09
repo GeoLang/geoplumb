@@ -7,7 +7,7 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use geoplumb::elements::Reproject;
-use geoplumb::export::{COG_TILE_PX, ExportGrid, write_cog};
+use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::{Bbox, Caps, Crs, Engine, NodeId, TimeInterval};
 use projicio_core::Transform;
 use serde::Deserialize;
@@ -161,9 +161,16 @@ pub(crate) async fn cog(
         .await
         .map_err(|_| internal("the export engine build did not finish".to_string()))?;
         let (engine, node, file) = built.map_err(internal)?;
-        let file = write_cog(Arc::new(engine), node, grid, time, file)
-            .await
-            .map_err(|e| engine_failure(&e))?;
+        let file = write_geotiff(
+            Arc::new(engine),
+            node,
+            grid,
+            time,
+            TiffOptions::DEFLATE_COG,
+            file,
+        )
+        .await
+        .map_err(|e| engine_failure(&e))?;
         Ok::<_, Response>(file)
     };
     let file = match tokio::time::timeout(EXPORT_TIMEOUT, exporting).await {

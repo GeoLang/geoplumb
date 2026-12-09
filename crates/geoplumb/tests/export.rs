@@ -8,13 +8,15 @@ use geoplumb::caps::{
     SetField, ValueKind,
 };
 use geoplumb::element::Source;
-use geoplumb::elements::{CogSrc, RasterSrc, Slope};
-use geoplumb::export::{COG_TILE_PX, ExportGrid, write_cog};
+use geoplumb::elements::{Cast, CogSrc, RasterSrc, Slope};
+use geoplumb::export::{
+    COG_TILE_PX, ExportGrid, ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff,
+};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::window::GridSpec;
 use geoplumb::{Chunk, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
 use projicio_core::iso19111::Criterion;
-use terrano_core::{BandedRaster, CogReader, Raster};
+use terrano_core::{BandedRaster, CogReader, Compression, Predictor, Raster, TypedBand};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 const W: usize = 1200;
@@ -91,11 +93,12 @@ fn engine_over(bands: Vec<Raster>, value_kind: ValueKind) -> (Arc<Engine>, NodeI
 }
 
 async fn export(engine: &Arc<Engine>, node: NodeId) -> Vec<u8> {
-    write_cog(
+    write_geotiff(
         Arc::clone(engine),
         node,
         export_grid(),
         None,
+        TiffOptions::DEFLATE_COG,
         Cursor::new(Vec::new()),
     )
     .await
@@ -199,6 +202,79 @@ async fn the_base_level_is_the_engine_pull_resampled_onto_the_grid() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_plain_geotiff_holds_the_base_level_in_strips_and_in_tiles() {
+    let (engine, node) = engine_over(vec![rough_dem(0), rough_dem(1)], ValueKind::Continuous);
+    let expected = engine_at(&engine, node, export_grid(), ValueKind::Continuous).await;
+    for layout in [TiffLayout::Striped, TiffLayout::Tiled] {
+        let options = TiffOptions {
+            layout,
+            compression: Compression::Lzw,
+            predictor: Predictor::FloatingPoint,
+        };
+        let bytes = write_geotiff(
+            Arc::clone(&engine),
+            node,
+            export_grid(),
+            None,
+            options,
+            Cursor::new(Vec::new()),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        let reader = CogReader::open(bytes.as_slice()).unwrap();
+        assert_eq!(reader.levels().len(), 1, "{layout:?}: overviews");
+        let base = &reader.levels()[0];
+        // tiff compression 5 is lzw and predictor 3 is floating point
+        assert_eq!((base.compression(), base.predictor()), (5, 3), "{layout:?}");
+        let written = written_level(&bytes, 0);
+        for band in 0..2 {
+            assert_same_pixels(
+                &written.bands()[band],
+                &expected.bands.bands()[band].to_raster(),
+                &format!("{layout:?} band {band}"),
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_png_holds_every_cell_and_its_aux_xml_the_georeferencing() {
+    let (mut graph, classes) = graph_over(vec![class_map()], ValueKind::Categorical);
+    let byte_dtype = Dtype::U8 { nodata: Some(0) };
+    let bytes = graph.add_transform(classes, Box::new(Cast::new(BandDtypes::from(byte_dtype))));
+    let engine = Engine::new(graph, 256 << 20).unwrap();
+    let encoded = encoded_image(&engine, bytes, export_grid(), None, ImageFormat::Png)
+        .await
+        .unwrap();
+
+    let mut decoder = png::Decoder::new(Cursor::new(&encoded.image))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; decoder.output_buffer_size()];
+    let frame = decoder.next_frame(&mut pixels).unwrap();
+    assert_eq!(
+        (frame.width, frame.height, frame.color_type, frame.bit_depth),
+        (1100, 700, png::ColorType::Grayscale, png::BitDepth::Eight)
+    );
+    let expected = engine_at(&engine, bytes, export_grid(), ValueKind::Categorical).await;
+    let TypedBand::U8 { samples, .. } = &expected.bands.bands()[0] else {
+        panic!("the cast gives a u8 band");
+    };
+    assert_eq!(&pixels[..frame.buffer_size()], samples.values());
+    assert!(
+        samples.values().contains(&0),
+        "the class map has nodata cells"
+    );
+
+    assert_eq!(
+        encoded.aux_xml,
+        "<PAMDataset>\n  <SRS>EPSG:32632</SRS>\n  <GeoTransform>380000, 10, 0, 5190000, 0, -10</GeoTransform>\n  \
+         <PAMRasterBand band=\"1\">\n    <NoDataValue>0</NoDataValue>\n  </PAMRasterBand>\n</PAMDataset>\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_overview_is_pulled_from_the_engine_at_its_own_resolution() {
     let (mut graph, dem) = graph_over(vec![rough_dem(0)], ValueKind::Continuous);
     let slope = graph.add_transform(dem, Box::new(Slope));
@@ -293,10 +369,17 @@ async fn an_export_off_the_source_grid_resamples_by_the_value_kind() {
     let mut off_codes = Vec::new();
     for value_kind in [ValueKind::Categorical, ValueKind::Continuous] {
         let (engine, node) = engine_over(vec![class_map()], value_kind);
-        let bytes = write_cog(engine, node, grid, None, Cursor::new(Vec::new()))
-            .await
-            .expect("the export must write")
-            .into_inner();
+        let bytes = write_geotiff(
+            engine,
+            node,
+            grid,
+            None,
+            TiffOptions::DEFLATE_COG,
+            Cursor::new(Vec::new()),
+        )
+        .await
+        .expect("the export must write")
+        .into_inner();
         let levels = CogReader::open(bytes.as_slice()).unwrap().levels().len();
         assert!(levels > 1, "{levels} levels");
         let per_level: Vec<usize> = (0..levels)
@@ -510,7 +593,14 @@ async fn a_dropped_export_stops_pulling_tiles() {
         bytes: Cursor::new(Vec::new()),
         dropped: Some(dropped_sender),
     };
-    let export = tokio::spawn(write_cog(engine, node, grid, None, writer));
+    let export = tokio::spawn(write_geotiff(
+        engine,
+        node,
+        grid,
+        None,
+        TiffOptions::DEFLATE_COG,
+        writer,
+    ));
 
     entered.recv().await.unwrap();
     export.abort();

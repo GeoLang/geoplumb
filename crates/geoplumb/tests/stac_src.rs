@@ -22,7 +22,8 @@ use projicio_core::Coord3d;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
 use projicio_core::iso19111::{Criterion, WktDialect, WktLayout};
 use terrano_core::{
-    BandedRaster, CogParams, GeoKeyDirectory, Raster, SampleFormat, write_cog, write_cog_bands,
+    BandedRaster, CogParams, Compression, GeoKeyDirectory, Raster, SampleFormat, write_cog,
+    write_cog_bands,
 };
 
 const CELL: f64 = 0.001;
@@ -65,7 +66,7 @@ fn params(x0: usize) -> CogParams {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: true,
+        compression: Compression::Deflate,
         ..CogParams::default()
     }
 }

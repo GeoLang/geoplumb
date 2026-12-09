@@ -9,13 +9,13 @@ use geoplumb::caps::{
 use geoplumb::element::Source;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::{CogSrc, MapAlgebra, Mosaic, QualityMask, Viewshed};
-use geoplumb::export::{ExportGrid, write_cog};
+use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterBands, RasterChunk, WindowReq};
 use terrano_core::{
-    CogParams, CogReader, RangeRead, SampleFormat, SampleGrid, TypedBand, typed_tile_bytes,
-    write_cog_tiles,
+    CogParams, CogReader, Compression, RangeRead, SampleFormat, SampleGrid, TypedBand,
+    typed_tile_bytes, write_cog_tiles,
 };
 
 const SIDE: usize = 512;
@@ -523,10 +523,17 @@ async fn exported(source: TypedSrc) -> Vec<u8> {
         cols: SIDE,
         rows: SIDE,
     };
-    write_cog(Arc::new(engine), node, grid, None, Cursor::new(Vec::new()))
-        .await
-        .unwrap()
-        .into_inner()
+    write_geotiff(
+        Arc::new(engine),
+        node,
+        grid,
+        None,
+        TiffOptions::DEFLATE_COG,
+        Cursor::new(Vec::new()),
+    )
+    .await
+    .unwrap()
+    .into_inner()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -655,10 +662,11 @@ fn cog_of(band: &TypedBand, palette: Option<Vec<[u16; 3]>>) -> CogBytes {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: true,
+        compression: Compression::Deflate,
         nodata: band.integer_nodata(),
         format: band.format(),
         palette,
+        ..CogParams::default()
     };
     let mut file = Cursor::new(Vec::new());
     write_cog_tiles(
@@ -866,10 +874,17 @@ async fn a_paletted_cog_exports_its_palette_and_a_computed_layer_does_not() {
     let export = |node| {
         let engine = engine.clone();
         async move {
-            write_cog(engine, node, grid, None, Cursor::new(Vec::new()))
-                .await
-                .unwrap()
-                .into_inner()
+            write_geotiff(
+                engine,
+                node,
+                grid,
+                None,
+                TiffOptions::DEFLATE_COG,
+                Cursor::new(Vec::new()),
+            )
+            .await
+            .unwrap()
+            .into_inner()
         }
     };
     let bytes = export(node).await;

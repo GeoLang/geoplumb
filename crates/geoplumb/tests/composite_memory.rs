@@ -14,7 +14,7 @@ use geoplumb::element::Source;
 use geoplumb::elements::stac::{MAX_PARALLEL_ITEM_READS, STACK_VALUE_BUDGET};
 use geoplumb::elements::{Composite, StacSearch, StacSrc};
 use geoplumb::{Bbox, WindowReq};
-use terrano_core::{CogParams, GeoKeyDirectory, Raster, write_cog};
+use terrano_core::{CogParams, Compression, GeoKeyDirectory, Raster, write_cog};
 
 struct PeakAlloc {
     live: AtomicUsize,
@@ -105,7 +105,7 @@ fn cog(value: f64) -> Vec<u8> {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: true,
+        compression: Compression::Deflate,
         ..CogParams::default()
     };
     let mut buf = std::io::Cursor::new(Vec::new());

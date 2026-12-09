@@ -3,7 +3,9 @@ use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::{CogSrc, Combine, Hillshade, MapAlgebra, Mosaic, RasterSrc, Reproject};
 use geoplumb::tile::{XyzTile, render_tile};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
-use terrano_core::{BandedRaster, BinaryOp, CogParams, GeoKeyDirectory, Raster, write_cog};
+use terrano_core::{
+    BandedRaster, BinaryOp, CogParams, Compression, GeoKeyDirectory, Raster, write_cog,
+};
 
 const W: usize = 600;
 const H: usize = 400;
@@ -177,7 +179,7 @@ async fn cog_src_decimates_categories_by_mode() {
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
         pixel_height: CELL,
-        deflate: false,
+        compression: Compression::None,
         ..CogParams::default()
     };
     write_cog(

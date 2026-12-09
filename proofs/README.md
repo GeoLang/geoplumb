@@ -20,6 +20,8 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 |---|---|
 | `geotiff-read.sh` | `geoplumb info` and `geoplumb run` against GDAL's read of 31 GeoTIFFs `gdal_translate` writes: LZW, striped, multi-band, ZSTD, BigTIFF, JPEG and WebP |
 | `cli.sh` | `geoplumb info` against `gdalinfo`, `geoplumb run` to UTM 32N against `gdalwarp -r bilinear -et 0` |
+| `geotiff-write.sh` | `geoplumb run --format gtiff` and a ZSTD COG against `gdal_translate -co` with LZW, deflate, ZSTD, predictors 2 and 3, strips and tiles, both ways |
+| `image-write.sh` | `.png`, `.jpg` and `.webp` outputs against `gdal_translate -of PNG`, `JPEG` and `WEBP` |
 | `export-cog.sh` | a categorical COG in UTM 32N against `gdalwarp -r near` and GDAL's COG validator |
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |
