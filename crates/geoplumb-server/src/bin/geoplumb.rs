@@ -22,7 +22,7 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Write one layer of a layer TOML : a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON or a GeoPackage. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
+        about = "Write one layer of a layer TOML: a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON or a GeoPackage. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
     )]
     Run {
         #[arg(help = "the layer TOML geoplumb-server reads")]
@@ -98,7 +98,7 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg or .parquet path, an existing .gpkg keeps its other layers"
+            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .fgb or .parquet path, an existing .gpkg keeps its other layers"
         )]
         output: PathBuf,
     },
@@ -189,7 +189,7 @@ enum Command {
         about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
     )]
     Info {
-        #[arg(help = "a COG terrano reads, or a .geojson, .gpkg, .parquet, .shp or .csv")]
+        #[arg(help = "a COG terrano reads, or a .geojson, .gpkg, .parquet, .shp, .fgb or .csv")]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]
         x: Option<String>,

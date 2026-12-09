@@ -219,12 +219,11 @@ like today, by what the org already touches:
 
 - COG tile compressions beyond deflate, LZW, ZSTD, JPEG and WebP: LERC has a
   C binding crate and no pure-Rust decoder that I know of.
-- NetCDF-4 and HDF5, the largest raster gap. HDF5 is a C library with no
-  complete pure-Rust reader. Zarr is the way around it, and the EO catalogs
-  that matter publish Zarr beside NetCDF. `ZarrSrc` over `zarrs` is built
-  (8.8). zarrs is built with its pure-Rust codecs only, zstd decodes
-  through `ruzstd`, and blosc is not read. NetCDF-4 stays on GDAL
-  or is converted at ingest.
+- NetCDF-4 and HDF5, the largest raster gap. The `netcdf` source reads
+  them in pure Rust through netcdf-reader and hdf5-reader 0.13 (10.20).
+  Neither decodes zstd, blosc or bzip2 chunks, and those stay on GDAL or
+  Zarr. `ZarrSrc` over `zarrs` is built (8.8), with zstd through `ruzstd`
+  and no blosc.
 - GRIB2 complex and JPEG 2000 packing. JPEG 2000 has no pure-Rust decoder
   that I know of, so GRIB2 JPEG 2000 messages stay on a C codec or GDAL.
 - FileGDB, the one verne needs. OpenFileGDB is a documented
@@ -232,8 +231,7 @@ like today, by what the org already touches:
   for tables, geometry and the catalogue XML is two to four months, and it
   lets Verne handle FileGDB without its GDAL feature.
 - Vector long tail: FlatGeobuf (`flatgeobuf` crate exists), GeoParquet
-  (`ptolemy-api` already depends on `parquet`, read what it does before
-  adding another path), KML (verne has it), GML and WFS (XML, two weeks),
+  (no ptolemy crate depends on `parquet` or `arrow`), KML (verne has it), GML and WFS (XML, two weeks),
   DXF (`dxf` crate), MapInfo TAB (no crate, a month).
 
 GeoPlumb and Panoptes can be built with GDAL layer sources. GeoPlumb reads
@@ -601,10 +599,13 @@ and COPC readers.
       COGs only. One to two weeks.
 - [x] 10.9 PNG, JPEG and WebP output, against `gdal_translate -of`. Under a
       week.
-- [ ] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
+- [x] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
       week.
-- [x] 10.11 GeoParquet read and write. `ptolemy-api` already depends on
-      `parquet` (section 7). One to two weeks.
+      Built: a `flatgeobuf` layer source from a `path` or a `url`, read
+      window by window through the packed Hilbert R-tree, `geoplumb run -o
+      .fgb` with the spatial index, and `geoplumb info` on a `.fgb` from
+      its header.
+- [x] 10.11 GeoParquet read and write. One to two weeks.
       Built: a `geoparquet` source, local or over HTTP, that reads only
       the row groups whose bbox covering statistics touch a pull, `.parquet`
       output as `ogr2ogr -f Parquet` writes it, and `geoplumb info` on a
@@ -630,13 +631,62 @@ and COPC readers.
 - [ ] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
 - [ ] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
 - [ ] 10.19 PostGIS vector and raster read. One to two weeks.
-- [ ] 10.20 NetCDF-4 and HDF5 read. A few weeks over the HDF5 C library
-      behind a feature. No complete pure-Rust HDF5 reader is known
-      (section 7), so pure Rust is months.
+- [x] 10.20 NetCDF-4 and HDF5 read.
+      Built: the `netcdf` source reads NetCDF-4 and plain HDF5 with
+      dimension scales through netcdf-reader and hdf5-reader 0.13, pure
+      Rust, from a path or a `url` by range requests, and a pull reads only
+      the chunks its window touches. Classic files go through the same
+      reader. Proof: `proofs/netcdf4.sh`, 7 comparisons with
+      `gdal_translate NETCDF:` equal in every cell on OISST, ERA5, a
+      chunked stack and h5py files at superblock 0 and 3. Left: zstd, blosc
+      and bzip2 chunks, compound and enum variables, HDF5 datasets without
+      dimension scales, 2-D lat/lon coordinates, and a default NetCDF fill
+      value when a variable declares no `_FillValue`.
 
 The total is about 21 to 32 weeks single track. Section 8 closed about ten
 items in eight days with parallel worktrees, which puts this list at 6 to 10
 weeks if its items run alike. 10.14 and 10.20 are the two most likely not to.
+
+## 11. Peak memory
+
+`proofs/bench.sh` on the 48 thread machine at 3a2fc25 has geoplumb faster
+than GDAL on all four jobs and peaking higher: hillshade 518 MB against
+281, warp 1022 against 684, contours 825 against 192, COG export 291
+against 286. heaptrack on a 16 thread machine puts the peak in the places
+below. Each saving was measured there with the change behind a switch and
+the output byte-identical. The switches are in
+`/home/aaron/tmp/geolang-fix/memory/exp/`.
+
+- [ ] 11.1 `cli.rs` builds a contour GeoJSON as a `serde_json::Value` tree
+      (425 MB) and a whole-file string (128 MB for 74 MB) before writing.
+      Streaming the features to the file: contours 800 to 420 MB.
+- [ ] 11.2 `pull_assembled` pulls every chunk key a window covers, so a one
+      pixel halo or a warp source window reads and caches whole 1024 px
+      chunks of NaN past the raster's edge, 48 of hillshade's 70 reads.
+      Dropping keys outside the node's extent: hillshade 475 to 255 MB and
+      faster, warp 770 to 550.
+- [ ] 11.3 `warp_to_grid` holds the source point of every output pixel,
+      24 bytes each, about 126 MB. Computing them in the resample loop:
+      warp 770 to 570 MB.
+- [ ] 11.4 glibc keeps freed buffers in per-thread arenas, 8 per core, so
+      the peak grows with the core count. `mallopt(M_MMAP_THRESHOLD, 1 MiB)`
+      in `main`: hillshade 475 to 335 MB, warp 770 to 485, with about 1.7
+      times the minor page faults.
+- [ ] 11.5 Nothing bounds how many chunks compute at once: `offload` runs on
+      tokio's blocking pool of up to 512 threads and a pull starts every key
+      through `try_join_all`. A semaphore of `available_parallelism` around
+      `offload` bounds contours' 16 chunks in flight, about 200 MB.
+- [ ] 11.6 Kernels widen f32 bands to f64: hillshade (`terrain.rs`) 34 MB,
+      contours (`raster_vector.rs`, needs terrano's `contours` to take f32)
+      135 MB, warp (`resample.rs`) about 60 MB.
+- [ ] 11.7 The CLI cache budget is 256 MB, more than any bench job, so
+      nothing is evicted. 64 MB saves 10 to 40 MB more, but the budget also
+      sets the hydrology and viewshed region cap, so the two need separating
+      first.
+
+11.1 to 11.4 with 11.7 on a 16 thread machine: hillshade 475 to 145 MB, warp 770 to
+225, COG 200 to 133, contours 800 to about 300. 11.5 and 11.6 should take
+contours under GDAL's 192.
 
 ## Order
 
@@ -650,4 +700,4 @@ weeks if its items run alike. 10.14 and 10.20 are the two most likely not to.
 5. Section 6, GPU, when a workload needs it. Nothing above depends on it.
 
 Every box in sections 1 to 6 is ticked. What remains is `OgrSrc` (section 1),
-the inference decision (section 6), section 7 and section 10.
+the inference decision (section 6), section 7, section 10 and section 11.

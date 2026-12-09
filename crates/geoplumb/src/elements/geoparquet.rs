@@ -110,6 +110,7 @@ pub struct GeoparquetSrc {
     base_resolution: f64,
     crs: Crs,
     geometry_type: &'static str,
+    features_count: u64,
 }
 
 struct GeoparquetFile {
@@ -170,6 +171,8 @@ impl GeoparquetSrc {
             }
         };
         let file_metadata = metadata.file_metadata();
+        let features_count = u64::try_from(file_metadata.num_rows())
+            .map_err(|_| source_error("the parquet footer has a negative row count".into()))?;
         let geo_text = file_metadata
             .key_value_metadata()
             .and_then(|pairs| pairs.iter().find(|pair| pair.key == "geo"))
@@ -299,6 +302,7 @@ impl GeoparquetSrc {
             base_resolution: longer_side / 1024.0,
             crs,
             geometry_type: ogr_geometry_type(&geometry_types),
+            features_count,
         })
     }
 
@@ -306,11 +310,11 @@ impl GeoparquetSrc {
         &self.crs
     }
 
-    pub fn feature_count(&self) -> i64 {
-        self.file.metadata.file_metadata().num_rows()
+    pub fn features_count(&self) -> u64 {
+        self.features_count
     }
 
-    pub fn geometry_type(&self) -> &'static str {
+    pub fn ogr_geometry_type(&self) -> &'static str {
         self.geometry_type
     }
 

@@ -3,6 +3,8 @@ dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif
 worldcover=$GEOPLUMB_PROOF_DATA/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif
 countries=$GEOPLUMB_PROOF_DATA/ne_110m_admin_0_countries.geojson
 provinces=$GEOPLUMB_PROOF_DATA/ne_10m_admin_1_states_provinces.geojson
+oisst_days=("$GEOPLUMB_PROOF_DATA"/oisst-avhrr-v02r01.2024010{1,2,3}.nc)
+era5=$GEOPLUMB_PROOF_DATA/era5_t2m.nc
 
 require_inputs() {
   local input

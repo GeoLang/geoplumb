@@ -415,13 +415,13 @@ fn clip_line_parts(coords: &[Coord], bbox: &Bbox) -> Vec<Vec<Coord>> {
 }
 
 fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
-    let clip = |coords: &[Coord]| {
-        clip_polygon_rect(coords, bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y)
-    };
     // sutherland-hodgman leaves a zero-area ring along the window edge for a polygon that only touches it
-    let enclosing = |mut coords: Vec<Coord>| {
+    let enclosing = |source: &[Coord]| {
+        let mut coords = clip_polygon_rect(source, bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y);
+        let source_closed = source.len() > 1 && source.first() == source.last();
         // sutherland-hodgman leaves a ring open when its first vertex is cut away, and geopackage and geojson rings repeat it
         if let Some(&first) = coords.first()
+            && source_closed
             && coords.last() != Some(&first)
         {
             coords.push(first);
@@ -429,11 +429,11 @@ fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
         let ring = Ring::new(coords);
         (ring.area() > 0.0).then_some(ring)
     };
-    let exterior = enclosing(clip(p.exterior().coords()))?;
+    let exterior = enclosing(p.exterior().coords())?;
     let holes = p
         .interiors()
         .iter()
-        .filter_map(|h| enclosing(clip(h.coords())))
+        .filter_map(|h| enclosing(h.coords()))
         .collect();
     Some(Polygon::new(exterior, holes))
 }

@@ -2,13 +2,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 #[cfg(feature = "geoparquet")]
-use geoplumb::Source;
-#[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::geometry_envelope;
-use geoplumb::elements::{GpkgSrc, feature_tables, read_csv, read_shapefile};
-use geoplumb::{Bbox, Crs};
+use geoplumb::elements::{FlatgeobufSrc, GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::{Bbox, Crs, Source};
 use serde_json::Value;
 use topoi_core::geojson::{FeatureCollection, read_geojson};
 
@@ -48,13 +46,14 @@ impl FieldType {
     }
 }
 
-fn summary_header(
+fn summary_text<'a>(
     name: &str,
     geometry: &str,
-    features: usize,
+    features: u64,
     extent: Option<Bbox>,
     crs: Option<&Crs>,
-) -> Vec<String> {
+    fields: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
     let extent = match extent {
         Some(extent) => format!(
             "{}, {}, {}, {}",
@@ -62,7 +61,7 @@ fn summary_header(
         ),
         None => "none".to_string(),
     };
-    vec![
+    let mut lines = vec![
         format!("layer: {name}"),
         format!("geometry: {geometry}"),
         format!("features: {features}"),
@@ -72,7 +71,13 @@ fn summary_header(
             crs.map_or("none".to_string(), |crs| crs.to_string())
         ),
         "fields:".to_string(),
-    ]
+    ];
+    lines.extend(
+        fields
+            .into_iter()
+            .map(|(field, kind)| format!("- {field}: {kind}")),
+    );
+    lines.join("\n") + "\n"
 }
 
 fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) -> String {
@@ -109,15 +114,18 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
             *seen = (*seen).max(FieldType::of(value));
         }
     }
-    let mut lines = summary_header(name, geometry, collection.features.len(), extent, crs);
     // ogr types a field holding only nulls as a string
-    lines.extend(fields.into_iter().map(|(field, kind)| {
-        format!(
-            "- {field}: {}",
-            kind.unwrap_or(FieldType::String).ogr_name()
-        )
-    }));
-    lines.join("\n") + "\n"
+    let fields = fields
+        .into_iter()
+        .map(|(field, kind)| (field, kind.unwrap_or(FieldType::String).ogr_name()));
+    summary_text(
+        name,
+        geometry,
+        collection.features.len() as u64,
+        extent,
+        crs,
+        fields,
+    )
 }
 
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
@@ -151,6 +159,18 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             let (collection, crs) = read_shapefile(path, None).map_err(|e| e.to_string())?;
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
         }
+        (Some("fgb"), None) => {
+            let source = FlatgeobufSrc::open_path(path, None).map_err(|e| e.to_string())?;
+            let fields = source.ogr_field_types().map_err(|e| e.to_string())?;
+            Ok(summary_text(
+                source.layer(),
+                source.ogr_geometry_type(),
+                source.features_count(),
+                source.extent(),
+                Some(source.crs()),
+                fields,
+            ))
+        }
         (Some("gpkg"), None) => {
             let summaries = feature_tables(path)
                 .and_then(|tables| {
@@ -171,22 +191,18 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         #[cfg(feature = "geoparquet")]
         (Some("parquet"), None) => {
             let source = GeoparquetSrc::open_path(path, None).map_err(|e| e.to_string())?;
-            let features = usize::try_from(source.feature_count())
-                .map_err(|_| in_file("the parquet footer has a negative row count".to_string()))?;
-            let mut lines = summary_header(
+            let fields = source
+                .property_types()
+                .iter()
+                .map(|(field, kind)| (field.as_str(), kind.ogr_name()));
+            Ok(summary_text(
                 stem()?,
-                source.geometry_type(),
-                features,
+                source.ogr_geometry_type(),
+                source.features_count(),
                 source.extent(),
                 Some(source.crs()),
-            );
-            lines.extend(
-                source
-                    .property_types()
-                    .iter()
-                    .map(|(field, kind)| format!("- {field}: {}", kind.ogr_name())),
-            );
-            Ok(lines.join("\n") + "\n")
+                fields,
+            ))
         }
         _ => cog_info(path),
     }

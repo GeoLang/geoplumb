@@ -2,9 +2,9 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use geoplumb::elements::write_geopackage;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
+use geoplumb::elements::{write_flatgeobuf, write_geopackage};
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
@@ -29,6 +29,7 @@ enum OutputFormat {
     Image(ImageFormat),
     Geojson,
     Gpkg,
+    Flatgeobuf,
     Geoparquet,
 }
 
@@ -50,10 +51,11 @@ fn output_format(output: &Path) -> Result<OutputFormat, String> {
         Some("webp") => Ok(OutputFormat::Image(ImageFormat::Webp)),
         Some("geojson") => Ok(OutputFormat::Geojson),
         Some("gpkg") => Ok(OutputFormat::Gpkg),
+        Some("fgb") => Ok(OutputFormat::Flatgeobuf),
         Some("parquet") => Ok(OutputFormat::Geoparquet),
         _ => Err(format!(
             "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson, \
-             .gpkg or .parquet for a vector layer",
+             .gpkg, .fgb or .parquet for a vector layer",
             output.display()
         )),
     }
@@ -378,6 +380,11 @@ pub async fn write_layer(
             write_geopackage(file.path(), layer, &chunk.features, &job.plan.crs)
                 .map_err(|e| e.to_string())?;
         }
+        (LayerKind::Vector, OutputFormat::Flatgeobuf) => {
+            let chunk = features(&job).await?;
+            write_flatgeobuf(file.as_file_mut(), layer, &chunk.features, &job.plan.crs)
+                .map_err(|e| e.to_string())?;
+        }
         #[cfg(not(feature = "geoparquet"))]
         (LayerKind::Vector, OutputFormat::Geoparquet) => {
             return Err(crate::config::GEOPARQUET_NOT_BUILT.into());
@@ -390,7 +397,10 @@ pub async fn write_layer(
         }
         (
             LayerKind::Raster,
-            OutputFormat::Geojson | OutputFormat::Gpkg | OutputFormat::Geoparquet,
+            OutputFormat::Geojson
+            | OutputFormat::Gpkg
+            | OutputFormat::Flatgeobuf
+            | OutputFormat::Geoparquet,
         ) => {
             return Err(format!(
                 "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
@@ -398,7 +408,7 @@ pub async fn write_layer(
         }
         (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => {
             return Err(format!(
-                "layer {layer} is a vector layer, its output is a .geojson, a .gpkg or a .parquet"
+                "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .fgb or a .parquet"
             ));
         }
     }

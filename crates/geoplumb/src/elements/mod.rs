@@ -10,6 +10,7 @@ mod csv_reader;
 pub mod cuda;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
+pub mod fgb;
 #[cfg(feature = "gdal")]
 pub mod gdal;
 #[cfg(feature = "geoparquet")]
@@ -57,13 +58,14 @@ pub use cog::{CogSrc, HttpRange};
 pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
+pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
-pub use netcdf::NetcdfSrc;
+pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
 pub use points::{IdwGrid, LasSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use reproject::{GridResampling, Reproject};

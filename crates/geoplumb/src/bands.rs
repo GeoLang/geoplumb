@@ -142,8 +142,8 @@ macro_rules! integer_sample {
                 if value.is_nan() {
                     return Self::fill(nodata);
                 }
-                // rust float to integer casts saturate at the type's range
-                let narrowed = value.round() as Self;
+                // gdal's warp kernel rounds halves up, and rust float to integer casts saturate at the type's range
+                let narrowed = (value + 0.5).floor() as Self;
                 // gdal's warp kernel moves a valid value off the nodata one step down, or up at the minimum
                 match nodata {
                     Some(sentinel) if narrowed == sentinel && sentinel == Self::MIN => narrowed + 1,
@@ -620,7 +620,7 @@ mod tests {
             &[-40_000.0, 0.5, -0.5, 2.5, 40_000.0, f64::NAN],
         );
         let (values, nodata) = i16::view(&heights).expect("an i16 band");
-        assert_eq!(values, &[i16::MIN + 1, 1, -1, 3, i16::MAX, i16::MIN]);
+        assert_eq!(values, &[i16::MIN + 1, 1, 0, 3, i16::MAX, i16::MIN]);
         assert_eq!(nodata, Some(i16::MIN));
 
         let zero_sentinel = row(Dtype::U8 { nodata: Some(0) }, &[0.2, 300.0, f64::NAN]);

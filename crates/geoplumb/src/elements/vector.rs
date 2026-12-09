@@ -267,20 +267,20 @@ pub(crate) fn window_fragments(
 ) -> Vec<VectorFeature> {
     let coarse = req.resolution > base_resolution;
     let mut fragments = Vec::new();
-    for f in features {
+    for feature in features {
         let geometry = if coarse {
-            match simplify_geometry(&f.geometry, req.resolution) {
-                Some(g) => g,
+            match simplify_geometry(&feature.geometry, req.resolution) {
+                Some(geometry) => geometry,
                 None => continue,
             }
         } else {
-            f.geometry
+            feature.geometry
         };
         for geometry in clip_geometry(&geometry, &req.bbox) {
             fragments.push(VectorFeature {
-                id: f.id,
+                id: feature.id,
                 geometry,
-                properties: f.properties.clone(),
+                properties: feature.properties.clone(),
             });
         }
     }

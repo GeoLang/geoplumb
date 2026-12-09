@@ -5,14 +5,14 @@ Scripts that compare the current geoplumb with GDAL on public data. [docs/gdal-p
 Needs bash, curl, GDAL 3.12 or later with its Python bindings and numpy, and GNU time for `bench.sh`. The warp check in `cli.sh` passes against gdalwarp 3.13 and fails against 3.12, see the reprojection row of the parity table.
 
 ```sh
-cargo build --release -p geoplumb-server --bin geoplumb
+cargo build --release -p geoplumb-server --bin geoplumb --features webp
 export GEOPLUMB_BIN=$PWD/target/release/geoplumb
 export GEOPLUMB_PROOF_DATA=$HOME/geoplumb-proof-data
 proofs/fetch.sh
 proofs/cutline.sh
 ```
 
-`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, about 190 MB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch.
+`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, three NOAA OISST days and an ERA5 crop, about 195 MB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch. `netcdf4.sh` also reads one OISST file from NCEI over HTTP, and needs uv to run h5py.
 
 Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and ends with `PROOF PASS`, `PROOF FAIL` or `INCONCLUSIVE`. It exits 0 only on `PROOF PASS`. `INCONCLUSIVE` means an input did not have the property the comparison depends on, such as a GDAL file that is not striped.
 
@@ -34,6 +34,8 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `translate.sh` | `run --srcwin`, `--bbox` on the layer's grid, `--bands`, `--dtype`, `--scale`, `--outsize` and `--nodata` against `gdal_translate`, `pixel-info` against `gdallocationinfo` and `tile-index` against `gdaltindex` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
 | `vector-convert.sh` | `geoplumb info` on GeoJSON, GeoPackage, shapefile and CSV against `ogrinfo -so -al`, and `vec_filter`, `vec_schema`, `vec_clip`, `--crs` and `--bbox` against `ogr2ogr -where`, `-select`, `-sql`, `-t_srs`, `-clipsrc` and `-clipdst` |
+| `flatgeobuf.sh` | the `flatgeobuf` source, `.fgb` output and `geoplumb info` on a `.fgb` against `ogr2ogr -f FlatGeobuf`, `gdal_contour -f FlatGeobuf`, OGR's read with and without a spatial filter, and `ogrinfo -so -al` |
+| `netcdf4.sh` | the `netcdf` source on NetCDF-4 and plain HDF5 files, local and over HTTP, against `gdal_translate NETCDF:"file":var -unscale` |
 | `geoparquet.sh` | `geoplumb info` on GeoParquet against `ogrinfo -so -al`, the `geoparquet` source against OGR's read, `.parquet` output against OGR's read of the source, and a windowed read over HTTP against `ogr2ogr -spat`, with the row groups it fetches |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |

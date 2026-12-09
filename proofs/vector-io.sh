@@ -9,7 +9,8 @@
 # geometry whose symmetric difference with ogr's read of the shapefile is under 1e-9 of its area;
 # the csv output holds every row with x and y equal to the csv's, pop_est as an INTEGER column, gdp_md as REAL and
 # name as TEXT, each value equal;
-# a utm shapefile whose .prj names no epsg code is refused naming crs when the layer file names none
+# a utm shapefile whose .prj names no epsg code, read without a crs in the layer file, gives the same output with
+# epsg 32632, the code gdal's FindBestMatch identifies it as
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -81,14 +82,10 @@ utm=("--bbox=$utm_bbox" --crs EPSG:32632 --resolution 1)
   || { cat "$work/europe_utm.log"; echo "FAIL: run europe_utm"; exit 1; }
 "$geoplumb" run "$work/layers.toml" points "${world[@]}" -o "$work/points.gpkg" >"$work/points.log" 2>&1 \
   || { cat "$work/points.log"; echo "FAIL: run points"; exit 1; }
-if "$geoplumb" run "$work/layers.toml" europe_utm_no_crs "${utm[@]}" -o "$work/no_crs.gpkg" >"$work/no_crs.log" 2>&1; then
-  echo "FAIL: geoplumb read a shapefile whose .prj names no epsg code without a crs"
-  exit 1
-fi
-echo "run on europe_utm_no_crs: $(grep -v '^$' "$work/no_crs.log" | tail -1)"
-grep -q -i 'crs' "$work/no_crs.log" || { echo "FAIL: the no-crs refusal does not name crs"; exit 1; }
+"$geoplumb" run "$work/layers.toml" europe_utm_no_crs "${utm[@]}" -o "$work/europe_utm_no_crs.gpkg" >"$work/europe_utm_no_crs.log" 2>&1 \
+  || { cat "$work/europe_utm_no_crs.log"; echo "FAIL: run europe_utm_no_crs"; exit 1; }
 
-for output in countries europe_utm points; do
+for output in countries europe_utm europe_utm_no_crs points; do
   if ! python3 -I -m osgeo_utils.samples.validate_gpkg "$work/$output.gpkg" >"$work/$output.validate" 2>&1; then
     cat "$work/$output.validate"
     echo "FAIL: validate_gpkg.py on $output.gpkg"
@@ -118,7 +115,7 @@ def features_by_name(layer, name_field):
     return {feature.GetField(name_field): feature for feature in layer}
 
 
-for output, source, code in [("countries", "countries.shp", "4326"), ("europe_utm", "europe_utm.shp", "32632")]:
+for output, source, code in [("countries", "countries.shp", "4326"), ("europe_utm", "europe_utm.shp", "32632"), ("europe_utm_no_crs", "europe_utm.shp", "32632")]:
     failures_before = len(failures)
     ours_dataset = ogr.Open(str(work / f"{output}.gpkg"))
     theirs_dataset = ogr.Open(str(work / source))

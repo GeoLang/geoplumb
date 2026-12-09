@@ -39,6 +39,7 @@ clap = { version = "4", features = ["derive"] }
 default = ["geoparquet"]
 geoparquet = ["geoplumb/geoparquet"]
 gdal = ["geoplumb/gdal"]
+webp = ["geoplumb/webp"]
 onnx = ["geoplumb/onnx"]
 cuda = ["onnx", "geoplumb/cuda"]
 

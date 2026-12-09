@@ -184,6 +184,13 @@ pub enum SourceConfig {
         path: PathBuf,
         crs: Option<CrsConfig>,
     },
+    // a flatgeobuf file read window by window through its spatial index, from a
+    // local `path` or a `url` that answers range requests. crs defaults to the header's
+    Flatgeobuf {
+        path: Option<PathBuf>,
+        url: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -208,10 +215,11 @@ pub enum SourceConfig {
         url: Option<String>,
         crs: Option<CrsConfig>,
     },
-    // one variable of a netcdf classic or 64-bit offset file, its last two
-    // dimensions y and x
+    // one variable of a netcdf classic, 64-bit offset or netcdf-4 file or an
+    // hdf5 file, from a local `path` or a `url`, its last two dimensions y and x
     Netcdf {
-        path: PathBuf,
+        path: Option<PathBuf>,
+        url: Option<String>,
         variable: String,
         crs: Option<CrsConfig>,
         datetime: Option<String>,
@@ -715,6 +723,9 @@ pub(crate) const COG_NEEDS_ONE_LOCATION: &str = "the cog source names exactly on
 pub(crate) const COPC_NEEDS_ONE_LOCATION: &str =
     "the copc source names exactly one of path and url";
 
+pub(crate) const FLATGEOBUF_NEEDS_ONE_LOCATION: &str =
+    "the flatgeobuf source names exactly one of path and url";
+
 pub(crate) const GEOPARQUET_NEEDS_ONE_LOCATION: &str =
     "the geoparquet source names exactly one of path and url";
 
@@ -723,6 +734,8 @@ pub(crate) const GEOPARQUET_NOT_BUILT: &str = "geoparquet needs a geoplumb built
 
 pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
     "the zarr source names exactly one of path and url";
+pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
+    "the netcdf source names exactly one of path and url";
 
 pub(crate) const GDAL_NOT_BUILT: &str =
     "the gdal source needs a server built with the gdal feature, this one was built without it";
@@ -828,6 +841,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
                         points to a png encoder that wants pixels"
                 .into());
         }
+        SourceConfig::Flatgeobuf { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(FLATGEOBUF_NEEDS_ONE_LOCATION.into());
+        }
         SourceConfig::Geoparquet { .. } if cfg!(not(feature = "geoparquet")) => {
             return Err(GEOPARQUET_NOT_BUILT.into());
         }
@@ -836,6 +852,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Gdal { .. } if cfg!(not(feature = "gdal")) => {
             return Err(GDAL_NOT_BUILT.into());
+        }
+        SourceConfig::Netcdf { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(NETCDF_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Netcdf {
             datetime: Some(datetime),
@@ -1160,6 +1179,7 @@ impl SourceConfig {
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Geoparquet { .. }
             | SourceConfig::Shapefile { .. }
+            | SourceConfig::Flatgeobuf { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }
