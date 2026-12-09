@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use geoplumb::elements::write_geopackage;
+use geoplumb::elements::{write_flatgeobuf, write_geopackage};
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
@@ -27,6 +27,7 @@ enum OutputFormat {
     Image(ImageFormat),
     Geojson,
     Gpkg,
+    Flatgeobuf,
 }
 
 #[derive(Clone, Copy)]
@@ -47,9 +48,10 @@ fn output_format(output: &Path) -> Result<OutputFormat, String> {
         Some("webp") => Ok(OutputFormat::Image(ImageFormat::Webp)),
         Some("geojson") => Ok(OutputFormat::Geojson),
         Some("gpkg") => Ok(OutputFormat::Gpkg),
+        Some("fgb") => Ok(OutputFormat::Flatgeobuf),
         _ => Err(format!(
-            "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson or \
-             .gpkg for a vector layer",
+            "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson, \
+             .gpkg or .fgb for a vector layer",
             output.display()
         )),
     }
@@ -374,14 +376,22 @@ pub async fn write_layer(
             write_geopackage(file.path(), layer, &chunk.features, &job.plan.crs)
                 .map_err(|e| e.to_string())?;
         }
-        (LayerKind::Raster, OutputFormat::Geojson | OutputFormat::Gpkg) => {
+        (LayerKind::Vector, OutputFormat::Flatgeobuf) => {
+            let chunk = features(&job).await?;
+            write_flatgeobuf(file.as_file_mut(), layer, &chunk.features, &job.plan.crs)
+                .map_err(|e| e.to_string())?;
+        }
+        (
+            LayerKind::Raster,
+            OutputFormat::Geojson | OutputFormat::Gpkg | OutputFormat::Flatgeobuf,
+        ) => {
             return Err(format!(
                 "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
             ));
         }
         (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => {
             return Err(format!(
-                "layer {layer} is a vector layer, its output is a .geojson or a .gpkg"
+                "layer {layer} is a vector layer, its output is a .geojson, a .gpkg or a .fgb"
             ));
         }
     }

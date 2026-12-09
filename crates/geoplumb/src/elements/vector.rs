@@ -260,6 +260,33 @@ fn polygon_rings(p: &Polygon) -> Vec<&[Coord]> {
     rings
 }
 
+pub(crate) fn window_fragments(
+    features: Vec<VectorFeature>,
+    req: &WindowReq,
+    base_resolution: f64,
+) -> Vec<VectorFeature> {
+    let coarse = req.resolution > base_resolution;
+    let mut fragments = Vec::new();
+    for feature in features {
+        let geometry = if coarse {
+            match simplify_geometry(&feature.geometry, req.resolution) {
+                Some(geometry) => geometry,
+                None => continue,
+            }
+        } else {
+            feature.geometry
+        };
+        for geometry in clip_geometry(&geometry, &req.bbox) {
+            fragments.push(VectorFeature {
+                id: feature.id,
+                geometry,
+                properties: feature.properties.clone(),
+            });
+        }
+    }
+    fragments
+}
+
 /// simplify whole features for a ladder level, dropping features smaller
 /// than a pixel. points and multipoints are exempt from the drop, and a
 /// collection is measured whole, so a small member rides along with a big one

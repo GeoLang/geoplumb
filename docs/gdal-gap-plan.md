@@ -601,8 +601,12 @@ and COPC readers.
       COGs only. One to two weeks.
 - [x] 10.9 PNG, JPEG and WebP output, against `gdal_translate -of`. Under a
       week.
-- [ ] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
+- [x] 10.10 FlatGeobuf read and write, over the `flatgeobuf` crate. One
       week.
+      Built: a `flatgeobuf` layer source from a `path` or a `url`, read
+      window by window through the packed Hilbert R-tree, `geoplumb run -o
+      .fgb` with the spatial index, and `geoplumb info` on a `.fgb` from
+      its header.
 - [ ] 10.11 GeoParquet read and write. `ptolemy-api` already depends on
       `parquet` (section 7). One to two weeks.
 - [ ] 10.12 KML read and write. verne reads KML. One week.
