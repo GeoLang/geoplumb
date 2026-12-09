@@ -343,6 +343,10 @@ impl Engine {
         &self.nodes[node.0].grid
     }
 
+    pub fn extent(&self, node: NodeId) -> Option<Bbox> {
+        self.nodes[node.0].extent
+    }
+
     pub fn palette(&self, node: NodeId) -> Option<&[[u16; 3]]> {
         self.nodes[node.0].palette.as_deref()
     }

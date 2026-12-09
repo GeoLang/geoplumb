@@ -94,6 +94,8 @@ pub(crate) trait Sample: Copy + PartialEq + Send + Sync + 'static {
 
     fn narrow(value: f64, nodata: Option<Self>) -> Self;
 
+    fn saturate(value: f64) -> Self;
+
     fn push_le(self, out: &mut Vec<u8>);
 
     fn from_le(bytes: &[u8]) -> Self;
@@ -150,6 +152,11 @@ macro_rules! integer_sample {
                 }
             }
 
+            fn saturate(value: f64) -> Self {
+                // rust float to integer casts truncate, saturate at the type's range and turn nan into zero
+                value as Self
+            }
+
             fn push_le(self, out: &mut Vec<u8>) {
                 out.extend_from_slice(&self.to_le_bytes());
             }
@@ -202,6 +209,10 @@ impl Sample for f32 {
         value as f32
     }
 
+    fn saturate(value: f64) -> Self {
+        value as f32
+    }
+
     fn push_le(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.to_le_bytes());
     }
@@ -247,6 +258,10 @@ impl Sample for f64 {
     }
 
     fn narrow(value: f64, _nodata: Option<Self>) -> Self {
+        value
+    }
+
+    fn saturate(value: f64) -> Self {
         value
     }
 
@@ -416,6 +431,36 @@ pub(crate) fn narrowed(
         Dtype::I32 { nodata } => narrowed_to(nodata, width, height, cell_size, values),
         Dtype::F32 => narrowed_to::<f32>(None, width, height, cell_size, values),
         Dtype::F64 => narrowed_to::<f64>(None, width, height, cell_size, values),
+    }
+}
+
+fn saturated_to<T: Sample>(
+    nodata: Option<T>,
+    width: usize,
+    height: usize,
+    cell_size: f64,
+    values: Vec<f64>,
+) -> TypedBand {
+    let samples = values.into_iter().map(T::saturate).collect();
+    T::build(width, height, cell_size, samples, nodata)
+}
+
+pub(crate) fn saturated(
+    dtype: Dtype,
+    width: usize,
+    height: usize,
+    cell_size: f64,
+    values: Vec<f64>,
+) -> TypedBand {
+    match dtype {
+        Dtype::U8 { nodata } => saturated_to(nodata, width, height, cell_size, values),
+        Dtype::I8 { nodata } => saturated_to(nodata, width, height, cell_size, values),
+        Dtype::U16 { nodata } => saturated_to(nodata, width, height, cell_size, values),
+        Dtype::I16 { nodata } => saturated_to(nodata, width, height, cell_size, values),
+        Dtype::U32 { nodata } => saturated_to(nodata, width, height, cell_size, values),
+        Dtype::I32 { nodata } => saturated_to(nodata, width, height, cell_size, values),
+        Dtype::F32 => saturated_to::<f32>(None, width, height, cell_size, values),
+        Dtype::F64 => saturated_to::<f64>(None, width, height, cell_size, values),
     }
 }
 

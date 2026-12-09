@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
-use geoplumb_server::cli::{PyramidQuery, cog_info, write_layer, write_pyramid};
+use geoplumb_server::cli::{PyramidQuery, RunQuery, cog_info, write_layer, write_pyramid};
+use geoplumb_server::pixel_info::{PointCoordinates, pixel_values};
+use geoplumb_server::tile_index::write_tile_index;
+use geoplumb_server::translate::TranslateQuery;
 
 #[derive(Parser)]
 #[command(
     name = "geoplumb",
-    about = "Write a geoplumb layer to disk, or print what a COG declares"
+    about = "Write a geoplumb layer to disk, or inspect GeoTIFFs"
 )]
 struct Arguments {
     #[command(subcommand)]
@@ -18,7 +21,7 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Write one layer of a layer TOML over a window: a raster layer as a COG, a vector layer as GeoJSON or a GeoPackage"
+        about = "Write one layer of a layer TOML: a raster layer as a COG, a vector layer as GeoJSON or a GeoPackage. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
     )]
     Run {
         #[arg(help = "the layer TOML geoplumb-server reads")]
@@ -29,16 +32,56 @@ enum Command {
         #[arg(
             long,
             allow_hyphen_values = true,
-            help = "minx,miny,maxx,maxy in the units of --crs"
+            help = "minx,miny,maxx,maxy in the units of --crs, or of the layer's crs without --crs, then widened to whole layer pixels as gdal_translate -projwin does"
         )]
-        bbox: String,
+        bbox: Option<String>,
         #[arg(
             long,
+            requires_all = ["bbox", "resolution"],
             help = "the output crs: EPSG:<code>, WKT, PROJJSON or a PROJ string"
         )]
-        crs: String,
-        #[arg(long, help = "pixel size in the units of --crs")]
-        resolution: f64,
+        crs: Option<String>,
+        #[arg(long, requires = "crs", help = "pixel size in the units of --crs")]
+        resolution: Option<f64>,
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            conflicts_with_all = ["bbox", "crs"],
+            help = "xoff,yoff,xsize,ysize in whole pixels of the layer's own grid, as gdal_translate -srcwin"
+        )]
+        srcwin: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "crs",
+            help = "width,height of the output, each pixels, a percent of the window like 50% or 0 to keep the aspect, as gdal_translate -outsize"
+        )]
+        outsize: Option<String>,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "the bands written, counted from 1, as gdal_translate -b"
+        )]
+        bands: Option<Vec<usize>>,
+        #[arg(
+            long,
+            help = "the output sample type, one of u8, i8, u16, i16, u32, i32, f32, f64, as gdal_translate -ot"
+        )]
+        dtype: Option<String>,
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "",
+            allow_hyphen_values = true,
+            help = "rescale values linearly as gdal_translate -scale: --scale alone, --scale=src_min,src_max or --scale=src_min,src_max,dst_min,dst_max"
+        )]
+        scale: Option<String>,
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            help = "the nodata value the output declares, or none, as gdal_translate -a_nodata"
+        )]
+        nodata: Option<String>,
         #[arg(
             long,
             help = "rfc 3339 start/end interval, the source's own when absent"
@@ -141,6 +184,49 @@ enum Command {
         #[arg(help = "a COG terrano reads")]
         file: PathBuf,
     },
+    #[command(
+        about = "Print the value of each band of a GeoTIFF at one point, one line per band, as gdallocationinfo -valonly"
+    )]
+    PixelInfo {
+        #[arg(help = "a GeoTIFF terrano reads")]
+        file: PathBuf,
+        #[arg(
+            allow_hyphen_values = true,
+            help = "the pixel, or x in --crs or the file's crs"
+        )]
+        x: f64,
+        #[arg(
+            allow_hyphen_values = true,
+            help = "the line, or y in --crs or the file's crs"
+        )]
+        y: f64,
+        #[arg(
+            long,
+            conflicts_with = "crs",
+            help = "x and y are in the file's crs, as gdallocationinfo -geoloc"
+        )]
+        geoloc: bool,
+        #[arg(
+            long,
+            help = "the crs of x and y: EPSG:<code>, WKT, PROJJSON or a PROJ string, as gdallocationinfo -l_srs"
+        )]
+        crs: Option<String>,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "the bands printed, counted from 1, every band when absent"
+        )]
+        bands: Option<Vec<usize>>,
+    },
+    #[command(
+        about = "Write one polygon per GeoTIFF, its footprint, with the file path in a location field, as gdaltindex"
+    )]
+    TileIndex {
+        #[arg(short = 'o', long = "output", help = "a .gpkg or .geojson path")]
+        output: PathBuf,
+        #[arg(required = true, help = "GeoTIFFs terrano reads, all in one crs")]
+        files: Vec<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -152,14 +238,28 @@ async fn main() {
             bbox,
             crs,
             resolution,
+            srcwin,
+            outsize,
+            bands,
+            dtype,
+            scale,
+            nodata,
             t,
             output,
         } => {
-            let query = ExportQuery {
+            let query = RunQuery {
                 bbox,
                 crs,
                 resolution,
                 t,
+                translate: TranslateQuery {
+                    srcwin,
+                    outsize,
+                    bands,
+                    dtype,
+                    scale,
+                    nodata,
+                },
             };
             write_layer(&layers, &layer, query, &output).await
         }
@@ -229,6 +329,23 @@ async fn main() {
             })
         }
         Command::Info { file } => cog_info(&file).map(|text| print!("{text}")),
+        Command::PixelInfo {
+            file,
+            x,
+            y,
+            geoloc,
+            crs,
+            bands,
+        } => {
+            let coordinates = match (geoloc, crs) {
+                (_, Some(crs)) => PointCoordinates::Crs(crs),
+                (true, None) => PointCoordinates::FileCrs,
+                (false, None) => PointCoordinates::PixelLine,
+            };
+            pixel_values(&file, (x, y), coordinates, bands.as_deref())
+                .map(|values| values.iter().for_each(|value| println!("{value}")))
+        }
+        Command::TileIndex { output, files } => write_tile_index(&files, &output),
     };
     if let Err(message) = result {
         eprintln!("geoplumb: {message}");
