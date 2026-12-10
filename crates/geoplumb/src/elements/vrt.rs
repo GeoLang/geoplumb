@@ -479,7 +479,7 @@ fn are_real_equal_single(a: f32, b: f32) -> bool {
     a == b || (a - b).abs() < f32::EPSILON * (a + b).abs() * 2.0
 }
 
-fn masked_by_nodata(
+pub(crate) fn masked_by_nodata(
     value: f64,
     nodata: f64,
     source: SampleFormat,

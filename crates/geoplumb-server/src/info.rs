@@ -6,8 +6,8 @@ use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
 use geoplumb::elements::{
-    FlatgeobufSrc, GpkgSrc, RasterFile, RasterFileFormat, VrtDataset, feature_tables, read_csv,
-    read_kml, read_shapefile,
+    FeatureQuery, FlatgeobufSrc, GpkgSrc, PostgisLayer, PostgisSrc, RasterFile, RasterFileFormat,
+    VrtDataset, feature_tables, geometry_tables, read_csv, read_kml, read_shapefile,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
@@ -159,7 +159,40 @@ fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, Str
     Ok(lines.join("\n") + "\n")
 }
 
+fn postgis_info(connection: &str) -> Result<String, String> {
+    let summaries = geometry_tables(connection)
+        .and_then(|tables| {
+            tables
+                .iter()
+                .map(|table| {
+                    let source = PostgisSrc::open(&PostgisLayer {
+                        connection: connection.to_string(),
+                        query: FeatureQuery::Table(table.table.clone()),
+                        geometry_column: Some(table.geometry_column.clone()),
+                        crs: None,
+                    })?;
+                    Ok(summary_text(
+                        &table.layer,
+                        table.geometry_type,
+                        source.features_count()?,
+                        source.extent(),
+                        Some(source.crs()),
+                        source.ogr_field_types(),
+                    ))
+                })
+                .collect::<geoplumb::Result<Vec<_>>>()
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(summaries.join("\n"))
+}
+
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
+    if let Some(connection) = path.to_str().and_then(|text| text.strip_prefix("PG:")) {
+        if csv_coordinates.is_some() {
+            return Err("--x and --y name the coordinate columns of a csv".to_string());
+        }
+        return postgis_info(connection);
+    }
     let in_file = |message: String| format!("{}: {message}", path.display());
     let stem = || {
         path.file_stem()

@@ -26,6 +26,8 @@ pub mod netcdf;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod points;
+pub mod postgis;
+pub mod postgis_raster;
 pub mod proximity;
 mod raster_file;
 pub mod raster_vector;
@@ -79,6 +81,8 @@ pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
 pub use points::{GridAlgorithm, IdwGrid, LasSrc, PointGrid, SearchEllipse};
+pub use postgis::{FeatureQuery, GeometryTable, PostgisLayer, PostgisSrc, geometry_tables};
+pub use postgis_raster::PostgisRasterSrc;
 pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
 pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};

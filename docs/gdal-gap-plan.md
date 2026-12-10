@@ -686,7 +686,25 @@ readers.
       axes, tile sizes other than 256 for `xyz_tiles`, GDAL's `WMS:` extensions
       and a bbox from the CRS's area of use, `geoplumb info` on a service,
       and gdal_translate's pick of the coarser zoom between two zooms.
-- [ ] 10.19 PostGIS vector and raster read. One to two weeks.
+- [x] 10.19 PostGIS vector and raster read. One to two weeks.
+      Built: a `postgis` source over a table or an SQL query with a
+      geometry column, each chunk one `&&` query, the srid's crs, the
+      integer primary key or `ogc_fid` as id and properties typed as GDAL's
+      PostgreSQL driver types them, a `postgis_raster` source reading a
+      raster column's in-db tiles as one raster as PostGISRaster does with
+      `mode=2`, and `geoplumb info PG:...`, the password from `PGPASSWORD`
+      through the postgres crate 0.19. Proof: `proofs/postgis.sh`, 481
+      features and 62670 values equal to ogr2ogr's, 6 raster reads equal
+      in every cell, 3 infos equal. Left: TLS, `.pgpass` and the other
+      libpq variables, geography columns, Z and M, curved geometries,
+      queries without an `ogc_fid` column and tables without an integer
+      key, GDAL's text forms of timestamps and its binary `bytea`, a
+      table's extra geometry columns, empty tables in `info`, GDAL's `PG:`
+      options (`tables`, `schemas`, `where`), `mode=1`, out-db bands,
+      raster overviews, skewed tiles and tiles of several pixel sizes, a
+      `crs` for srid 0 rasters, raster tables in `info`, overlapping tiles
+      in GDAL's order, chunks small enough for the index on a world-wide
+      vector table, and an identity that changes when a table's rows do.
 - [x] 10.20 NetCDF-4 and HDF5 read.
       Built: the `netcdf` source reads NetCDF-4 and plain HDF5 with
       dimension scales through netcdf-reader and hdf5-reader 0.13, pure

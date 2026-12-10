@@ -44,13 +44,14 @@ use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression, FillNodata,
-    FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
-    LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
-    Polygonize, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
-    TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
+    FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
+    Hillshade, HttpRange, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer,
+    NetcdfSrc, OpenedSource, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
+    ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
+    Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex, TileServiceSrc,
+    ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, VrtSrc,
+    Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -160,7 +161,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, `postgis`, `postgis_raster`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1183,6 +1184,60 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "wms",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Postgis {
+            connection,
+            table,
+            sql,
+            geometry_column,
+            crs,
+        } => {
+            let query = match (table, sql) {
+                (Some(table), None) => FeatureQuery::Table(table.clone()),
+                (None, Some(sql)) => FeatureQuery::Sql(sql.clone()),
+                _ => return Err(config::POSTGIS_NEEDS_ONE_QUERY.into()),
+            };
+            let src = PostgisSrc::open(&PostgisLayer {
+                connection: connection.clone(),
+                query,
+                geometry_column: geometry_column.clone(),
+                crs: crs.as_ref().map(|crs| crs.0.clone()),
+            })
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "postgis",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::PostgisRaster {
+            connection,
+            table,
+            column,
+            value_kind,
+        } => {
+            let src = PostgisRasterSrc::open(
+                connection,
+                table,
+                column.as_deref(),
+                ValueKind::from(*value_kind),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "postgis_raster",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,

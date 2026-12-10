@@ -187,11 +187,11 @@ enum Command {
         output: PathBuf,
     },
     #[command(
-        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the same without compression and overviews for an AAIGrid, XYZ, ENVI or HFA raster, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
+        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the same without compression and overviews for an AAIGrid, XYZ, ENVI or HFA raster, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file or a PostGIS database"
     )]
     Info {
         #[arg(
-            help = "a COG terrano reads, an AAIGrid, .xyz, ENVI data file or HFA .img, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .fgb, .kml, .kmz or .csv"
+            help = "a COG terrano reads, an AAIGrid, .xyz, ENVI data file or HFA .img, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .fgb, .kml, .kmz or .csv, or PG:<connection string>"
         )]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]
@@ -391,8 +391,12 @@ async fn main() {
                 )
             })
         }
+        // the postgres client in a PG: info blocks on a runtime of its own, which panics on a tokio worker thread
         Command::Info { file, x, y } => {
-            file_info(&file, x.as_deref().zip(y.as_deref())).map(|text| print!("{text}"))
+            tokio::task::spawn_blocking(move || file_info(&file, x.as_deref().zip(y.as_deref())))
+                .await
+                .expect("info panicked")
+                .map(|text| print!("{text}"))
         }
         Command::PixelInfo {
             file,

@@ -279,6 +279,25 @@ pub enum SourceConfig {
     Wms {
         url: String,
     },
+    // a postgis `table` or `sql` query with a geometry column, read chunk by chunk with `&&`
+    // queries the spatial index can answer. crs defaults to the crs of the geometries' srid
+    Postgis {
+        connection: String,
+        table: Option<String>,
+        sql: Option<String>,
+        geometry_column: Option<String>,
+        crs: Option<CrsConfig>,
+    },
+    // the in-db tiles of a postgis raster column read as one raster, as gdal's PostGISRaster
+    // driver reads a table with mode=2
+    #[serde(rename = "postgis_raster")]
+    PostgisRaster {
+        connection: String,
+        table: String,
+        column: Option<String>,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
+    },
     // one field of a grib2 file, 1-based
     Grib {
         path: PathBuf,
@@ -931,6 +950,9 @@ pub(crate) const GEOPARQUET_NEEDS_ONE_LOCATION: &str =
 pub(crate) const GEOPARQUET_NOT_BUILT: &str = "geoparquet needs a geoplumb built with the geoparquet feature, \
      this one was built without it";
 
+pub(crate) const POSTGIS_NEEDS_ONE_QUERY: &str =
+    "the postgis source names exactly one of table and sql";
+
 pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
     "the zarr source names exactly one of path and url";
 pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
@@ -1073,6 +1095,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
             ..
         } => {
             TimeInterval::parse(datetime).map_err(|e| format!("zarr datetime: {e}"))?;
+        }
+        SourceConfig::Postgis { table, sql, .. } if table.is_some() == sql.is_some() => {
+            return Err(POSTGIS_NEEDS_ONE_QUERY.into());
         }
         SourceConfig::Grib { message: 0, .. } => {
             return Err("grib messages count from 1".into());
@@ -1473,6 +1498,8 @@ impl SourceConfig {
             | SourceConfig::XyzTiles { .. }
             | SourceConfig::Wmts { .. }
             | SourceConfig::Wms { .. }
+            | SourceConfig::Postgis { .. }
+            | SourceConfig::PostgisRaster { .. }
             | SourceConfig::Grib { .. }
             | SourceConfig::Aaigrid(_)
             | SourceConfig::Xyz(_)
