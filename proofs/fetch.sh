@@ -39,4 +39,63 @@ fetch https://raw.githubusercontent.com/OSGeo/gdal/70c2c234407de095ed9c36654def8
 # geofabrik's openstreetmap extract of liechtenstein of 2026-12-09
 fetch https://download.geofabrik.de/europe/liechtenstein/liechtenstein-261209.osm.pbf \
   "$liechtenstein" a4e1ad4f736e85258f4a528bfb0304aff239954015b3c4f2d7d80447be843f10
+# a gpx 1.0 file of waypoints and routes from topografix, the authors of gpx
+fetch https://www.topografix.com/fells_loop.gpx "${gpx_files[0]}" \
+  9fe612578fe1cb8a35e30b386ec24cbe3a6c85e33881c1e8ff5f05b201629a3e
+# a public gpx 1.1 track of 4832 points from the openstreetmap gps traces
+fetch https://www.openstreetmap.org/trace/8800000/data "${gpx_files[1]}" \
+  c53eced37438d65b62ee03c23d6aed3701e2680c171026b855805e7d4843ec66
+# gpx and gml files from gdal's driver tests at gdal 3.13.3, the wfs ones written by deegree
+gdal_data=https://raw.githubusercontent.com/OSGeo/gdal/v3.13.3/autotest/ogr/data
+fetch "$gdal_data/gpx/test.gpx" "${gpx_files[2]}" 899e340a4cef8f025c025f9b268795660ea636834766565c7f1a0b7a5bf1bb43
+fetch "$gdal_data/gml/archsites.gml" "$GEOPLUMB_PROOF_DATA/gdal-archsites.gml" \
+  b15f6c09e5d625a93df18307ad3acebe2fb03373be68d4bc7b0f724be52207a3
+fetch "$gdal_data/gml/bom.gml" "$GEOPLUMB_PROOF_DATA/gdal-bom.gml" \
+  7e5bfc86167902fdadaca34eeca291a0246182dc94533ba189979e2a742eb805
+fetch "$gdal_data/gml/choicepolygonmultipolygon.gml" "$GEOPLUMB_PROOF_DATA/gdal-choicepolygonmultipolygon.gml" \
+  dfbc72435a4ade337e1ea9030fee3f5ba04d9bba2f597b92a2ff55f7d61a1175
+fetch "$gdal_data/gml/datetime.gml" "$GEOPLUMB_PROOF_DATA/gdal-datetime.gml" \
+  09528bcca7ea33506884944e36724ddafbf1e0d14393453805750544e61fc6d6
+fetch "$gdal_data/gml/expected_gml_gml32.gml" "$GEOPLUMB_PROOF_DATA/gdal-expected_gml_gml32.gml" \
+  6f4abafbc25f01cc7ef164eacb04be62adc40e44b7a1dbf19b903a0596aa660d
+fetch "$gdal_data/gml/expected_gml_gml3.gml" "$GEOPLUMB_PROOF_DATA/gdal-expected_gml_gml3.gml" \
+  9631e378138179a6d4cd086ac784be7bcb05d71f3d5375d87cbc5a7f2add6a1c
+fetch "$gdal_data/gml/expected_gml_gml3degree.gml" "$GEOPLUMB_PROOF_DATA/gdal-expected_gml_gml3degree.gml" \
+  77d7ee0857d4fb31a26456c0ae649dfd1fdb5c7692c2f77f22b9d1701dbc038c
+fetch "$gdal_data/gml/feature_with_gml_description.gml" "$GEOPLUMB_PROOF_DATA/gdal-feature_with_gml_description.gml" \
+  2b4a8ea78a3f95bf21ae23606a9c3ad36650ffa176a6785c4c6b7b834f19a40c
+fetch "$gdal_data/gml/first_feature_without_geometry.gml" "$GEOPLUMB_PROOF_DATA/gdal-first_feature_without_geometry.gml" \
+  f1ccc08145f72855dac62f335651f804e3c0843efe45d02c904d7b59bb7b97aa
+fetch "$gdal_data/gml/global_geometry.xml" "$GEOPLUMB_PROOF_DATA/gdal-global_geometry.gml" \
+  681c8e60c7c7621a0806f1abc10b0afd76c60f74404ed490edcac3c8930cab49
+fetch "$gdal_data/gml/gmlattributes.gml" "$GEOPLUMB_PROOF_DATA/gdal-gmlattributes.gml" \
+  ee5910977aeaf128b7ee24361107ce1fefa4331516ff4e2ba21d60dca74e571d
+fetch "$gdal_data/gml/gnis_pop_100.gml" "$GEOPLUMB_PROOF_DATA/gdal-gnis_pop_100.gml" \
+  95fa577c77f59298581449fbe5900c93a93fb31e3c8b3583d5c6bf9df2895916
+fetch "$gdal_data/gml/gnis_pop_110.gml" "$GEOPLUMB_PROOF_DATA/gdal-gnis_pop_110.gml" \
+  5327300d4917383e5e336371797741933cae541e22ea9a15695677cc85af624b
+fetch "$gdal_data/gml/multiple_geometry_fields_srs_detection.gml" "$GEOPLUMB_PROOF_DATA/gdal-multiple_geometry_fields_srs_detection.gml" \
+  8c395d9ca944d2a5ff2573d9947b0a79a923fa349ab8a7eb30ec7ecc20cad376
+fetch "$gdal_data/gml/same_nested_property_name.gml" "$GEOPLUMB_PROOF_DATA/gdal-same_nested_property_name.gml" \
+  253bb778b7b6c60c2eeed4d6c48da5939e0a2bc5a6094c172cc4f8fafce1bf85
+fetch "$gdal_data/gml/testfmegml.gml" "$GEOPLUMB_PROOF_DATA/gdal-testfmegml.gml" \
+  80760295aee20be0d0273489cf692a13bce5f9e1cd4dea8614e430804cb4470d
+fetch "$gdal_data/gml/testlistfields.gml" "$GEOPLUMB_PROOF_DATA/gdal-testlistfields.gml" \
+  f6cefd2ff9f430ceffed80e0cf98da50697548147babd7fdbdbd702e8aab6df0
+fetch "$gdal_data/gml/ticket_2349_test_1.gml" "$GEOPLUMB_PROOF_DATA/gdal-ticket_2349_test_1.gml" \
+  017f1ad24152222b8a222215adf6d54554f41c556cfc077a54945c269d902ca4
+fetch "$gdal_data/gml/utf8.gml" "$GEOPLUMB_PROOF_DATA/gdal-utf8.gml" \
+  5f1af099d86c0d49d8ee0bbb345bac17a6adeffa85d2fcbdfeaee2400ee6853f
+fetch "$gdal_data/gml/wfs10.xml" "$GEOPLUMB_PROOF_DATA/gdal-wfs10.gml" \
+  4a8a1c6e005e3fbd4ba0bb798b71ab93085a6bf216e734e094180b6cae90f7bc
+fetch "$gdal_data/gml/wfs11.xml" "$GEOPLUMB_PROOF_DATA/gdal-wfs11.gml" \
+  2f0cdfdebe536b0482fc4263ca785a2c1d5da9f799b9fb1c64fdc550626a12b0
+fetch "$gdal_data/gml/wfs20.xml" "$GEOPLUMB_PROOF_DATA/gdal-wfs20.gml" \
+  379fb2e810dcd986bab038b09930b9c09f972fabb006bcbe7d6484054023dc7a
+fetch "$gdal_data/gml/wfs_200_multiplelayers.gml" "$GEOPLUMB_PROOF_DATA/gdal-wfs_200_multiplelayers.gml" \
+  734cbbd5c174ad0b3d830002a4561973658fd698a28703eddf0cfd0bfbf4cac9
+for entry in "${wfs_responses[@]}"; do
+  IFS='|' read -r file sha256 url <<<"$entry"
+  fetch "$url" "$file" "$sha256"
+done
 echo "inputs in $GEOPLUMB_PROOF_DATA"

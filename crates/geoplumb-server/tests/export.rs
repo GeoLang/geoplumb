@@ -1175,6 +1175,32 @@ fn geoplumb_info_lists_an_unreadable_geodatabase_layer_with_its_error() {
     );
 }
 
+#[test]
+fn geoplumb_info_lists_each_gml_feature_type_and_an_unreadable_one_with_its_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.gml");
+    std::fs::write(
+        &path,
+        r#"<?xml version="1.0"?>
+<ogr:FeatureCollection xmlns:ogr="http://ogr.maptools.org/" xmlns:gml="http://www.opengis.net/gml">
+<gml:featureMember><ogr:site><ogr:g><gml:Point srsName="EPSG:32632"><gml:coordinates>1,2</gml:coordinates></gml:Point></ogr:g><ogr:n>4</ogr:n></ogr:site></gml:featureMember>
+<gml:featureMember><ogr:arc><ogr:g><gml:Curve><gml:segments><gml:Arc><gml:posList>0 0 1 1 2 0</gml:posList></gml:Arc></gml:segments></gml:Curve></ogr:g></ogr:arc></gml:featureMember>
+</ogr:FeatureCollection>"#,
+    )
+    .unwrap();
+    let output = geoplumb(&["info", path.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.split("\n\n").next().unwrap(),
+        "layer: site\ngeometry: Point\nfeatures: 1\nextent: 1, 2, 1, 2\ncrs: EPSG:32632\nfields:\n- n: Integer"
+    );
+    assert!(
+        stdout.contains("\nlayer: arc\nerror: ") && stdout.contains("arcs are not read"),
+        "{stdout}"
+    );
+}
+
 const CHIP_PX: usize = 100;
 
 fn chips_layer_file(dir: &Path, class_2_from: f64) -> std::path::PathBuf {

@@ -212,6 +212,19 @@ pub enum SourceConfig {
         path: PathBuf,
         layer: OsmLayer,
     },
+    // one of the five layers gdal's GPX driver reads from a gpx file: waypoints, routes, tracks, route_points or
+    // track_points
+    Gpx {
+        path: PathBuf,
+        layer: String,
+    },
+    // one feature type of a gml file, such as a saved WFS GetFeature response. layer may be left out when the file
+    // holds one, crs defaults to the srsName gdal's GML driver takes for the layer
+    Gml {
+        path: PathBuf,
+        layer: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -1530,6 +1543,8 @@ impl SourceConfig {
             | SourceConfig::Flatgeobuf { .. }
             | SourceConfig::Kml { .. }
             | SourceConfig::Osm { .. }
+            | SourceConfig::Gpx { .. }
+            | SourceConfig::Gml { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }

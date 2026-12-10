@@ -17,7 +17,10 @@ pub mod fill_nodata;
 pub mod gdal;
 #[cfg(feature = "geoparquet")]
 pub mod geoparquet;
+pub mod gml;
+mod gml_geometry;
 pub mod gpkg;
+pub mod gpx;
 mod grib;
 pub mod hydrology;
 #[cfg(feature = "jp2")]
@@ -27,6 +30,7 @@ pub mod live;
 pub mod mosaic;
 mod mvt_tile;
 pub mod netcdf;
+mod ogr_text;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod osm;
@@ -79,11 +83,13 @@ pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
 pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
-pub use filegdb::{FileGdbLayer, filegdb_layers, read_filegdb_layer};
+pub use filegdb::{filegdb_layers, read_filegdb_layer};
 pub use fill_nodata::FillNodata;
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
+pub use gml::{GmlFile, read_gml};
 pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
+pub use gpx::{GPX_LAYERS, read_gpx_layer};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use kml::{KmlLayer, read_kml, write_kml};
 pub use live::{LiveSource, OpenedSource};
@@ -106,7 +112,7 @@ pub use tile_service::TileServiceSrc;
 pub use time_stack::TimeStack;
 pub use translate::{LinearScale, OutputNodata, Translate, TranslateOptions};
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
-pub use vector::{Burn, Rasterize, VecSrc};
+pub use vector::{Burn, OgrLayer, Rasterize, VecSrc};
 pub use vector_tile::{VectorTileFormat, VectorTileLayer, VectorTileSrc, vector_tile_layers};
 pub use viewshed::Viewshed;
 pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc};

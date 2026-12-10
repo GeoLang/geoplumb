@@ -192,6 +192,14 @@ impl Source for VecSrc {
     }
 }
 
+pub struct OgrLayer {
+    pub collection: FeatureCollection,
+    pub crs: Option<Crs>,
+    pub ogr_geometry_type: &'static str,
+    pub ogr_field_types: Vec<(String, &'static str)>,
+    pub extent: Option<Bbox>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OgrFieldType {
     Boolean,
@@ -242,6 +250,24 @@ pub fn geometry_envelope(geometry: &FeatureGeometry) -> Envelope {
         env.max_y = env.max_y.max(c.y);
     }
     env
+}
+
+pub fn geometries_extent<'a>(
+    geometries: impl Iterator<Item = &'a FeatureGeometry>,
+) -> Option<Bbox> {
+    // geometry_envelope gives an empty geometry an infinite envelope
+    geometries
+        .map(geometry_envelope)
+        .filter(|envelope| envelope.min_x.is_finite())
+        .reduce(|a, b| a.union(&b))
+        .map(|envelope| {
+            Bbox::new(
+                envelope.min_x,
+                envelope.min_y,
+                envelope.max_x,
+                envelope.max_y,
+            )
+        })
 }
 
 fn all_coords(geometry: &FeatureGeometry) -> Vec<Coord> {

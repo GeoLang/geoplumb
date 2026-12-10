@@ -805,7 +805,13 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       under its window. `geoplumb info` on tilesets. Proof: 15 layers and
       19491 features of GDAL and tippecanoe tilesets equal OGR's read, and
       129 polygons keep a part GDAL's clip loses.
-- [ ] 12.6 GPX and GML read, GML being what a WFS source needs.
+- [x] 12.6 GPX and GML read, GML being what a WFS source needs.
+      Built: the `gpx` source reads GDAL's five GPX layers with its fields
+      and extension fields, and the `gml` source one feature type of a GML
+      2, 3.1 or 3.2 file or saved WFS response with fields, geometry type
+      and srsName axis order as GDAL infers them without a `.gfs` or
+      `.xsd`. `proofs/gpx-gml.sh` compares 40 layers and 33 `info` runs
+      with GDAL 3.13.3.
 - [ ] 12.7 DXF read.
 - [ ] 12.8 MapInfo TAB and MIF read.
 - [ ] 12.9 SQLite/SpatiaLite and ESRIJSON read, the latter being an ArcGIS
