@@ -4,9 +4,13 @@
 # aaigrid: a 600 by 600 window of each, and the dem window beside arc/info keyword .prj files, geographic and utm;
 # xyz: the same two windows, and the worldcover one with a 100 by 100 block of points removed;
 # envi: the dem band-interleaved, three distinct worldcover bands line- and pixel-interleaved;
-# hfa: the dem uncompressed and run-length compressed, three distinct worldcover bands both ways.
+# hfa: the dem uncompressed and run-length compressed, three distinct worldcover bands both ways;
+# srtmhgt: the dem warped to int16 on the 3 and 1 arc-second tile grids, the first also zipped, and a
+# 3601 by 3601 worldcover window as a byte tile;
+# ehdr: the dem and three distinct worldcover bands as gdal writes them, the dem rewritten big-endian and
+# band-sequential with corner keys and no sample type, the worldcover bands rewritten pixel-interleaved.
 # thresholds:
-# gdal opens each file with the driver its name gives, run-length compressed hfa reports COMPRESSION=RLE, envi
+# gdal opens each file with the driver its kind gives, run-length compressed hfa reports COMPRESSION=RLE, envi
 # reports the interleave its name gives, and the gapped xyz holds fewer points than cells;
 # geoplumb info gives gdal's size, band count, sample format, nodata, geotransform within 1e-9, and an EPSG code
 # osr's IsSame finds equivalent to gdal's crs up to geographic axis order, or none where gdal reads none;
@@ -56,6 +60,68 @@ convert hfa_dem_rle hfa img -of HFA -co COMPRESSED=YES "$dem"
 convert hfa_worldcover hfa img -of HFA $worldcover_bands "$work/worldcover.tif"
 # shellcheck disable=SC2086
 convert hfa_worldcover_rle hfa img -of HFA -co COMPRESSED=YES $worldcover_bands "$work/worldcover.tif"
+
+# shellcheck disable=SC2086
+convert ehdr_dem ehdr bil -of EHdr "$dem"
+# shellcheck disable=SC2086
+convert ehdr_worldcover ehdr bil -of EHdr $worldcover_bands "$work/worldcover.tif"
+
+# srtmhgt tiles carry their corner in the name, so each tile gets its own directory
+python3 -I - "$work" "$dem" "$worldcover" <<'EOF' || exit 2
+import sys
+import zipfile
+from pathlib import Path
+
+import numpy
+from osgeo import gdal
+
+gdal.UseExceptions()
+work, dem, worldcover = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+for name, side in [("srtmhgt_dem_3", 1201), ("srtmhgt_dem_1", 3601)]:
+    half = 0.5 / (side - 1)
+    (work / name).mkdir()
+    warped = gdal.Warp(str(work / f"{name}.tif"), dem, outputBounds=(7 - half, 46 - half, 8 + half, 47 + half),
+                       width=side, height=side, outputType=gdal.GDT_Int16, resampleAlg="bilinear",
+                       dstNodata=-32768)
+    gdal.Translate(str(work / name / "N46E007.hgt"), warped, format="SRTMHGT")
+    warped = None
+(work / "srtmhgt_dem_3_zip").mkdir()
+with zipfile.ZipFile(work / "srtmhgt_dem_3_zip" / "N46E007.SRTMGL3.hgt.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.write(work / "srtmhgt_dem_3" / "N46E007.hgt", "N46E007.hgt")
+(work / "srtmhgt_worldcover").mkdir()
+worldcover_ds = gdal.Open(worldcover)
+window = worldcover_ds.GetRasterBand(1).ReadAsArray(18000, 18000, 3601, 3601)
+window.astype(numpy.uint8).tofile(work / "srtmhgt_worldcover" / "N45E006.raw")
+
+# gdal's EHdr writer lays bands out line-interleaved and little-endian with NBITS and PIXELTYPE
+dem_ds = gdal.Open(str(work / "ehdr_dem.bil"))
+x, cell, _, y, _, _ = dem_ds.GetGeoTransform()
+rows, columns = dem_ds.RasterYSize, dem_ds.RasterXSize
+values = dem_ds.GetRasterBand(1).ReadAsArray().astype(">f4")
+nodata = dem_ds.GetRasterBand(1).GetNoDataValue()
+values.tofile(work / "ehdr_dem_bsq.bil")
+header = [f"ncols {columns}", f"nrows {rows}", "layout BSQ", "byteorder M", f"xllcorner {x!r}",
+          f"yllcorner {y - rows * cell!r}", f"cellsize {cell!r}"]
+if nodata is not None:
+    header.append(f"NODATA_value {nodata!r}")
+(work / "ehdr_dem_bsq.hdr").write_text("\n".join(header) + "\n")
+(work / "ehdr_dem_bsq.prj").write_bytes((work / "ehdr_dem.prj").read_bytes())
+
+bands_ds = gdal.Open(str(work / "ehdr_worldcover.bil"))
+x, cell, _, y, _, _ = bands_ds.GetGeoTransform()
+stacked = numpy.stack([bands_ds.GetRasterBand(index).ReadAsArray() for index in (1, 2, 3)], axis=-1)
+stacked.astype(numpy.uint8).tofile(work / "ehdr_worldcover_bip.bil")
+header = [f"NCOLS {bands_ds.RasterXSize}", f"NROWS {bands_ds.RasterYSize}", "NBANDS 3", "NBITS 8", "LAYOUT BIP",
+          f"ULXMAP {x + cell / 2!r}", f"ULYMAP {y - cell / 2!r}", f"XDIM {cell!r}", f"YDIM {cell!r}"]
+(work / "ehdr_worldcover_bip.hdr").write_text("\n".join(header) + "\n")
+(work / "ehdr_worldcover_bip.prj").write_bytes((work / "ehdr_worldcover.prj").read_bytes())
+EOF
+entries+=("srtmhgt_dem_3|srtmhgt|$work/srtmhgt_dem_3/N46E007.hgt")
+entries+=("srtmhgt_dem_1|srtmhgt|$work/srtmhgt_dem_1/N46E007.hgt")
+entries+=("srtmhgt_dem_3_zip|srtmhgt|$work/srtmhgt_dem_3_zip/N46E007.SRTMGL3.hgt.zip")
+entries+=("srtmhgt_worldcover|srtmhgt|$work/srtmhgt_worldcover/N45E006.raw")
+entries+=("ehdr_dem_bsq|ehdr|$work/ehdr_dem_bsq.bil")
+entries+=("ehdr_worldcover_bip|ehdr|$work/ehdr_worldcover_bip.bil")
 
 # gdal's XYZ writer lists the 600 by 600 window row by row, so line 600 r + c holds row r, column c
 python3 -I - "$work/xyz_worldcover.xyz" "$work/xyz_worldcover_gaps.xyz" <<'EOF' || exit 2
@@ -110,7 +176,7 @@ gdal.UseExceptions()
 osr.UseExceptions()
 work = Path(sys.argv[1])
 entries = [entry.split("|") for entry in sys.argv[2:]]
-drivers = {"aaigrid": "AAIGrid", "xyz": "XYZ", "envi": "ENVI", "hfa": "HFA"}
+drivers = {"aaigrid": "AAIGrid", "xyz": "XYZ", "envi": "ENVI", "hfa": "HFA", "srtmhgt": "SRTMHGT", "ehdr": "EHdr"}
 interleaves = {"bil": "LINE", "bip": "PIXEL"}
 # geoplumb info names formats as terrano's SampleFormat::name
 gdal_formats = {"Byte": "u8", "Int8": "i8", "Int16": "i16", "UInt16": "u16", "Int32": "i32", "UInt32": "u32",
@@ -158,7 +224,8 @@ for name, kind, path in entries:
     if name.endswith("_rle") and compression != "RLE":
         inconclusive.append(f"{name} reports compression {compression}, not RLE")
     suffix = name.rsplit("_", 1)[-1]
-    if suffix in interleaves and structure.get("INTERLEAVE") != interleaves[suffix]:
+    # gdal's EHdr driver reports no INTERLEAVE
+    if kind == "envi" and suffix in interleaves and structure.get("INTERLEAVE") != interleaves[suffix]:
         inconclusive.append(f"{name} reports interleave {structure.get('INTERLEAVE')}, not {interleaves[suffix]}")
     if name.endswith("_gaps") and sum(1 for _ in open(path)) >= theirs.RasterXSize * theirs.RasterYSize:
         inconclusive.append(f"{name} has a point for every cell")

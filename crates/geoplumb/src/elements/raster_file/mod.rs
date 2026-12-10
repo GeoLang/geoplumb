@@ -19,8 +19,10 @@ use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
 
 mod aaigrid;
+mod ehdr;
 mod envi;
 mod hfa;
+mod srtmhgt;
 mod xyz;
 
 const SQUARE_CELL_TOLERANCE: f64 = 1e-9;
@@ -31,6 +33,8 @@ pub enum RasterFileFormat {
     Xyz,
     Envi,
     Hfa,
+    Srtmhgt,
+    Ehdr,
 }
 
 impl RasterFileFormat {
@@ -40,6 +44,8 @@ impl RasterFileFormat {
             RasterFileFormat::Xyz => "XYZ",
             RasterFileFormat::Envi => "ENVI",
             RasterFileFormat::Hfa => "HFA",
+            RasterFileFormat::Srtmhgt => "SRTMHGT",
+            RasterFileFormat::Ehdr => "EHdr",
         }
     }
 
@@ -49,12 +55,15 @@ impl RasterFileFormat {
         File::open(path)
             .and_then(|file| file.take(1024).read_to_end(&mut head))
             .map_err(named)?;
-        // gdal's GDALAllRegister tries HFA, then AAIGrid, then XYZ, then ENVI
+        // gdal's GDALAllRegister tries HFA, then AAIGrid, SRTMHGT, XYZ, ENVI and EHdr
         if head.starts_with(hfa::HEADER_TAG) {
             return Ok(Some(RasterFileFormat::Hfa));
         }
         if aaigrid::starts_with_keyword(&head) {
             return Ok(Some(RasterFileFormat::Aaigrid));
+        }
+        if srtmhgt::is_tile(path).map_err(|e| Error::Source(format!("{}: {e}", path.display())))? {
+            return Ok(Some(RasterFileFormat::Srtmhgt));
         }
         let extension = path.extension().and_then(|extension| extension.to_str());
         if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("xyz")) {
@@ -62,6 +71,9 @@ impl RasterFileFormat {
         }
         if envi::header_path(path).is_some() {
             return Ok(Some(RasterFileFormat::Envi));
+        }
+        if ehdr::header_path(path).is_some() {
+            return Ok(Some(RasterFileFormat::Ehdr));
         }
         Ok(None)
     }
@@ -87,6 +99,8 @@ impl RasterFile {
             RasterFileFormat::Xyz => xyz::read(path, configured_crs),
             RasterFileFormat::Envi => envi::read(path, configured_crs),
             RasterFileFormat::Hfa => hfa::read(path, configured_crs),
+            RasterFileFormat::Srtmhgt => srtmhgt::read(path, configured_crs),
+            RasterFileFormat::Ehdr => ehdr::read(path, configured_crs),
         };
         read.map_err(|detail| Error::Source(format!("{}: {detail}", path.display())))
     }
@@ -203,6 +217,89 @@ fn decoded_sample(bytes: &[u8], format: SampleFormat, big_endian: bool) -> f64 {
         SampleFormat::F32 => f64::from(f32::from_le_bytes(little_endian(bytes, big_endian))),
         SampleFormat::F64 => f64::from_le_bytes(little_endian(bytes, big_endian)),
     }
+}
+
+fn number(text: &str) -> core::result::Result<f64, String> {
+    // gdal's CPLAtofM takes a comma as the decimal point too
+    text.replace(',', ".")
+        .parse()
+        .map_err(|_| format!("{text} is not a number"))
+}
+
+fn leading_integer(text: &str) -> Option<i64> {
+    let text = text.trim_start();
+    let digits = text
+        .char_indices()
+        .take_while(|&(at, character)| {
+            character.is_ascii_digit() || (at == 0 && matches!(character, '-' | '+'))
+        })
+        .count();
+    text[..digits].parse().ok()
+}
+
+fn arc_info_crs(prj: &str) -> core::result::Result<Crs, String> {
+    // gdal's OSR_GDS takes the second word of the first line that starts with the keyword
+    let value = |keyword: &str| {
+        prj.lines()
+            .find(|line| {
+                line.get(..keyword.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(keyword))
+            })
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    };
+    let keyword_number = |keyword: &str| -> core::result::Result<f64, String> {
+        match value(keyword).as_str() {
+            // gdal's OSR_GDV reads a missing value as 0
+            "" => Ok(0.0),
+            text => number(text).map_err(|e| format!("{keyword}: {e}")),
+        }
+    };
+    let (projection, datum, units) = (value("Projection"), value("Datum"), value("Units"));
+    let code = match (projection.as_str(), datum.as_str(), units.as_str()) {
+        ("GEOGRAPHIC", "WGS84", "" | "DD") => 4326,
+        ("GEOGRAPHIC", "NAD83", "" | "DD") => 4269,
+        ("UTM", "WGS84" | "NAD83", "" | "METERS") => {
+            let zone = keyword_number("Zone")?;
+            if !(1.0..61.0).contains(&zone) {
+                return Err(format!("UTM zone {zone} is not 1 to 60"));
+            }
+            // gdal's importFromESRI puts a UTM zone with a nonzero Yshift south of the equator
+            let south = keyword_number("Yshift")? != 0.0;
+            match (datum.as_str(), south, zone as u32) {
+                ("WGS84", false, zone) => 32600 + zone,
+                ("WGS84", true, zone) => 32700 + zone,
+                ("NAD83", false, zone @ 1..=23) => 26900 + zone,
+                (_, _, zone) => {
+                    return Err(format!(
+                        "UTM zone {zone} on {datum} has no EPSG code geoplumb reads"
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(format!(
+                "projection {projection:?} on datum {datum:?} in units {units:?} is not read"
+            ));
+        }
+    };
+    Crs::from_epsg(code).map_err(|e| e.to_string())
+}
+
+fn prj_crs(path: &Path) -> core::result::Result<Option<Crs>, String> {
+    let lower = path.with_extension("prj");
+    let upper = path.with_extension("PRJ");
+    let Some(prj) = [lower, upper].into_iter().find(|prj| prj.is_file()) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&prj).map_err(|e| format!("{}: {e}", prj.display()))?;
+    // arc/info .prj files list keywords one per line, without the brackets of wkt
+    let crs = match text.contains('[') {
+        true => Crs::from_esri_wkt(text.trim()).map_err(|e| e.to_string()),
+        false => arc_info_crs(&text),
+    };
+    crs.map(Some).map_err(|e| format!("{}: {e}", prj.display()))
 }
 
 pub struct RasterFileSrc {

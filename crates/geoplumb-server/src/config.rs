@@ -189,6 +189,13 @@ pub enum SourceConfig {
         path: PathBuf,
         crs: Option<CrsConfig>,
     },
+    // one layer of an esri file geodatabase read whole at startup, `path` naming the .gdb
+    // directory. layer may be left out when the geodatabase holds one, crs defaults to the layer's
+    Filegdb {
+        path: PathBuf,
+        layer: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     // a flatgeobuf file read window by window through its spatial index, from a
     // local `path` or a `url` that answers range requests. crs defaults to the header's
     Flatgeobuf {
@@ -309,6 +316,8 @@ pub enum SourceConfig {
     Xyz(RasterFileConfig),
     Envi(RasterFileConfig),
     Hfa(RasterFileConfig),
+    Srtmhgt(RasterFileConfig),
+    Ehdr(RasterFileConfig),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1487,6 +1496,7 @@ impl SourceConfig {
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Geoparquet { .. }
             | SourceConfig::Shapefile { .. }
+            | SourceConfig::Filegdb { .. }
             | SourceConfig::Flatgeobuf { .. }
             | SourceConfig::Kml { .. }
             | SourceConfig::Csv { .. }
@@ -1504,7 +1514,9 @@ impl SourceConfig {
             | SourceConfig::Aaigrid(_)
             | SourceConfig::Xyz(_)
             | SourceConfig::Envi(_)
-            | SourceConfig::Hfa(_) => None,
+            | SourceConfig::Hfa(_)
+            | SourceConfig::Srtmhgt(_)
+            | SourceConfig::Ehdr(_) => None,
             SourceConfig::Stac {
                 api,
                 collection,

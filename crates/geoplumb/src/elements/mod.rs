@@ -11,6 +11,7 @@ pub mod cuda;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
 pub mod fgb;
+pub mod filegdb;
 pub mod fill_nodata;
 #[cfg(feature = "gdal")]
 pub mod gdal;
@@ -71,6 +72,7 @@ pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
 pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
+pub use filegdb::{FileGdbLayer, filegdb_layers, read_filegdb_layer};
 pub use fill_nodata::FillNodata;
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
