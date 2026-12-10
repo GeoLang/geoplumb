@@ -273,14 +273,23 @@ fn srs_crs(connection: &Connection, srs_id: i64) -> std::result::Result<Crs, Str
     let Some((organization, code, definition)) = row else {
         return Err("gpkg_spatial_ref_sys has no row for it".into());
     };
-    // gdal's GetSpatialRef takes the epsg code only where it equals the srs_id, else the definition
-    if organization.eq_ignore_ascii_case("EPSG")
-        && code == srs_id
-        && let Ok(code) = u32::try_from(code)
+    authority_or_definition_crs(Some(&organization), Some(code), srs_id, &definition)
+}
+
+pub(crate) fn authority_or_definition_crs(
+    authority: Option<&str>,
+    code: Option<i64>,
+    srs_id: i64,
+    definition: &str,
+) -> std::result::Result<Crs, String> {
+    // gdal's GeoPackage GetSpatialRef and PostgreSQL FetchSRS take the epsg code only where it equals the srs id, else the definition
+    if authority.is_some_and(|authority| authority.eq_ignore_ascii_case("EPSG"))
+        && code == Some(srs_id)
+        && let Ok(code) = u32::try_from(srs_id)
     {
         return Crs::from_epsg(code).map_err(|e| e.to_string());
     }
-    let parsed = projicio_core::iso19111::Crs::from_wkt(&definition)
+    let parsed = projicio_core::iso19111::Crs::from_wkt(definition)
         .map_err(|e| format!("projicio cannot read its definition {definition:?}: {e}"))?;
     Crs::from_projicio(&parsed).map_err(|e| e.to_string())
 }
