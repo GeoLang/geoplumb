@@ -1311,7 +1311,7 @@ fn config_rejects_files_it_cannot_serve() {
         (
             r#"[[layer]]
 name = "a"
-source = { kind = "wms", url = "x" }"#,
+source = { kind = "wcs", url = "x" }"#,
             "unknown source kind",
         ),
         (

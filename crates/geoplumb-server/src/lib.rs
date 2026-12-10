@@ -47,8 +47,8 @@ use geoplumb::elements::{
     FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
     LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
     Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
-    TensorConv, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed,
-    Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    TensorConv, TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema,
+    VecSrc, Viewshed, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -1025,6 +1025,63 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     collection: None,
                     default_datetime: datetime.clone(),
                     temporal_extent,
+                },
+            ))
+        }
+        SourceConfig::Xyz {
+            url,
+            max_zoom,
+            bands,
+        } => {
+            let src = TileServiceSrc::xyz(url, *max_zoom, bands.unwrap_or(3))
+                .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "xyz",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Wmts {
+            url,
+            layer,
+            tile_matrix_set,
+            style,
+            bands,
+        } => {
+            let wmts = WmtsLayer {
+                capabilities_url: url.clone(),
+                layer: layer.clone(),
+                tile_matrix_set: tile_matrix_set.clone(),
+                style: style.clone(),
+                bands: bands.unwrap_or(4),
+            };
+            let src = TileServiceSrc::wmts(&wmts).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "wmts",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Wms { url } => {
+            let src = WmsSrc::open(url).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "wms",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
                 },
             ))
         }

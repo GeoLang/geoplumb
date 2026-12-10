@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use projicio_core::epsg::{self, CrsKind};
 use projicio_core::iso19111;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::iso19111::coordinate_system::AxisDirection;
 use terrano_core::{GeoKeyDirectory, SampleFormat, TypedBand};
 
 use crate::error::Error;
@@ -174,6 +175,26 @@ impl Crs {
         let metadata = epsg::metadata(code)
             .ok_or_else(|| Error::Crs(format!("{self} is not in projicio's epsg registry")))?;
         Ok(metadata.kind == CrsKind::Geographic)
+    }
+
+    pub(crate) fn lists_northing_first(&self) -> crate::error::Result<bool> {
+        let crs = self.projicio()?;
+        let axes = match horizontal_part(&crs) {
+            iso19111::Crs::Geographic(geographic) => &geographic.coordinate_system.axes,
+            iso19111::Crs::Projected(projected) => &projected.coordinate_system.axes,
+            _ => return Ok(false),
+        };
+        let named =
+            |index: usize, prefix: &str| axes[index].name.to_ascii_lowercase().starts_with(prefix);
+        // gdal's EPSGTreatsAsLatLong and EPSGTreatsAsNorthingEasting are true for these axes
+        Ok(match (axes[0].direction, axes[1].direction) {
+            (AxisDirection::North, AxisDirection::East) => true,
+            (AxisDirection::North, AxisDirection::North)
+            | (AxisDirection::South, AxisDirection::South) => {
+                named(0, "northing") && named(1, "easting")
+            }
+            _ => false,
+        })
     }
 
     pub fn geo_keys(&self) -> crate::error::Result<GeoKeyDirectory> {

@@ -629,7 +629,17 @@ and COPC readers.
       feature binds. One to two weeks.
 - [ ] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.
 - [ ] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
-- [ ] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
+- [x] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
+      Built: an `xyz` source from a url template, a `wmts` source from a
+      GetCapabilities url with RESTful and KVP tiles, and a `wms` source
+      from GDAL's `WMS:` url, PNG, JPEG and WebP images, the zoom, extent,
+      grid and requests as GDAL's WMS and WMTS drivers pick them. Proof:
+      `proofs/tile-sources.sh`, 18 cases equal in every cell against a
+      local server. Left: disk caching, auth headers and a user agent,
+      WMTS dimensions, `ExtendBeyondDateLine` and GDAL's fixes for swapped
+      axes, tile sizes other than 256 for `xyz`, GDAL's `WMS:` extensions
+      and a bbox from the CRS's area of use, `geoplumb info` on a service,
+      and gdal_translate's pick of the coarser zoom between two zooms.
 - [ ] 10.19 PostGIS vector and raster read. One to two weeks.
 - [x] 10.20 NetCDF-4 and HDF5 read.
       Built: the `netcdf` source reads NetCDF-4 and plain HDF5 with

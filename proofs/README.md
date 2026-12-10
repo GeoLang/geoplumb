@@ -37,6 +37,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `flatgeobuf.sh` | the `flatgeobuf` source, `.fgb` output and `geoplumb info` on a `.fgb` against `ogr2ogr -f FlatGeobuf`, `gdal_contour -f FlatGeobuf`, OGR's read with and without a spatial filter, and `ogrinfo -so -al` |
 | `netcdf4.sh` | the `netcdf` source on NetCDF-4 and plain HDF5 files, local and over HTTP, against `gdal_translate NETCDF:"file":var -unscale` |
 | `geoparquet.sh` | `geoplumb info` on GeoParquet against `ogrinfo -so -al`, the `geoparquet` source against OGR's read, `.parquet` output against OGR's read of the source, and a windowed read over HTTP against `ogr2ogr -spat`, with the row groups it fetches |
+| `tile-sources.sh` | the `xyz`, `wmts` and `wms` sources against GDAL's WMS and WMTS drivers reading the same local tile, WMTS and WMS server, every cell and the urls each fetched |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 

@@ -32,6 +32,7 @@ pub mod stac;
 mod stored_grid;
 pub mod tensor;
 pub mod terrain;
+pub mod tile_service;
 pub mod time_stack;
 pub mod translate;
 pub mod vec_ops;
@@ -40,6 +41,9 @@ pub mod viewshed;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 mod where_clause;
+pub mod wms;
+pub mod wmts;
+mod xml;
 pub mod zarr;
 
 #[cfg(feature = "cuda")]
@@ -73,12 +77,15 @@ pub use shapefile_reader::read_shapefile;
 pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
+pub use tile_service::TileServiceSrc;
 pub use time_stack::TimeStack;
 pub use translate::{LinearScale, OutputNodata, Translate, TranslateOptions};
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
 pub use viewshed::Viewshed;
 pub use where_clause::WhereClause;
+pub use wms::WmsSrc;
+pub use wmts::WmtsLayer;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
 
 pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
