@@ -298,9 +298,7 @@ impl StoredBlocks for ZarrBlocks {
             .iter()
             .map(|range| range.start as u64..range.end as u64)
             .collect();
-        self.stored_type
-            .read(&self.array, &subset)
-            .map_err(|e| e.to_string())
+        self.stored_type.read(&self.array, &subset)
     }
 }
 
@@ -344,8 +342,12 @@ impl StoredType {
         self,
         array: &ZarrArray,
         subset: &[Range<u64>],
-    ) -> core::result::Result<Vec<f64>, ArrayError> {
-        match self {
+    ) -> core::result::Result<Vec<f64>, String> {
+        // zarrs reads chunks on rayon's global pool, and forked python workers hang waiting on its threads
+        let pool = rayon::ThreadPoolBuilder::new()
+            .build()
+            .map_err(|e| e.to_string())?;
+        pool.install(|| match self {
             StoredType::U8 => widened::<u8>(array, subset, f64::from),
             StoredType::I8 => widened::<i8>(array, subset, f64::from),
             StoredType::U16 => widened::<u16>(array, subset, f64::from),
@@ -356,7 +358,8 @@ impl StoredType {
             StoredType::I64 => widened::<i64>(array, subset, |value| value as f64),
             StoredType::F32 => widened::<f32>(array, subset, f64::from),
             StoredType::F64 => widened::<f64>(array, subset, |value| value),
-        }
+        })
+        .map_err(|e| e.to_string())
     }
 }
 

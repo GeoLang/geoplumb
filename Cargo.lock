@@ -1115,6 +1115,7 @@ dependencies = [
  "parquet",
  "png",
  "projicio-core",
+ "rayon",
  "reqwest",
  "rusqlite",
  "ruzstd",

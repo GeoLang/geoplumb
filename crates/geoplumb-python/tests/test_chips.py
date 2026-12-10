@@ -8,6 +8,7 @@ import pytest
 import geoplumb
 
 FIXTURE = Path(__file__).parents[2] / "geoplumb/tests/odd_overview_fixture/odd_overviews.tif"
+ZARR_FIXTURE = Path(__file__).parent / "chunked_columns.zarr"
 ORIGIN_X = 7.0
 ORIGIN_Y = 47.0
 CELL = 0.001
@@ -33,6 +34,32 @@ kind = "bandmath"
 expr = "b0"
 min = 0.0
 max = 32.0
+
+[[layer.op]]
+kind = "reclassify"
+classes = [
+    {{ min = 0.0, max = 16.0, value = 1.0 }},
+    {{ min = 16.0, max = 1000.0, value = 2.0 }},
+]
+"""
+    )
+    return path
+
+
+@pytest.fixture
+def zarr_layers(tmp_path):
+    path = tmp_path / "layers.toml"
+    source = f'{{ kind = "zarr", path = "{ZARR_FIXTURE.as_posix()}", array = "columns" }}'
+    path.write_text(
+        f"""
+[[layer]]
+name = "indices"
+source = {source}
+
+[[layer]]
+name = "halves"
+source = {source}
+gray = {{ min = 0.0, max = 3.0 }}
 
 [[layer.op]]
 kind = "reclassify"
@@ -110,12 +137,13 @@ def read_last(dataset):
 # python warns on any fork of a process with threads, and forking the engine's runtime is the case under test
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
 @pytest.mark.parametrize("start_method", ["fork", "spawn"])
-def test_worker_processes_read_the_same_chips(layers, start_method):
-    train = chips(layers, validation=0.0).split("train")
+@pytest.mark.parametrize("layer_file", ["layers", "zarr_layers"])
+def test_worker_processes_read_the_same_chips(request, layer_file, start_method):
+    train = chips(request.getfixturevalue(layer_file), validation=0.0).split("train")
     train[0]
     copied = pickle.loads(pickle.dumps(train))
     with multiprocessing.get_context(start_method).Pool(2) as pool:
-        got = pool.map(read_last, [train, copied])
+        got = pool.map_async(read_last, [train, copied]).get(timeout=60)
     want = read_last(train)
     for image, mask in got:
         np.testing.assert_array_equal(image, want[0])
