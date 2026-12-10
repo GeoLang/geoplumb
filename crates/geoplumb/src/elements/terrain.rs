@@ -27,9 +27,9 @@ fn plan_with_halo(out: &WindowReq) -> WindowReq {
     out.with_window(out.bbox.expand(HALO_CELLS * out.resolution), out.resolution)
 }
 
-fn crop(result: Raster, input: &RasterChunk, out: &WindowReq) -> Result<Chunk> {
+fn crop(result: TypedBand, input: &RasterChunk, out: &WindowReq) -> Result<Chunk> {
     let full = RasterChunk {
-        bands: RasterBands::from_rasters(vec![result]).expect("one band"),
+        bands: RasterBands::new(vec![result])?,
         bbox: input.bbox,
         resolution: input.resolution,
         crs: input.crs.clone(),
@@ -120,6 +120,35 @@ fn divide_by_approximate_square_root(numerator: f32, value: f32) -> f32 {
     numerator / value.sqrt()
 }
 
+fn map_neighborhoods<T: Copy>(dem: &Raster, outside: T, cell: impl Fn([f32; 9]) -> T) -> Vec<T> {
+    let (width, height) = (dem.width(), dem.height());
+    let data = dem.data();
+    // gdaldem without -compute_edges writes nodata on the border and next to every nodata cell
+    let mut values = vec![outside; width * height];
+    for row in 1..height.saturating_sub(1) {
+        for col in 1..width.saturating_sub(1) {
+            let at = |r: usize, c: usize| data[r * width + c];
+            let neighborhood = [
+                at(row - 1, col - 1),
+                at(row - 1, col),
+                at(row - 1, col + 1),
+                at(row, col - 1),
+                at(row, col),
+                at(row, col + 1),
+                at(row + 1, col - 1),
+                at(row + 1, col),
+                at(row + 1, col + 1),
+            ];
+            if neighborhood.iter().any(|v| v.is_nan() || *v == dem.nodata) {
+                continue;
+            }
+            // gdal reads every non-integer dem into a float buffer
+            values[row * width + col] = cell(neighborhood.map(|v| v as f32));
+        }
+    }
+    values
+}
+
 pub fn gdaldem_hillshade(
     dem: &Raster,
     ground: GroundMetres,
@@ -144,52 +173,27 @@ pub fn gdaldem_hillshade(
     let sin_azimuth_254_inverse = sin_azimuth_254 * inverse_x_metres;
     let cos_azimuth_254_inverse = cos_azimuth_254 * -inverse_x_metres;
     let square_z_inverse = square_z * inverse_x_metres * inverse_x_metres;
-    let (width, height) = (dem.width(), dem.height());
-    let data = dem.data();
-    let mut shade = vec![0u8; width * height];
-    for row in 1..height.saturating_sub(1) {
-        for col in 1..width.saturating_sub(1) {
-            let at = |r: usize, c: usize| data[r * width + c];
-            let window = [
-                at(row - 1, col - 1),
-                at(row - 1, col),
-                at(row - 1, col + 1),
-                at(row, col - 1),
-                at(row, col),
-                at(row, col + 1),
-                at(row + 1, col - 1),
-                at(row + 1, col),
-                at(row + 1, col + 1),
-            ];
-            if window.iter().any(|v| v.is_nan() || *v == dem.nodata) {
-                continue;
-            }
-            // gdal reads every non-integer dem into a float buffer
-            let w = window.map(|v| v as f32);
-            let cang = if same_scale {
-                let three_minus_five = w[3] - w[5];
-                let one_minus_seven = w[1] - w[7];
-                let six_minus_two = w[6] - w[2];
-                let x = w[0] - w[8] + three_minus_five + three_minus_five + six_minus_two;
-                let y = w[0] - w[8] + one_minus_seven + one_minus_seven - six_minus_two;
-                let numerator =
-                    sin_altitude_254 + sin_azimuth_254_inverse * x + cos_azimuth_254_inverse * y;
-                let denominator = 1.0 + square_z_inverse * (x * x + y * y);
-                (divide_by_approximate_square_root(numerator, denominator) + 1.0).max(1.0)
-            } else {
-                let x =
-                    ((w[0] + w[3] + w[3] + w[6]) - (w[2] + w[5] + w[5] + w[8])) * inverse_x_metres;
-                let y =
-                    ((w[6] + w[7] + w[7] + w[8]) - (w[0] + w[1] + w[1] + w[2])) * inverse_y_metres;
-                let cang_254 = (sin_altitude_254 - (y * cos_azimuth_254 - x * sin_azimuth_254))
-                    / (1.0 + square_z * (x * x + y * y)).sqrt();
-                if cang_254 <= 0.0 { 1.0 } else { 1.0 + cang_254 }
-            };
-            // gdal's GDALCopyWord from float to byte adds a half and clamps before truncating
-            shade[row * width + col] = (cang + 0.5).clamp(0.0, 255.0) as u8;
-        }
-    }
-    shade
+    map_neighborhoods(dem, 0u8, |w| {
+        let cang = if same_scale {
+            let three_minus_five = w[3] - w[5];
+            let one_minus_seven = w[1] - w[7];
+            let six_minus_two = w[6] - w[2];
+            let x = w[0] - w[8] + three_minus_five + three_minus_five + six_minus_two;
+            let y = w[0] - w[8] + one_minus_seven + one_minus_seven - six_minus_two;
+            let numerator =
+                sin_altitude_254 + sin_azimuth_254_inverse * x + cos_azimuth_254_inverse * y;
+            let denominator = 1.0 + square_z_inverse * (x * x + y * y);
+            (divide_by_approximate_square_root(numerator, denominator) + 1.0).max(1.0)
+        } else {
+            let x = ((w[0] + w[3] + w[3] + w[6]) - (w[2] + w[5] + w[5] + w[8])) * inverse_x_metres;
+            let y = ((w[6] + w[7] + w[7] + w[8]) - (w[0] + w[1] + w[1] + w[2])) * inverse_y_metres;
+            let cang_254 = (sin_altitude_254 - (y * cos_azimuth_254 - x * sin_azimuth_254))
+                / (1.0 + square_z * (x * x + y * y)).sqrt();
+            if cang_254 <= 0.0 { 1.0 } else { 1.0 + cang_254 }
+        };
+        // gdal's GDALCopyWord from float to byte adds a half and clamps before truncating
+        (cang + 0.5).clamp(0.0, 255.0) as u8
+    })
 }
 
 impl Transform for Hillshade {
@@ -237,16 +241,14 @@ impl Transform for Hillshade {
         let dem = dem_band(input)?;
         let shade = gdaldem_hillshade(&dem, ground, input.resolution, self.azimuth, self.altitude);
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, shade)?;
-        let full = RasterChunk {
-            bands: RasterBands::new(vec![TypedBand::U8 {
+        crop(
+            TypedBand::U8 {
                 samples,
                 nodata: Some(0),
-            }])?,
-            bbox: input.bbox,
-            resolution: input.resolution,
-            crs: input.crs.clone(),
-        };
-        Ok(Chunk::Raster(full.crop_to(&out.bbox)))
+            },
+            input,
+            out,
+        )
     }
 }
 
@@ -272,7 +274,7 @@ impl Transform for Slope {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
         let sloped = terrano_core::slope(&*dem_band(input)?);
-        crop(sloped, input, out)
+        crop(TypedBand::F64(sloped), input, out)
     }
 }
 
@@ -300,6 +302,80 @@ impl Transform for Aspect {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
         let faced = terrano_core::aspect(&*dem_band(input)?);
-        crop(faced, input, out)
+        crop(TypedBand::F64(faced), input, out)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuggednessAlgorithm {
+    Riley,
+    Wilson,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerrainIndex {
+    Ruggedness(RuggednessAlgorithm),
+    TopographicPosition,
+    Roughness,
+}
+
+impl TerrainIndex {
+    fn of(self, cells: [f32; 9]) -> f32 {
+        let centre = cells[4];
+        let neighbours = [0, 1, 2, 3, 5, 6, 7, 8].map(|index| cells[index]);
+        match self {
+            // gdaldem's GDALTRIAlgRiley subtracts in float and sums the squares in double
+            TerrainIndex::Ruggedness(RuggednessAlgorithm::Riley) => neighbours
+                .iter()
+                .map(|value| {
+                    let difference = f64::from(value - centre);
+                    difference * difference
+                })
+                .sum::<f64>()
+                .sqrt() as f32,
+            // gdaldem's GDALTRIAlgWilson
+            TerrainIndex::Ruggedness(RuggednessAlgorithm::Wilson) => {
+                neighbours
+                    .iter()
+                    .map(|value| (value - centre).abs())
+                    .sum::<f32>()
+                    * 0.125
+            }
+            // gdaldem's GDALTPIAlg
+            TerrainIndex::TopographicPosition => centre - neighbours.iter().sum::<f32>() * 0.125,
+            // gdaldem's GDALRoughnessAlg
+            TerrainIndex::Roughness => {
+                let highest = cells.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let lowest = cells.iter().copied().fold(f32::INFINITY, f32::min);
+                highest - lowest
+            }
+        }
+    }
+}
+
+impl Transform for TerrainIndex {
+    fn identity(&self) -> String {
+        format!("TerrainIndex {self:?}")
+    }
+
+    fn constraint(&self) -> Constraint {
+        Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F32)
+    }
+
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(plan_with_halo(out))
+    }
+
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(HALO_CELLS * resolution))
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        let input = input.raster()?;
+        let dem = dem_band(input)?;
+        let values = map_neighborhoods(&dem, f32::NAN, |cells| self.of(cells));
+        let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, values)?;
+        crop(TypedBand::F32(samples), input, out)
     }
 }

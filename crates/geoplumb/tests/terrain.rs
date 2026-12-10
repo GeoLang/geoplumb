@@ -1,9 +1,6 @@
-//! aspect: the angle a known plane comes back with, flat ground coming back
-//! as nodata, and seam equality against the whole-window reference
-
 use geoplumb::caps::ValueKind;
-use geoplumb::elements::{Aspect, RasterSrc};
-use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
+use geoplumb::elements::{Aspect, RasterSrc, RuggednessAlgorithm, TerrainIndex};
+use geoplumb::{Bbox, Crs, Engine, Graph, Transform, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
 const W: usize = 600;
@@ -33,8 +30,12 @@ fn dem_from(elevation: impl Fn(usize, usize) -> f64) -> Raster {
 }
 
 fn src_from(elevation: impl Fn(usize, usize) -> f64) -> RasterSrc {
+    src_of(dem_from(elevation))
+}
+
+fn src_of(dem: Raster) -> RasterSrc {
     RasterSrc::new(
-        BandedRaster::new(vec![dem_from(elevation)]).unwrap(),
+        BandedRaster::new(vec![dem]).unwrap(),
         ORIGIN_X,
         ORIGIN_Y,
         Crs::wgs84(),
@@ -58,16 +59,16 @@ fn test_window() -> Bbox {
     }
 }
 
-async fn pull_aspect(source: RasterSrc) -> Vec<f64> {
+async fn pull(source: RasterSrc, transform: Box<dyn Transform>, bbox: Bbox) -> Raster {
     let mut g = Graph::new();
     let s = g.add_source(Box::new(source));
-    let aspect = g.add_transform(s, Box::new(Aspect));
+    let transformed = g.add_transform(s, transform);
     let engine = Engine::new(g, 64 << 20).unwrap();
     let chunk = engine
         .pull(
-            aspect,
+            transformed,
             WindowReq {
-                bbox: test_window(),
+                bbox,
                 resolution: CELL,
                 time: None,
             },
@@ -76,7 +77,11 @@ async fn pull_aspect(source: RasterSrc) -> Vec<f64> {
         .unwrap()
         .into_raster()
         .unwrap();
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    chunk.bands.band(0).unwrap().to_raster().into_owned()
+}
+
+async fn pull_aspect(source: RasterSrc) -> Vec<f64> {
+    let band = pull(source, Box::new(Aspect), test_window()).await;
     assert_eq!((band.width(), band.height()), (COLS, ROWS));
     band.data().to_vec()
 }
@@ -128,4 +133,51 @@ async fn aspect_is_seam_free_across_chunks() {
             );
         }
     }
+}
+
+// differences from the centre 10 are 4, -2, 2, -2, 2, -2, 0 and 0, so their squares sum to 36
+const NEIGHBORHOOD: [f64; 9] = [14.0, 8.0, 12.0, 8.0, 10.0, 12.0, 8.0, 10.0, 10.0];
+
+async fn pull_index(index: TerrainIndex, cells: [f64; 9]) -> Vec<f64> {
+    let dem = Raster::from_vec(3, 3, cells.to_vec(), CELL, f64::NAN).unwrap();
+    let whole_dem = Bbox {
+        min_x: ORIGIN_X,
+        max_x: ORIGIN_X + 3.0 * CELL,
+        max_y: ORIGIN_Y,
+        min_y: ORIGIN_Y - 3.0 * CELL,
+    };
+    let band = pull(src_of(dem), Box::new(index), whole_dem).await;
+    assert_eq!((band.width(), band.height()), (3, 3));
+    band.data().to_vec()
+}
+
+async fn assert_centre_index(index: TerrainIndex, want: f64) {
+    let values = pull_index(index, NEIGHBORHOOD).await;
+    assert_eq!(values[4], want, "{index:?}");
+    for (cell, value) in values.iter().enumerate().filter(|(cell, _)| *cell != 4) {
+        assert!(
+            value.is_nan(),
+            "{index:?} border cell {cell} came back as {value}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn terrain_indices_match_the_gdaldem_formulas_on_one_neighborhood() {
+    // riley is the root of the summed squared differences
+    assert_centre_index(TerrainIndex::Ruggedness(RuggednessAlgorithm::Riley), 6.0).await;
+    // wilson is the mean absolute difference, 14 / 8
+    assert_centre_index(TerrainIndex::Ruggedness(RuggednessAlgorithm::Wilson), 1.75).await;
+    // the centre minus the neighbour mean, 10 - 82 / 8
+    assert_centre_index(TerrainIndex::TopographicPosition, -0.25).await;
+    // the highest cell minus the lowest, 14 - 8
+    assert_centre_index(TerrainIndex::Roughness, 6.0).await;
+}
+
+#[tokio::test]
+async fn a_nodata_neighbour_makes_the_terrain_index_nodata() {
+    let mut cells = NEIGHBORHOOD;
+    cells[8] = f64::NAN;
+    let values = pull_index(TerrainIndex::Roughness, cells).await;
+    assert!(values[4].is_nan(), "centre came back as {}", values[4]);
 }

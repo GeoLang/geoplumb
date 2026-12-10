@@ -47,8 +47,8 @@ use geoplumb::elements::{
     FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
     LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
     Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
-    TensorConv, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed,
-    Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    TensorConv, TerrainIndex, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema,
+    VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -518,6 +518,13 @@ fn add_ops(
             }
             OpConfig::Slope => graph.add_transform(node, Box::new(Slope)),
             OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect)),
+            OpConfig::Ruggedness { algorithm } => {
+                graph.add_transform(node, Box::new(TerrainIndex::Ruggedness(*algorithm)))
+            }
+            OpConfig::TopographicPosition => {
+                graph.add_transform(node, Box::new(TerrainIndex::TopographicPosition))
+            }
+            OpConfig::Roughness => graph.add_transform(node, Box::new(TerrainIndex::Roughness)),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
             }

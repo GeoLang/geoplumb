@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
-use geoplumb::elements::{Burn, ColorRelief, Composite, FocalOp, ItemMask, StacSearch};
+use geoplumb::elements::{
+    Burn, ColorRelief, Composite, FocalOp, ItemMask, RuggednessAlgorithm, StacSearch,
+};
 use geoplumb::{Crs, TimeInterval};
 use serde::Deserialize;
 use serde_json::Value;
@@ -373,6 +375,13 @@ pub enum OpConfig {
     },
     Slope,
     Aspect,
+    #[serde(rename = "tri")]
+    Ruggedness {
+        algorithm: RuggednessAlgorithm,
+    },
+    #[serde(rename = "tpi")]
+    TopographicPosition,
+    Roughness,
     Focal {
         op: FocalOpConfig,
         /// the window is the square of side `2 * radius + 1` cells
@@ -1092,6 +1101,9 @@ impl LayerConfig {
                 | OpConfig::FlowAccumulation { .. }
                 | OpConfig::Watershed { .. }
                 | OpConfig::StreamOrder { .. }
+                | OpConfig::Ruggedness { .. }
+                | OpConfig::TopographicPosition
+                | OpConfig::Roughness
                 | OpConfig::ColorRelief { .. } => None,
                 OpConfig::Hillshade { .. }
                 | OpConfig::Focal { .. }
