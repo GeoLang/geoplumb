@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+  <wpt lat="46.5" lon="7.25"><ele>1200.5</ele><time>2020-01-02T03:04:05Z</time><name>Peak &amp; hut</name>
+    <link href="http://a"><text>A</text><type>text/html</type></link><link href="http://b"/><link href="http://c"/>
+    <sat>7</sat><extensions><color>red</color><gpxtpx:depth>2.5</gpxtpx:depth></extensions></wpt>
+  <wpt lat="46.6" lon="7.3"><extensions><gpxtpx:depth>3</gpxtpx:depth></extensions></wpt>
+  <wpt lon="7.3"><name>no latitude</name></wpt>
+  <rte><name>R</name><number>4</number><rtept lat="1" lon="2"/><rtept lat="3" lon="4"><time>2020-01-02T03:04:05.250+02:00</time></rtept></rte>
+  <trk><name>T1</name>
+    <trkseg>
+      <trkpt lat="46.0" lon="7.0"><ele>500</ele><time>2020-01-02 03:04:05</time>
+        <extensions>
+          <gpxtpx:TrackPointExtension>
+            <gpxtpx:hr>140</gpxtpx:hr>
+            <gpxtpx:cad unit="rpm">80</gpxtpx:cad>
+          </gpxtpx:TrackPointExtension>
+        </extensions>
+      </trkpt>
+      <trkpt lat="46.1" lon="7.1"/>
+    </trkseg>
+    <trkseg/>
+    <trkseg><trkpt lat="46.2" lon="7.2"/></trkseg>
+  </trk>
+  <trk><name>empty</name></trk>
+</gpx>

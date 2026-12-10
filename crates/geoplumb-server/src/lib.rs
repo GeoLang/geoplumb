@@ -161,7 +161,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, `postgis`, `postgis_raster`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `gpx`, `gml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, `postgis`, `postgis_raster`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1003,6 +1003,37 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "kml",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Gpx { path, layer } => {
+            let src = VecSrc::from_gpx(path, layer).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "gpx",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Gml { path, layer, crs } => {
+            let src = VecSrc::from_gml(
+                path,
+                layer.as_deref(),
+                crs.as_ref().map(|crs| crs.0.clone()),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "gml",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,

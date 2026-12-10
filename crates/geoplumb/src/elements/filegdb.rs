@@ -8,7 +8,7 @@ use topoi_core::{
 };
 
 use super::stac::civil_from_days;
-use super::vector::VecSrc;
+use super::vector::{OgrLayer, VecSrc};
 use super::xml::parse_xml;
 use crate::caps::Crs;
 use crate::error::{Error, Result};
@@ -46,14 +46,6 @@ fn only_layer(path: &Path) -> Result<String> {
     }
 }
 
-pub struct FileGdbLayer {
-    pub collection: FeatureCollection,
-    pub crs: Option<Crs>,
-    pub ogr_geometry_type: &'static str,
-    pub ogr_field_types: Vec<(String, &'static str)>,
-    pub extent: Option<Bbox>,
-}
-
 pub fn filegdb_layers(path: &Path) -> Result<Vec<String>> {
     let named = |message: String| Error::Source(format!("{}: {message}", path.display()));
     let catalog = catalog(path).map_err(named)?;
@@ -66,7 +58,7 @@ pub fn filegdb_layers(path: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<FileGdbLayer> {
+pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<OgrLayer> {
     let named = |message: String| Error::Source(format!("{}: {message}", path.display()));
     let catalog = catalog(path).map_err(named)?;
     let table_number = catalog
@@ -132,7 +124,7 @@ pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<FileGdbLayer> {
             let [min_x, min_y, max_x, max_y] = geometry.extent;
             Bbox::new(min_x, min_y, max_x, max_y)
         });
-    Ok(FileGdbLayer {
+    Ok(OgrLayer {
         collection: FeatureCollection { features },
         crs,
         ogr_geometry_type,

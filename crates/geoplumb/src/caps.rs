@@ -218,6 +218,25 @@ impl Crs {
         })
     }
 
+    pub(crate) fn axis_count(&self) -> crate::error::Result<usize> {
+        fn count(crs: &iso19111::Crs) -> Option<usize> {
+            match crs {
+                iso19111::Crs::Geographic(geographic) => {
+                    Some(geographic.coordinate_system.axes.len())
+                }
+                iso19111::Crs::Projected(projected) => Some(projected.coordinate_system.axes.len()),
+                iso19111::Crs::Vertical(vertical) => Some(vertical.coordinate_system.axes.len()),
+                iso19111::Crs::Compound(compound) => compound.components.iter().map(count).sum(),
+                _ => None,
+            }
+        }
+        count(&self.projicio()?).ok_or_else(|| {
+            Error::Crs(format!(
+                "{self} has a coordinate system whose axes are not counted"
+            ))
+        })
+    }
+
     pub fn geo_keys(&self) -> crate::error::Result<GeoKeyDirectory> {
         let Some(epsg) = self.epsg else {
             return self

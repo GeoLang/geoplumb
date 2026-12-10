@@ -4,14 +4,14 @@ use std::path::Path;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
-use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
+use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
-    FeatureQuery, FlatgeobufSrc, GpkgSrc, PostgisLayer, PostgisSrc, RasterFile, RasterFileFormat,
-    VrtDataset, feature_tables, filegdb_layers, geometry_tables, read_csv, read_filegdb_layer,
-    read_kml, read_shapefile,
+    FeatureQuery, FlatgeobufSrc, GPX_LAYERS, GpkgSrc, OgrLayer, PostgisLayer, PostgisSrc,
+    RasterFile, RasterFileFormat, VrtDataset, feature_tables, filegdb_layers, geometry_tables,
+    read_csv, read_filegdb_layer, read_gml, read_gpx_layer, read_kml, read_shapefile,
 };
 use geoplumb::{Bbox, Crs, Source};
-use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
+use topoi_core::geojson::{FeatureCollection, read_geojson};
 
 use crate::cli::cog_info;
 
@@ -49,22 +49,6 @@ fn summary_text<'a>(
     lines.join("\n") + "\n"
 }
 
-fn geometries_extent<'a>(geometries: impl Iterator<Item = &'a FeatureGeometry>) -> Option<Bbox> {
-    // geometry_envelope gives an empty geometry an infinite envelope
-    geometries
-        .map(geometry_envelope)
-        .filter(|envelope| envelope.min_x.is_finite())
-        .reduce(|a, b| a.union(&b))
-        .map(|envelope| {
-            Bbox::new(
-                envelope.min_x,
-                envelope.min_y,
-                envelope.max_x,
-                envelope.max_y,
-            )
-        })
-}
-
 fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) -> String {
     let geometries: Vec<_> = collection
         .features
@@ -97,6 +81,23 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
         extent,
         crs,
         fields,
+    )
+}
+
+fn ogr_layer_summary(name: &str, read: geoplumb::Result<OgrLayer>) -> String {
+    let read = match read {
+        Ok(read) => read,
+        Err(error) => return format!("layer: {name}\nerror: {error}\n"),
+    };
+    summary_text(
+        name,
+        read.ogr_geometry_type,
+        read.collection.features.len() as u64,
+        read.extent,
+        read.crs.as_ref(),
+        read.ogr_field_types
+            .iter()
+            .map(|(field, kind)| (field.as_str(), *kind)),
     )
 }
 
@@ -228,22 +229,23 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             let summaries: Vec<String> = filegdb_layers(path)
                 .map_err(|e| e.to_string())?
                 .iter()
-                .map(|layer| {
-                    let read = match read_filegdb_layer(path, layer) {
-                        Ok(read) => read,
-                        Err(error) => return format!("layer: {layer}\nerror: {error}\n"),
-                    };
-                    summary_text(
-                        layer,
-                        read.ogr_geometry_type,
-                        read.collection.features.len() as u64,
-                        read.extent,
-                        read.crs.as_ref(),
-                        read.ogr_field_types
-                            .iter()
-                            .map(|(name, kind)| (name.as_str(), *kind)),
-                    )
-                })
+                .map(|layer| ogr_layer_summary(layer, read_filegdb_layer(path, layer)))
+                .collect();
+            Ok(summaries.join("\n"))
+        }
+        (Some("gpx"), None) => {
+            let summaries: Vec<String> = GPX_LAYERS
+                .iter()
+                .map(|layer| ogr_layer_summary(layer, read_gpx_layer(path, layer)))
+                .collect();
+            Ok(summaries.join("\n"))
+        }
+        (Some("gml"), None) => {
+            let file = read_gml(path).map_err(|e| e.to_string())?;
+            let summaries: Vec<String> = file
+                .layer_names()
+                .iter()
+                .map(|layer| ogr_layer_summary(layer, file.read_layer(layer)))
                 .collect();
             Ok(summaries.join("\n"))
         }

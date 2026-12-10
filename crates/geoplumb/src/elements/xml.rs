@@ -5,6 +5,7 @@ use quick_xml::{Reader, XmlVersion};
 #[derive(Default)]
 pub(crate) struct Element {
     pub(crate) name: String,
+    pub(crate) qualified_name: String,
     pub(crate) attributes: Vec<(String, String)>,
     pub(crate) children: Vec<Element>,
     pub(crate) text: String,
@@ -18,13 +19,11 @@ impl Element {
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|e| e.to_string())?;
-            attributes.push((
-                attribute.key.local_name().as_ref().to_string(),
-                value.into_owned(),
-            ));
+            attributes.push((attribute.key.as_ref().to_string(), value.into_owned()));
         }
         Ok(Element {
             name: start.local_name().as_ref().to_string(),
+            qualified_name: start.name().as_ref().to_string(),
             attributes,
             children: Vec::new(),
             text: String::new(),
@@ -40,6 +39,17 @@ impl Element {
     }
 
     pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(key, _)| {
+                key.rsplit_once(':')
+                    .map_or(key.as_str(), |(_, local)| local)
+                    == name
+            })
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub(crate) fn qualified_attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(key, _)| key == name)
