@@ -5,7 +5,9 @@ use std::path::Path;
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::geometry_envelope;
-use geoplumb::elements::{FlatgeobufSrc, GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::elements::{
+    FlatgeobufSrc, GpkgSrc, RasterFile, RasterFileFormat, feature_tables, read_csv, read_shapefile,
+};
 use geoplumb::{Bbox, Crs, Source};
 use serde_json::Value;
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -128,6 +130,41 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
     )
 }
 
+fn uniform_or_each(values: Vec<String>) -> String {
+    match values.iter().all(|value| *value == values[0]) {
+        true => values[0].clone(),
+        false => values.join(", "),
+    }
+}
+
+fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, String> {
+    let file = RasterFile::read(path, format).map_err(|e| e.to_string())?;
+    let formats = file
+        .bands
+        .iter()
+        .map(|band| band.format().name().to_string())
+        .collect();
+    let nodata = file
+        .nodata
+        .iter()
+        .map(|nodata| nodata.map_or("none".to_string(), |value| value.to_string()))
+        .collect();
+    let crs = file.crs.as_ref().map_or("none".to_string(), Crs::to_string);
+    let lines = [
+        format!("format: {}", format.gdal_driver()),
+        format!("size: {} x {}", file.width(), file.height()),
+        format!("bands: {}", file.bands.len()),
+        format!("sample format: {}", uniform_or_each(formats)),
+        format!("crs: {crs}"),
+        format!(
+            "geotransform: {}, {}, 0, {}, 0, {}",
+            file.origin_x, file.cell_size, file.origin_y, -file.cell_size
+        ),
+        format!("nodata: {}", uniform_or_each(nodata)),
+    ];
+    Ok(lines.join("\n") + "\n")
+}
+
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
     let in_file = |message: String| format!("{}: {message}", path.display());
     let stem = || {
@@ -204,6 +241,10 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 fields,
             ))
         }
-        _ => cog_info(path),
+        (Some("tif" | "tiff"), None) => cog_info(path),
+        _ => match RasterFileFormat::detect(path).map_err(|e| e.to_string())? {
+            Some(format) => raster_file_info(path, format),
+            None => cog_info(path),
+        },
     }
 }

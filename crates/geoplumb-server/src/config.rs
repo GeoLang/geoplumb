@@ -164,7 +164,9 @@ pub enum SourceConfig {
         value_kind: ValueKindConfig,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
-    Geojson { path: PathBuf },
+    Geojson {
+        path: PathBuf,
+    },
     // table defaults to the first feature table, crs to the table's srs
     Gpkg {
         path: PathBuf,
@@ -250,6 +252,19 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
     },
+    Aaigrid(RasterFileConfig),
+    Xyz(RasterFileConfig),
+    Envi(RasterFileConfig),
+    Hfa(RasterFileConfig),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RasterFileConfig {
+    pub path: PathBuf,
+    pub crs: Option<CrsConfig>,
+    #[serde(default)]
+    pub value_kind: ValueKindConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -1185,7 +1200,11 @@ impl SourceConfig {
             | SourceConfig::Copc { .. }
             | SourceConfig::Netcdf { .. }
             | SourceConfig::Zarr { .. }
-            | SourceConfig::Grib { .. } => None,
+            | SourceConfig::Grib { .. }
+            | SourceConfig::Aaigrid(_)
+            | SourceConfig::Xyz(_)
+            | SourceConfig::Envi(_)
+            | SourceConfig::Hfa(_) => None,
             SourceConfig::Stac {
                 api,
                 collection,

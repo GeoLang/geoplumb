@@ -24,6 +24,7 @@ pub mod netcdf;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod points;
+mod raster_file;
 pub mod raster_vector;
 pub mod reproject;
 mod shapefile_reader;
@@ -67,6 +68,7 @@ pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
 pub use points::{IdwGrid, LasSrc};
+pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use reproject::{GridResampling, Reproject};
 pub use shapefile_reader::read_shapefile;

@@ -46,9 +46,9 @@ use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
     FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
     LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
-    Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
-    TensorConv, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed,
-    Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    Polygonize, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, Reproject,
+    Slope, StacSrc, StreamOrder, TensorConv, ToRaster, ToTensor, VecClip, VecExpression, VecFilter,
+    VecSchema, VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -720,6 +720,32 @@ fn open_cog_file(
     CogSrc::open(file, value_kind, nodata).map_err(|e| named(e.to_string()))
 }
 
+fn open_raster_file(
+    name: String,
+    format: RasterFileFormat,
+    file: &config::RasterFileConfig,
+) -> Result<(Box<dyn Source>, LayerInfo), String> {
+    let crs = file.crs.as_ref().map(|crs| crs.0.clone());
+    let src = RasterFileSrc::open(&file.path, format, crs, ValueKind::from(file.value_kind))
+        .map_err(|e| e.to_string())?;
+    let kind = match format {
+        RasterFileFormat::Aaigrid => "aaigrid",
+        RasterFileFormat::Xyz => "xyz",
+        RasterFileFormat::Envi => "envi",
+        RasterFileFormat::Hfa => "hfa",
+    };
+    Ok((
+        Box::new(src),
+        LayerInfo {
+            name,
+            source: kind,
+            collection: None,
+            default_datetime: None,
+            temporal_extent: None,
+        },
+    ))
+}
+
 fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, LayerInfo), String> {
     let name = layer.to_string();
     match source {
@@ -1046,6 +1072,10 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
+        SourceConfig::Aaigrid(file) => open_raster_file(name, RasterFileFormat::Aaigrid, file),
+        SourceConfig::Xyz(file) => open_raster_file(name, RasterFileFormat::Xyz, file),
+        SourceConfig::Envi(file) => open_raster_file(name, RasterFileFormat::Envi, file),
+        SourceConfig::Hfa(file) => open_raster_file(name, RasterFileFormat::Hfa, file),
         SourceConfig::Stac {
             api,
             collection,

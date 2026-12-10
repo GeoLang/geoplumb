@@ -101,6 +101,27 @@ impl Crs {
         Crs::from_projicio(&parsed)
     }
 
+    pub(crate) fn from_esri_wkt(wkt: &str) -> crate::error::Result<Crs> {
+        if let Some(code) = epsg::parse_wkt_epsg(wkt) {
+            return Crs::from_epsg(code);
+        }
+        let projicio_error = |e: projicio_core::Error| Error::Crs(e.to_string());
+        let parsed = iso19111::Crs::from_wkt(wkt).map_err(projicio_error)?;
+        let identified = parsed
+            .identify_in(projicio_core::operation_factory::OperationAuthority::Epsg)
+            .map_err(projicio_error)?;
+        // gdal's FindBestMatch takes the only match at confidence 90 or more
+        let confident: Vec<_> = identified.iter().filter(|m| m.confidence >= 90).collect();
+        let code = match confident.as_slice() {
+            [only] => epsg_identifier(&only.crs),
+            _ => None,
+        };
+        match code {
+            Some(code) => Crs::from_epsg(code),
+            None => Crs::without_epsg(&parsed),
+        }
+    }
+
     pub fn from_projicio(crs: &iso19111::Crs) -> crate::error::Result<Crs> {
         let horizontal = horizontal_part(crs);
         match epsg_identifier(horizontal) {

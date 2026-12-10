@@ -14,7 +14,7 @@ use topoi_core::{
 };
 
 use super::vector::VecSrc;
-use crate::caps::{Crs, epsg_identifier};
+use crate::caps::Crs;
 use crate::error::{Error, Result};
 
 // f64 holds every integer up to 2^53 exactly
@@ -144,26 +144,7 @@ fn prj_crs(shp: &Path) -> Result<Crs> {
         }
         Err(e) => return Err(Error::Source(format!("{}: {e}", prj.display()))),
     }
-    let prj_error = |e: Error| Error::Source(format!("{}: {e}", prj.display()));
-    if let Some(code) = projicio_core::epsg::parse_wkt_epsg(&wkt) {
-        return Crs::from_epsg(code).map_err(prj_error);
-    }
-    let projicio_error = |e: projicio_core::Error| Error::Source(format!("{}: {e}", prj.display()));
-    let parsed = projicio_core::iso19111::Crs::from_wkt(&wkt).map_err(projicio_error)?;
-    let identified = parsed
-        .identify_in(projicio_core::operation_factory::OperationAuthority::Epsg)
-        .map_err(projicio_error)?;
-    // gdal's FindBestMatch takes the only match at confidence 90 or more
-    let confident: Vec<_> = identified.iter().filter(|m| m.confidence >= 90).collect();
-    let code = match confident.as_slice() {
-        [only] => epsg_identifier(&only.crs),
-        _ => None,
-    };
-    match code {
-        Some(code) => Crs::from_epsg(code),
-        None => Crs::without_epsg(&parsed),
-    }
-    .map_err(prj_error)
+    Crs::from_esri_wkt(&wkt).map_err(|e| Error::Source(format!("{}: {e}", prj.display())))
 }
 
 // gdal's GetEncodingFromLDIDNumber, the code page each dbf language driver id names
