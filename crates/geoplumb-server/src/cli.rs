@@ -1,10 +1,13 @@
+use std::collections::HashSet;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use geoplumb::caps::ValueKind;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
 use geoplumb::elements::{write_flatgeobuf, write_geopackage};
+use geoplumb::encode::png_overview;
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
@@ -433,6 +436,38 @@ pub struct PyramidQuery {
     pub t: Option<String>,
 }
 
+fn tile_path(output: &Path, tile: XyzTile, extension: &str) -> PathBuf {
+    output
+        .join(tile.z.to_string())
+        .join(tile.x.to_string())
+        .join(format!("{}.{extension}", tile.y))
+}
+
+fn overview_tile(
+    output: &Path,
+    tile: XyzTile,
+    zoom_above: &HashSet<XyzTile>,
+    value_kind: ValueKind,
+) -> Result<Vec<u8>, String> {
+    let mut children: [[Option<Vec<u8>>; 2]; 2] = Default::default();
+    for (down, row) in children.iter_mut().enumerate() {
+        for (right, child) in row.iter_mut().enumerate() {
+            let child_tile = XyzTile {
+                z: tile.z + 1,
+                x: 2 * tile.x + right as u32,
+                y: 2 * tile.y + down as u32,
+            };
+            if !zoom_above.contains(&child_tile) {
+                continue;
+            }
+            let path = tile_path(output, child_tile, "png");
+            *child = Some(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    png_overview(&children, value_kind)
+        .map_err(|e| format!("tile {}/{}/{}: {e}", tile.z, tile.x, tile.y))
+}
+
 pub async fn write_pyramid(
     layers: &Path,
     layer: &str,
@@ -467,23 +502,38 @@ pub async fn write_pyramid(
         LayerOutput::Raster { .. } => (TileFormat::Png, "png"),
         LayerOutput::Vector => (TileFormat::Mvt, "mvt"),
     };
+    let overview_value_kind = match served.engine.caps(served.node) {
+        Caps::Raster(raster) => Some(raster.value_kinds.band(0)),
+        _ => None,
+    };
     let mut written = 0;
-    for z in query.min_zoom..=query.max_zoom {
+    let mut zoom_above = HashSet::new();
+    for z in (query.min_zoom..=query.max_zoom).rev() {
+        let mut zoom_tiles = HashSet::new();
         for tile in XyzTile::covering(z, &lonlat) {
-            let (_, bytes) =
-                encode_tile(&served, tile, time, format)
-                    .await
-                    .map_err(|e| match e {
-                        TileError::WrongFormat(message) => message,
-                        TileError::Engine(e) => format!("tile {z}/{}/{}: {e}", tile.x, tile.y),
-                    })?;
-            let directory = output.join(z.to_string()).join(tile.x.to_string());
-            std::fs::create_dir_all(&directory)
+            let bytes = match overview_value_kind {
+                Some(value_kind) if z < query.max_zoom => {
+                    overview_tile(output, tile, &zoom_above, value_kind)?
+                }
+                _ => {
+                    encode_tile(&served, tile, time, format)
+                        .await
+                        .map_err(|e| match e {
+                            TileError::WrongFormat(message) => message,
+                            TileError::Engine(e) => format!("tile {z}/{}/{}: {e}", tile.x, tile.y),
+                        })?
+                        .1
+                }
+            };
+            let path = tile_path(output, tile, extension);
+            let directory = path.parent().expect("a tile path ends in z/x/y");
+            std::fs::create_dir_all(directory)
                 .map_err(|e| format!("{}: {e}", directory.display()))?;
-            let path = directory.join(format!("{}.{extension}", tile.y));
             std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-            written += 1;
+            zoom_tiles.insert(tile);
         }
+        written += zoom_tiles.len();
+        zoom_above = zoom_tiles;
     }
     Ok(written)
 }

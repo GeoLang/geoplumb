@@ -11,7 +11,7 @@ use crate::window::{Bbox, TimeInterval, WindowReq};
 pub const TILE_PX: usize = 256;
 pub(crate) const WEB_MERCATOR_EXTENT: f64 = 20037508.342789244;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct XyzTile {
     pub z: u8,
     pub x: u32,

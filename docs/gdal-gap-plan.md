@@ -573,26 +573,21 @@ and COPC readers.
       `aspect` against `gdaldem`, `geoplumb pyramid` against `gdal2tiles`.
       One week.
       Built: parity rows for `slope` and `aspect` (`proofs/slope-aspect.sh`,
-      every cell equal), `bandmath` (`proofs/bandmath.sh`, every cell
-      equal), `mosaic` (`proofs/mosaic.sh`, every cell equal) and `idw`
-      (`proofs/idw.sh`, within a relative 1e-13). Left: `proofs/rasterize.sh`
-      fails on the points case, where topoi's point burn drops a point on a
-      chunk's top edge when `(y - min_y) / cell` rounds past the chunk's
-      row count, the northernmost of 20000 points here. Polygons, and lines
-      against `-at`, are equal on the layer's own grid. gdal_rasterize `-at`
-      burns a segment that rises less than 0.01 pixel along the row of its
-      left end, so 2 cells differ on the 1:110m country outlines cut into
-      0.01 degree segments. Off the
-      vector source's grid, `run` burns at the grid's pixel size and
-      resamples: at 0.005 degrees the 1:10m provinces burn at 0.0156 and
-      21461 of 1400000 cells differ. `proofs/pyramid.sh` fails below the top
-      zoom: zoom 12 tiles are equal, and below it gdal2tiles resamples the
-      alpha band like the gray where `pyramid` reduces the layer's ladder
-      over the valid cells only. With `-r mode` gdal2tiles takes the first
-      of tied classes and geoplumb the smallest, and a pixel with half its
-      cells nodata turns transparent in gdal2tiles. With `-r average`
-      gdal2tiles writes partial alpha where geoplumb writes an opaque mean,
-      and rounds 9042 of 20228 exact halves down in one zoom 11 tile.
+      every cell equal), `bandmath` (`proofs/bandmath.sh`, every cell equal),
+      `mosaic` (`proofs/mosaic.sh`, every cell equal) and `idw`
+      (`proofs/idw.sh`, within a relative 1e-13), and `geoplumb pyramid`
+      (`proofs/pyramid.sh`, every pixel equal with `-r mode`, and with
+      `-r average` below the top zoom equal to the tile rebuilt from gdal2tiles'
+      zoom above, exact halves either way). Left: `proofs/rasterize.sh` fails
+      on the points case, where topoi's point burn drops a point on a chunk's
+      top edge when `(y - min_y) / cell` rounds past the chunk's row count,
+      the northernmost of 20000 points here. Polygons, and lines against
+      `-at`, are equal on the layer's own grid. gdal_rasterize `-at` burns a
+      segment that rises less than 0.01 pixel along the row of its left end,
+      so 2 cells differ on the 1:110m country outlines cut into 0.01 degree
+      segments. Off the vector source's grid, `run` burns at the grid's pixel
+      size and resamples: at 0.005 degrees the 1:10m provinces burn at 0.0156
+      and 21461 of 1400000 cells differ.
 - [x] 10.2 `gdalwarp -r` cubic, cubicspline, lanczos, average, mode, min,
       max and med. One to two weeks.
 - [ ] 10.3 `gdaldem TRI`, `TPI` and `roughness`. Under a week.
