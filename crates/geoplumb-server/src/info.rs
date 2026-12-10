@@ -225,26 +225,26 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
         }
         (Some("gdb"), None) => {
-            let summaries = filegdb_layers(path)
-                .and_then(|layers| {
-                    layers
-                        .iter()
-                        .map(|layer| {
-                            let read = read_filegdb_layer(path, layer)?;
-                            Ok(summary_text(
-                                layer,
-                                read.ogr_geometry_type,
-                                read.collection.features.len() as u64,
-                                read.extent,
-                                read.crs.as_ref(),
-                                read.ogr_field_types
-                                    .iter()
-                                    .map(|(name, kind)| (name.as_str(), *kind)),
-                            ))
-                        })
-                        .collect::<geoplumb::Result<Vec<_>>>()
+            let summaries: Vec<String> = filegdb_layers(path)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .map(|layer| {
+                    let read = match read_filegdb_layer(path, layer) {
+                        Ok(read) => read,
+                        Err(error) => return format!("layer: {layer}\nerror: {error}\n"),
+                    };
+                    summary_text(
+                        layer,
+                        read.ogr_geometry_type,
+                        read.collection.features.len() as u64,
+                        read.extent,
+                        read.crs.as_ref(),
+                        read.ogr_field_types
+                            .iter()
+                            .map(|(name, kind)| (name.as_str(), *kind)),
+                    )
                 })
-                .map_err(|e| e.to_string())?;
+                .collect();
             Ok(summaries.join("\n"))
         }
         (Some("kml" | "kmz"), None) => {
