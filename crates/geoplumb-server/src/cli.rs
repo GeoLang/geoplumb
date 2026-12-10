@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
-use geoplumb::elements::{write_flatgeobuf, write_geopackage};
+use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
@@ -31,6 +31,7 @@ enum OutputFormat {
     Gpkg,
     Flatgeobuf,
     Geoparquet,
+    Kml,
 }
 
 #[derive(Clone, Copy)]
@@ -53,9 +54,10 @@ fn output_format(output: &Path) -> Result<OutputFormat, String> {
         Some("gpkg") => Ok(OutputFormat::Gpkg),
         Some("fgb") => Ok(OutputFormat::Flatgeobuf),
         Some("parquet") => Ok(OutputFormat::Geoparquet),
+        Some("kml") => Ok(OutputFormat::Kml),
         _ => Err(format!(
             "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson, \
-             .gpkg, .fgb or .parquet for a vector layer",
+             .gpkg, .fgb, .parquet or .kml for a vector layer",
             output.display()
         )),
     }
@@ -398,12 +400,23 @@ pub async fn write_layer(
             write_geoparquet(file.path(), &chunk.features, &job.plan.crs)
                 .map_err(|e| e.to_string())?;
         }
+        (LayerKind::Vector, OutputFormat::Kml) => {
+            if job.plan.crs != Crs::wgs84() {
+                return Err(format!(
+                    "kml coordinates are lon/lat, so a .kml output takes --crs EPSG:4326, not {}",
+                    job.plan.crs
+                ));
+            }
+            let chunk = features(&job).await?;
+            write_kml(file.as_file_mut(), layer, &chunk.features).map_err(|e| e.to_string())?;
+        }
         (
             LayerKind::Raster,
             OutputFormat::Geojson
             | OutputFormat::Gpkg
             | OutputFormat::Flatgeobuf
-            | OutputFormat::Geoparquet,
+            | OutputFormat::Geoparquet
+            | OutputFormat::Kml,
         ) => {
             return Err(format!(
                 "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
@@ -411,7 +424,7 @@ pub async fn write_layer(
         }
         (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => {
             return Err(format!(
-                "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .fgb or a .parquet"
+                "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .fgb, a .parquet or a .kml"
             ));
         }
     }

@@ -35,9 +35,10 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
 | `vector-convert.sh` | `geoplumb info` on GeoJSON, GeoPackage, shapefile and CSV against `ogrinfo -so -al`, and `vec_filter`, `vec_schema`, `vec_clip`, `--crs` and `--bbox` against `ogr2ogr -where`, `-select`, `-sql`, `-t_srs`, `-clipsrc` and `-clipdst` |
 | `flatgeobuf.sh` | the `flatgeobuf` source, `.fgb` output and `geoplumb info` on a `.fgb` against `ogr2ogr -f FlatGeobuf`, `gdal_contour -f FlatGeobuf`, OGR's read with and without a spatial filter, and `ogrinfo -so -al` |
+| `kml.sh` | the `kml` source on a KML, a KMZ and nested folders, `.kml` output and `geoplumb info` on a `.kml` against `ogr2ogr -f KML`, OGR's LIBKML and KML drivers, and `ogrinfo -so -al` |
 | `netcdf4.sh` | the `netcdf` source on NetCDF-4 and plain HDF5 files, local and over HTTP, against `gdal_translate NETCDF:"file":var -unscale` |
 | `geoparquet.sh` | `geoplumb info` on GeoParquet against `ogrinfo -so -al`, the `geoparquet` source against OGR's read, `.parquet` output against OGR's read of the source, and a windowed read over HTTP against `ogr2ogr -spat`, with the row groups it fetches |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 
-`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, and `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver. On a build without them the run fails at the layer file.
+`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, and `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver. On a build without them the run fails at the layer file. `kml.sh` needs GDAL's LIBKML driver and prints `INCONCLUSIVE` without it.
