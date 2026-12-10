@@ -52,8 +52,9 @@ use geoplumb::elements::{
     NetcdfSrc, OpenedSource, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
     ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
     Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex, TileServiceSrc,
-    ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, VrtSrc,
-    Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
+    VectorTileSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore,
+    file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -163,7 +164,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `osm`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `osm`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -774,6 +775,30 @@ fn open_cog_file(
     CogSrc::open(file, value_kind, nodata).map_err(|e| named(e.to_string()))
 }
 
+fn open_vector_tiles(
+    name: String,
+    format: VectorTileFormat,
+    tiles: &config::VectorTileConfig,
+) -> Result<(Box<dyn Source>, LayerInfo), String> {
+    let src = VectorTileSrc::open(&tiles.path, format, tiles.layer.as_deref())
+        .map_err(|e| e.to_string())?;
+    let kind = match format {
+        VectorTileFormat::Mvt => "mvt",
+        VectorTileFormat::Mbtiles => "mbtiles",
+        VectorTileFormat::Pmtiles => "pmtiles",
+    };
+    Ok((
+        Box::new(src),
+        LayerInfo {
+            name,
+            source: kind,
+            collection: None,
+            default_datetime: None,
+            temporal_extent: None,
+        },
+    ))
+}
+
 fn open_raster_file(
     name: String,
     format: RasterFileFormat,
@@ -1320,6 +1345,9 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
         SourceConfig::Hfa(file) => open_raster_file(name, RasterFileFormat::Hfa, file),
         SourceConfig::Srtmhgt(file) => open_raster_file(name, RasterFileFormat::Srtmhgt, file),
         SourceConfig::Ehdr(file) => open_raster_file(name, RasterFileFormat::Ehdr, file),
+        SourceConfig::Mvt(tiles) => open_vector_tiles(name, VectorTileFormat::Mvt, tiles),
+        SourceConfig::Mbtiles(tiles) => open_vector_tiles(name, VectorTileFormat::Mbtiles, tiles),
+        SourceConfig::Pmtiles(tiles) => open_vector_tiles(name, VectorTileFormat::Pmtiles, tiles),
         SourceConfig::Stac {
             api,
             collection,

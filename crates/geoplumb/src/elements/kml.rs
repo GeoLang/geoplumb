@@ -463,7 +463,7 @@ fn field_value(text: &str, field_type: OgrFieldType) -> std::result::Result<Opti
             .parse::<i64>()
             .map(|integer| Some(Value::from(integer)))
             .map_err(|_| invalid()),
-        OgrFieldType::Real => trimmed
+        OgrFieldType::Real | OgrFieldType::Float32 => trimmed
             .parse::<f64>()
             .ok()
             .filter(|real| real.is_finite())
@@ -801,7 +801,7 @@ pub fn write_kml(out: impl Write, layer: &str, features: &[VectorFeature]) -> Re
         for (name, field_type) in &schema_fields {
             let kml_type = match field_type {
                 OgrFieldType::Boolean | OgrFieldType::Integer => "int",
-                OgrFieldType::Real => "float",
+                OgrFieldType::Real | OgrFieldType::Float32 => "float",
                 // gdal's KML driver writes Integer64 fields as strings
                 OgrFieldType::Integer64 | OgrFieldType::String => "string",
             };

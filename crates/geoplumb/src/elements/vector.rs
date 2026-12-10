@@ -197,6 +197,7 @@ pub enum OgrFieldType {
     Boolean,
     Integer,
     Integer64,
+    Float32,
     Real,
     String,
 }
@@ -220,6 +221,7 @@ impl OgrFieldType {
             OgrFieldType::Boolean => "Integer(Boolean)",
             OgrFieldType::Integer => "Integer",
             OgrFieldType::Integer64 => "Integer64",
+            OgrFieldType::Float32 => "Real(Float32)",
             OgrFieldType::Real => "Real",
             OgrFieldType::String => "String",
         }
