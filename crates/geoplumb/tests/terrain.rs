@@ -2,7 +2,7 @@
 //! as nodata, and seam equality against the whole-window reference
 
 use geoplumb::caps::ValueKind;
-use geoplumb::elements::{Aspect, RasterSrc};
+use geoplumb::elements::{Aspect, RasterSrc, gdaldem_aspect};
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
@@ -116,7 +116,7 @@ async fn aspect_is_seam_free_across_chunks() {
         }
     }
     let patch = Raster::from_vec(patch_cols, patch_rows, patch, CELL, f64::NAN).unwrap();
-    let reference = terrano_core::aspect(&patch);
+    let reference = gdaldem_aspect(&patch);
 
     for row in 0..ROWS {
         for col in 0..COLS {

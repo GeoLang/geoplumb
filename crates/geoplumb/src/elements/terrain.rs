@@ -78,7 +78,7 @@ impl GroundMetres {
             iso19111::Crs::Geographic(geographic) => {
                 let extent = extent.ok_or_else(|| {
                 Error::Crs(format!(
-                    "hillshade over {crs} needs its input's extent for the latitude that scales degrees to metres"
+                    "hillshade and slope over {crs} need their input's extent for the latitude that scales degrees to metres"
                 ))
             })?;
                 let radians_per_unit = geographic.coordinate_system.axes[0].unit.conversion_to_si;
@@ -100,7 +100,7 @@ impl GroundMetres {
                 })
             }
             _ => Err(Error::Crs(format!(
-                "hillshade needs a geographic or projected crs, {crs} is neither"
+                "hillshade and slope need a geographic or projected crs, {crs} is neither"
             ))),
         }
     }
@@ -250,7 +250,52 @@ impl Transform for Hillshade {
     }
 }
 
-pub struct Slope;
+fn gdaldem_window(dem: &Raster, row: usize, col: usize) -> Option<[f32; 9]> {
+    let width = dem.width();
+    let at = |r: usize, c: usize| dem.data()[r * width + c];
+    let window = [
+        at(row - 1, col - 1),
+        at(row - 1, col),
+        at(row - 1, col + 1),
+        at(row, col - 1),
+        at(row, col),
+        at(row, col + 1),
+        at(row + 1, col - 1),
+        at(row + 1, col),
+        at(row + 1, col + 1),
+    ];
+    if window.iter().any(|v| v.is_nan() || *v == dem.nodata) {
+        return None;
+    }
+    // gdal reads every non-integer dem into a float buffer
+    Some(window.map(|v| v as f32))
+}
+
+const RADIANS_TO_DEGREES: f32 = (180.0 / std::f64::consts::PI) as f32;
+
+fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64) -> Raster {
+    // gdaldem's GDALCreateSlopeData and GDALSlopeHornAlg in float, in degrees
+    let inverse_x_metres = 1.0f32 / (resolution * ground.per_x_unit) as f32;
+    let inverse_y_metres = 1.0f32 / (-resolution * ground.per_y_unit) as f32;
+    let mut slope = Raster::new(dem.width(), dem.height(), dem.cell_size, dem.nodata);
+    for row in 1..dem.height().saturating_sub(1) {
+        for col in 1..dem.width().saturating_sub(1) {
+            let Some(w) = gdaldem_window(dem, row, col) else {
+                continue;
+            };
+            let x = ((w[0] + w[3] + w[3] + w[6]) - (w[2] + w[5] + w[5] + w[8])) * inverse_x_metres;
+            let y = ((w[6] + w[7] + w[7] + w[8]) - (w[0] + w[1] + w[1] + w[2])) * inverse_y_metres;
+            let degrees = ((x * x + y * y).sqrt() * (1.0 / 8.0)).atan() * RADIANS_TO_DEGREES;
+            slope.set(row, col, f64::from(degrees));
+        }
+    }
+    slope
+}
+
+#[derive(Default)]
+pub struct Slope {
+    ground_metres: Option<GroundMetres>,
+}
 
 impl Transform for Slope {
     fn identity(&self) -> String {
@@ -259,6 +304,19 @@ impl Transform for Slope {
 
     fn constraint(&self) -> Constraint {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
+    }
+
+    fn configure(
+        &mut self,
+        input: &Caps,
+        input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
+        let Caps::Raster(raster) = input else {
+            return Err(Error::Kind("raster"));
+        };
+        self.ground_metres = Some(GroundMetres::of(&raster.crs, input_extent)?);
+        Ok(())
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -271,9 +329,38 @@ impl Transform for Slope {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let sloped = terrano_core::slope(&*dem_band(input)?);
+        let ground = self
+            .ground_metres
+            .expect("the engine configures every transform before it computes");
+        let sloped = gdaldem_slope(&*dem_band(input)?, ground, input.resolution);
         crop(sloped, input, out)
     }
+}
+
+pub fn gdaldem_aspect(dem: &Raster) -> Raster {
+    // gdaldem's GDALAspectAlg in float, as an azimuth with flat cells as nodata
+    let mut aspect = Raster::new(dem.width(), dem.height(), dem.cell_size, dem.nodata);
+    for row in 1..dem.height().saturating_sub(1) {
+        for col in 1..dem.width().saturating_sub(1) {
+            let Some(w) = gdaldem_window(dem, row, col) else {
+                continue;
+            };
+            let x = (w[2] + w[5] + w[5] + w[8]) - (w[0] + w[3] + w[3] + w[6]);
+            let y = (w[6] + w[7] + w[7] + w[8]) - (w[0] + w[1] + w[1] + w[2]);
+            if x == 0.0 && y == 0.0 {
+                continue;
+            }
+            let angle = y.atan2(-x) * RADIANS_TO_DEGREES;
+            let azimuth = if angle > 90.0 {
+                450.0 - angle
+            } else {
+                90.0 - angle
+            };
+            let azimuth = if azimuth == 360.0 { 0.0 } else { azimuth };
+            aspect.set(row, col, f64::from(azimuth));
+        }
+    }
+    aspect
 }
 
 /// downslope direction in degrees. a flat cell has no direction, so it
@@ -299,7 +386,7 @@ impl Transform for Aspect {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let faced = terrano_core::aspect(&*dem_band(input)?);
+        let faced = gdaldem_aspect(&*dem_band(input)?);
         crop(faced, input, out)
     }
 }

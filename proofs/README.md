@@ -31,6 +31,10 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `resampling.sh` | `geoplumb run --resampling` against `gdalwarp -r` for all ten methods, in EPSG:4326 at 2.5 arcseconds and in UTM 32N, on float32, int16 and float32 with nodata |
 | `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
+| `slope-aspect.sh` | `slope` and `aspect` against `gdaldem slope` and `gdaldem aspect` in EPSG:4326 and UTM 32N |
+| `bandmath.sh` | `bandmath` against `gdal_calc --type Float64` |
+| `mosaic.sh` | a `mosaic` fan-in against `gdal_merge -n`, float and categorical |
+| `idw.sh` | `idw` over a `las` source against `gdal_grid -a invdist` |
 | `translate.sh` | `run --srcwin`, `--bbox` on the layer's grid, `--bands`, `--dtype`, `--scale`, `--outsize` and `--nodata` against `gdal_translate`, `pixel-info` against `gdallocationinfo` and `tile-index` against `gdaltindex` |
 | `vrt.sh` | the `vrt` source against GDAL's read of `gdalbuildvrt` VRTs and a hand-written one, `geoplumb build-vrt` against `gdalbuildvrt` with `-separate`, `-resolution`, `-te`, `-tr`, `-srcnodata` and `-vrtnodata`, both read by GDAL, and `geoplumb info` against `gdalinfo` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-10
+
+- `slope` and `aspect` compute as `gdaldem slope` and `gdaldem aspect` do, in float on a float32 copy of the window, where they ran terrano's float64 kernels, so both equal gdaldem's in every cell. `slope` on a geographic input scales degrees to metres at the latitude of its extent's centre as `hillshade` does, where it divided metres of height by degrees and came out near 90 degrees everywhere. `Slope` has fields now, `Slope::default()` builds it, and `gdaldem_aspect` is public. `proofs/slope-aspect.sh` compares both with gdaldem 3.13.3 in EPSG:4326 and UTM 32N
+
 ## 2026-12-09
 
 - GDAL VRT read and write. A `vrt` layer source reads a `.vrt` of GeoTIFFs window by window: its `SRS`, a north-up `GeoTransform` with square pixels, and for each `VRTRasterBand` the `dataType`, `NoDataValue` and the `SimpleSource`s and `ComplexSource`s with `SrcRect`, `DstRect`, `NODATA`, `ScaleOffset` and `ScaleRatio`, laid over the band's nodata in file order so a later source covers an earlier one. Each source pixel is the one GDAL's nearest neighbour picks, `NODATA` is compared as GDAL's `VRTComplexSource` compares it, and values convert through the `translate` element's conversion. `geoplumb build-vrt` writes what `gdalbuildvrt` writes for GeoTIFFs in one CRS, with `--resolution highest|lowest|average`, `--te`, `--tr`, `--srcnodata`, `--vrtnodata` and `--separate`, and `geoplumb info` prints a `.vrt`'s size, CRS, geotransform and bands. `proofs/vrt.sh` compares all three with GDAL 3.13.3, every cell equal. quick-xml 0.42 is a new dependency of geoplumb. In the crate, `VrtSrc`, `VrtDataset`, `VrtBand`, `VrtSource` and `PixelRect` are new

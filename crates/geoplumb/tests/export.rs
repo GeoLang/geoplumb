@@ -277,7 +277,7 @@ async fn a_png_holds_every_cell_and_its_aux_xml_the_georeferencing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_overview_is_pulled_from_the_engine_at_its_own_resolution() {
     let (mut graph, dem) = graph_over(vec![rough_dem(0)], ValueKind::Continuous);
-    let slope = graph.add_transform(dem, Box::new(Slope));
+    let slope = graph.add_transform(dem, Box::new(Slope::default()));
     let engine = Arc::new(Engine::new(graph, 256 << 20).unwrap());
     let bytes = export(&engine, slope).await;
 
