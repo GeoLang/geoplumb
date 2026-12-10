@@ -772,12 +772,12 @@ already or section 10 lists. A box is ticked on the terms of section 10: a
 script in `proofs/` compares geoplumb's read with GDAL's on the same file
 and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
 
-- [ ] 12.1 OpenFileGDB: Esri file geodatabase (`.gdb`) vector read, the
+- [x] 12.1 OpenFileGDB: Esri file geodatabase (`.gdb`) vector read, the
       format GDAL reads without the Esri SDK.
 - [ ] 12.2 OSM: `.osm.pbf` read into GDAL's `points`, `lines`,
       `multilinestrings`, `multipolygons` and `other_relations` layers.
-- [ ] 12.3 SRTMHGT: `.hgt` elevation tiles, 1 and 3 arc-second.
-- [ ] 12.4 EHdr: `.bil`, `.bip` and `.bsq` with an Esri `.hdr`, next to the
+- [x] 12.3 SRTMHGT: `.hgt` elevation tiles, 1 and 3 arc-second.
+- [x] 12.4 EHdr: `.bil`, `.bip` and `.bsq` with an Esri `.hdr`, next to the
       ENVI reader.
 - [ ] 12.5 MVT, MBTiles and PMTiles vector tile read.
 - [ ] 12.6 GPX and GML read, GML being what a WFS source needs.

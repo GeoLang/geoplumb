@@ -7,7 +7,8 @@ use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
 use geoplumb::elements::{
     FeatureQuery, FlatgeobufSrc, GpkgSrc, PostgisLayer, PostgisSrc, RasterFile, RasterFileFormat,
-    VrtDataset, feature_tables, geometry_tables, read_csv, read_kml, read_shapefile,
+    VrtDataset, feature_tables, filegdb_layers, geometry_tables, read_csv, read_filegdb_layer,
+    read_kml, read_shapefile,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
@@ -222,6 +223,29 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         (Some("shp"), None) => {
             let (collection, crs) = read_shapefile(path, None).map_err(|e| e.to_string())?;
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
+        }
+        (Some("gdb"), None) => {
+            let summaries = filegdb_layers(path)
+                .and_then(|layers| {
+                    layers
+                        .iter()
+                        .map(|layer| {
+                            let read = read_filegdb_layer(path, layer)?;
+                            Ok(summary_text(
+                                layer,
+                                read.ogr_geometry_type,
+                                read.collection.features.len() as u64,
+                                read.extent,
+                                read.crs.as_ref(),
+                                read.ogr_field_types
+                                    .iter()
+                                    .map(|(name, kind)| (name.as_str(), *kind)),
+                            ))
+                        })
+                        .collect::<geoplumb::Result<Vec<_>>>()
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(summaries.join("\n"))
         }
         (Some("kml" | "kmz"), None) => {
             let file = read_kml(path).map_err(|e| e.to_string())?;

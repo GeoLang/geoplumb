@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, cell_count, decoded_sample, square_cell_size, typed_band};
+use super::{
+    RasterFile, cell_count, decoded_sample, leading_integer, square_cell_size, typed_band,
+};
 use crate::caps::Crs;
 
 pub(super) fn header_path(path: &Path) -> Option<PathBuf> {
@@ -79,17 +81,6 @@ fn list(value: &str) -> Vec<&str> {
         items.pop();
     }
     items
-}
-
-fn leading_integer(text: &str) -> Option<i64> {
-    let text = text.trim_start();
-    let digits = text
-        .char_indices()
-        .take_while(|&(at, character)| {
-            character.is_ascii_digit() || (at == 0 && matches!(character, '-' | '+'))
-        })
-        .count();
-    text[..digits].parse().ok()
 }
 
 fn number(text: &str) -> Result<f64, String> {

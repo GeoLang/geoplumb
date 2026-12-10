@@ -198,6 +198,147 @@ fn envi_reads_pixel_interleaved_float32_past_a_header_offset_with_its_coordinate
     assert_eq!(epsg(&file), Some(4326));
 }
 
+fn srtm_tile(side: usize, cells: &[(usize, i16)]) -> Vec<u8> {
+    let mut values = vec![0i16; side * side];
+    for &(at, value) in cells {
+        values[at] = value;
+    }
+    values
+        .iter()
+        .flat_map(|value| value.to_be_bytes())
+        .collect()
+}
+
+#[test]
+fn srtmhgt_reads_a_tile_placed_by_its_name_with_its_nodata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        &dir,
+        "S01W002.hgt",
+        srtm_tile(1201, &[(0, 4807), (1, -32768), (1201 * 1201 - 1, -12)]),
+    );
+    let file = read(&path, RasterFileFormat::Srtmhgt);
+    assert_eq!((file.width(), file.height()), (1201, 1201));
+    assert_eq!(
+        Dtype::of(&file.bands[0]),
+        Dtype::I16 {
+            nodata: Some(-32768)
+        }
+    );
+    let values = values(&file.bands[0]);
+    assert_eq!(values[0], 4807.0);
+    assert!(values[1].is_nan());
+    assert_eq!(values[1201 * 1201 - 1], -12.0);
+    assert_grid(&file, (-2.0 - 0.5 / 1200.0, 0.5 / 1200.0), 1.0 / 1200.0);
+    assert_eq!(epsg(&file), Some(4326));
+}
+
+#[test]
+fn srtmhgt_reads_the_tile_inside_a_hgt_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    archive.start_file("N46E007.hgt", options).unwrap();
+    std::io::Write::write_all(&mut archive, &srtm_tile(1201, &[(1202, 3100)])).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let path = write(&dir, "N46E007.SRTMGL3.hgt.zip", bytes);
+    let file = read(&path, RasterFileFormat::Srtmhgt);
+    assert_eq!(values(&file.bands[0])[1202], 3100.0);
+    assert_grid(
+        &file,
+        (7.0 - 0.5 / 1200.0, 47.0 + 0.5 / 1200.0),
+        1.0 / 1200.0,
+    );
+}
+
+#[test]
+fn srtmhgt_skips_a_file_whose_name_or_size_is_not_a_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let short = write(&dir, "N46E007.hgt", vec![0u8; 100]);
+    assert_eq!(RasterFileFormat::detect(&short).unwrap(), None);
+    let misnamed = write(&dir, "tile.hgt", srtm_tile(1201, &[]));
+    assert_eq!(RasterFileFormat::detect(&misnamed).unwrap(), None);
+}
+
+#[test]
+fn ehdr_reads_big_endian_line_interleaved_bands_past_skipped_bytes_signed_by_a_negative_nodata() {
+    let dir = tempfile::tempdir().unwrap();
+    let bands: [[i16; 6]; 2] = [[1, 2, 3, 4, 5, -9999], [-10, 20, 30, 40, 50, 60]];
+    let mut data = vec![0u8; 2];
+    for row in 0..2 {
+        for band in &bands {
+            for value in &band[row * 3..row * 3 + 3] {
+                data.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+    }
+    let path = write(&dir, "scene.bil", data);
+    write(
+        &dir,
+        "scene.hdr",
+        "BYTEORDER M\nLAYOUT BIL\nNROWS 2\nNCOLS 3\nNBANDS 2\nNBITS 16\nSKIPBYTES 2\nNODATA -9999\nULXMAP 10.25\nULYMAP 50.75\nXDIM 0.5\nYDIM 0.5\n",
+    );
+    write(&dir, "scene.prj", WGS84_WKT);
+    let file = read(&path, RasterFileFormat::Ehdr);
+    assert_eq!(
+        Dtype::of(&file.bands[0]),
+        Dtype::I16 {
+            nodata: Some(-9999)
+        }
+    );
+    assert_values(&file.bands[0], &[1.0, 2.0, 3.0, 4.0, 5.0, f64::NAN]);
+    assert_values(&file.bands[1], &[-10.0, 20.0, 30.0, 40.0, 50.0, 60.0]);
+    assert_grid(&file, (10.0, 51.0), 0.5);
+    assert_eq!(epsg(&file), Some(4326));
+}
+
+#[test]
+fn ehdr_reads_little_endian_band_sequential_float32_typed_by_the_file_size_from_corner_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let bands: [[f32; 4]; 2] = [[0.5, 1.5, 2.5, 3.5], [-0.25, -1.25, -2.25, -3.25]];
+    let mut data = Vec::new();
+    for band in &bands {
+        for value in band {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let path = write(&dir, "scene.flt", data);
+    write(
+        &dir,
+        "scene.hdr",
+        "ncols 2\nnrows 2\nnbands 2\nlayout bsq\nbyteorder lsbfirst\nxllcorner 10.0\nyllcorner 50.0\ncellsize 0.5\n",
+    );
+    write(
+        &dir,
+        "scene.prj",
+        "Projection    GEOGRAPHIC\nDatum         WGS84\nSpheroid      WGS84\n",
+    );
+    let file = read(&path, RasterFileFormat::Ehdr);
+    assert_eq!(Dtype::of(&file.bands[0]), Dtype::F32);
+    assert_values(&file.bands[0], &[0.5, 1.5, 2.5, 3.5]);
+    assert_values(&file.bands[1], &[-0.25, -1.25, -2.25, -3.25]);
+    assert_grid(&file, (10.0, 51.0), 0.5);
+    assert_eq!(epsg(&file), Some(4326));
+}
+
+#[test]
+fn ehdr_refuses_a_header_without_a_grid_and_a_type_gdal_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "scene.bil", vec![0u8; 16]);
+    for (header, expected) in [
+        ("ncols 2\nnrows 2\n", "no grid"),
+        ("ncols 2\nnrows 2\nnbits 64\ncellsize 1\n", "NBITS 64"),
+    ] {
+        write(&dir, "scene.hdr", header);
+        let error = RasterFile::read(&path, RasterFileFormat::Ehdr, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
 struct Node {
     name: &'static str,
     type_name: &'static str,

@@ -785,6 +785,8 @@ fn open_raster_file(
         RasterFileFormat::Xyz => "xyz",
         RasterFileFormat::Envi => "envi",
         RasterFileFormat::Hfa => "hfa",
+        RasterFileFormat::Srtmhgt => "srtmhgt",
+        RasterFileFormat::Ehdr => "ehdr",
     };
     Ok((
         Box::new(src),
@@ -951,6 +953,24 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "shapefile",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Filegdb { path, layer, crs } => {
+            let src = VecSrc::from_filegdb(
+                path,
+                layer.as_deref(),
+                crs.as_ref().map(|crs| crs.0.clone()),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "filegdb",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,
@@ -1266,6 +1286,8 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
         SourceConfig::Xyz(file) => open_raster_file(name, RasterFileFormat::Xyz, file),
         SourceConfig::Envi(file) => open_raster_file(name, RasterFileFormat::Envi, file),
         SourceConfig::Hfa(file) => open_raster_file(name, RasterFileFormat::Hfa, file),
+        SourceConfig::Srtmhgt(file) => open_raster_file(name, RasterFileFormat::Srtmhgt, file),
+        SourceConfig::Ehdr(file) => open_raster_file(name, RasterFileFormat::Ehdr, file),
         SourceConfig::Stac {
             api,
             collection,

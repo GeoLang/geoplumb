@@ -2,7 +2,9 @@ use std::path::Path;
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, cell_count, reserved_values, square_cell_size, typed_band};
+use super::{
+    RasterFile, cell_count, number, prj_crs, reserved_values, square_cell_size, typed_band,
+};
 use crate::caps::Crs;
 
 // gdal's AAIGDataset::Identify takes a file of 40 bytes or more that starts with one of these
@@ -36,13 +38,6 @@ fn data_start(text: &[u8]) -> Option<usize> {
             && !line_break(text[at])
             && (!text[at].is_ascii_alphabetic() || value_word)
     })
-}
-
-fn number(text: &str) -> Result<f64, String> {
-    // gdal's CPLAtofM takes a comma as the decimal point too
-    text.replace(',', ".")
-        .parse()
-        .map_err(|_| format!("{text} is not a number"))
 }
 
 fn float32_clamped(value: f64) -> f64 {
@@ -120,71 +115,6 @@ fn cell_value(token: &str, format: SampleFormat) -> Result<f64, String> {
             .map(f64::from)
             .map_err(|_| format!("{token} is not an integer")),
     }
-}
-
-fn arc_info_crs(prj: &str) -> Result<Crs, String> {
-    // gdal's OSR_GDS takes the second word of the first line that starts with the keyword
-    let value = |keyword: &str| {
-        prj.lines()
-            .find(|line| {
-                line.get(..keyword.len())
-                    .is_some_and(|start| start.eq_ignore_ascii_case(keyword))
-            })
-            .and_then(|line| line.split_whitespace().nth(1))
-            .unwrap_or("")
-            .to_ascii_uppercase()
-    };
-    let keyword_number = |keyword: &str| -> Result<f64, String> {
-        match value(keyword).as_str() {
-            // gdal's OSR_GDV reads a missing value as 0
-            "" => Ok(0.0),
-            text => number(text).map_err(|e| format!("{keyword}: {e}")),
-        }
-    };
-    let (projection, datum, units) = (value("Projection"), value("Datum"), value("Units"));
-    let code = match (projection.as_str(), datum.as_str(), units.as_str()) {
-        ("GEOGRAPHIC", "WGS84", "" | "DD") => 4326,
-        ("GEOGRAPHIC", "NAD83", "" | "DD") => 4269,
-        ("UTM", "WGS84" | "NAD83", "" | "METERS") => {
-            let zone = keyword_number("Zone")?;
-            if !(1.0..61.0).contains(&zone) {
-                return Err(format!("UTM zone {zone} is not 1 to 60"));
-            }
-            // gdal's importFromESRI puts a UTM zone with a nonzero Yshift south of the equator
-            let south = keyword_number("Yshift")? != 0.0;
-            match (datum.as_str(), south, zone as u32) {
-                ("WGS84", false, zone) => 32600 + zone,
-                ("WGS84", true, zone) => 32700 + zone,
-                ("NAD83", false, zone @ 1..=23) => 26900 + zone,
-                (_, _, zone) => {
-                    return Err(format!(
-                        "UTM zone {zone} on {datum} has no EPSG code geoplumb reads"
-                    ));
-                }
-            }
-        }
-        _ => {
-            return Err(format!(
-                "projection {projection:?} on datum {datum:?} in units {units:?} is not read"
-            ));
-        }
-    };
-    Crs::from_epsg(code).map_err(|e| e.to_string())
-}
-
-fn prj_crs(path: &Path) -> Result<Option<Crs>, String> {
-    let lower = path.with_extension("prj");
-    let upper = path.with_extension("PRJ");
-    let Some(prj) = [lower, upper].into_iter().find(|prj| prj.is_file()) else {
-        return Ok(None);
-    };
-    let text = std::fs::read_to_string(&prj).map_err(|e| format!("{}: {e}", prj.display()))?;
-    // arc/info .prj files list keywords one per line, without the brackets of wkt
-    let crs = match text.contains('[') {
-        true => Crs::from_esri_wkt(text.trim()).map_err(|e| e.to_string()),
-        false => arc_info_crs(&text),
-    };
-    crs.map(Some).map_err(|e| format!("{}: {e}", prj.display()))
 }
 
 pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
