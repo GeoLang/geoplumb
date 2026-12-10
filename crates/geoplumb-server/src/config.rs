@@ -164,7 +164,9 @@ pub enum SourceConfig {
         value_kind: ValueKindConfig,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
-    Geojson { path: PathBuf },
+    Geojson {
+        path: PathBuf,
+    },
     // table defaults to the first feature table, crs to the table's srs
     Gpkg {
         path: PathBuf,
@@ -248,6 +250,26 @@ pub enum SourceConfig {
         path: PathBuf,
         #[serde(default)]
         value_kind: ValueKindConfig,
+    },
+    // web mercator tiles from a url with {z}, {x} and {y}, or {-y} for rows counted from the
+    // south. bands defaults to 3, as in gdal's WMS driver
+    Xyz {
+        url: String,
+        max_zoom: u8,
+        bands: Option<u16>,
+    },
+    // one layer of a wmts service, from its GetCapabilities url. tile_matrix_set defaults to the
+    // layer's first, style to its default and bands to 4, as in gdal's WMTS driver
+    Wmts {
+        url: String,
+        layer: String,
+        tile_matrix_set: Option<String>,
+        style: Option<String>,
+        bands: Option<u16>,
+    },
+    // GetMap requests from the url gdal's WMS: connection string takes
+    Wms {
+        url: String,
     },
     // one field of a grib2 file, 1-based
     Grib {
@@ -1192,6 +1214,9 @@ impl SourceConfig {
             | SourceConfig::Netcdf { .. }
             | SourceConfig::Zarr { .. }
             | SourceConfig::Vrt { .. }
+            | SourceConfig::Xyz { .. }
+            | SourceConfig::Wmts { .. }
+            | SourceConfig::Wms { .. }
             | SourceConfig::Grib { .. } => None,
             SourceConfig::Stac {
                 api,

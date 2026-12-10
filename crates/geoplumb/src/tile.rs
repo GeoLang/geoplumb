@@ -9,7 +9,7 @@ use crate::resample::resample_to_grid;
 use crate::window::{Bbox, TimeInterval, WindowReq};
 
 pub const TILE_PX: usize = 256;
-const WEB_MERCATOR_EXTENT: f64 = 20037508.342789244;
+pub(crate) const WEB_MERCATOR_EXTENT: f64 = 20037508.342789244;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct XyzTile {
