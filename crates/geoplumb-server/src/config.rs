@@ -194,6 +194,10 @@ pub enum SourceConfig {
         url: Option<String>,
         crs: Option<CrsConfig>,
     },
+    Kml {
+        path: PathBuf,
+        layer: Option<String>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -1414,6 +1418,7 @@ impl SourceConfig {
             | SourceConfig::Geoparquet { .. }
             | SourceConfig::Shapefile { .. }
             | SourceConfig::Flatgeobuf { .. }
+            | SourceConfig::Kml { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }

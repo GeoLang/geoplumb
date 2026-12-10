@@ -16,6 +16,7 @@ use crate::error::{Error, Result};
 use crate::spill::{Fnv1a, write_geometry};
 use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
+use serde_json::Value;
 use terrano_core::Raster;
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry};
 use topoi_core::{
@@ -188,6 +189,40 @@ impl Source for VecSrc {
                 self.crs.clone(),
             )))
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OgrFieldType {
+    Boolean,
+    Integer,
+    Integer64,
+    Real,
+    String,
+}
+
+impl OgrFieldType {
+    pub fn of(value: &Value) -> Option<OgrFieldType> {
+        match value {
+            Value::Null => None,
+            Value::Bool(_) => Some(OgrFieldType::Boolean),
+            Value::Number(number) => Some(match number.as_i64() {
+                Some(integer) if i32::try_from(integer).is_ok() => OgrFieldType::Integer,
+                Some(_) => OgrFieldType::Integer64,
+                None => OgrFieldType::Real,
+            }),
+            Value::String(_) | Value::Array(_) | Value::Object(_) => Some(OgrFieldType::String),
+        }
+    }
+
+    pub fn ogr_name(self) -> &'static str {
+        match self {
+            OgrFieldType::Boolean => "Integer(Boolean)",
+            OgrFieldType::Integer => "Integer",
+            OgrFieldType::Integer64 => "Integer64",
+            OgrFieldType::Real => "Real",
+            OgrFieldType::String => "String",
+        }
     }
 }
 
@@ -377,7 +412,7 @@ pub struct Rasterize {
 }
 
 impl Rasterize {
-    fn value(&self, properties: &HashMap<String, serde_json::Value>) -> Option<f64> {
+    fn value(&self, properties: &HashMap<String, Value>) -> Option<f64> {
         match &self.burn {
             Burn::Constant(v) => Some(*v),
             Burn::Property(name) => properties.get(name).and_then(|v| v.as_f64()),

@@ -4,47 +4,14 @@ use std::path::Path;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
-use geoplumb::elements::vector::geometry_envelope;
-use geoplumb::elements::{FlatgeobufSrc, GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
+use geoplumb::elements::{
+    FlatgeobufSrc, GpkgSrc, feature_tables, read_csv, read_kml, read_shapefile,
+};
 use geoplumb::{Bbox, Crs, Source};
-use serde_json::Value;
-use topoi_core::geojson::{FeatureCollection, read_geojson};
+use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
 use crate::cli::cog_info;
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum FieldType {
-    Boolean,
-    Integer,
-    Integer64,
-    Real,
-    String,
-}
-
-impl FieldType {
-    fn of(value: &Value) -> Option<FieldType> {
-        match value {
-            Value::Null => None,
-            Value::Bool(_) => Some(FieldType::Boolean),
-            Value::Number(number) => Some(match number.as_i64() {
-                Some(integer) if i32::try_from(integer).is_ok() => FieldType::Integer,
-                Some(_) => FieldType::Integer64,
-                None => FieldType::Real,
-            }),
-            Value::String(_) | Value::Array(_) | Value::Object(_) => Some(FieldType::String),
-        }
-    }
-
-    fn ogr_name(self) -> &'static str {
-        match self {
-            FieldType::Boolean => "Integer(Boolean)",
-            FieldType::Integer => "Integer",
-            FieldType::Integer64 => "Integer64",
-            FieldType::Real => "Real",
-            FieldType::String => "String",
-        }
-    }
-}
 
 fn summary_text<'a>(
     name: &str,
@@ -80,6 +47,22 @@ fn summary_text<'a>(
     lines.join("\n") + "\n"
 }
 
+fn geometries_extent<'a>(geometries: impl Iterator<Item = &'a FeatureGeometry>) -> Option<Bbox> {
+    // geometry_envelope gives an empty geometry an infinite envelope
+    geometries
+        .map(geometry_envelope)
+        .filter(|envelope| envelope.min_x.is_finite())
+        .reduce(|a, b| a.union(&b))
+        .map(|envelope| {
+            Bbox::new(
+                envelope.min_x,
+                envelope.min_y,
+                envelope.max_x,
+                envelope.max_y,
+            )
+        })
+}
+
 fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) -> String {
     let geometries: Vec<_> = collection
         .features
@@ -92,32 +75,19 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
         Some(_) => "Geometry",
         None => "None",
     };
-    // geometry_envelope gives an empty geometry an infinite envelope
-    let extent = geometries
-        .iter()
-        .map(|geometry| geometry_envelope(geometry))
-        .filter(|envelope| envelope.min_x.is_finite())
-        .reduce(|a, b| a.union(&b))
-        .map(|envelope| {
-            Bbox::new(
-                envelope.min_x,
-                envelope.min_y,
-                envelope.max_x,
-                envelope.max_y,
-            )
-        });
-    let mut fields: BTreeMap<&str, Option<FieldType>> = BTreeMap::new();
+    let extent = geometries_extent(geometries.iter().copied());
+    let mut fields: BTreeMap<&str, Option<OgrFieldType>> = BTreeMap::new();
     for feature in &collection.features {
         for (field, value) in &feature.properties {
             let seen = fields.entry(field).or_default();
-            // ogr's geojson driver widens a field's type in FieldType's order
-            *seen = (*seen).max(FieldType::of(value));
+            // ogr's geojson driver widens a field's type in OgrFieldType's order
+            *seen = (*seen).max(OgrFieldType::of(value));
         }
     }
     // ogr types a field holding only nulls as a string
     let fields = fields
         .into_iter()
-        .map(|(field, kind)| (field, kind.unwrap_or(FieldType::String).ogr_name()));
+        .map(|(field, kind)| (field, kind.unwrap_or(OgrFieldType::String).ogr_name()));
     summary_text(
         name,
         geometry,
@@ -158,6 +128,33 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         (Some("shp"), None) => {
             let (collection, crs) = read_shapefile(path, None).map_err(|e| e.to_string())?;
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
+        }
+        (Some("kml" | "kmz"), None) => {
+            let layers = read_kml(path).map_err(|e| e.to_string())?;
+            let summaries: Vec<String> = layers
+                .iter()
+                .map(|layer| {
+                    let geometries = layer
+                        .features
+                        .features
+                        .iter()
+                        .filter_map(|feature| feature.geometry.as_ref());
+                    let fields = layer
+                        .fields
+                        .iter()
+                        .map(|(field, kind)| (field.as_str(), kind.ogr_name()));
+                    // gdal's LIBKML driver gives every layer the unknown geometry type, which ogrinfo names Geometry
+                    summary_text(
+                        &layer.name,
+                        "Geometry",
+                        layer.features.features.len() as u64,
+                        geometries_extent(geometries),
+                        Some(&Crs::wgs84()),
+                        fields,
+                    )
+                })
+                .collect();
+            Ok(summaries.join("\n"))
         }
         (Some("fgb"), None) => {
             let source = FlatgeobufSrc::open_path(path, None).map_err(|e| e.to_string())?;

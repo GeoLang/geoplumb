@@ -98,7 +98,7 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .fgb or .parquet path, an existing .gpkg keeps its other layers"
+            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .fgb, .parquet or .kml path, an existing .gpkg keeps its other layers"
         )]
         output: PathBuf,
     },
@@ -189,7 +189,9 @@ enum Command {
         about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
     )]
     Info {
-        #[arg(help = "a COG terrano reads, or a .geojson, .gpkg, .parquet, .shp, .fgb or .csv")]
+        #[arg(
+            help = "a COG terrano reads, or a .geojson, .gpkg, .parquet, .shp, .fgb, .kml, .kmz or .csv"
+        )]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]
         x: Option<String>,
