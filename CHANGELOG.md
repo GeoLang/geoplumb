@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-10
+
+- `slope` and `aspect` compute as `gdaldem slope` and `gdaldem aspect` do, in float on a float32 copy of the window, where they ran terrano's float64 kernels, so both equal gdaldem's in every cell. `slope` on a geographic input scales degrees to metres at the latitude of its extent's centre as `hillshade` does, where it divided metres of height by degrees and came out near 90 degrees everywhere. `Slope` has fields now, `Slope::default()` builds it, and `gdaldem_aspect` is public. `proofs/slope-aspect.sh` compares both with gdaldem 3.13.3 in EPSG:4326 and UTM 32N
+
 ## 2026-12-09
 
 - Peak memory on the 48 thread bench: hillshade 518 to 364 MB, warp 1022 to 513, contours 825 to 323, each job faster. A pull skips a source's chunks that lie wholly outside `Source::data_bounds`, the source's extent unless it overrides it, so a one pixel halo past a raster's edge no longer reads and caches chunks of nodata. `stac` returns none, since its pulls search past the anchor bbox. `warp_to_grid` transforms each output pixel's center where it samples it instead of holding all of them, and a `.geojson` output streams feature by feature through topoi's `write_geojson_to`

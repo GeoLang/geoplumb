@@ -107,7 +107,7 @@ async fn diamond_pull_combines_branches() {
     let mut g = Graph::new();
     let src = g.add_source(Box::new(patch_src(0, W)));
     let hs = g.add_transform(src, Box::new(Hillshade::new(315.0, 45.0)));
-    let sl = g.add_transform(src, Box::new(Slope));
+    let sl = g.add_transform(src, Box::new(Slope::default()));
     let c = g.add_fanin(&[hs, sl], Box::new(Combine::new(BinaryOp::Add)));
     let engine = Engine::new(g, 64 << 20).unwrap();
 

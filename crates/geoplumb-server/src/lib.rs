@@ -516,7 +516,7 @@ fn add_ops(
                 let math = BandMath::new(expr).map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(math))
             }
-            OpConfig::Slope => graph.add_transform(node, Box::new(Slope)),
+            OpConfig::Slope => graph.add_transform(node, Box::new(Slope::default())),
             OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect)),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
