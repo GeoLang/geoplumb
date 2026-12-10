@@ -732,6 +732,34 @@ against 643, contours 323 against 192 and COG export 288 against 285.
 225, COG 200 to 133, contours 800 to about 300. 11.5 and 11.6 should take
 contours under GDAL's 192.
 
+## 12. The next drivers
+
+GDAL publishes no usage counts, so the order below is a judgment of what
+routine GIS work receives most often, leaving out what geoplumb reads
+already or section 10 lists. A box is ticked on the terms of section 10: a
+script in `proofs/` compares geoplumb's read with GDAL's on the same file
+and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
+
+- [ ] 12.1 OpenFileGDB: Esri file geodatabase (`.gdb`) vector read, the
+      format GDAL reads without the Esri SDK.
+- [ ] 12.2 OSM: `.osm.pbf` read into GDAL's `points`, `lines`,
+      `multilinestrings`, `multipolygons` and `other_relations` layers.
+- [ ] 12.3 SRTMHGT: `.hgt` elevation tiles, 1 and 3 arc-second.
+- [ ] 12.4 EHdr: `.bil`, `.bip` and `.bsq` with an Esri `.hdr`, next to the
+      ENVI reader.
+- [ ] 12.5 MVT, MBTiles and PMTiles vector tile read.
+- [ ] 12.6 GPX and GML read, GML being what a WFS source needs.
+- [ ] 12.7 DXF read.
+- [ ] 12.8 MapInfo TAB and MIF read.
+- [ ] 12.9 SQLite/SpatiaLite and ESRIJSON read, the latter being an ArcGIS
+      FeatureServer's response.
+- [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
+- [ ] 12.11 HDF4, for older MODIS and other NASA products.
+- [ ] 12.12 MBTiles raster read and a WCS source.
+- [ ] 12.13 DTED, BAG and NITF read.
+
+ECW and MrSID stay out: GDAL reads both only through proprietary SDKs.
+
 ## Order
 
 1. Section 1, the `gdal` source: the coverage, and the driver name that
@@ -744,4 +772,5 @@ contours under GDAL's 192.
 5. Section 6, GPU, when a workload needs it. Nothing above depends on it.
 
 Every box in sections 1 to 6 is ticked. What remains is `OgrSrc` (section 1),
-the inference decision (section 6), section 7, section 10 and section 11.
+the inference decision (section 6), section 7, section 10, section 11 and
+section 12.
