@@ -11,6 +11,7 @@
 // proving Send for geoplumb's wgpu chunks exceeds the default limit
 #![recursion_limit = "256"]
 
+pub mod build_vrt;
 pub mod chips;
 mod classifier;
 pub mod cli;
@@ -48,7 +49,7 @@ use geoplumb::elements::{
     LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
     Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
     TensorConv, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, Viewshed,
-    Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    VrtSrc, Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -158,7 +159,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `grib`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1025,6 +1026,20 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     collection: None,
                     default_datetime: datetime.clone(),
                     temporal_extent,
+                },
+            ))
+        }
+        SourceConfig::Vrt { path, value_kind } => {
+            let src =
+                VrtSrc::open(path, ValueKind::from(*value_kind)).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "vrt",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
                 },
             ))
         }

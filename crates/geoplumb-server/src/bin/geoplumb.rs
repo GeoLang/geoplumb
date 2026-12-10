@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use geoplumb_server::ExportQuery;
+use geoplumb_server::build_vrt::{BuildVrtQuery, ResolutionStrategy, build_vrt};
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
 use geoplumb_server::cli::{PyramidQuery, RunQuery, TiffArguments, write_layer, write_pyramid};
 use geoplumb_server::info::file_info;
@@ -186,10 +187,12 @@ enum Command {
         output: PathBuf,
     },
     #[command(
-        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
+        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
     )]
     Info {
-        #[arg(help = "a COG terrano reads, or a .geojson, .gpkg, .parquet, .shp, .fgb or .csv")]
+        #[arg(
+            help = "a COG terrano reads, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .fgb or .csv"
+        )]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]
         x: Option<String>,
@@ -236,6 +239,50 @@ enum Command {
     TileIndex {
         #[arg(short = 'o', long = "output", help = "a .gpkg or .geojson path")]
         output: PathBuf,
+        #[arg(required = true, help = "GeoTIFFs terrano reads, all in one crs")]
+        files: Vec<PathBuf>,
+    },
+    #[command(
+        about = "Write a VRT that mosaics GeoTIFFs in one CRS, later files over earlier ones, or stacks their bands with --separate, as gdalbuildvrt"
+    )]
+    BuildVrt {
+        #[arg(short = 'o', long = "output", help = "the .vrt path")]
+        output: PathBuf,
+        #[arg(
+            long,
+            value_enum,
+            help = "the pixel size from the files': highest, lowest or average, the default, as gdalbuildvrt -resolution"
+        )]
+        resolution: Option<ResolutionStrategy>,
+        #[arg(
+            long = "tr",
+            conflicts_with = "resolution",
+            help = "the pixel size, as gdalbuildvrt -tr with square pixels"
+        )]
+        pixel_size: Option<f64>,
+        #[arg(
+            long = "te",
+            allow_hyphen_values = true,
+            help = "minx,miny,maxx,maxy of the VRT in the files' crs, as gdalbuildvrt -te"
+        )]
+        extent: Option<String>,
+        #[arg(
+            long = "srcnodata",
+            allow_hyphen_values = true,
+            help = "the value of each band that is left out of the mosaic, comma separated, or none, as gdalbuildvrt -srcnodata"
+        )]
+        source_nodata: Option<String>,
+        #[arg(
+            long = "vrtnodata",
+            allow_hyphen_values = true,
+            help = "the nodata value each VRT band declares, comma separated, or none, as gdalbuildvrt -vrtnodata"
+        )]
+        vrt_nodata: Option<String>,
+        #[arg(
+            long,
+            help = "one VRT band per band of each file instead of a mosaic, as gdalbuildvrt -separate"
+        )]
+        separate: bool,
         #[arg(required = true, help = "GeoTIFFs terrano reads, all in one crs")]
         files: Vec<PathBuf>,
     },
@@ -364,6 +411,26 @@ async fn main() {
                 .map(|values| values.iter().for_each(|value| println!("{value}")))
         }
         Command::TileIndex { output, files } => write_tile_index(&files, &output),
+        Command::BuildVrt {
+            output,
+            resolution,
+            pixel_size,
+            extent,
+            source_nodata,
+            vrt_nodata,
+            separate,
+            files,
+        } => {
+            let query = BuildVrtQuery {
+                resolution,
+                pixel_size,
+                extent,
+                source_nodata,
+                vrt_nodata,
+                separate,
+            };
+            build_vrt(&files, &output, query)
+        }
     };
     if let Err(message) = result {
         eprintln!("geoplumb: {message}");

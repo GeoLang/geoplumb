@@ -243,6 +243,12 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
     },
+    // a gdal vrt of geotiffs, read window by window
+    Vrt {
+        path: PathBuf,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
+    },
     // one field of a grib2 file, 1-based
     Grib {
         path: PathBuf,
@@ -1185,6 +1191,7 @@ impl SourceConfig {
             | SourceConfig::Copc { .. }
             | SourceConfig::Netcdf { .. }
             | SourceConfig::Zarr { .. }
+            | SourceConfig::Vrt { .. }
             | SourceConfig::Grib { .. } => None,
             SourceConfig::Stac {
                 api,

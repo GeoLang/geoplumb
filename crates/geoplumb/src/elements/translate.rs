@@ -58,10 +58,10 @@ pub struct TranslateOptions {
 }
 
 #[derive(Debug)]
-struct BandTranslation {
-    source: usize,
-    scale: Option<LinearScale>,
-    output: Dtype,
+pub(crate) struct BandTranslation {
+    pub(crate) source: usize,
+    pub(crate) scale: Option<LinearScale>,
+    pub(crate) output: Dtype,
 }
 
 pub struct Translate {
@@ -176,7 +176,7 @@ fn is_integer(format: SampleFormat) -> bool {
     format.integer_range().is_some()
 }
 
-fn translated_band(band: &TypedBand, translation: &BandTranslation) -> TypedBand {
+pub(crate) fn translated_band(band: &TypedBand, translation: &BandTranslation) -> TypedBand {
     let source = Dtype::of(band).format();
     let output = translation.output.format();
     let raster = band.to_raster();

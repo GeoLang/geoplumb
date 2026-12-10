@@ -627,7 +627,18 @@ and COPC readers.
       country's area away from ogr2ogr's chords.
 - [ ] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
       feature binds. One to two weeks.
-- [ ] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.
+- [x] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.
+      Built: a `vrt` source over GeoTIFFs with `SimpleSource` and
+      `ComplexSource` (`NODATA`, `ScaleOffset`, `ScaleRatio`), choosing
+      pixels and comparing nodata as GDAL does, `geoplumb build-vrt` with
+      `-resolution highest|lowest|average`, `-te`, `-tr`, `-srcnodata`,
+      `-vrtnodata` and `-separate`, and `geoplumb info` on a `.vrt`. Proof:
+      `proofs/vrt.sh`, 32 comparisons equal in every cell. Left:
+      `VRTDerivedRasterBand` and pixel functions, warped VRTs,
+      `KernelFilteredSource`, `LUT` and `Exponent`, mask bands, overviews,
+      colour tables, resampling other than nearest across pixel sizes,
+      sources other than GeoTIFF, nested VRTs among them, `vrt://`, and
+      `.vrt` as a `run` output.
 - [ ] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
 - [ ] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
 - [ ] 10.19 PostGIS vector and raster read. One to two weeks.

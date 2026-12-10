@@ -5,7 +5,9 @@ use std::path::Path;
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::geometry_envelope;
-use geoplumb::elements::{FlatgeobufSrc, GpkgSrc, feature_tables, read_csv, read_shapefile};
+use geoplumb::elements::{
+    FlatgeobufSrc, GpkgSrc, VrtDataset, feature_tables, read_csv, read_shapefile,
+};
 use geoplumb::{Bbox, Crs, Source};
 use serde_json::Value;
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -128,6 +130,31 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
     )
 }
 
+fn vrt_info(path: &Path) -> Result<String, String> {
+    let dataset = VrtDataset::read(path).map_err(|e| e.to_string())?;
+    let mut lines = vec![
+        format!("size: {} x {}", dataset.columns, dataset.rows),
+        format!("bands: {}", dataset.bands.len()),
+        format!("crs: {}", dataset.crs),
+        format!(
+            "geotransform: {}, {}, 0, {}, 0, {}",
+            dataset.origin_x, dataset.pixel_size, dataset.origin_y, -dataset.pixel_size
+        ),
+    ];
+    lines.extend(dataset.bands.iter().enumerate().map(|(index, band)| {
+        let nodata = band
+            .nodata
+            .map_or("none".to_string(), |value| value.to_string());
+        format!(
+            "- band {}: {}, nodata {nodata}, {} sources",
+            index + 1,
+            band.format.name(),
+            band.sources.len()
+        )
+    }));
+    Ok(lines.join("\n") + "\n")
+}
+
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
     let in_file = |message: String| format!("{}: {message}", path.display());
     let stem = || {
@@ -204,6 +231,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 fields,
             ))
         }
+        (Some("vrt"), None) => vrt_info(path),
         _ => cog_info(path),
     }
 }

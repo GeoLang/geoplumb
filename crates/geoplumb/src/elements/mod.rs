@@ -37,9 +37,11 @@ pub mod translate;
 pub mod vec_ops;
 pub mod vector;
 pub mod viewshed;
+pub mod vrt;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 mod where_clause;
+mod xml;
 pub mod zarr;
 
 #[cfg(feature = "cuda")]
@@ -78,6 +80,7 @@ pub use translate::{LinearScale, OutputNodata, Translate, TranslateOptions};
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
 pub use viewshed::Viewshed;
+pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc};
 pub use where_clause::WhereClause;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
 
