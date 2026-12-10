@@ -1148,6 +1148,33 @@ fn geoplumb_info_prints_what_the_cog_declares() {
     );
 }
 
+#[test]
+fn geoplumb_info_lists_an_unreadable_geodatabase_layer_with_its_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/filegdb_fixture/fixture.gdb");
+    let geodatabase = dir.path().join("fixture.gdb");
+    std::fs::create_dir(&geodatabase).unwrap();
+    for entry in std::fs::read_dir(&fixture).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), geodatabase.join(entry.file_name())).unwrap();
+    }
+    std::fs::write(geodatabase.join("a0000000a.gdbtable.cdf"), b"").unwrap();
+
+    let output = geoplumb(&["info", geodatabase.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with("layer: parcels\ngeometry: MultiPolygon\nfeatures: 3\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\nlayer: roads\nerror: ")
+            && stdout.ends_with("which gdal's OpenFileGDB driver does not read either\n"),
+        "{stdout}"
+    );
+}
+
 const CHIP_PX: usize = 100;
 
 fn chips_layer_file(dir: &Path, class_2_from: f64) -> std::path::PathBuf {
