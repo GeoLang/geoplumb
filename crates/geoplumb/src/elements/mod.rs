@@ -20,6 +20,8 @@ pub mod geoparquet;
 pub mod gpkg;
 mod grib;
 pub mod hydrology;
+#[cfg(feature = "jp2")]
+pub mod jp2;
 pub mod kml;
 pub mod live;
 pub mod mosaic;
@@ -60,6 +62,8 @@ pub mod zarr;
 pub use self::cuda::{CudaDownload, CudaUpload};
 #[cfg(feature = "gdal")]
 pub use self::gdal::GdalSrc;
+#[cfg(feature = "jp2")]
+pub use self::jp2::{Jp2Dataset, Jp2Level, Jp2Src};
 #[cfg(feature = "onnx")]
 pub use self::onnx::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider};
 #[cfg(feature = "wgpu")]

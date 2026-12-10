@@ -3,6 +3,8 @@ use std::path::Path;
 
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
+#[cfg(feature = "jp2")]
+use geoplumb::elements::Jp2Dataset;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
 use geoplumb::elements::{
@@ -187,6 +189,56 @@ fn postgis_info(connection: &str) -> Result<String, String> {
     Ok(summaries.join("\n"))
 }
 
+#[cfg(feature = "jp2")]
+fn jp2_info(path: &Path) -> Result<String, String> {
+    let dataset = Jp2Dataset::read(path).map_err(|e| e.to_string())?;
+    let nodata: Vec<String> = dataset
+        .nodata
+        .iter()
+        .map(|nodata| nodata.map_or("none".to_string(), |value| value.to_string()))
+        .collect();
+    let mut lines = vec![
+        format!("size: {} x {}", dataset.columns, dataset.rows),
+        format!("bands: {}", dataset.bands()),
+        format!("sample format: {}", dataset.format.name()),
+        format!("bits: {}", dataset.bits),
+        format!("crs: {}", dataset.crs),
+        format!(
+            "geotransform: {}, {}, 0, {}, 0, {}",
+            dataset.origin_x, dataset.pixel_size, dataset.origin_y, -dataset.pixel_size
+        ),
+        format!(
+            "compression: {}",
+            if dataset.lossy { "lossy" } else { "lossless" }
+        ),
+        format!("tiles: {} x {}", dataset.tile_columns, dataset.tile_rows),
+        format!("resolution levels: {}", dataset.resolution_levels),
+        format!("nodata: {}", nodata.join(", ")),
+        format!(
+            "palette: {}",
+            dataset
+                .palette
+                .as_ref()
+                .map_or("none".to_string(), |palette| format!(
+                    "{} entries",
+                    palette.len()
+                ))
+        ),
+    ];
+    if dataset.overviews.is_empty() {
+        lines.push("overviews: none".to_string());
+    } else {
+        lines.push("overviews:".to_string());
+        lines.extend(
+            dataset
+                .overviews
+                .iter()
+                .map(|level| format!("- {} x {}", level.columns, level.rows)),
+        );
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
     if let Some(connection) = path.to_str().and_then(|text| text.strip_prefix("PG:")) {
         if csv_coordinates.is_some() {
@@ -342,6 +394,10 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             ))
         }
         (Some("vrt"), None) => vrt_info(path),
+        #[cfg(feature = "jp2")]
+        (Some("jp2" | "j2k"), None) => jp2_info(path),
+        #[cfg(not(feature = "jp2"))]
+        (Some("jp2" | "j2k"), None) => Err(crate::config::JP2_NOT_BUILT.to_string()),
         (Some("tif" | "tiff"), None) => cog_info(path),
         _ => match RasterFileFormat::detect(path).map_err(|e| e.to_string())? {
             Some(format) => raster_file_info(path, format),

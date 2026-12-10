@@ -12,13 +12,15 @@ env:
   # microsoft/onnxruntime on github returns 404, pypi still serves its wheels
   ONNXRUNTIME_WHEEL_URL: https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
   ONNXRUNTIME_WHEEL_SHA256: 99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8
+  # matches the grokj2k-sys tag in Cargo.toml
+  GROK_TAG: v21.3.0
 
 jobs:
   check:
     strategy:
       matrix:
         include:
-          # only the ubuntu leg installs libgdal, lavapipe and onnxruntime, so only it builds the gdal, wgpu and onnx features
+          # only the ubuntu leg installs libgdal, lavapipe, onnxruntime and grok, so only it builds the gdal, wgpu, onnx and jp2 features
           - os: ubuntu-latest
             features: --all-features
             require_gpu: "1"
@@ -41,6 +43,18 @@ jobs:
       - name: Install GDAL and lavapipe
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libgdal-dev mesa-vulkan-drivers
+      - uses: actions/cache@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          path: ${{ runner.temp }}/grok
+          key: grok-${{ env.GROK_TAG }}-${{ runner.os }}
+      - name: Build Grok
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          prefix="$RUNNER_TEMP/grok"
+          .github/build-grok.sh "$prefix"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
       - name: Install onnxruntime
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -98,6 +112,16 @@ jobs:
           echo "$ONNXRUNTIME_WHEEL_SHA256  $RUNNER_TEMP/onnxruntime.whl" | sha256sum -c
           python3 -m zipfile -e "$RUNNER_TEMP/onnxruntime.whl" "$RUNNER_TEMP/onnxruntime"
           echo "ORT_DYLIB_PATH=$(echo "$RUNNER_TEMP"/onnxruntime/onnxruntime/capi/libonnxruntime.so.*)" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/grok
+          key: grok-${{ env.GROK_TAG }}-${{ runner.os }}
+      - name: Build Grok
+        run: |
+          prefix="$RUNNER_TEMP/grok"
+          .github/build-grok.sh "$prefix"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Generate coverage
