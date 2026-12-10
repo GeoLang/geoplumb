@@ -611,6 +611,7 @@ fn add_ops(
                 };
                 graph.add_transform(node, Box::new(idw))
             }
+            OpConfig::Grid(grid) => graph.add_transform(node, config::grid_element(*grid)?),
             OpConfig::Contours { interval, base } => graph.add_transform(
                 node,
                 Box::new(Contours {

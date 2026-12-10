@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
 use geoplumb::elements::{
-    Burn, ColorRelief, Composite, FocalOp, ItemMask, RuggednessAlgorithm, StacSearch,
+    Burn, ColorRelief, Composite, FocalOp, GridAlgorithm, IdwGrid, ItemMask, PointGrid,
+    RuggednessAlgorithm, SearchEllipse, StacSearch,
 };
-use geoplumb::{Crs, TimeInterval};
+use geoplumb::{Crs, TimeInterval, Transform};
 use serde::Deserialize;
 use serde_json::Value;
 use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
@@ -202,7 +203,7 @@ pub enum SourceConfig {
         crs: CrsConfig,
     },
     /// a las point cloud read whole at startup. points are not pixels, so
-    /// the chain over it needs an `idw`
+    /// the chain over it needs an `idw` or a `grid`
     Las {
         path: PathBuf,
         /// the crs the file's coordinates are in, which las itself does
@@ -210,7 +211,7 @@ pub enum SourceConfig {
         crs: CrsConfig,
     },
     // a cloud-optimized point cloud read node by node, from a local `path` or
-    // a `url` that answers range requests. like `las` the chain needs an `idw`.
+    // a `url` that answers range requests. like `las` the chain needs an `idw` or a `grid`.
     // crs defaults to the file's wkt crs record
     Copc {
         path: Option<PathBuf>,
@@ -346,6 +347,58 @@ impl OnnxConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "algorithm", rename_all = "lowercase", deny_unknown_fields)]
+pub enum GridConfig {
+    Invdist {
+        power: Option<f64>,
+        radius_pixels: Option<f64>,
+        minimum_points: Option<usize>,
+    },
+    Invdistnn {
+        #[serde(default = "gdal_grid_power")]
+        power: f64,
+        #[serde(default)]
+        smoothing_pixels: f64,
+        radius_pixels: f64,
+        #[serde(default = "gdal_grid_maximum_points")]
+        maximum_points: usize,
+        #[serde(default)]
+        minimum_points: usize,
+    },
+    Nearest {
+        x_radius_pixels: f64,
+        y_radius_pixels: f64,
+        #[serde(default)]
+        angle_degrees: f64,
+    },
+    Average {
+        x_radius_pixels: f64,
+        y_radius_pixels: f64,
+        #[serde(default)]
+        angle_degrees: f64,
+        #[serde(default)]
+        minimum_points: usize,
+    },
+    Linear {
+        radius_pixels: f64,
+        #[serde(default = "default_triangulation_margin_pixels")]
+        triangulation_margin_pixels: f64,
+    },
+}
+
+fn gdal_grid_power() -> f64 {
+    2.0
+}
+
+fn gdal_grid_maximum_points() -> usize {
+    12
+}
+
+fn default_triangulation_margin_pixels() -> f64 {
+    16.0
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpConfig {
@@ -443,6 +496,8 @@ pub enum OpConfig {
         /// cells reached by fewer points than this stay nodata
         min_points: Option<usize>,
     },
+    // gdal_grid -a, points in and one raster band out, with radii in output pixels
+    Grid(GridConfig),
     // contour lines every `interval` elevation units counted from `base`
     Contours {
         interval: f64,
@@ -814,6 +869,10 @@ fn check_onnx(onnx: &OnnxConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn grids_points(op: &OpConfig) -> bool {
+    matches!(op, OpConfig::Idw { .. } | OpConfig::Grid(_))
+}
+
 /// what one source and the chain over it have to satisfy before the layer
 /// can serve tiles
 fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
@@ -837,16 +896,16 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         } => {
             return Err("a cog polls at least every second, poll_seconds = 0 never waits".into());
         }
-        SourceConfig::Las { .. } if !ops.iter().any(|op| matches!(op, OpConfig::Idw { .. })) => {
-            return Err("the las source has no idw op, so the chain hands \
+        SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
+            return Err("the las source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
                 .into());
         }
         SourceConfig::Copc { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(COPC_NEEDS_ONE_LOCATION.into());
         }
-        SourceConfig::Copc { .. } if !ops.iter().any(|op| matches!(op, OpConfig::Idw { .. })) => {
-            return Err("the copc source has no idw op, so the chain hands \
+        SourceConfig::Copc { .. } if !ops.iter().any(grids_points) => {
+            return Err("the copc source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
                 .into());
         }
@@ -926,6 +985,9 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             } if !(radius.is_finite() && *radius > 0.0) => {
                 return Err(format!("idw needs a positive radius_px, got {radius}"));
             }
+            OpConfig::Grid(grid) => {
+                grid_element(*grid)?;
+            }
             OpConfig::Cast { dtype, nodata } => {
                 cast_dtype(dtype, *nodata)?;
             }
@@ -946,6 +1008,76 @@ fn read_color_file(path: &Path) -> Result<ColorFile, String> {
     let named = |e: String| format!("color file {}: {e}", path.display());
     let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
     ColorFile::parse(&text).map_err(|e| named(e.to_string()))
+}
+
+pub(crate) fn grid_element(grid: GridConfig) -> Result<Box<dyn Transform>, String> {
+    let point_grid = |algorithm| -> Result<Box<dyn Transform>, String> {
+        Ok(Box::new(
+            PointGrid::new(algorithm).map_err(|e| e.to_string())?,
+        ))
+    };
+    match grid {
+        GridConfig::Invdist {
+            power,
+            radius_pixels,
+            minimum_points,
+        } => {
+            let default = IdwGrid::default();
+            let radius_px = radius_pixels.unwrap_or(default.radius_px);
+            if !(radius_px.is_finite() && radius_px > 0.0) {
+                return Err(format!(
+                    "grid radius_pixels has to be positive, got {radius_px}"
+                ));
+            }
+            Ok(Box::new(IdwGrid {
+                power: power.unwrap_or(default.power),
+                radius_px,
+                min_points: minimum_points.unwrap_or(default.min_points),
+            }))
+        }
+        GridConfig::Invdistnn {
+            power,
+            smoothing_pixels,
+            radius_pixels,
+            maximum_points,
+            minimum_points,
+        } => point_grid(GridAlgorithm::InverseDistanceNearest {
+            power,
+            smoothing_pixels,
+            radius_pixels,
+            maximum_points,
+            minimum_points,
+        }),
+        GridConfig::Nearest {
+            x_radius_pixels,
+            y_radius_pixels,
+            angle_degrees,
+        } => point_grid(GridAlgorithm::Nearest(SearchEllipse {
+            x_radius_pixels,
+            y_radius_pixels,
+            angle_degrees,
+        })),
+        GridConfig::Average {
+            x_radius_pixels,
+            y_radius_pixels,
+            angle_degrees,
+            minimum_points,
+        } => point_grid(GridAlgorithm::Average {
+            search: SearchEllipse {
+                x_radius_pixels,
+                y_radius_pixels,
+                angle_degrees,
+            },
+            minimum_points,
+        }),
+        GridConfig::Linear {
+            radius_pixels,
+            triangulation_margin_pixels,
+        } => point_grid(GridAlgorithm::Linear {
+            radius_pixels,
+            triangulation_margin_pixels,
+        }),
+    }
 }
 
 pub(crate) fn color_relief(
@@ -1097,6 +1229,7 @@ impl LayerConfig {
                 | OpConfig::Classifier { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
+                | OpConfig::Grid(_)
                 | OpConfig::FlowDirection { .. }
                 | OpConfig::FlowAccumulation { .. }
                 | OpConfig::Watershed { .. }
