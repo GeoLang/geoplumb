@@ -53,6 +53,16 @@ impl Bbox {
             && self.min_y < other.max_y
             && other.min_y < self.max_y
     }
+
+    pub fn intersection(&self, other: &Bbox) -> Option<Bbox> {
+        let out = Bbox {
+            min_x: self.min_x.max(other.min_x),
+            min_y: self.min_y.max(other.min_y),
+            max_x: self.max_x.min(other.max_x),
+            max_y: self.max_y.min(other.max_y),
+        };
+        (out.width() > 0.0 && out.height() > 0.0).then_some(out)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

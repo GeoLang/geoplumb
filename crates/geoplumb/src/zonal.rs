@@ -10,7 +10,7 @@ use crate::chunk::{RasterChunk, VectorFeature};
 use crate::engine::{Engine, align_outward};
 use crate::error::{Error, Result};
 use crate::graph::NodeId;
-use crate::window::{Bbox, TimeInterval, WindowReq};
+use crate::window::{TimeInterval, WindowReq};
 use terrano_core::Raster;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{GridWindow, rasterize};
@@ -256,7 +256,7 @@ async fn for_each_tile(
     let resolution = grid.resolution_at(level);
     let aligned = align_outward(&window.bbox, grid.origin_x, grid.origin_y, resolution);
     for key in grid.cover(&aligned, level) {
-        let Some(bbox) = intersection(&grid.chunk_bbox(key), &aligned) else {
+        let Some(bbox) = grid.chunk_bbox(key).intersection(&aligned) else {
             continue;
         };
         let chunk = engine
@@ -272,14 +272,4 @@ async fn for_each_tile(
         per_tile(chunk.raster()?)?;
     }
     Ok(())
-}
-
-fn intersection(a: &Bbox, b: &Bbox) -> Option<Bbox> {
-    let out = Bbox {
-        min_x: a.min_x.max(b.min_x),
-        min_y: a.min_y.max(b.min_y),
-        max_x: a.max_x.min(b.max_x),
-        max_y: a.max_y.min(b.max_y),
-    };
-    (out.width() > 0.0 && out.height() > 0.0).then_some(out)
 }

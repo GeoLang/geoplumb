@@ -11,6 +11,7 @@ pub mod cuda;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
 pub mod fgb;
+pub mod fill_nodata;
 #[cfg(feature = "gdal")]
 pub mod gdal;
 #[cfg(feature = "geoparquet")]
@@ -24,9 +25,11 @@ pub mod netcdf;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod points;
+pub mod proximity;
 pub mod raster_vector;
 pub mod reproject;
 mod shapefile_reader;
+pub mod sieve;
 pub mod source;
 pub mod stac;
 mod stored_grid;
@@ -59,6 +62,7 @@ pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
 pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
+pub use fill_nodata::FillNodata;
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
@@ -67,9 +71,11 @@ pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
 pub use points::{IdwGrid, LasSrc};
+pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
 pub use raster_vector::{Contours, Polygonize};
 pub use reproject::{GridResampling, Reproject};
 pub use shapefile_reader::read_shapefile;
+pub use sieve::{Connectedness, Sieve};
 pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};

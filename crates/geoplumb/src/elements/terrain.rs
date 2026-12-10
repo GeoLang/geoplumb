@@ -16,7 +16,7 @@ use terrano_core::{Raster, SampleGrid, TypedBand};
 
 const HALO_CELLS: f64 = 1.0;
 
-fn single_band() -> CapsSet {
+pub(crate) fn single_band() -> CapsSet {
     CapsSet::one(CapsPattern::Raster(RasterPattern {
         bands: SetField::one(1),
         ..RasterPattern::default()
