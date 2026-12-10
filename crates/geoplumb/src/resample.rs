@@ -2,7 +2,6 @@ use std::f64::consts::PI;
 use std::ops::Range;
 use std::str::FromStr;
 
-use rayon::prelude::*;
 use terrano_core::{Raster, TypedBand};
 
 use crate::bands::{RasterBands, finite_value, narrowed_like, picked};
@@ -453,6 +452,33 @@ fn footprint_value(
     }
 }
 
+const CELLS_PER_THREAD: usize = 4096;
+
+pub(crate) fn mapped_in_parallel<S, T: Clone + Default + Send>(
+    count: usize,
+    scratch: impl Fn() -> S + Sync,
+    value: impl Fn(&mut S, usize) -> T + Sync,
+) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(count.div_ceil(CELLS_PER_THREAD))
+        .max(1);
+    let band_length = count.div_ceil(threads).max(1);
+    let mut values = vec![T::default(); count];
+    std::thread::scope(|scope| {
+        for (band, slots) in values.chunks_mut(band_length).enumerate() {
+            let (scratch, value) = (&scratch, &value);
+            scope.spawn(move || {
+                let mut scratch = scratch();
+                for (index, slot) in (band * band_length..).zip(slots) {
+                    *slot = value(&mut scratch, index);
+                }
+            });
+        }
+    });
+    values
+}
+
 pub(crate) fn resampled_bands(
     resampling: Resampling,
     input: &RasterChunk,
@@ -462,10 +488,11 @@ pub(crate) fn resampled_bands(
     to_input_pixel: impl Fn(f64, f64) -> Option<(f64, f64)> + Sync,
 ) -> Vec<TypedBand> {
     let centers = || -> Vec<Option<(f64, f64)>> {
-        (0..cols * rows)
-            .into_par_iter()
-            .map(|index| to_input_pixel((index % cols) as f64 + 0.5, (index / cols) as f64 + 0.5))
-            .collect()
+        mapped_in_parallel(
+            cols * rows,
+            || (),
+            |_, index| to_input_pixel((index % cols) as f64 + 0.5, (index / cols) as f64 + 0.5),
+        )
     };
     let bands = input.bands.bands().iter();
     match resampling {
@@ -486,31 +513,28 @@ pub(crate) fn resampled_bands(
             bands
                 .map(|band| {
                     let cells = band.to_raster();
-                    let values = centers
-                        .par_iter()
-                        .map_init(
-                            || (Vec::new(), Vec::new()),
-                            |weights, center| {
-                                center
-                                    .filter(|&center| center_value(&cells, center).is_some())
-                                    .and_then(|center| {
-                                        kernel_value(kernel, &cells, scale, center, weights)
-                                    })
-                                    .unwrap_or(f64::NAN)
-                            },
-                        )
-                        .collect();
+                    let values = mapped_in_parallel(
+                        centers.len(),
+                        || (Vec::new(), Vec::new()),
+                        |weights, index| {
+                            centers[index]
+                                .filter(|&center| center_value(&cells, center).is_some())
+                                .and_then(|center| {
+                                    kernel_value(kernel, &cells, scale, center, weights)
+                                })
+                                .unwrap_or(f64::NAN)
+                        },
+                    );
                     narrowed_like(band, cols, rows, cell_size, values)
                 })
                 .collect()
         }
         Resampling::Footprint(footprint) => {
-            let corners: Vec<Option<(f64, f64)>> = (0..(cols + 1) * (rows + 1))
-                .into_par_iter()
-                .map(|index| {
-                    to_input_pixel((index % (cols + 1)) as f64, (index / (cols + 1)) as f64)
-                })
-                .collect();
+            let corners = mapped_in_parallel(
+                (cols + 1) * (rows + 1),
+                || (),
+                |_, index| to_input_pixel((index % (cols + 1)) as f64, (index / (cols + 1)) as f64),
+            );
             bands
                 .map(|band| {
                     let counting = match band {
@@ -521,9 +545,10 @@ pub(crate) fn resampled_bands(
                         _ => ModeCounting::List,
                     };
                     let cells = band.to_raster();
-                    let values = (0..cols * rows)
-                        .into_par_iter()
-                        .map(|index| {
+                    let values = mapped_in_parallel(
+                        cols * rows,
+                        || (),
+                        |_, index| {
                             let (column, row) = (index % cols, index / cols);
                             let top_left = corners[row * (cols + 1) + column];
                             let bottom_right = corners[(row + 1) * (cols + 1) + column + 1];
@@ -539,8 +564,8 @@ pub(crate) fn resampled_bands(
                                     )
                                 })
                                 .unwrap_or(f64::NAN)
-                        })
-                        .collect();
+                        },
+                    );
                     narrowed_like(band, cols, rows, cell_size, values)
                 })
                 .collect()
@@ -612,14 +637,15 @@ pub(crate) fn resampled_band(
         }),
         ValueKind::Continuous => {
             let raster = band.to_raster();
-            let values = (0..grid.cols * grid.rows)
-                .into_par_iter()
-                .map(|index| {
+            let values = mapped_in_parallel(
+                grid.cols * grid.rows,
+                || (),
+                |_, index| {
                     point(index)
                         .and_then(|(x, y)| sample_bilinear(&raster, chunk, x, y))
                         .unwrap_or(raster.nodata)
-                })
-                .collect();
+                },
+            );
             narrowed_like(band, grid.cols, grid.rows, grid.cell_size, values)
         }
     }

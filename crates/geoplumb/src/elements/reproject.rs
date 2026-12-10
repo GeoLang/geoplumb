@@ -8,12 +8,13 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::Transform;
 use crate::error::{Error, Result};
-use crate::resample::{OutputGrid, Resampling, ScaleWindow, resampled_band, resampled_bands};
+use crate::resample::{
+    OutputGrid, Resampling, ScaleWindow, mapped_in_parallel, resampled_band, resampled_bands,
+};
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
 use projicio_core::iso19111::operation::ParameterValue;
-use rayon::prelude::*;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -269,9 +270,10 @@ pub(crate) fn warp_to_grid(
     let cols = (out.bbox.width() / res).round() as usize;
     let rows = (out.bbox.height() / res).round() as usize;
     // gdal's warp kernel leaves pixels whose center fails to transform at nodata
-    let src_pts: Vec<Option<(f64, f64)>> = (0..cols * rows)
-        .into_par_iter()
-        .map(|index| {
+    let src_pts = mapped_in_parallel(
+        cols * rows,
+        || (),
+        |_, index| {
             let (row, col) = (index / cols, index % cols);
             let center = Coord3d::new(
                 out.bbox.min_x + (col as f64 + 0.5) * res,
@@ -283,8 +285,8 @@ pub(crate) fn warp_to_grid(
                 .ok()
                 .filter(|point| !point.x.is_nan() && !point.y.is_nan())
                 .map(|point| (point.x, point.y))
-        })
-        .collect();
+        },
+    );
     let center_x = (out.bbox.min_x + out.bbox.max_x) / 2.0;
     let center_y = (out.bbox.min_y + out.bbox.max_y) / 2.0;
     let grid = OutputGrid {
