@@ -774,8 +774,12 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
 
 - [x] 12.1 OpenFileGDB: Esri file geodatabase (`.gdb`) vector read, the
       format GDAL reads without the Esri SDK.
-- [ ] 12.2 OSM: `.osm.pbf` read into GDAL's `points`, `lines`,
+- [x] 12.2 OSM: `.osm.pbf` read into GDAL's `points`, `lines`,
       `multilinestrings`, `multipolygons` and `other_relations` layers.
+      Built: the `osm` source and `geoplumb info` on an `.osm.pbf`, read
+      whole at startup through osmpbf 0.3.8, with the layers, fields, area
+      rules and ring nesting of GDAL's default `osmconf.ini`. `.osm` XML is
+      not read.
 - [x] 12.3 SRTMHGT: `.hgt` elevation tiles, 1 and 3 arc-second.
 - [x] 12.4 EHdr: `.bil`, `.bip` and `.bsq` with an Esri `.hdr`, next to the
       ENVI reader.

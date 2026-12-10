@@ -191,7 +191,7 @@ enum Command {
     )]
     Info {
         #[arg(
-            help = "a COG terrano reads, an AAIGrid, .xyz, ENVI data file, HFA .img, SRTM .hgt or EHdr data file, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .gdb, .fgb, .kml, .kmz or .csv, or PG:<connection string>"
+            help = "a COG terrano reads, an AAIGrid, .xyz, ENVI data file, HFA .img, SRTM .hgt or EHdr data file, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .gdb, .fgb, .kml, .kmz, .osm.pbf or .csv, or PG:<connection string>"
         )]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]

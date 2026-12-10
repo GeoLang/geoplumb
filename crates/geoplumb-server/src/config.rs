@@ -11,7 +11,7 @@ use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
-    ItemMask, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
+    ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use serde::Deserialize;
@@ -206,6 +206,11 @@ pub enum SourceConfig {
     Kml {
         path: PathBuf,
         layer: Option<String>,
+    },
+    // one of the five layers gdal's OSM driver reads from an .osm.pbf, read whole at startup
+    Osm {
+        path: PathBuf,
+        layer: OsmLayer,
     },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
@@ -1499,6 +1504,7 @@ impl SourceConfig {
             | SourceConfig::Filegdb { .. }
             | SourceConfig::Flatgeobuf { .. }
             | SourceConfig::Kml { .. }
+            | SourceConfig::Osm { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }
