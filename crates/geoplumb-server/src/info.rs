@@ -7,8 +7,8 @@ use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
 use geoplumb::elements::{
     FeatureQuery, FlatgeobufSrc, GpkgSrc, PostgisLayer, PostgisSrc, RasterFile, RasterFileFormat,
-    VrtDataset, feature_tables, filegdb_layers, geometry_tables, read_csv, read_filegdb_layer,
-    read_kml, read_shapefile,
+    VectorTileFormat, VrtDataset, feature_tables, filegdb_layers, geometry_tables, read_csv,
+    read_filegdb_layer, read_kml, read_shapefile, vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
@@ -160,6 +160,27 @@ fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, Str
     Ok(lines.join("\n") + "\n")
 }
 
+fn vector_tile_info(path: &Path, format: VectorTileFormat) -> Result<String, String> {
+    let layers = vector_tile_layers(path, format).map_err(|e| e.to_string())?;
+    let summaries: Vec<String> = layers
+        .iter()
+        .map(|layer| {
+            summary_text(
+                &layer.name,
+                layer.ogr_geometry_type,
+                layer.features,
+                layer.extent,
+                Some(&Crs::web_mercator()),
+                layer
+                    .ogr_field_types
+                    .iter()
+                    .map(|(name, kind)| (name.as_str(), *kind)),
+            )
+        })
+        .collect();
+    Ok(summaries.join("\n"))
+}
+
 fn postgis_info(connection: &str) -> Result<String, String> {
     let summaries = geometry_tables(connection)
         .and_then(|tables| {
@@ -204,7 +225,16 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
+    // gdal's MVT driver opens a directory named for a zoom level as a tileset
+    let zoom_directory = path.is_dir()
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.parse::<u8>().is_ok());
     match (extension.as_deref(), csv_coordinates) {
+        (_, None) if zoom_directory => vector_tile_info(path, VectorTileFormat::Mvt),
+        (Some("mbtiles"), None) => vector_tile_info(path, VectorTileFormat::Mbtiles),
+        (Some("pmtiles"), None) => vector_tile_info(path, VectorTileFormat::Pmtiles),
         (Some("csv"), Some((x, y))) => {
             let collection = read_csv(path, x, y).map_err(|e| e.to_string())?;
             Ok(layer_summary(stem()?, &collection, None))

@@ -779,7 +779,15 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
 - [x] 12.3 SRTMHGT: `.hgt` elevation tiles, 1 and 3 arc-second.
 - [x] 12.4 EHdr: `.bil`, `.bip` and `.bsq` with an Esri `.hdr`, next to the
       ENVI reader.
-- [ ] 12.5 MVT, MBTiles and PMTiles vector tile read.
+- [x] 12.5 MVT, MBTiles and PMTiles vector tile read.
+      Built: `VectorTileSrc` and the `mvt`, `mbtiles` and `pmtiles` layer
+      sources over the `pmtiles` crate, rusqlite and a protobuf reader of
+      its own, at GDAL's default zoom, each tile's copy of a feature
+      clipped to its tile and numbered with GDAL's FID, fields and types
+      from `vector_layers` and tilestats. A pull decodes only the tiles
+      under its window. `geoplumb info` on tilesets. Proof: 15 layers and
+      19491 features of GDAL and tippecanoe tilesets equal OGR's read, and
+      129 polygons keep a part GDAL's clip loses.
 - [ ] 12.6 GPX and GML read, GML being what a WFS source needs.
 - [ ] 12.7 DXF read.
 - [ ] 12.8 MapInfo TAB and MIF read.

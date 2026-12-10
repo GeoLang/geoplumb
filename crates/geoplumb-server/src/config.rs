@@ -318,6 +318,19 @@ pub enum SourceConfig {
     Hfa(RasterFileConfig),
     Srtmhgt(RasterFileConfig),
     Ehdr(RasterFileConfig),
+    // vector tiles at the zoom level gdal reads: `path` names a zoom level directory of an mvt
+    // tileset, or an .mbtiles or .pmtiles file, read at its maximum zoom. layer may be left out
+    // when the tileset holds one
+    Mvt(VectorTileConfig),
+    Mbtiles(VectorTileConfig),
+    Pmtiles(VectorTileConfig),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VectorTileConfig {
+    pub path: PathBuf,
+    pub layer: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1516,7 +1529,10 @@ impl SourceConfig {
             | SourceConfig::Envi(_)
             | SourceConfig::Hfa(_)
             | SourceConfig::Srtmhgt(_)
-            | SourceConfig::Ehdr(_) => None,
+            | SourceConfig::Ehdr(_)
+            | SourceConfig::Mvt(_)
+            | SourceConfig::Mbtiles(_)
+            | SourceConfig::Pmtiles(_) => None,
             SourceConfig::Stac {
                 api,
                 collection,

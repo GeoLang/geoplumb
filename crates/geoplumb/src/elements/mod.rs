@@ -23,6 +23,7 @@ pub mod hydrology;
 pub mod kml;
 pub mod live;
 pub mod mosaic;
+mod mvt_tile;
 pub mod netcdf;
 #[cfg(feature = "onnx")]
 pub mod onnx;
@@ -45,6 +46,7 @@ pub mod time_stack;
 pub mod translate;
 pub mod vec_ops;
 pub mod vector;
+pub mod vector_tile;
 pub mod viewshed;
 pub mod vrt;
 #[cfg(feature = "wgpu")]
@@ -99,6 +101,7 @@ pub use time_stack::TimeStack;
 pub use translate::{LinearScale, OutputNodata, Translate, TranslateOptions};
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
 pub use vector::{Burn, Rasterize, VecSrc};
+pub use vector_tile::{VectorTileFormat, VectorTileLayer, VectorTileSrc, vector_tile_layers};
 pub use viewshed::Viewshed;
 pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc};
 pub use where_clause::WhereClause;
