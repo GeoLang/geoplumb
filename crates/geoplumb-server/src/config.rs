@@ -265,6 +265,12 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
     },
+    // a JPEG 2000 file, .jp2 or .j2k, read window by window, in a server built with the jp2 feature
+    Jp2 {
+        path: PathBuf,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
+    },
     // web mercator tiles from a url with {z}, {x} and {y}, or {-y} for rows counted from the
     // south. bands defaults to 3, as in gdal's WMS driver
     #[serde(rename = "xyz_tiles")]
@@ -970,6 +976,9 @@ pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
 pub(crate) const GDAL_NOT_BUILT: &str =
     "the gdal source needs a server built with the gdal feature, this one was built without it";
 
+pub(crate) const JP2_NOT_BUILT: &str =
+    "the jp2 source needs a geoplumb built with the jp2 feature, this one was built without it";
+
 pub(crate) const CLASSIFIER_IN_INPUT: &str =
     "a classifier trains on the layer's chain, so it goes in the layer's own ops, after the fanin";
 
@@ -1086,6 +1095,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Gdal { .. } if cfg!(not(feature = "gdal")) => {
             return Err(GDAL_NOT_BUILT.into());
+        }
+        SourceConfig::Jp2 { .. } if cfg!(not(feature = "jp2")) => {
+            return Err(JP2_NOT_BUILT.into());
         }
         SourceConfig::Netcdf { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(NETCDF_NEEDS_ONE_LOCATION.into());
@@ -1505,6 +1517,7 @@ impl SourceConfig {
             | SourceConfig::Netcdf { .. }
             | SourceConfig::Zarr { .. }
             | SourceConfig::Vrt { .. }
+            | SourceConfig::Jp2 { .. }
             | SourceConfig::XyzTiles { .. }
             | SourceConfig::Wmts { .. }
             | SourceConfig::Wms { .. }

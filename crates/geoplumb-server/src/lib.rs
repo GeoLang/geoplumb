@@ -41,6 +41,8 @@ use geoplumb::caps::{BandDtypes, ValueKind};
 use geoplumb::elements::GdalSrc;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
+#[cfg(feature = "jp2")]
+use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
@@ -161,7 +163,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, `postgis`, `postgis_raster`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1153,6 +1155,23 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
+        #[cfg(feature = "jp2")]
+        SourceConfig::Jp2 { path, value_kind } => {
+            let src =
+                Jp2Src::open(path, ValueKind::from(*value_kind)).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "jp2",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        #[cfg(not(feature = "jp2"))]
+        SourceConfig::Jp2 { .. } => Err(config::JP2_NOT_BUILT.into()),
         SourceConfig::XyzTiles {
             url,
             max_zoom,

@@ -657,8 +657,21 @@ readers.
       `--bbox` and `-clipsrc` `vec_clip`. In a projected CRS geoplumb keeps
       its tile cut points on the projected curve, up to 0.3% of a
       country's area away from ogr2ogr's chords.
-- [ ] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
+- [x] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
       feature binds. One to two weeks.
+      Built: a `jp2` source behind the `jp2` feature, reading `.jp2` and
+      `.j2k` window by window through grokj2k-sys at Grok v21.3.0, u8, u16
+      and i16 bands, georeferencing from the `.aux.xml`, the GeoJP2 box or
+      the GMLJP2 grid in GDAL's order, nodata from the `.aux.xml`, palettes,
+      and GDAL's overviews as resolution levels, and `geoplumb info` on
+      both. GeoJP2 boxes open with geolang-geotiff-reader 0.1.1, which
+      reads a missing SampleFormat as unsigned as TIFF 6.0 says. Proof:
+      `proofs/jp2.sh`, 10 files against JP2OpenJPEG, lossless equal in
+      every cell, lossy within 1 count. Left: world files, MSIG boxes, GML
+      `srsName`s that point into a GML dictionary, rotated grids, image
+      offsets on the reference grid, subsampled and 4:2:0 components, 1 bit
+      alpha promotion, palette alpha, reads over HTTP, and chunks sized to
+      the file's tiles.
 - [x] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.
       Built: a `vrt` source over GeoTIFFs with `SimpleSource` and
       `ComplexSource` (`NODATA`, `ScaleOffset`, `ScaleRatio`), choosing

@@ -19,6 +19,7 @@ allow = [
     "Unicode-DFS-2016",
     "Zlib",
     "AGPL-3.0-or-later",
+    "AGPL-3.0-only",
     "OpenSSL",
     "CC0-1.0",
     "MPL-2.0",
@@ -52,5 +53,6 @@ allow-git = [
     "https://github.com/GeoLang/geotiff-reader",
     "https://github.com/GeoLang/copc-rust.git",
     "https://github.com/georust/gdal",
+    "https://github.com/GrokImageCompression/grok.git",
 ]
 

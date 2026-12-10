@@ -87,7 +87,7 @@ fn format_of_gdal_type(name: &str) -> std::result::Result<SampleFormat, String> 
         .ok_or_else(|| format!("dataType {name} is not read, only Byte, Int8, UInt16, Int16, UInt32, Int32, Float32 and Float64"))
 }
 
-fn number(text: &str, what: &str) -> std::result::Result<f64, String> {
+pub(crate) fn number(text: &str, what: &str) -> std::result::Result<f64, String> {
     text.trim()
         .parse()
         .map_err(|_| format!("{what} {text:?} is not a number"))
@@ -248,6 +248,48 @@ fn parse_band(node: &Element, vrt_directory: &Path) -> std::result::Result<VrtBa
     })
 }
 
+pub(crate) fn geotransform_numbers(text: &str) -> std::result::Result<[f64; 6], String> {
+    let numbers = text
+        .split(',')
+        .map(|part| number(part, "GeoTransform"))
+        .collect::<std::result::Result<Vec<f64>, String>>()?;
+    numbers
+        .try_into()
+        .map_err(|_| format!("GeoTransform {text:?} is not six numbers"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SquarePixelGrid {
+    pub(crate) origin_x: f64,
+    pub(crate) origin_y: f64,
+    pub(crate) pixel_size: f64,
+}
+
+pub(crate) fn square_pixel_grid(
+    [
+        origin_x,
+        pixel_width,
+        row_rotation,
+        origin_y,
+        column_rotation,
+        pixel_height,
+    ]: [f64; 6],
+) -> std::result::Result<SquarePixelGrid, String> {
+    if row_rotation != 0.0 || column_rotation != 0.0 {
+        return Err("a rotated GeoTransform is not read".into());
+    }
+    if !(pixel_width > 0.0 && (pixel_width + pixel_height).abs() <= 1e-9 * pixel_width) {
+        return Err(format!(
+            "pixels {pixel_width} by {pixel_height} are not square and north up, and geoplumb reads square pixels"
+        ));
+    }
+    Ok(SquarePixelGrid {
+        origin_x,
+        origin_y,
+        pixel_size: pixel_width,
+    })
+}
+
 fn parse_dataset(text: &str, vrt_directory: &Path) -> std::result::Result<VrtDataset, String> {
     let document = parse_xml(text)?;
     let root = document
@@ -272,31 +314,7 @@ fn parse_dataset(text: &str, vrt_directory: &Path) -> std::result::Result<VrtDat
         .child("GeoTransform")
         .map(|geotransform| geotransform.text.as_str())
         .ok_or("the VRT has no GeoTransform")?;
-    let geotransform = geotransform_text
-        .split(',')
-        .map(|part| number(part, "GeoTransform"))
-        .collect::<std::result::Result<Vec<f64>, String>>()?;
-    let &[
-        origin_x,
-        pixel_width,
-        row_rotation,
-        origin_y,
-        column_rotation,
-        pixel_height,
-    ] = geotransform.as_slice()
-    else {
-        return Err(format!(
-            "GeoTransform {geotransform_text:?} is not six numbers"
-        ));
-    };
-    if row_rotation != 0.0 || column_rotation != 0.0 {
-        return Err("a rotated GeoTransform is not read".into());
-    }
-    if !(pixel_width > 0.0 && (pixel_width + pixel_height).abs() <= 1e-9 * pixel_width) {
-        return Err(format!(
-            "pixels {pixel_width} by {pixel_height} are not square and north up, and geoplumb reads square pixels"
-        ));
-    }
+    let grid = square_pixel_grid(geotransform_numbers(geotransform_text)?)?;
     let bands: Vec<VrtBand> = root
         .children_named("VRTRasterBand")
         .map(|node| parse_band(node, vrt_directory))
@@ -308,9 +326,9 @@ fn parse_dataset(text: &str, vrt_directory: &Path) -> std::result::Result<VrtDat
         columns: size_attribute(root, "rasterXSize")?,
         rows: size_attribute(root, "rasterYSize")?,
         crs,
-        origin_x,
-        origin_y,
-        pixel_size: pixel_width,
+        origin_x: grid.origin_x,
+        origin_y: grid.origin_y,
+        pixel_size: grid.pixel_size,
         bands,
     })
 }
