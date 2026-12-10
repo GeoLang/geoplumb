@@ -186,11 +186,11 @@ enum Command {
         output: PathBuf,
     },
     #[command(
-        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
+        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the same without compression and overviews for an AAIGrid, XYZ, ENVI or HFA raster, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
     )]
     Info {
         #[arg(
-            help = "a COG terrano reads, or a .geojson, .gpkg, .parquet, .shp, .fgb, .kml, .kmz or .csv"
+            help = "a COG terrano reads, an AAIGrid, .xyz, ENVI data file or HFA .img, or a .geojson, .gpkg, .parquet, .shp, .fgb, .kml, .kmz or .csv"
         )]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]
