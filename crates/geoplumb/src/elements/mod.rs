@@ -66,7 +66,7 @@ pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
-pub use points::{IdwGrid, LasSrc};
+pub use points::{GridAlgorithm, IdwGrid, LasSrc, PointGrid, SearchEllipse};
 pub use raster_vector::{Contours, Polygonize};
 pub use reproject::{GridResampling, Reproject};
 pub use shapefile_reader::read_shapefile;

@@ -26,6 +26,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
+| `grid.sh` | the `grid` op's `nearest`, `average`, `invdistnn` and `linear` against `gdal_grid -a` on 250000 points at random spots in UTM 32N with Copernicus heights, read from a LAS file and from GeoJSON |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |
 | `resampling.sh` | `geoplumb run --resampling` against `gdalwarp -r` for all ten methods, in EPSG:4326 at 2.5 arcseconds and in UTM 32N, on float32, int16 and float32 with nodata |
@@ -40,4 +41,4 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 
-`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, and `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver. On a build without them the run fails at the layer file.
+`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver, and `grid.sh` one with the `grid` op. On a build without them the run fails at the layer file.
