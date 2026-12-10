@@ -36,4 +36,7 @@ fetch "$oisst_url/oisst-avhrr-v02r01.20240103.nc" "${oisst_days[2]}" \
 # an era5 monthly 2 m temperature crop as cfgrib writes it, from gdal's netcdf driver tests
 fetch https://raw.githubusercontent.com/OSGeo/gdal/70c2c234407de095ed9c36654def88e53566f1e0/autotest/gdrivers/data/netcdf/era5_t2m.nc \
   "$era5" e997d4885dd037498e93bc42055e1adc0b0d269b35d1fda9e608df28e76bc956
+# geofabrik's openstreetmap extract of liechtenstein of 2026-12-09
+fetch https://download.geofabrik.de/europe/liechtenstein/liechtenstein-261209.osm.pbf \
+  "$liechtenstein" a4e1ad4f736e85258f4a528bfb0304aff239954015b3c4f2d7d80447be843f10
 echo "inputs in $GEOPLUMB_PROOF_DATA"

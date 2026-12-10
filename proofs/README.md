@@ -12,7 +12,7 @@ proofs/fetch.sh
 proofs/cutline.sh
 ```
 
-`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, three NOAA OISST days and an ERA5 crop, about 195 MB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch. `netcdf4.sh` also reads one OISST file from NCEI over HTTP, and needs uv to run h5py.
+`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, three NOAA OISST days, an ERA5 crop and Geofabrik's OpenStreetMap extract of Liechtenstein, about 199 MB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch. `netcdf4.sh` also reads one OISST file from NCEI over HTTP, and needs uv to run h5py.
 
 Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and ends with `PROOF PASS`, `PROOF FAIL` or `INCONCLUSIVE`. It exits 0 only on `PROOF PASS`. `INCONCLUSIVE` means an input did not have the property the comparison depends on, such as a GDAL file that is not striped.
 
@@ -45,6 +45,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `flatgeobuf.sh` | the `flatgeobuf` source, `.fgb` output and `geoplumb info` on a `.fgb` against `ogr2ogr -f FlatGeobuf`, `gdal_contour -f FlatGeobuf`, OGR's read with and without a spatial filter, and `ogrinfo -so -al` |
 | `filegdb.sh` | the `filegdb` source and `geoplumb info` on file geodatabases ogr2ogr, gdal_contour and ogr write: natural earth countries with deleted rows, their centroids, 1:10m provinces with a deleted 1024 row block, a utm layer, contour lines, layers of every field type gdal writes in plain, arcgis pro 3.2, utf-16 and 6 byte offset layouts, and points at object ids that leave whole blocks out, against ogr's read of every feature, field and geometry |
 | `kml.sh` | the `kml` source on a KML, a KMZ and nested folders, `.kml` output and `geoplumb info` on a `.kml` against `ogr2ogr -f KML`, OGR's LIBKML and KML drivers, and `ogrinfo -so -al` |
+| `osm.sh` | the `osm` source's five layers and `geoplumb info` on Geofabrik's Liechtenstein `.osm.pbf` against `ogr2ogr` and `ogrinfo -so -al` with GDAL's default `osmconf.ini`, every feature, field and geometry |
 | `netcdf4.sh` | the `netcdf` source on NetCDF-4 and plain HDF5 files, local and over HTTP, against `gdal_translate NETCDF:"file":var -unscale` |
 | `raster-formats.sh` | the `aaigrid`, `xyz`, `envi`, `hfa`, `srtmhgt` and `ehdr` sources and `geoplumb info` on files `gdal_translate -of AAIGrid`, `XYZ`, `ENVI`, `HFA`, `SRTMHGT` and `EHdr` writes from the DEM and WorldCover, an XYZ with missing points, BIL and BIP ENVI, run-length compressed HFA, a zipped SRTM tile, a byte SRTM tile and EHdr rewritten big-endian BSQ and BIP, against GDAL's read of every cell |
 | `geoparquet.sh` | `geoplumb info` on GeoParquet against `ogrinfo -so -al`, the `geoparquet` source against OGR's read, `.parquet` output against OGR's read of the source, and a windowed read over HTTP against `ogr2ogr -spat`, with the row groups it fetches |

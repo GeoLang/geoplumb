@@ -26,6 +26,7 @@ pub mod mosaic;
 pub mod netcdf;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+pub mod osm;
 pub mod points;
 pub mod postgis;
 pub mod postgis_raster;
@@ -82,6 +83,7 @@ pub use kml::{KmlLayer, read_kml, write_kml};
 pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
+pub use osm::{OsmFile, OsmLayer, read_osm};
 pub use points::{GridAlgorithm, IdwGrid, LasSrc, PointGrid, SearchEllipse};
 pub use postgis::{FeatureQuery, GeometryTable, PostgisLayer, PostgisSrc, geometry_tables};
 pub use postgis_raster::PostgisRasterSrc;

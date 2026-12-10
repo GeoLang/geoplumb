@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="hand written">
+  <bounds minlat="47.09" minlon="9.49" maxlat="47.2" maxlon="9.6"/>
+  <node id="1" version="1" lat="47.1" lon="9.5">
+    <tag k="name" v="Fountain"/>
+    <tag k="amenity" v="fountain"/>
+  </node>
+  <node id="2" version="1" lat="47.1" lon="9.51">
+    <tag k="source" v="survey"/>
+    <tag k="created_by" v="JOSM"/>
+  </node>
+  <node id="3" version="1" lat="47.1" lon="9.52">
+    <tag k="note" v="check"/>
+  </node>
+  <node id="4" version="1" lat="47.11" lon="9.5"/>
+  <node id="5" version="1" lat="47.11" lon="9.51"/>
+  <node id="6" version="1" lat="47.115" lon="9.52"/>
+  <node id="20" version="1" lat="47.12" lon="9.5"/>
+  <node id="21" version="1" lat="47.12" lon="9.501"/>
+  <node id="22" version="1" lat="47.121" lon="9.501"/>
+  <node id="23" version="1" lat="47.121" lon="9.5"/>
+  <node id="24" version="1" lat="47.13" lon="9.5"/>
+  <node id="25" version="1" lat="47.13" lon="9.51"/>
+  <node id="26" version="1" lat="47.14" lon="9.505"/>
+  <node id="40" version="1" lat="47.15" lon="9.5"/>
+  <node id="41" version="1" lat="47.15" lon="9.54"/>
+  <node id="42" version="1" lat="47.19" lon="9.54"/>
+  <node id="43" version="1" lat="47.19" lon="9.5"/>
+  <node id="44" version="1" lat="47.16" lon="9.51"/>
+  <node id="45" version="1" lat="47.16" lon="9.52"/>
+  <node id="46" version="1" lat="47.17" lon="9.515"/>
+  <node id="50" version="1" lat="47.1" lon="9.55"/>
+  <node id="51" version="1" lat="47.1" lon="9.56"/>
+  <node id="52" version="1" lat="47.11" lon="9.555"/>
+  <way id="10" version="1">
+    <nd ref="4"/>
+    <nd ref="5"/>
+    <nd ref="6"/>
+    <tag k="highway" v="primary"/>
+    <tag k="name" v="Main Street"/>
+    <tag k="bridge" v="yes"/>
+    <tag k="layer" v="1"/>
+    <tag k="description" v="say &quot;hi&quot; \o/"/>
+  </way>
+  <way id="11" version="1">
+    <nd ref="20"/>
+    <nd ref="21"/>
+    <nd ref="22"/>
+    <nd ref="23"/>
+    <nd ref="20"/>
+    <tag k="building" v="yes"/>
+    <tag k="source" v="survey"/>
+  </way>
+  <way id="12" version="1">
+    <nd ref="24"/>
+    <nd ref="25"/>
+    <nd ref="26"/>
+    <nd ref="24"/>
+    <tag k="leisure" v="park"/>
+    <tag k="area" v="no"/>
+  </way>
+  <way id="30" version="1">
+    <nd ref="40"/>
+    <nd ref="41"/>
+    <nd ref="42"/>
+  </way>
+  <way id="31" version="1">
+    <nd ref="40"/>
+    <nd ref="43"/>
+    <nd ref="42"/>
+  </way>
+  <way id="32" version="1">
+    <nd ref="44"/>
+    <nd ref="45"/>
+    <nd ref="46"/>
+    <nd ref="44"/>
+  </way>
+  <way id="33" version="1">
+    <nd ref="50"/>
+    <nd ref="51"/>
+    <nd ref="52"/>
+    <nd ref="50"/>
+    <tag k="natural" v="water"/>
+    <tag k="name" v="Pond"/>
+    <tag k="fixme" v="check depth"/>
+  </way>
+  <relation id="100" version="1">
+    <member type="way" ref="30" role="outer"/>
+    <member type="way" ref="31" role="outer"/>
+    <member type="way" ref="32" role="inner"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="landuse" v="forest"/>
+    <tag k="name" v="Wood"/>
+    <tag k="leaf_type" v="mixed"/>
+  </relation>
+  <relation id="101" version="1">
+    <member type="way" ref="33" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="created_by" v="JOSM"/>
+  </relation>
+  <relation id="102" version="1">
+    <member type="node" ref="1" role="stop"/>
+    <member type="way" ref="10" role=""/>
+    <tag k="type" v="route"/>
+    <tag k="route" v="bus"/>
+    <tag k="name" v="Line 1"/>
+  </relation>
+  <relation id="103" version="1">
+    <member type="node" ref="1" role=""/>
+    <member type="way" ref="11" role=""/>
+    <member type="way" ref="10" role=""/>
+    <member type="relation" ref="102" role=""/>
+    <tag k="type" v="site"/>
+    <tag k="name" v="Campus"/>
+  </relation>
+  <relation id="104" version="1">
+    <member type="way" ref="999" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="landuse" v="meadow"/>
+  </relation>
+</osm>

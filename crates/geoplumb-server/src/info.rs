@@ -6,9 +6,9 @@ use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometry_envelope};
 use geoplumb::elements::{
-    FeatureQuery, FlatgeobufSrc, GpkgSrc, PostgisLayer, PostgisSrc, RasterFile, RasterFileFormat,
-    VrtDataset, feature_tables, filegdb_layers, geometry_tables, read_csv, read_filegdb_layer,
-    read_kml, read_shapefile,
+    FeatureQuery, FlatgeobufSrc, GpkgSrc, OsmLayer, PostgisLayer, PostgisSrc, RasterFile,
+    RasterFileFormat, VrtDataset, feature_tables, filegdb_layers, geometry_tables, read_csv,
+    read_filegdb_layer, read_kml, read_osm, read_shapefile,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
@@ -274,6 +274,23 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                         geometries_extent(geometries),
                         Some(&Crs::wgs84()),
                         fields,
+                    )
+                })
+                .collect();
+            Ok(summaries.join("\n"))
+        }
+        (Some("pbf"), None) => {
+            let file = read_osm(path).map_err(|e| e.to_string())?;
+            let summaries: Vec<String> = OsmLayer::ALL
+                .into_iter()
+                .map(|layer| {
+                    summary_text(
+                        layer.name(),
+                        layer.ogr_geometry_type(),
+                        file.layer(layer).features.len() as u64,
+                        file.extent,
+                        Some(&Crs::wgs84()),
+                        layer.ogr_field_types(),
                     )
                 })
                 .collect();
