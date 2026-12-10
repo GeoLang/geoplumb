@@ -2,6 +2,7 @@
 
 ## 2026-12-10
 
+- `rasterize` burns a point on a chunk's top edge, which topoi dropped when `(y - min_y) / cell` rounded up to the chunk's row count. topoi-core is at 0c6c777. `proofs/rasterize.sh` compares polygons, lines with `-at` and 20000 points with gdal_rasterize 3.13.3, every cell equal
 - `slope` and `aspect` compute as `gdaldem slope` and `gdaldem aspect` do, in float on a float32 copy of the window, where they ran terrano's float64 kernels, so both equal gdaldem's in every cell. `slope` on a geographic input scales degrees to metres at the latitude of its extent's centre as `hillshade` does, where it divided metres of height by degrees and came out near 90 degrees everywhere. `Slope` has fields now, `Slope::default()` builds it, and `gdaldem_aspect` is public. `proofs/slope-aspect.sh` compares both with gdaldem 3.13.3 in EPSG:4326 and UTM 32N
 
 ## 2026-12-09
