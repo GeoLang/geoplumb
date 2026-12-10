@@ -16,7 +16,7 @@ use axum::http::{Request, StatusCode};
 use geoplumb::caps::ValueKind;
 use geoplumb_server::config::{
     BinaryOpConfig, BurnConfig, ColorSelectionConfig, Config, FaninConfig, FocalOpConfig,
-    LayerConfig, OpConfig, SourceConfig, UnaryOpConfig, ValueKindConfig,
+    GridConfig, LayerConfig, OpConfig, SourceConfig, UnaryOpConfig, ValueKindConfig,
 };
 use geoplumb_server::{Layer, parse_time, router};
 use jung_mvt::{AttributeValue, TileGeometry, VectorLayer, decode_tile};
@@ -2177,6 +2177,92 @@ kind = "idw"
         "gray = { min = 0.0, max = 300.0 }\n\n[[layer.op]]",
     );
     Config::parse(&with_range).expect("a named gray range makes it servable");
+}
+
+fn las_grid_layer(grid_fields: &str) -> String {
+    format!(
+        "[[layer]]\nname = \"heights\"\ngray = {{ min = 0.0, max = 1.0 }}\n\
+         source = {{ kind = \"las\", path = \"/a.las\", crs = 3857 }}\n\
+         [[layer.op]]\nkind = \"grid\"\n{grid_fields}"
+    )
+}
+
+#[test]
+fn a_grid_op_grids_a_las_layer_with_gdal_grid_defaults() {
+    let config = Config::parse(&las_grid_layer(
+        "algorithm = \"invdistnn\"\nradius_pixels = 3.0\n",
+    ))
+    .unwrap();
+    match &config.layers[0].ops[..] {
+        [
+            OpConfig::Grid(GridConfig::Invdistnn {
+                power,
+                smoothing_pixels,
+                radius_pixels,
+                maximum_points,
+                minimum_points,
+            }),
+        ] => {
+            assert_eq!(*power, 2.0);
+            assert_eq!(*smoothing_pixels, 0.0);
+            assert_eq!(*radius_pixels, 3.0);
+            assert_eq!(*maximum_points, 12);
+            assert_eq!(*minimum_points, 0);
+        }
+        other => panic!("unexpected ops: {other:?}"),
+    }
+
+    for fields in [
+        "algorithm = \"invdist\"\n",
+        "algorithm = \"nearest\"\nx_radius_pixels = 1.5\ny_radius_pixels = 1.5\n",
+        "algorithm = \"average\"\nx_radius_pixels = 2.0\ny_radius_pixels = 1.0\nangle_degrees = 30.0\n",
+        "algorithm = \"linear\"\nradius_pixels = 0.0\n",
+    ] {
+        Config::parse(&las_grid_layer(fields)).unwrap_or_else(|e| panic!("{fields}: {e}"));
+    }
+}
+
+#[test]
+fn a_grid_op_with_a_search_that_bounds_nothing_is_named_at_parse() {
+    let cases = [
+        (
+            "algorithm = \"nearest\"\nx_radius_pixels = 0.0\ny_radius_pixels = 1.0\n",
+            "x_radius_pixels",
+        ),
+        (
+            "algorithm = \"average\"\nx_radius_pixels = 1.0\ny_radius_pixels = nan\n",
+            "y_radius_pixels",
+        ),
+        (
+            "algorithm = \"invdistnn\"\nradius_pixels = -2.0\n",
+            "radius_pixels",
+        ),
+        (
+            "algorithm = \"invdistnn\"\nradius_pixels = 2.0\nmaximum_points = 0\n",
+            "maximum_points",
+        ),
+        (
+            "algorithm = \"linear\"\nradius_pixels = -1.0\n",
+            "radius_pixels",
+        ),
+        (
+            "algorithm = \"linear\"\nradius_pixels = 1.0\ntriangulation_margin_pixels = 0.0\n",
+            "triangulation_margin_pixels",
+        ),
+        (
+            "algorithm = \"invdist\"\nradius_pixels = 0.0\n",
+            "radius_pixels",
+        ),
+        (
+            "algorithm = \"nearest\"\nx_radius_pixels = 1.0\n",
+            "y_radius_pixels",
+        ),
+        ("algorithm = \"cubic\"\n", "cubic"),
+    ];
+    for (fields, named) in cases {
+        let error = Config::parse(&las_grid_layer(fields)).expect_err(fields);
+        assert!(error.contains(named), "{fields}: {error}");
+    }
 }
 
 const CONTOURS: &str = r#"

@@ -1,7 +1,8 @@
 //! point cloud source and gridder over nubis, the PDAL slot. `LasSrc` holds
 //! a cloud resident and serves tile windows with per-level voxel thinning,
-//! `IdwGrid` is the cross-kind element turning point chunks into rasters
+//! `IdwGrid` and `PointGrid` are the cross-kind elements turning point chunks into rasters
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::bands::RasterBands;
@@ -16,6 +17,8 @@ use crate::spill::Fnv1a;
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use nubis_core::{GridWindow, Point3, PointCloud, idw_window, thin_voxel};
+use spade::handles::{FaceHandle, InnerTag};
+use spade::{DelaunayTriangulation, HasPosition, Point2, PositionInTriangulation, Triangulation};
 use terrano_core::Raster;
 
 const TILE_PX: u32 = 256;
@@ -187,6 +190,42 @@ impl Source for LasSrc {
     }
 }
 
+fn gridded_points_constraint() -> Constraint {
+    Constraint::Derived {
+        input: CapsSet::one(CapsPattern::PointCloud(PointPattern::default())),
+        passthrough: FieldMask {
+            crs: true,
+            chunk_px: true,
+            dtypes: false,
+            bands: false,
+            resolution: false,
+            value_kinds: false,
+        },
+        output: CapsPattern::Raster(RasterPattern {
+            dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
+            bands: SetField::one(1),
+            value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
+            ..RasterPattern::default()
+        }),
+    }
+}
+
+fn single_band_chunk(out: &WindowReq, band: Raster, crs: Crs) -> Chunk {
+    Chunk::Raster(RasterChunk {
+        bands: RasterBands::from_rasters(vec![band]).expect("single band"),
+        bbox: out.bbox,
+        resolution: out.resolution,
+        crs,
+    })
+}
+
+fn cell_counts(out: &WindowReq) -> (usize, usize) {
+    (
+        (out.bbox.width() / out.resolution).round() as usize,
+        (out.bbox.height() / out.resolution).round() as usize,
+    )
+}
+
 /// inverse distance weighted gridding, points in and a single-band raster
 /// out. the search radius is in output pixels so every ladder level greets
 /// a comparable neighborhood
@@ -215,23 +254,7 @@ impl Transform for IdwGrid {
     }
 
     fn constraint(&self) -> Constraint {
-        Constraint::Derived {
-            input: CapsSet::one(CapsPattern::PointCloud(PointPattern::default())),
-            passthrough: FieldMask {
-                crs: true,
-                chunk_px: true,
-                dtypes: false,
-                bands: false,
-                resolution: false,
-                value_kinds: false,
-            },
-            output: CapsPattern::Raster(RasterPattern {
-                dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
-                bands: SetField::one(1),
-                value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
-                ..RasterPattern::default()
-            }),
-        }
+        gridded_points_constraint()
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -248,8 +271,7 @@ impl Transform for IdwGrid {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.points()?;
         let res = out.resolution;
-        let cols = (out.bbox.width() / res).round() as usize;
-        let rows = (out.bbox.height() / res).round() as usize;
+        let (cols, rows) = cell_counts(out);
         // nubis grids bottom-up at cell nodes, so anchor the window at the
         // bottom-left cell center and flip rows into the raster order
         let window = GridWindow {
@@ -276,11 +298,445 @@ impl Transform for IdwGrid {
             }
         }
         let band = Raster::from_vec(cols, rows, data, res, f64::NAN).expect("idw dims");
-        Ok(Chunk::Raster(RasterChunk {
-            bands: RasterBands::from_rasters(vec![band]).expect("single band"),
-            bbox: out.bbox,
-            resolution: res,
-            crs: input.crs.clone(),
-        }))
+        Ok(single_band_chunk(out, band, input.crs.clone()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchEllipse {
+    pub x_radius_pixels: f64,
+    pub y_radius_pixels: f64,
+    pub angle_degrees: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GridAlgorithm {
+    Nearest(SearchEllipse),
+    Average {
+        search: SearchEllipse,
+        minimum_points: usize,
+    },
+    InverseDistanceNearest {
+        power: f64,
+        smoothing_pixels: f64,
+        radius_pixels: f64,
+        maximum_points: usize,
+        minimum_points: usize,
+    },
+    Linear {
+        radius_pixels: f64,
+        triangulation_margin_pixels: f64,
+    },
+}
+
+pub struct PointGrid {
+    algorithm: GridAlgorithm,
+}
+
+impl PointGrid {
+    pub fn new(algorithm: GridAlgorithm) -> Result<PointGrid> {
+        let require = |holds: bool, message: String| {
+            if holds {
+                Ok(())
+            } else {
+                Err(Error::InvalidGraph(message))
+            }
+        };
+        let positive = |name: &str, value: f64| {
+            require(
+                value.is_finite() && value > 0.0,
+                format!("grid {name} has to be positive, got {value}"),
+            )
+        };
+        match algorithm {
+            GridAlgorithm::Nearest(search) | GridAlgorithm::Average { search, .. } => {
+                positive("x_radius_pixels", search.x_radius_pixels)?;
+                positive("y_radius_pixels", search.y_radius_pixels)?;
+                require(
+                    search.angle_degrees.is_finite(),
+                    format!(
+                        "grid angle_degrees has to be finite, got {}",
+                        search.angle_degrees
+                    ),
+                )?;
+            }
+            GridAlgorithm::InverseDistanceNearest {
+                power,
+                smoothing_pixels,
+                radius_pixels,
+                maximum_points,
+                ..
+            } => {
+                positive("radius_pixels", radius_pixels)?;
+                require(
+                    power.is_finite(),
+                    format!("grid power has to be finite, got {power}"),
+                )?;
+                require(
+                    smoothing_pixels.is_finite() && smoothing_pixels >= 0.0,
+                    format!("grid smoothing_pixels has to be zero or more, got {smoothing_pixels}"),
+                )?;
+                require(
+                    maximum_points > 0,
+                    "grid maximum_points has to be at least 1".into(),
+                )?;
+            }
+            GridAlgorithm::Linear {
+                radius_pixels,
+                triangulation_margin_pixels,
+            } => {
+                require(
+                    radius_pixels.is_finite() && radius_pixels >= 0.0,
+                    format!("grid radius_pixels has to be zero or more, got {radius_pixels}"),
+                )?;
+                positive("triangulation_margin_pixels", triangulation_margin_pixels)?;
+            }
+        }
+        Ok(PointGrid { algorithm })
+    }
+
+    fn halo_pixels(&self) -> f64 {
+        match self.algorithm {
+            GridAlgorithm::Nearest(search) | GridAlgorithm::Average { search, .. } => {
+                search.x_radius_pixels.max(search.y_radius_pixels)
+            }
+            GridAlgorithm::InverseDistanceNearest { radius_pixels, .. } => radius_pixels,
+            GridAlgorithm::Linear {
+                radius_pixels,
+                triangulation_margin_pixels,
+            } => radius_pixels.max(triangulation_margin_pixels),
+        }
+    }
+}
+
+struct MapEllipse {
+    x_radius: f64,
+    y_radius: f64,
+    cosine: f64,
+    sine: f64,
+}
+
+impl MapEllipse {
+    fn new(search: SearchEllipse, resolution: f64) -> MapEllipse {
+        let angle = search.angle_degrees.to_radians();
+        MapEllipse {
+            x_radius: search.x_radius_pixels * resolution,
+            y_radius: search.y_radius_pixels * resolution,
+            cosine: angle.cos(),
+            sine: angle.sin(),
+        }
+    }
+
+    fn reach(&self) -> f64 {
+        self.x_radius.max(self.y_radius)
+    }
+
+    fn contains(&self, offset_x: f64, offset_y: f64) -> bool {
+        // GDALGridMovingAverage's ellipse test term for term, so points on the edge fall the same way
+        let rotated_x = offset_x * self.cosine + offset_y * self.sine;
+        let rotated_y = offset_y * self.cosine - offset_x * self.sine;
+        let x_squared = self.x_radius * self.x_radius;
+        let y_squared = self.y_radius * self.y_radius;
+        y_squared * rotated_x * rotated_x + x_squared * rotated_y * rotated_y
+            <= x_squared * y_squared
+    }
+}
+
+struct PointBins<'a> {
+    pitch: f64,
+    bins: HashMap<(i64, i64), Vec<&'a Point3>>,
+}
+
+impl<'a> PointBins<'a> {
+    fn new(points: &'a [Point3], pitch: f64) -> PointBins<'a> {
+        let mut bins: HashMap<(i64, i64), Vec<&'a Point3>> = HashMap::new();
+        for point in points {
+            bins.entry(bin_of(point.x, point.y, 0.0, 0.0, pitch))
+                .or_default()
+                .push(point);
+        }
+        PointBins { pitch, bins }
+    }
+
+    fn near(&self, x: f64, y: f64) -> impl Iterator<Item = &'a Point3> + '_ {
+        let (column, row) = bin_of(x, y, 0.0, 0.0, self.pitch);
+        (row - 1..=row + 1)
+            .flat_map(move |row| (column - 1..=column + 1).map(move |column| (column, row)))
+            .filter_map(move |key| self.bins.get(&key))
+            .flatten()
+            .copied()
+    }
+}
+
+fn position_order(a: &Point3, b: &Point3) -> Ordering {
+    a.x.total_cmp(&b.x)
+        .then(a.y.total_cmp(&b.y))
+        .then(a.z.total_cmp(&b.z))
+}
+
+// a tile's window lists points in another order than the whole cloud, so ties go by position
+fn distance_order(a: &(f64, &Point3), b: &(f64, &Point3)) -> Ordering {
+    a.0.total_cmp(&b.0).then_with(|| position_order(a.1, b.1))
+}
+
+fn nearest_value<'a>(candidates: impl Iterator<Item = &'a Point3>, x: f64, y: f64) -> f64 {
+    candidates
+        .map(|point| {
+            let (offset_x, offset_y) = (point.x - x, point.y - y);
+            (offset_x * offset_x + offset_y * offset_y, point)
+        })
+        .min_by(distance_order)
+        .map_or(f64::NAN, |(_, point)| point.z)
+}
+
+fn grid_cells(out: &WindowReq, mut value_at: impl FnMut(f64, f64) -> f64) -> Raster {
+    let (columns, rows) = cell_counts(out);
+    let mut data = Vec::with_capacity(columns * rows);
+    for row in 0..rows {
+        // gdal_grid steps cell centers down from the top edge
+        let y = out.bbox.max_y - (row as f64 + 0.5) * out.resolution;
+        for column in 0..columns {
+            let x = out.bbox.min_x + (column as f64 + 0.5) * out.resolution;
+            data.push(value_at(x, y));
+        }
+    }
+    Raster::from_vec(columns, rows, data, out.resolution, f64::NAN).expect("grid dims")
+}
+
+struct HeightVertex {
+    position: Point2<f64>,
+    z: f64,
+}
+
+impl HasPosition for HeightVertex {
+    type Scalar = f64;
+
+    fn position(&self) -> Point2<f64> {
+        self.position
+    }
+}
+
+fn interpolate_in_cocircular_polygon(
+    face: FaceHandle<'_, InnerTag, HeightVertex, (), (), ()>,
+    x: f64,
+    y: f64,
+) -> f64 {
+    // spade keeps the diagonal it inserted first in a cocircular quad, and chunks insert in different orders
+    let coordinate = |p: Point2<f64>| robust::Coord { x: p.x, y: p.y };
+    let [a, b, c] = face.positions().map(coordinate);
+    let mut polygon = face.vertices().to_vec();
+    let mut faces = vec![face];
+    while let Some(face) = faces.pop() {
+        for edge in face.adjacent_edges() {
+            let across = edge.rev();
+            let Some(neighbour) = across.face().as_inner() else {
+                continue;
+            };
+            let opposite = across.prev().from();
+            if polygon.contains(&opposite)
+                || robust::incircle(a, b, c, coordinate(opposite.position())) != 0.0
+            {
+                continue;
+            }
+            let after_from = polygon
+                .iter()
+                .position(|vertex| *vertex == edge.from())
+                .expect("edge in polygon")
+                + 1;
+            polygon.insert(after_from, opposite);
+            faces.push(neighbour);
+        }
+    }
+    let smallest = (0..polygon.len())
+        .min_by(|&i, &j| {
+            let (p, q) = (polygon[i].position(), polygon[j].position());
+            p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y))
+        })
+        .expect("polygon has three vertices");
+    polygon.rotate_left(smallest);
+    let origin = polygon[0].position();
+    let fan_triangle = 1 + polygon[2..polygon.len() - 1]
+        .iter()
+        .take_while(|vertex| {
+            let to = vertex.position();
+            (to.x - origin.x) * (y - origin.y) - (to.y - origin.y) * (x - origin.x) > 0.0
+        })
+        .count();
+    let [first, second, third] = [polygon[0], polygon[fan_triangle], polygon[fan_triangle + 1]];
+    let (p1, p2, p3) = (first.position(), second.position(), third.position());
+    let determinant = (p2.y - p3.y) * (p1.x - p3.x) + (p3.x - p2.x) * (p1.y - p3.y);
+    let weight1 = ((p2.y - p3.y) * (x - p3.x) + (p3.x - p2.x) * (y - p3.y)) / determinant;
+    let weight2 = ((p3.y - p1.y) * (x - p3.x) + (p1.x - p3.x) * (y - p3.y)) / determinant;
+    weight1 * first.data().z
+        + weight2 * second.data().z
+        + (1.0 - weight1 - weight2) * third.data().z
+}
+
+fn linear_grid(points: &[Point3], out: &WindowReq, radius_pixels: f64) -> Result<Raster> {
+    let mut sorted: Vec<&Point3> = points.iter().collect();
+    sorted.sort_by(|a, b| position_order(a, b));
+    let vertices = sorted
+        .into_iter()
+        .map(|point| HeightVertex {
+            position: Point2::new(point.x, point.y),
+            z: point.z,
+        })
+        .collect();
+    // spade keeps the first of the vertices sharing a position
+    let triangulation = DelaunayTriangulation::<HeightVertex>::bulk_load_stable(vertices)
+        .map_err(|e| Error::Source(format!("linear grid triangulation: {e}")))?;
+    let fallback = MapEllipse::new(
+        SearchEllipse {
+            x_radius_pixels: radius_pixels,
+            y_radius_pixels: radius_pixels,
+            angle_degrees: 0.0,
+        },
+        out.resolution,
+    );
+    let bins = (radius_pixels > 0.0).then(|| PointBins::new(points, fallback.reach()));
+    Ok(grid_cells(out, |x, y| {
+        let located_face = match triangulation.locate(Point2::new(x, y)) {
+            PositionInTriangulation::OnVertex(vertex) => {
+                return triangulation.vertex(vertex).data().z;
+            }
+            PositionInTriangulation::OnFace(face) => Some(triangulation.face(face)),
+            PositionInTriangulation::OnEdge(edge) => {
+                let edge = triangulation.directed_edge(edge);
+                edge.face().as_inner().or(edge.rev().face().as_inner())
+            }
+            PositionInTriangulation::OutsideOfConvexHull(_)
+            | PositionInTriangulation::NoTriangulation => None,
+        };
+        let Some(face) = located_face else {
+            let Some(bins) = &bins else {
+                return f64::NAN;
+            };
+            return nearest_value(
+                bins.near(x, y)
+                    .filter(|point| fallback.contains(point.x - x, point.y - y)),
+                x,
+                y,
+            );
+        };
+        interpolate_in_cocircular_polygon(face, x, y)
+    }))
+}
+
+impl Transform for PointGrid {
+    fn identity(&self) -> String {
+        format!("PointGrid {:?}", self.algorithm)
+    }
+
+    fn constraint(&self) -> Constraint {
+        gridded_points_constraint()
+    }
+
+    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        Ok(out.with_window(
+            out.bbox.expand(self.halo_pixels() * out.resolution),
+            out.resolution,
+        ))
+    }
+
+    fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
+        DirtyArea::Bbox(dirty.expand(self.halo_pixels() * resolution))
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        let input = input.points()?;
+        let points = input.points.points();
+        let resolution = out.resolution;
+        let band = match self.algorithm {
+            GridAlgorithm::Nearest(search) => {
+                let ellipse = MapEllipse::new(search, resolution);
+                let reach = ellipse.reach();
+                let bins = PointBins::new(points, reach);
+                let square_search = search.angle_degrees == 0.0;
+                // gdal_grid searches the square around the ellipse when the angle is 0 and the input has over 100 points
+                let searched = |point: &Point3, x: f64, y: f64| {
+                    if square_search {
+                        point.x >= x - reach
+                            && point.x <= x + reach
+                            && point.y >= y - reach
+                            && point.y <= y + reach
+                    } else {
+                        ellipse.contains(point.x - x, point.y - y)
+                    }
+                };
+                grid_cells(out, |x, y| {
+                    nearest_value(bins.near(x, y).filter(|point| searched(point, x, y)), x, y)
+                })
+            }
+            GridAlgorithm::Average {
+                search,
+                minimum_points,
+            } => {
+                let ellipse = MapEllipse::new(search, resolution);
+                let bins = PointBins::new(points, ellipse.reach());
+                grid_cells(out, |x, y| {
+                    let (sum, count) = bins
+                        .near(x, y)
+                        .filter(|point| ellipse.contains(point.x - x, point.y - y))
+                        .fold((0.0, 0usize), |(sum, count), point| {
+                            (sum + point.z, count + 1)
+                        });
+                    if count == 0 || count < minimum_points {
+                        f64::NAN
+                    } else {
+                        sum / count as f64
+                    }
+                })
+            }
+            GridAlgorithm::InverseDistanceNearest {
+                power,
+                smoothing_pixels,
+                radius_pixels,
+                maximum_points,
+                minimum_points,
+            } => {
+                // gdal_grid takes a point under this squared distance from a cell center as sitting on it
+                const CELL_CENTER_HIT_SQUARED: f64 = 1e-13;
+                let radius = radius_pixels * resolution;
+                let smoothing = smoothing_pixels * resolution;
+                let bins = PointBins::new(points, radius);
+                grid_cells(out, |x, y| {
+                    let mut neighbours: Vec<(f64, &Point3)> = bins
+                        .near(x, y)
+                        .filter_map(|point| {
+                            let (offset_x, offset_y) = (point.x - x, point.y - y);
+                            let distance_squared = offset_x * offset_x + offset_y * offset_y;
+                            let smoothed = distance_squared + smoothing * smoothing;
+                            let counted = distance_squared <= radius * radius
+                                || smoothed < CELL_CENTER_HIT_SQUARED;
+                            counted.then_some((smoothed, point))
+                        })
+                        .collect();
+                    neighbours.sort_by(distance_order);
+                    if let Some(&(smoothed, point)) = neighbours.first()
+                        && smoothed < CELL_CENTER_HIT_SQUARED
+                    {
+                        return point.z;
+                    }
+                    let nearest = &neighbours[..neighbours.len().min(maximum_points)];
+                    let (numerator, denominator) = nearest.iter().fold(
+                        (0.0, 0.0),
+                        |(numerator, denominator), (smoothed, point)| {
+                            let inverse_weight = 1.0 / smoothed.powf(power / 2.0);
+                            (
+                                numerator + inverse_weight * point.z,
+                                denominator + inverse_weight,
+                            )
+                        },
+                    );
+                    if nearest.len() < minimum_points || denominator == 0.0 {
+                        f64::NAN
+                    } else {
+                        numerator / denominator
+                    }
+                })
+            }
+            GridAlgorithm::Linear { radius_pixels, .. } => linear_grid(points, out, radius_pixels)?,
+        };
+        Ok(single_band_chunk(out, band, input.crs.clone()))
     }
 }

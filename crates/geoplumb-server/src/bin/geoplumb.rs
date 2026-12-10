@@ -99,7 +99,7 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .fgb or .parquet path, an existing .gpkg keeps its other layers"
+            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .fgb, .parquet or .kml path, an existing .gpkg keeps its other layers"
         )]
         output: PathBuf,
     },
@@ -187,11 +187,11 @@ enum Command {
         output: PathBuf,
     },
     #[command(
-        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
+        about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the same without compression and overviews for an AAIGrid, XYZ, ENVI or HFA raster, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file"
     )]
     Info {
         #[arg(
-            help = "a COG terrano reads, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .fgb or .csv"
+            help = "a COG terrano reads, an AAIGrid, .xyz, ENVI data file or HFA .img, a .vrt, or a .geojson, .gpkg, .parquet, .shp, .fgb, .kml, .kmz or .csv"
         )]
         file: PathBuf,
         #[arg(long, requires = "y", help = "the x column of a csv")]

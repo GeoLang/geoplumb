@@ -1,5 +1,5 @@
 //! point cloud chunks end to end: negotiation across the kind boundary,
-//! point pulls with thinning, idw gridding seam-equality, spill reload
+//! point pulls with thinning, idw and gdal_grid gridding seam-equality, spill reload
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,9 +8,10 @@ use futures::future::BoxFuture;
 use geoplumb::caps::{CapsPattern, CapsSet, Constraint, RasterPattern, SetField};
 use geoplumb::chunk::tile_contains;
 use geoplumb::element::{Source, Transform};
-use geoplumb::elements::{Hillshade, IdwGrid, LasSrc};
+use geoplumb::elements::{GridAlgorithm, Hillshade, IdwGrid, LasSrc, PointGrid, SearchEllipse};
+use geoplumb::random::splitmix64;
 use geoplumb::window::ChunkKey;
-use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Error, Graph, WindowReq};
+use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Error, Graph, PointChunk, WindowReq};
 use nubis_core::{Point3, PointCloud};
 
 const W: usize = 64;
@@ -201,6 +202,279 @@ async fn chunked_idw_matches_the_whole_window_reference() {
                 "cell ({col},{row}): chunked {a} vs whole-window {r}"
             );
         }
+    }
+}
+
+fn unbounded_bbox() -> Bbox {
+    Bbox::new(
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    )
+}
+
+fn grid_at_unit_resolution(algorithm: GridAlgorithm, points: Vec<Point3>, bbox: Bbox) -> Vec<f64> {
+    let out = WindowReq {
+        bbox,
+        resolution: 1.0,
+        time: None,
+    };
+    let input = Chunk::PointCloud(PointChunk {
+        points: PointCloud::from_points(points),
+        bbox: unbounded_bbox(),
+        resolution: 1.0,
+        crs: Crs::wgs84(),
+    });
+    let raster = PointGrid::new(algorithm)
+        .unwrap()
+        .compute(&out, &input)
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    raster.bands.band(0).unwrap().to_raster().data().to_vec()
+}
+
+fn assert_cells(got: &[f64], expected: &[f64]) {
+    assert_eq!(got.len(), expected.len());
+    for (index, (a, e)) in got.iter().zip(expected).enumerate() {
+        assert!(
+            (a - e).abs() < 1e-12 || (a.is_nan() && e.is_nan()),
+            "cell {index}: got {a}, expected {e}"
+        );
+    }
+}
+
+fn circle(radius_pixels: f64, angle_degrees: f64) -> SearchEllipse {
+    SearchEllipse {
+        x_radius_pixels: radius_pixels,
+        y_radius_pixels: radius_pixels,
+        angle_degrees,
+    }
+}
+
+#[test]
+fn nearest_takes_the_closest_point_in_the_square_at_angle_zero() {
+    let points = vec![Point3::new(0.5, 2.5, 10.0), Point3::new(2.4, 0.6, 20.0)];
+    let bbox = Bbox::new(0.0, 0.0, 3.0, 3.0);
+    let square = grid_at_unit_resolution(
+        GridAlgorithm::Nearest(circle(1.0, 0.0)),
+        points.clone(),
+        bbox,
+    );
+    let nan = f64::NAN;
+    assert_cells(
+        &square,
+        &[10.0, 10.0, nan, 10.0, 20.0, 20.0, nan, 20.0, 20.0],
+    );
+
+    // at the middle cell both points sit in the square corners, outside the unit circle
+    let rotated = grid_at_unit_resolution(GridAlgorithm::Nearest(circle(1.0, 90.0)), points, bbox);
+    assert_eq!(rotated[0], 10.0);
+    assert!(rotated[4].is_nan(), "{}", rotated[4]);
+}
+
+#[test]
+fn average_means_the_points_inside_the_rotated_ellipse() {
+    let points = vec![
+        Point3::new(2.0, 0.5, 10.0),
+        Point3::new(0.5, 2.0, 20.0),
+        Point3::new(0.5, 1.0, 30.0),
+    ];
+    let bbox = Bbox::new(0.0, 0.0, 1.0, 1.0);
+    let wide = |angle_degrees, minimum_points| GridAlgorithm::Average {
+        search: SearchEllipse {
+            x_radius_pixels: 2.0,
+            y_radius_pixels: 1.0,
+            angle_degrees,
+        },
+        minimum_points,
+    };
+    assert_cells(
+        &grid_at_unit_resolution(wide(0.0, 0), points.clone(), bbox),
+        &[20.0],
+    );
+    assert_cells(
+        &grid_at_unit_resolution(wide(90.0, 0), points.clone(), bbox),
+        &[25.0],
+    );
+    assert_cells(
+        &grid_at_unit_resolution(wide(0.0, 3), points, bbox),
+        &[f64::NAN],
+    );
+}
+
+#[test]
+fn invdistnn_weights_the_nearest_points_inside_the_radius() {
+    let points = vec![
+        Point3::new(1.5, 0.5, 10.0),
+        Point3::new(2.5, 0.5, 40.0),
+        Point3::new(3.5, 0.5, 100.0),
+    ];
+    let bbox = Bbox::new(0.0, 0.0, 1.0, 1.0);
+    let inverse_distance =
+        |smoothing_pixels, maximum_points, minimum_points| GridAlgorithm::InverseDistanceNearest {
+            power: 2.0,
+            smoothing_pixels,
+            radius_pixels: 2.5,
+            maximum_points,
+            minimum_points,
+        };
+    let grid =
+        |algorithm, points: &[Point3]| grid_at_unit_resolution(algorithm, points.to_vec(), bbox);
+    // weights 1 and 1/4 at distances 1 and 2, the point at 3 is past the radius
+    assert_cells(&grid(inverse_distance(0.0, 12, 0), &points), &[16.0]);
+    assert_cells(&grid(inverse_distance(0.0, 1, 0), &points), &[10.0]);
+    // smoothing 1 makes the weights 1/2 and 1/5
+    assert_cells(&grid(inverse_distance(1.0, 12, 0), &points), &[13.0 / 0.7]);
+    assert_cells(&grid(inverse_distance(0.0, 12, 3), &points), &[f64::NAN]);
+
+    let mut on_the_center = points.clone();
+    on_the_center.push(Point3::new(0.5, 0.5, 7.0));
+    assert_cells(&grid(inverse_distance(0.0, 12, 0), &on_the_center), &[7.0]);
+}
+
+#[test]
+fn linear_interpolates_inside_the_triangulation_and_falls_back_to_nearest() {
+    let plane = |x: f64, y: f64| 2.0 * x + 3.0 * y + 1.0;
+    let points = vec![
+        Point3::new(0.0, 0.0, plane(0.0, 0.0)),
+        Point3::new(4.0, 0.0, plane(4.0, 0.0)),
+        Point3::new(0.0, 4.0, plane(0.0, 4.0)),
+    ];
+    let bbox = Bbox::new(0.0, 0.0, 4.0, 4.0);
+    let linear = |radius_pixels| GridAlgorithm::Linear {
+        radius_pixels,
+        triangulation_margin_pixels: 8.0,
+    };
+    let without_fallback = grid_at_unit_resolution(linear(0.0), points.clone(), bbox);
+    for (column, row) in [(0, 3), (1, 3), (2, 3), (0, 2), (1, 2), (0, 1)] {
+        let (x, y) = (column as f64 + 0.5, 3.5 - row as f64);
+        assert_cells(&[without_fallback[row * 4 + column]], &[plane(x, y)]);
+    }
+    // the cell centered on 2.5, 3.5 lies outside the triangle
+    assert!(without_fallback[2].is_nan(), "{}", without_fallback[2]);
+
+    let with_fallback = grid_at_unit_resolution(linear(3.0), points, bbox);
+    assert_eq!(with_fallback[2], plane(0.0, 4.0));
+    assert!(with_fallback[3].is_nan(), "{}", with_fallback[3]);
+}
+
+fn scattered_cloud() -> PointCloud {
+    let unit = |seed: u64| (splitmix64(seed) >> 11) as f64 / (1u64 << 53) as f64;
+    let mut points = Vec::with_capacity(W * H);
+    for row in 0..H {
+        for column in 0..W {
+            let index = (row * W + column) as u64;
+            let x = column as f64 + unit(2 * index);
+            let y = row as f64 + unit(2 * index + 1);
+            let z = plane(x, y) + 3.0 * (0.7 * x).sin() * (0.4 * y).cos();
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    PointCloud::from_points(points)
+}
+
+#[tokio::test]
+async fn chunked_point_grids_match_the_whole_window_reference() {
+    let scattered = scattered_cloud();
+    let linear = GridAlgorithm::Linear {
+        radius_pixels: 2.0,
+        triangulation_margin_pixels: 16.0,
+    };
+    let algorithms = [
+        GridAlgorithm::Nearest(circle(1.5, 0.0)),
+        GridAlgorithm::Nearest(SearchEllipse {
+            x_radius_pixels: 2.0,
+            y_radius_pixels: 1.0,
+            angle_degrees: 25.0,
+        }),
+        GridAlgorithm::Average {
+            search: SearchEllipse {
+                x_radius_pixels: 2.5,
+                y_radius_pixels: 1.5,
+                angle_degrees: 30.0,
+            },
+            minimum_points: 2,
+        },
+        GridAlgorithm::InverseDistanceNearest {
+            power: 2.0,
+            smoothing_pixels: 0.25,
+            radius_pixels: 3.0,
+            maximum_points: 12,
+            minimum_points: 2,
+        },
+        linear,
+    ];
+    // every lattice square is cocircular, x * y differs along its two diagonals, and the 0.97 spacing leaves float incircle determinants nonzero
+    let saddle_lattice = PointCloud::from_points(
+        (0..H)
+            .flat_map(|row| (0..W).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let (x, y) = (0.1 + 0.97 * column as f64, 0.3 + 0.97 * row as f64);
+                Point3::new(x, y, x * y)
+            })
+            .collect(),
+    );
+    let cases = algorithms
+        .into_iter()
+        .map(|algorithm| (&scattered, algorithm))
+        .chain([(&saddle_lattice, linear)]);
+    for (cloud, algorithm) in cases {
+        let mut g = Graph::new();
+        let las = g.add_source(Box::new(LasSrc::new(cloud.clone(), Crs::wgs84()).unwrap()));
+        let grid = g.add_transform(las, Box::new(PointGrid::new(algorithm).unwrap()));
+        g.add_transform(grid, Box::new(SmallChunks));
+        let engine = Engine::new(g, 64 << 20).unwrap();
+        assert_eq!(engine.caps(grid).raster().chunk_px, 16);
+
+        let base = engine.grid(grid).base_resolution;
+        let got = engine
+            .pull(
+                grid,
+                WindowReq {
+                    bbox: Bbox::new(2.0, 2.0, 60.0, 60.0),
+                    resolution: base,
+                    time: None,
+                },
+            )
+            .await
+            .unwrap()
+            .into_raster()
+            .unwrap();
+
+        let whole_window = WindowReq {
+            bbox: got.bbox,
+            resolution: got.resolution,
+            time: None,
+        };
+        let whole_cloud = Chunk::PointCloud(PointChunk {
+            points: cloud.clone(),
+            bbox: unbounded_bbox(),
+            resolution: got.resolution,
+            crs: Crs::wgs84(),
+        });
+        let reference = PointGrid::new(algorithm)
+            .unwrap()
+            .compute(&whole_window, &whole_cloud)
+            .unwrap()
+            .into_raster()
+            .unwrap();
+
+        let chunked = got.bands.band(0).unwrap().to_raster();
+        let reference = reference.bands.band(0).unwrap().to_raster();
+        assert_eq!(chunked.data().len(), reference.data().len());
+        for (index, (a, r)) in chunked.data().iter().zip(reference.data()).enumerate() {
+            assert!(
+                (a - r).abs() < 1e-9 || (a.is_nan() && r.is_nan()),
+                "{algorithm:?} cell {index}: chunked {a} vs whole-window {r}"
+            );
+        }
+        let valued = chunked.data().iter().filter(|v| !v.is_nan()).count();
+        assert!(
+            valued > chunked.data().len() / 2,
+            "{algorithm:?} valued only {valued} cells"
+        );
     }
 }
 

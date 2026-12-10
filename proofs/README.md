@@ -26,24 +26,29 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
+| `grid.sh` | the `grid` op's `nearest`, `average`, `invdistnn` and `linear` against `gdal_grid -a` on 250000 points at random spots in UTM 32N with Copernicus heights, read from a LAS file and from GeoJSON |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |
 | `resampling.sh` | `geoplumb run --resampling` against `gdalwarp -r` for all ten methods, in EPSG:4326 at 2.5 arcseconds and in UTM 32N, on float32, int16 and float32 with nodata |
 | `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
+| `terrain-indices.sh` | `tri` with `riley` and `wilson`, `tpi` and `roughness` against `gdaldem TRI`, `TRI -alg Wilson`, `TPI` and `roughness` |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
 | `slope-aspect.sh` | `slope` and `aspect` against `gdaldem slope` and `gdaldem aspect` in EPSG:4326 and UTM 32N |
 | `bandmath.sh` | `bandmath` against `gdal_calc --type Float64` |
 | `mosaic.sh` | a `mosaic` fan-in against `gdal_merge -n`, float and categorical |
 | `idw.sh` | `idw` over a `las` source against `gdal_grid -a invdist` |
+| `raster-cleanup.sh` | `fill_nodata`, `sieve` and `proximity` against `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity` |
 | `translate.sh` | `run --srcwin`, `--bbox` on the layer's grid, `--bands`, `--dtype`, `--scale`, `--outsize` and `--nodata` against `gdal_translate`, `pixel-info` against `gdallocationinfo` and `tile-index` against `gdaltindex` |
 | `vrt.sh` | the `vrt` source against GDAL's read of `gdalbuildvrt` VRTs and a hand-written one, `geoplumb build-vrt` against `gdalbuildvrt` with `-separate`, `-resolution`, `-te`, `-tr`, `-srcnodata` and `-vrtnodata`, both read by GDAL, and `geoplumb info` against `gdalinfo` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
 | `vector-convert.sh` | `geoplumb info` on GeoJSON, GeoPackage, shapefile and CSV against `ogrinfo -so -al`, and `vec_filter`, `vec_schema`, `vec_clip`, `--crs` and `--bbox` against `ogr2ogr -where`, `-select`, `-sql`, `-t_srs`, `-clipsrc` and `-clipdst` |
 | `flatgeobuf.sh` | the `flatgeobuf` source, `.fgb` output and `geoplumb info` on a `.fgb` against `ogr2ogr -f FlatGeobuf`, `gdal_contour -f FlatGeobuf`, OGR's read with and without a spatial filter, and `ogrinfo -so -al` |
+| `kml.sh` | the `kml` source on a KML, a KMZ and nested folders, `.kml` output and `geoplumb info` on a `.kml` against `ogr2ogr -f KML`, OGR's LIBKML and KML drivers, and `ogrinfo -so -al` |
 | `netcdf4.sh` | the `netcdf` source on NetCDF-4 and plain HDF5 files, local and over HTTP, against `gdal_translate NETCDF:"file":var -unscale` |
+| `raster-formats.sh` | the `aaigrid`, `xyz`, `envi` and `hfa` sources and `geoplumb info` on files `gdal_translate -of AAIGrid`, `XYZ`, `ENVI` and `HFA` writes from the DEM and WorldCover, an XYZ with missing points, BIL and BIP ENVI and run-length compressed HFA, against GDAL's read of every cell |
 | `geoparquet.sh` | `geoplumb info` on GeoParquet against `ogrinfo -so -al`, the `geoparquet` source against OGR's read, `.parquet` output against OGR's read of the source, and a windowed read over HTTP against `ogr2ogr -spat`, with the row groups it fetches |
-| `tile-sources.sh` | the `xyz`, `wmts` and `wms` sources against GDAL's WMS and WMTS drivers reading the same local tile, WMTS and WMS server, every cell and the urls each fetched |
+| `tile-sources.sh` | the `xyz_tiles`, `wmts` and `wms` sources against GDAL's WMS and WMTS drivers reading the same local tile, WMTS and WMS server, every cell and the urls each fetched |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 
-`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, and `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver. On a build without them the run fails at the layer file.
+`color-relief.sh` needs a geoplumb with the `color_relief` op, `vector-io.sh` one with shapefile, CSV and `.gpkg` support, `vector-convert.sh` one whose `vec_filter` takes `where`, `geoparquet.sh` one built with the default `geoparquet` feature and GDAL's Parquet driver, and `grid.sh` one with the `grid` op and uv, which installs scipy for qhull into a venv beside GDAL's python bindings. On a build without them the run fails at the layer file. `kml.sh` needs GDAL's LIBKML driver and prints `INCONCLUSIVE` without it.

@@ -11,6 +11,7 @@ pub mod cuda;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
 pub mod fgb;
+pub mod fill_nodata;
 #[cfg(feature = "gdal")]
 pub mod gdal;
 #[cfg(feature = "geoparquet")]
@@ -18,15 +19,19 @@ pub mod geoparquet;
 pub mod gpkg;
 mod grib;
 pub mod hydrology;
+pub mod kml;
 pub mod live;
 pub mod mosaic;
 pub mod netcdf;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod points;
+pub mod proximity;
+mod raster_file;
 pub mod raster_vector;
 pub mod reproject;
 mod shapefile_reader;
+pub mod sieve;
 pub mod source;
 pub mod stac;
 mod stored_grid;
@@ -64,17 +69,22 @@ pub use color_relief::ColorRelief;
 pub use copc::{CopcHttpRange, CopcSrc};
 pub use csv_reader::read_csv;
 pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
+pub use fill_nodata::FillNodata;
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
+pub use kml::{KmlLayer, read_kml, write_kml};
 pub use live::{LiveSource, OpenedSource};
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
-pub use points::{IdwGrid, LasSrc};
+pub use points::{GridAlgorithm, IdwGrid, LasSrc, PointGrid, SearchEllipse};
+pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
+pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use reproject::{GridResampling, Reproject};
 pub use shapefile_reader::read_shapefile;
+pub use sieve::{Connectedness, Sieve};
 pub use source::RasterSrc;
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
@@ -93,7 +103,10 @@ pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
 pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
     vec![Reproject::adapter(), Cast::adapter(), ToTensor::adapter()]
 }
-pub use terrain::{Aspect, GroundMetres, Hillshade, Slope, gdaldem_aspect, gdaldem_hillshade};
+pub use terrain::{
+    Aspect, GroundMetres, Hillshade, RuggednessAlgorithm, Slope, TerrainIndex, gdaldem_aspect,
+    gdaldem_hillshade,
+};
 pub mod mask;
 pub use mask::QualityMask;
 pub mod focal;

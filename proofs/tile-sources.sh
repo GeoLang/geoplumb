@@ -230,19 +230,19 @@ wms_4326="$host/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=dem&CRS=EPSG
 cat >"$work/layers.toml" <<EOF
 [[layer]]
 name = "xyz_png"
-source = { kind = "xyz", url = "$host/png/{z}/{x}/{y}.png", max_zoom = 12, bands = 4 }
+source = { kind = "xyz_tiles", url = "$host/png/{z}/{x}/{y}.png", max_zoom = 12, bands = 4 }
 
 [[layer]]
 name = "xyz_tms"
-source = { kind = "xyz", url = "$host/tms/{z}/{x}/{-y}.png", max_zoom = 12, bands = 4 }
+source = { kind = "xyz_tiles", url = "$host/tms/{z}/{x}/{-y}.png", max_zoom = 12, bands = 4 }
 
 [[layer]]
 name = "xyz_jpeg"
-source = { kind = "xyz", url = "$host/jpeg/{z}/{x}/{y}.jpg", max_zoom = 11 }
+source = { kind = "xyz_tiles", url = "$host/jpeg/{z}/{x}/{y}.jpg", max_zoom = 11 }
 
 [[layer]]
 name = "xyz_webp"
-source = { kind = "xyz", url = "$host/webp/{z}/{x}/{y}.webp", max_zoom = 11 }
+source = { kind = "xyz_tiles", url = "$host/webp/{z}/{x}/{y}.webp", max_zoom = 11 }
 
 [[layer]]
 name = "wmts_rest"

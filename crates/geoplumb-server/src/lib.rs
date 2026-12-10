@@ -44,13 +44,13 @@ use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
+    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression, FillNodata,
     FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
     LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
-    Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
-    TensorConv, TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema,
-    VecSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore,
-    file_stamp,
+    Polygonize, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
+    RasterSrc, Rasterize, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
+    TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -160,7 +160,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, or
+    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `grib`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -520,6 +520,13 @@ fn add_ops(
             }
             OpConfig::Slope => graph.add_transform(node, Box::new(Slope::default())),
             OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect)),
+            OpConfig::Ruggedness { algorithm } => {
+                graph.add_transform(node, Box::new(TerrainIndex::Ruggedness(*algorithm)))
+            }
+            OpConfig::TopographicPosition => {
+                graph.add_transform(node, Box::new(TerrainIndex::TopographicPosition))
+            }
+            OpConfig::Roughness => graph.add_transform(node, Box::new(TerrainIndex::Roughness)),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
             }
@@ -606,6 +613,7 @@ fn add_ops(
                 };
                 graph.add_transform(node, Box::new(idw))
             }
+            OpConfig::Grid(grid) => graph.add_transform(node, config::grid_element(*grid)?),
             OpConfig::Contours { interval, base } => graph.add_transform(
                 node,
                 Box::new(Contours {
@@ -673,6 +681,47 @@ fn add_ops(
                 };
                 graph.add_transform(node, Box::new(element))
             }
+            OpConfig::FillNodata {
+                maximum_distance,
+                smoothing_iterations,
+            } => graph.add_transform(
+                node,
+                Box::new(FillNodata::new(*maximum_distance, *smoothing_iterations)),
+            ),
+            OpConfig::Sieve {
+                threshold,
+                connectedness,
+                region,
+            } => graph.add_transform(
+                node,
+                Box::new(Sieve::new(
+                    *threshold,
+                    (*connectedness).into(),
+                    region.map(region_bbox),
+                )),
+            ),
+            OpConfig::Proximity {
+                values,
+                distance_units,
+                maximum_distance,
+                nodata,
+                use_input_nodata,
+                fixed_buffer_value,
+                region,
+            } => {
+                let options = ProximityOptions {
+                    target_values: values.clone(),
+                    distance_units: (*distance_units).into(),
+                    maximum_distance: *maximum_distance,
+                    nodata: *nodata,
+                    use_input_nodata: *use_input_nodata,
+                    fixed_buffer_value: *fixed_buffer_value,
+                };
+                graph.add_transform(
+                    node,
+                    Box::new(Proximity::new(options, region.map(region_bbox))),
+                )
+            }
             OpConfig::ColorRelief {
                 color_file,
                 selection,
@@ -720,6 +769,32 @@ fn open_cog_file(
     let named = |e: String| format!("{}: {e}", path.display());
     let file = std::fs::File::open(path).map_err(|e| named(e.to_string()))?;
     CogSrc::open(file, value_kind, nodata).map_err(|e| named(e.to_string()))
+}
+
+fn open_raster_file(
+    name: String,
+    format: RasterFileFormat,
+    file: &config::RasterFileConfig,
+) -> Result<(Box<dyn Source>, LayerInfo), String> {
+    let crs = file.crs.as_ref().map(|crs| crs.0.clone());
+    let src = RasterFileSrc::open(&file.path, format, crs, ValueKind::from(file.value_kind))
+        .map_err(|e| e.to_string())?;
+    let kind = match format {
+        RasterFileFormat::Aaigrid => "aaigrid",
+        RasterFileFormat::Xyz => "xyz",
+        RasterFileFormat::Envi => "envi",
+        RasterFileFormat::Hfa => "hfa",
+    };
+    Ok((
+        Box::new(src),
+        LayerInfo {
+            name,
+            source: kind,
+            collection: None,
+            default_datetime: None,
+            temporal_extent: None,
+        },
+    ))
 }
 
 fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, LayerInfo), String> {
@@ -900,6 +975,19 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
+        SourceConfig::Kml { path, layer } => {
+            let src = VecSrc::from_kml(path, layer.as_deref()).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "kml",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
         SourceConfig::Csv { path, x, y, crs } => {
             let src = VecSrc::from_csv(path, x, y, crs.0.clone()).map_err(|e| e.to_string())?;
             Ok((
@@ -1044,7 +1132,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
-        SourceConfig::Xyz {
+        SourceConfig::XyzTiles {
             url,
             max_zoom,
             bands,
@@ -1055,7 +1143,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 Box::new(src),
                 LayerInfo {
                     name,
-                    source: "xyz",
+                    source: "xyz_tiles",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,
@@ -1119,6 +1207,10 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
+        SourceConfig::Aaigrid(file) => open_raster_file(name, RasterFileFormat::Aaigrid, file),
+        SourceConfig::Xyz(file) => open_raster_file(name, RasterFileFormat::Xyz, file),
+        SourceConfig::Envi(file) => open_raster_file(name, RasterFileFormat::Envi, file),
+        SourceConfig::Hfa(file) => open_raster_file(name, RasterFileFormat::Hfa, file),
         SourceConfig::Stac {
             api,
             collection,

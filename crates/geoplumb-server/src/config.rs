@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
-use geoplumb::elements::{Burn, ColorRelief, Composite, FocalOp, ItemMask, StacSearch};
-use geoplumb::{Crs, TimeInterval};
+use geoplumb::elements::{
+    Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
+    ItemMask, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
+};
+use geoplumb::{Crs, TimeInterval, Transform};
 use serde::Deserialize;
 use serde_json::Value;
 use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
@@ -193,6 +196,10 @@ pub enum SourceConfig {
         url: Option<String>,
         crs: Option<CrsConfig>,
     },
+    Kml {
+        path: PathBuf,
+        layer: Option<String>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -202,7 +209,7 @@ pub enum SourceConfig {
         crs: CrsConfig,
     },
     /// a las point cloud read whole at startup. points are not pixels, so
-    /// the chain over it needs an `idw`
+    /// the chain over it needs an `idw` or a `grid`
     Las {
         path: PathBuf,
         /// the crs the file's coordinates are in, which las itself does
@@ -210,7 +217,7 @@ pub enum SourceConfig {
         crs: CrsConfig,
     },
     // a cloud-optimized point cloud read node by node, from a local `path` or
-    // a `url` that answers range requests. like `las` the chain needs an `idw`.
+    // a `url` that answers range requests. like `las` the chain needs an `idw` or a `grid`.
     // crs defaults to the file's wkt crs record
     Copc {
         path: Option<PathBuf>,
@@ -253,7 +260,8 @@ pub enum SourceConfig {
     },
     // web mercator tiles from a url with {z}, {x} and {y}, or {-y} for rows counted from the
     // south. bands defaults to 3, as in gdal's WMS driver
-    Xyz {
+    #[serde(rename = "xyz_tiles")]
+    XyzTiles {
         url: String,
         max_zoom: u8,
         bands: Option<u16>,
@@ -278,6 +286,19 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
     },
+    Aaigrid(RasterFileConfig),
+    Xyz(RasterFileConfig),
+    Envi(RasterFileConfig),
+    Hfa(RasterFileConfig),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RasterFileConfig {
+    pub path: PathBuf,
+    pub crs: Option<CrsConfig>,
+    #[serde(default)]
+    pub value_kind: ValueKindConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -372,6 +393,58 @@ impl OnnxConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "algorithm", rename_all = "lowercase", deny_unknown_fields)]
+pub enum GridConfig {
+    Invdist {
+        power: Option<f64>,
+        radius_pixels: Option<f64>,
+        minimum_points: Option<usize>,
+    },
+    Invdistnn {
+        #[serde(default = "gdal_grid_power")]
+        power: f64,
+        #[serde(default)]
+        smoothing_pixels: f64,
+        radius_pixels: f64,
+        #[serde(default = "gdal_grid_maximum_points")]
+        maximum_points: usize,
+        #[serde(default)]
+        minimum_points: usize,
+    },
+    Nearest {
+        x_radius_pixels: f64,
+        y_radius_pixels: f64,
+        #[serde(default)]
+        angle_degrees: f64,
+    },
+    Average {
+        x_radius_pixels: f64,
+        y_radius_pixels: f64,
+        #[serde(default)]
+        angle_degrees: f64,
+        #[serde(default)]
+        minimum_points: usize,
+    },
+    Linear {
+        radius_pixels: f64,
+        #[serde(default = "default_triangulation_margin_pixels")]
+        triangulation_margin_pixels: f64,
+    },
+}
+
+fn gdal_grid_power() -> f64 {
+    2.0
+}
+
+fn gdal_grid_maximum_points() -> usize {
+    12
+}
+
+fn default_triangulation_margin_pixels() -> f64 {
+    16.0
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpConfig {
@@ -401,6 +474,14 @@ pub enum OpConfig {
     },
     Slope,
     Aspect,
+    #[serde(rename = "tri")]
+    Ruggedness {
+        #[serde(default)]
+        algorithm: RuggednessAlgorithm,
+    },
+    #[serde(rename = "tpi")]
+    TopographicPosition,
+    Roughness,
     Focal {
         op: FocalOpConfig,
         /// the window is the square of side `2 * radius + 1` cells
@@ -462,6 +543,8 @@ pub enum OpConfig {
         /// cells reached by fewer points than this stay nodata
         min_points: Option<usize>,
     },
+    // gdal_grid -a, points in and one raster band out, with radii in output pixels
+    Grid(GridConfig),
     // contour lines every `interval` elevation units counted from `base`
     Contours {
         interval: f64,
@@ -493,6 +576,35 @@ pub enum OpConfig {
         crs: CrsConfig,
         region: [f64; 4],
         threshold: f64,
+    },
+    // gdal_fillnodata -md and -si, the distance in pixels
+    FillNodata {
+        #[serde(default = "default_fill_maximum_distance")]
+        maximum_distance: f64,
+        #[serde(default)]
+        smoothing_iterations: u32,
+    },
+    // gdal_sieve -st and -4 or -8
+    Sieve {
+        #[serde(default = "default_sieve_threshold")]
+        threshold: u32,
+        #[serde(default)]
+        connectedness: ConnectednessConfig,
+        region: Option<[f64; 4]>,
+    },
+    // gdal_proximity -values, -distunits, -maxdist, -nodata, -use_input_nodata and -fixed-buf-val
+    Proximity {
+        #[serde(default)]
+        values: Vec<f64>,
+        #[serde(default)]
+        distance_units: DistanceUnitsConfig,
+        maximum_distance: Option<f64>,
+        #[serde(default = "default_proximity_nodata")]
+        nodata: f64,
+        #[serde(default)]
+        use_input_nodata: bool,
+        fixed_buffer_value: Option<f64>,
+        region: Option<[f64; 4]>,
     },
     Cast {
         dtype: String,
@@ -567,6 +679,52 @@ pub enum BurnConfig {
     Property(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(try_from = "u8")]
+pub enum ConnectednessConfig {
+    #[default]
+    Four,
+    Eight,
+}
+
+impl TryFrom<u8> for ConnectednessConfig {
+    type Error = String;
+
+    fn try_from(neighbours: u8) -> Result<ConnectednessConfig, String> {
+        match neighbours {
+            4 => Ok(ConnectednessConfig::Four),
+            8 => Ok(ConnectednessConfig::Eight),
+            other => Err(format!("sieve connectedness is 4 or 8, got {other}")),
+        }
+    }
+}
+
+impl From<ConnectednessConfig> for Connectedness {
+    fn from(connectedness: ConnectednessConfig) -> Connectedness {
+        match connectedness {
+            ConnectednessConfig::Four => Connectedness::Four,
+            ConnectednessConfig::Eight => Connectedness::Eight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DistanceUnitsConfig {
+    #[default]
+    Pixels,
+    Georeferenced,
+}
+
+impl From<DistanceUnitsConfig> for DistanceUnits {
+    fn from(units: DistanceUnitsConfig) -> DistanceUnits {
+        match units {
+            DistanceUnitsConfig::Pixels => DistanceUnits::Pixels,
+            DistanceUnitsConfig::Georeferenced => DistanceUnits::Georeferenced,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FocalOpConfig {
@@ -596,6 +754,19 @@ fn default_max_samples_per_class() -> usize {
 
 fn default_trees() -> u16 {
     100
+}
+
+fn default_fill_maximum_distance() -> f64 {
+    100.0
+}
+
+fn default_sieve_threshold() -> u32 {
+    2
+}
+
+// GDALComputeProximity writes 65535 past the maximum distance when given no nodata and the output band has none
+fn default_proximity_nodata() -> f64 {
+    65535.0
 }
 
 fn identity_scales() -> Vec<f32> {
@@ -833,6 +1004,10 @@ fn check_onnx(onnx: &OnnxConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn grids_points(op: &OpConfig) -> bool {
+    matches!(op, OpConfig::Idw { .. } | OpConfig::Grid(_))
+}
+
 /// what one source and the chain over it have to satisfy before the layer
 /// can serve tiles
 fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
@@ -856,16 +1031,16 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         } => {
             return Err("a cog polls at least every second, poll_seconds = 0 never waits".into());
         }
-        SourceConfig::Las { .. } if !ops.iter().any(|op| matches!(op, OpConfig::Idw { .. })) => {
-            return Err("the las source has no idw op, so the chain hands \
+        SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
+            return Err("the las source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
                 .into());
         }
         SourceConfig::Copc { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(COPC_NEEDS_ONE_LOCATION.into());
         }
-        SourceConfig::Copc { .. } if !ops.iter().any(|op| matches!(op, OpConfig::Idw { .. })) => {
-            return Err("the copc source has no idw op, so the chain hands \
+        SourceConfig::Copc { .. } if !ops.iter().any(grids_points) => {
+            return Err("the copc source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
                 .into());
         }
@@ -945,6 +1120,9 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             } if !(radius.is_finite() && *radius > 0.0) => {
                 return Err(format!("idw needs a positive radius_px, got {radius}"));
             }
+            OpConfig::Grid(grid) => {
+                grid_element(*grid)?;
+            }
             OpConfig::Cast { dtype, nodata } => {
                 cast_dtype(dtype, *nodata)?;
             }
@@ -965,6 +1143,76 @@ fn read_color_file(path: &Path) -> Result<ColorFile, String> {
     let named = |e: String| format!("color file {}: {e}", path.display());
     let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
     ColorFile::parse(&text).map_err(|e| named(e.to_string()))
+}
+
+pub(crate) fn grid_element(grid: GridConfig) -> Result<Box<dyn Transform>, String> {
+    let point_grid = |algorithm| -> Result<Box<dyn Transform>, String> {
+        Ok(Box::new(
+            PointGrid::new(algorithm).map_err(|e| e.to_string())?,
+        ))
+    };
+    match grid {
+        GridConfig::Invdist {
+            power,
+            radius_pixels,
+            minimum_points,
+        } => {
+            let default = IdwGrid::default();
+            let radius_px = radius_pixels.unwrap_or(default.radius_px);
+            if !(radius_px.is_finite() && radius_px > 0.0) {
+                return Err(format!(
+                    "grid radius_pixels has to be positive, got {radius_px}"
+                ));
+            }
+            Ok(Box::new(IdwGrid {
+                power: power.unwrap_or(default.power),
+                radius_px,
+                min_points: minimum_points.unwrap_or(default.min_points),
+            }))
+        }
+        GridConfig::Invdistnn {
+            power,
+            smoothing_pixels,
+            radius_pixels,
+            maximum_points,
+            minimum_points,
+        } => point_grid(GridAlgorithm::InverseDistanceNearest {
+            power,
+            smoothing_pixels,
+            radius_pixels,
+            maximum_points,
+            minimum_points,
+        }),
+        GridConfig::Nearest {
+            x_radius_pixels,
+            y_radius_pixels,
+            angle_degrees,
+        } => point_grid(GridAlgorithm::Nearest(SearchEllipse {
+            x_radius_pixels,
+            y_radius_pixels,
+            angle_degrees,
+        })),
+        GridConfig::Average {
+            x_radius_pixels,
+            y_radius_pixels,
+            angle_degrees,
+            minimum_points,
+        } => point_grid(GridAlgorithm::Average {
+            search: SearchEllipse {
+                x_radius_pixels,
+                y_radius_pixels,
+                angle_degrees,
+            },
+            minimum_points,
+        }),
+        GridConfig::Linear {
+            radius_pixels,
+            triangulation_margin_pixels,
+        } => point_grid(GridAlgorithm::Linear {
+            radius_pixels,
+            triangulation_margin_pixels,
+        }),
+    }
 }
 
 pub(crate) fn color_relief(
@@ -1116,12 +1364,19 @@ impl LayerConfig {
                 | OpConfig::Classifier { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
+                | OpConfig::Grid(_)
                 | OpConfig::FlowDirection { .. }
                 | OpConfig::FlowAccumulation { .. }
                 | OpConfig::Watershed { .. }
                 | OpConfig::StreamOrder { .. }
+                | OpConfig::Ruggedness { .. }
+                | OpConfig::TopographicPosition
+                | OpConfig::Roughness
+                | OpConfig::Proximity { .. }
                 | OpConfig::ColorRelief { .. } => None,
                 OpConfig::Hillshade { .. }
+                | OpConfig::FillNodata { .. }
+                | OpConfig::Sieve { .. }
                 | OpConfig::Focal { .. }
                 | OpConfig::Mask { .. }
                 | OpConfig::Cast { .. }
@@ -1208,16 +1463,21 @@ impl SourceConfig {
             | SourceConfig::Geoparquet { .. }
             | SourceConfig::Shapefile { .. }
             | SourceConfig::Flatgeobuf { .. }
+            | SourceConfig::Kml { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }
             | SourceConfig::Netcdf { .. }
             | SourceConfig::Zarr { .. }
             | SourceConfig::Vrt { .. }
-            | SourceConfig::Xyz { .. }
+            | SourceConfig::XyzTiles { .. }
             | SourceConfig::Wmts { .. }
             | SourceConfig::Wms { .. }
-            | SourceConfig::Grib { .. } => None,
+            | SourceConfig::Grib { .. }
+            | SourceConfig::Aaigrid(_)
+            | SourceConfig::Xyz(_)
+            | SourceConfig::Envi(_)
+            | SourceConfig::Hfa(_) => None,
             SourceConfig::Stac {
                 api,
                 collection,

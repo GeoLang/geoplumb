@@ -34,6 +34,10 @@ fn check_crs_and_region(element: &str, crs: &Crs, region: &Bbox) -> Result<()> {
             "{element} needs a projected crs, {crs} is longitude and latitude"
         )));
     }
+    check_region(element, region)
+}
+
+pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {
     let edges = [region.min_x, region.min_y, region.max_x, region.max_y];
     let has_area = region.min_x < region.max_x && region.min_y < region.max_y;
     if !(edges.iter().all(|edge| edge.is_finite()) && has_area) {
