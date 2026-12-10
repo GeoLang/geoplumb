@@ -1,16 +1,18 @@
 use std::io::Cursor;
 
 use crate::bands::finite_value;
-use crate::caps::Dtype;
+use crate::caps::{Dtype, ValueKind};
 use crate::chunk::RasterChunk;
 use crate::elements::ColorRelief;
 use crate::error::{Error, Result};
+use crate::tile::TILE_PX;
 use terrano_core::{
     CogParams, Compression, Predictor, TypedBand, typed_tile_bytes, write_cog_tiles,
 };
 
 fn encoded_png(
-    chunk: &RasterChunk,
+    width: usize,
+    height: usize,
     color: png::ColorType,
     depth: png::BitDepth,
     palette: Option<Vec<u8>>,
@@ -18,7 +20,7 @@ fn encoded_png(
 ) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     {
-        let mut enc = png::Encoder::new(&mut out, chunk.width() as u32, chunk.height() as u32);
+        let mut enc = png::Encoder::new(&mut out, width as u32, height as u32);
         enc.set_color(color);
         enc.set_depth(depth);
         if let Some(palette) = palette {
@@ -56,7 +58,8 @@ pub fn png_gray(chunk: &RasterChunk, min: f64, max: f64) -> Result<Vec<u8>> {
         }
     }
     encoded_png(
-        chunk,
+        chunk.width(),
+        chunk.height(),
         png::ColorType::GrayscaleAlpha,
         png::BitDepth::Eight,
         None,
@@ -67,7 +70,8 @@ pub fn png_gray(chunk: &RasterChunk, min: f64, max: f64) -> Result<Vec<u8>> {
 pub fn png_color_relief(chunk: &RasterChunk, relief: &ColorRelief) -> Result<Vec<u8>> {
     let pixels = relief.rgba(first_band(chunk)?)?;
     encoded_png(
-        chunk,
+        chunk.width(),
+        chunk.height(),
         png::ColorType::Rgba,
         png::BitDepth::Eight,
         None,
@@ -102,12 +106,119 @@ pub fn png_rgba(chunk: &RasterChunk) -> Result<Vec<u8>> {
         )));
     }
     encoded_png(
-        chunk,
+        chunk.width(),
+        chunk.height(),
         png::ColorType::Rgba,
         png::BitDepth::Eight,
         None,
         &pixels,
     )
+}
+
+fn decoded_tile(png_bytes: &[u8]) -> Result<(png::ColorType, Vec<u8>)> {
+    let mut reader = png::Decoder::new(png_bytes)
+        .read_info()
+        .map_err(|e| Error::Source(format!("png header: {e}")))?;
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let info = reader
+        .next_frame(&mut pixels)
+        .map_err(|e| Error::Source(format!("png data: {e}")))?;
+    let tile_sized = (info.width as usize, info.height as usize) == (TILE_PX, TILE_PX);
+    let eight_bit_with_alpha = info.bit_depth == png::BitDepth::Eight
+        && matches!(
+            info.color_type,
+            png::ColorType::GrayscaleAlpha | png::ColorType::Rgba
+        );
+    if !tile_sized || !eight_bit_with_alpha {
+        return Err(Error::Source(format!(
+            "an overview tile is built from {TILE_PX} px 8 bit gray-alpha or rgba pngs, got {} x {} {:?} {:?}",
+            info.width, info.height, info.color_type, info.bit_depth
+        )));
+    }
+    pixels.truncate(info.buffer_size());
+    Ok((info.color_type, pixels))
+}
+
+fn first_mode(values: &[u8]) -> u8 {
+    let (mut mode, mut mode_count) = (0, 0);
+    for (index, value) in values.iter().enumerate() {
+        let count = values[..=index]
+            .iter()
+            .filter(|seen| *seen == value)
+            .count();
+        if count > mode_count {
+            (mode, mode_count) = (*value, count);
+        }
+    }
+    mode
+}
+
+fn reduced_pixel(cells: [&[u8]; 4], value_kind: ValueKind, pixel: &mut [u8]) {
+    let alpha = pixel.len() - 1;
+    let opaque: Vec<&[u8]> = cells.into_iter().filter(|cell| cell[alpha] > 0).collect();
+    for (channel, value) in pixel.iter_mut().enumerate() {
+        let every_cell: Vec<u8> = cells.iter().map(|cell| cell[channel]).collect();
+        let opaque_cells: Vec<u8> = opaque.iter().map(|cell| cell[channel]).collect();
+        *value = match (value_kind, channel == alpha) {
+            // gdal's byte mode in GDALResampleChunk_ModeT skips the alpha mask, so transparent cells vote too
+            (ValueKind::Categorical, _) => first_mode(&every_cell),
+            // gdal raster tile averages the alpha band with no mask, rounding halves up
+            (ValueKind::Continuous, true) => {
+                let sum: u32 = every_cell.iter().map(|value| u32::from(*value)).sum();
+                ((sum + 2) / 4) as u8
+            }
+            (ValueKind::Continuous, false) if opaque_cells.is_empty() => 0,
+            (ValueKind::Continuous, false) => {
+                let sum: u32 = opaque_cells.iter().map(|value| u32::from(*value)).sum();
+                (f64::from(sum) / opaque_cells.len() as f64 + 0.5) as u8
+            }
+            (ValueKind::Peak, _) if opaque_cells.is_empty() => 0,
+            // gdal's warp kernel writes alpha 255 wherever a source cell has alpha above 0
+            (ValueKind::Peak, true) => 255,
+            (ValueKind::Peak, false) => *opaque_cells.iter().max().expect("a cell is opaque"),
+        };
+    }
+}
+
+pub fn png_overview(
+    children: &[[Option<Vec<u8>>; 2]; 2],
+    value_kind: ValueKind,
+) -> Result<Vec<u8>> {
+    let decoded = children
+        .as_flattened()
+        .iter()
+        .map(|child| child.as_deref().map(decoded_tile).transpose())
+        .collect::<Result<Vec<_>>>()?;
+    let mut colors = decoded.iter().flatten().map(|(color, _)| *color);
+    let color = colors.next().ok_or(Error::Source(
+        "an overview tile needs at least one child tile".into(),
+    ))?;
+    if colors.any(|other| other != color) {
+        return Err(Error::Source(
+            "the child tiles of an overview mix gray-alpha and rgba".into(),
+        ));
+    }
+    let channels = color.samples();
+    let half = TILE_PX / 2;
+    let mut pixels = vec![0; TILE_PX * TILE_PX * channels];
+    for (child, decoded) in decoded.iter().enumerate() {
+        let Some((_, child_pixels)) = decoded else {
+            continue;
+        };
+        let (left, top) = (child % 2 * half, child / 2 * half);
+        for row in 0..half {
+            for column in 0..half {
+                // gdal's GDALResampleChunk_ModeT counts the cells row by row, which decides mode ties
+                let cells = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(right, down)| {
+                    let start = ((2 * row + down) * TILE_PX + 2 * column + right) * channels;
+                    &child_pixels[start..start + channels]
+                });
+                let start = ((top + row) * TILE_PX + left + column) * channels;
+                reduced_pixel(cells, value_kind, &mut pixels[start..start + channels]);
+            }
+        }
+    }
+    encoded_png(TILE_PX, TILE_PX, color, png::BitDepth::Eight, None, &pixels)
 }
 
 pub fn png_image(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<u8>> {
@@ -140,7 +251,14 @@ pub fn png_image(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Ve
                 .collect()
         });
         let pixels = interleaved_u8(chunk, "a png")?;
-        return encoded_png(chunk, color, png::BitDepth::Eight, palette, &pixels);
+        return encoded_png(
+            chunk.width(),
+            chunk.height(),
+            color,
+            png::BitDepth::Eight,
+            palette,
+            &pixels,
+        );
     };
     if palette.is_some() {
         return Err(Error::InvalidGraph(
@@ -155,7 +273,14 @@ pub fn png_image(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Ve
                 .flat_map(move |channel| channel[index].to_be_bytes())
         })
         .collect();
-    encoded_png(chunk, color, png::BitDepth::Sixteen, None, &pixels)
+    encoded_png(
+        chunk.width(),
+        chunk.height(),
+        color,
+        png::BitDepth::Sixteen,
+        None,
+        &pixels,
+    )
 }
 
 pub fn jpeg_image(chunk: &RasterChunk) -> Result<Vec<u8>> {

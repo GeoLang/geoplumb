@@ -104,7 +104,7 @@ enum Command {
         output: PathBuf,
     },
     #[command(
-        about = "Write the xyz tiles of one layer over a lon/lat bbox as <output>/z/x/y.png, or .mvt for a vector layer, as geoplumb-server serves them"
+        about = "Write the xyz tiles of one layer over a lon/lat bbox as <output>/z/x/y.png, or .mvt for a vector layer, the top zoom as geoplumb-server serves it and each png zoom below built from the one above as gdal2tiles builds it"
     )]
     Pyramid {
         #[arg(help = "the layer TOML geoplumb-server reads")]

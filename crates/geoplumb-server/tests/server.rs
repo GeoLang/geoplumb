@@ -3849,7 +3849,7 @@ gray = {{ min = 0.0, max = 3.0 }}
 }
 
 #[tokio::test]
-async fn pyramid_writes_every_covering_tile_as_the_server_serves_it() {
+async fn pyramid_serves_the_top_zoom_and_builds_each_zoom_below_from_the_one_above() {
     let dir = tempfile::tempdir().unwrap();
     let text = cog_layer_file(dir.path());
     let layers = dir.path().join("layers.toml");
@@ -3868,6 +3868,11 @@ async fn pyramid_writes_every_covering_tile_as_the_server_serves_it() {
         .unwrap();
 
     let served = app(&text);
+    let covered = |z: u8, x: u32, y: u32| {
+        let (x0, y0) = tile_of(z, west, north);
+        let (x1, y1) = tile_of(z, east, south);
+        (x0..=x1).contains(&x) && (y0..=y1).contains(&y)
+    };
     let mut expected = 0;
     for z in 8..=10 {
         let (x0, y0) = tile_of(z, west, north);
@@ -3876,9 +3881,25 @@ async fn pyramid_writes_every_covering_tile_as_the_server_serves_it() {
             for y in y0..=y1 {
                 expected += 1;
                 let file = std::fs::read(out.join(format!("{z}/{x}/{y}.png"))).unwrap();
-                let (status, body) = get(&served, &format!("/tiles/dem/{z}/{x}/{y}.png")).await;
-                assert_eq!(status, StatusCode::OK);
-                assert_eq!(file, body, "tile {z}/{x}/{y}");
+                let built = match z {
+                    10 => {
+                        let (status, body) =
+                            get(&served, &format!("/tiles/dem/{z}/{x}/{y}.png")).await;
+                        assert_eq!(status, StatusCode::OK);
+                        body
+                    }
+                    _ => {
+                        let child = |right: u32, down: u32| {
+                            let (x, y) = (2 * x + right, 2 * y + down);
+                            covered(z + 1, x, y).then(|| {
+                                std::fs::read(out.join(format!("{}/{x}/{y}.png", z + 1))).unwrap()
+                            })
+                        };
+                        let children = [[child(0, 0), child(1, 0)], [child(0, 1), child(1, 1)]];
+                        geoplumb::encode::png_overview(&children, ValueKind::Continuous).unwrap()
+                    }
+                };
+                assert_eq!(file, built, "tile {z}/{x}/{y}");
             }
         }
     }

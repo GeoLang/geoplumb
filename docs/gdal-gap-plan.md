@@ -560,37 +560,32 @@ estimates in weeks and include the proof.
 Covered with a parity row: `gdalinfo` on a raster, `gdalwarp` near and
 bilinear with `-cutline`, `gdaldem hillshade`, `color-relief`, `slope` and
 `aspect`, `gdal_calc`, `gdal_merge`, `gdal_grid -a invdist`,
-`gdal_rasterize`, `gdal_contour`, `gdal_polygonize`, `gdal_viewshed`,
-`gdal_translate -of COG`, the STAC median against `gdal raster mosaic`,
-GeoTIFF read and written as GDAL writes it, PNG, JPEG and WebP output, and
-GeoJSON, GeoPackage, shapefile and CSV I/O. Built with no parity row:
-`geoplumb pyramid`, and the NetCDF classic, Zarr, GRIB2 simple packing, LAS
-and COPC readers.
+`gdal_rasterize`, `gdal2tiles`, `gdal_contour`, `gdal_polygonize`,
+`gdal_viewshed`, `gdal_translate -of COG`, the STAC median against
+`gdal raster mosaic`, GeoTIFF read and written as GDAL writes it, PNG, JPEG
+and WebP output, and GeoJSON, GeoPackage, shapefile and CSV I/O. Built with
+no parity row: the NetCDF classic, Zarr, GRIB2 simple packing, LAS and COPC
+readers.
 
-- [ ] 10.1 Parity rows for what is built: `rasterize` against
+- [x] 10.1 Parity rows for what is built: `rasterize` against
       `gdal_rasterize`, `idw` against `gdal_grid -a invdist`, `bandmath`
       against `gdal_calc`, `mosaic` against `gdal_merge`, `slope` and
       `aspect` against `gdaldem`, `geoplumb pyramid` against `gdal2tiles`.
       One week.
       Built: parity rows for `slope` and `aspect` (`proofs/slope-aspect.sh`,
-      every cell equal), `bandmath` (`proofs/bandmath.sh`, every cell
-      equal), `mosaic` (`proofs/mosaic.sh`, every cell equal) and `idw`
-      (`proofs/idw.sh`, within a relative 1e-13) and `rasterize`
-      (`proofs/rasterize.sh`, every cell equal on the layer's own grid for
-      polygons, 20000 points, and lines against `-at`). gdal_rasterize `-at`
-      burns a segment that rises less than 0.01 pixel along the row of its
-      left end, so 2 cells differ on the 1:110m country outlines cut into
-      0.01 degree segments. Off the
-      vector source's grid, `run` burns at the grid's pixel size and
-      resamples: at 0.005 degrees the 1:10m provinces burn at 0.0156 and
-      21461 of 1400000 cells differ. Left: `proofs/pyramid.sh` fails below the top
-      zoom: zoom 12 tiles are equal, and below it gdal2tiles resamples the
-      alpha band like the gray where `pyramid` reduces the layer's ladder
-      over the valid cells only. With `-r mode` gdal2tiles takes the first
-      of tied classes and geoplumb the smallest, and a pixel with half its
-      cells nodata turns transparent in gdal2tiles. With `-r average`
-      gdal2tiles writes partial alpha where geoplumb writes an opaque mean,
-      and rounds 9042 of 20228 exact halves down in one zoom 11 tile.
+      every cell equal), `bandmath` (`proofs/bandmath.sh`, every cell equal),
+      `mosaic` (`proofs/mosaic.sh`, every cell equal), `idw` (`proofs/idw.sh`,
+      within a relative 1e-13), `geoplumb pyramid` (`proofs/pyramid.sh`, every
+      pixel equal with `-r mode`, and with `-r average` below the top zoom
+      equal to the tile rebuilt from gdal2tiles' zoom above, exact halves
+      either way) and `rasterize` (`proofs/rasterize.sh`, every cell equal on
+      the layer's own grid for polygons, 20000 points, and lines against
+      `-at`). gdal_rasterize `-at` burns a segment that rises less than 0.01
+      pixel along the row of its left end, so 2 cells differ on the 1:110m
+      country outlines cut into 0.01 degree segments. Off the vector source's
+      grid, `run` burns at the grid's pixel size and resamples: at 0.005
+      degrees the 1:10m provinces burn at 0.0156 and 21461 of 1400000 cells
+      differ.
 - [x] 10.2 `gdalwarp -r` cubic, cubicspline, lanczos, average, mode, min,
       max and med. One to two weeks.
 - [x] 10.3 `gdaldem TRI`, `TPI` and `roughness`. Under a week.

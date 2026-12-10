@@ -10,6 +10,14 @@
 # each raster holds at least 1% nodata and at least 5 values besides it, so the alpha and the gray show;
 # both tools write the same tile paths, and in every tile and zoom the alpha and the gray of every opaque pixel are
 # equal. gdal2tiles drops the alpha of a tile with no transparent pixel, which reads as alpha 255
+# added after the first run, for -r average below the top zoom only: gdal2tiles 3.13 runs gdal raster tile, which reads
+# an overview tile from the zoom above through RasterIO on a source window it computes in floating point,
+# 512.0000000000013 pixels for 256 at zoom 11, so the four cells' weights differ by about 1e-12 and exact halves round
+# either way. so each gdal2tiles tile below the top is rebuilt from gdal2tiles' own four tiles one zoom up, a missing
+# one transparent: the alpha is the mean of the four alphas rounded half up, and the gray is the mean of the cells with
+# alpha above 0 rounded half up, 0 when there are none. gdal2tiles' alpha equals the rebuilt alpha in every pixel, and its
+# gray equals the rebuilt gray in every pixel, or where that mean is k + 0.5 equals k or k + 1. geoplumb against
+# gdal2tiles is printed for every zoom, and gates only the top zoom and -r mode
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -92,7 +100,7 @@ TOML
     || { cat "$work/$name.run.log"; echo "FAIL: geoplumb pyramid on $name"; exit 1; }
   python3 -I -m osgeo_utils.gdal2tiles -q --xyz -z 9-12 -r "$resampling" -w none "$work/$raster.tif" \
     "$work/$name.gdal" >"$work/$name.gdal.log" 2>&1 || { cat "$work/$name.gdal.log"; echo "FAIL: gdal2tiles on $name"; exit 1; }
-  echo "$name $raster" >>"$work/cases.txt"
+  echo "$name $raster $resampling" >>"$work/cases.txt"
 done <<<"$cases"
 
 python3 -I - "$work" <<'EOF'
@@ -109,14 +117,35 @@ inconclusive = []
 
 
 def gray_and_alpha(path):
+    if not path.exists():
+        return numpy.zeros((256, 256), int), numpy.zeros((256, 256), int)
     pixels = gdal.Open(str(path)).ReadAsArray().astype(int)
     if pixels.ndim == 2:
         return pixels, numpy.full(pixels.shape, 255)
     return pixels[0], pixels[1]
 
 
+def rebuilt_from_zoom_above(root, tile):
+    zoom, x, y = int(tile.parts[0]), int(tile.parts[1]), int(tile.stem)
+    gray, alpha = numpy.zeros((512, 512), int), numpy.zeros((512, 512), int)
+    for down in range(2):
+        for right in range(2):
+            child = root / str(zoom + 1) / str(2 * x + right) / f"{2 * y + down}.png"
+            window = numpy.s_[down * 256:(down + 1) * 256, right * 256:(right + 1) * 256]
+            gray[window], alpha[window] = gray_and_alpha(child)
+    cells = lambda band: band.reshape(256, 2, 256, 2).transpose(0, 2, 1, 3).reshape(256, 256, 4)
+    gray_cells, alpha_cells = cells(gray), cells(alpha)
+    opaque = alpha_cells > 0
+    count = opaque.sum(axis=2)
+    twice_mean = numpy.where(count > 0, 2 * (gray_cells * opaque).sum(axis=2) // numpy.maximum(count, 1), 0)
+    exact_half = (count > 0) & ((2 * (gray_cells * opaque).sum(axis=2)) % numpy.maximum(count, 1) == 0) & (twice_mean % 2 == 1)
+    rebuilt_gray = numpy.where(count > 0, (twice_mean + 1) // 2, 0)
+    rebuilt_alpha = (alpha_cells.sum(axis=2) + 2) // 4
+    return rebuilt_gray, rebuilt_alpha, exact_half
+
+
 for line in (work / "cases.txt").read_text().splitlines():
-    name, raster = line.split()
+    name, raster, resampling = line.split()
     source = gdal.Open(str(work / f"{raster}.tif")).ReadAsArray()
     if (source == 0).mean() < 0.01 or len(numpy.unique(source)) < 6:
         inconclusive.append(f"{name}: the raster holds {(source == 0).mean():.2%} nodata and {len(numpy.unique(source))} values")
@@ -125,10 +154,12 @@ for line in (work / "cases.txt").read_text().splitlines():
     theirs_tiles = {path.relative_to(theirs_root) for path in theirs_root.rglob("*.png")}
     if ours_tiles != theirs_tiles:
         failures.append(f"{name}: tiles written by one tool only: {sorted(map(str, ours_tiles ^ theirs_tiles))}")
-    for zoom in sorted({int(tile.parts[0]) for tile in theirs_tiles & ours_tiles}, reverse=True):
+    zooms = sorted({int(tile.parts[0]) for tile in theirs_tiles & ours_tiles}, reverse=True)
+    for zoom in zooms:
         failures_before = len(failures)
         tiles = sorted(tile for tile in theirs_tiles & ours_tiles if int(tile.parts[0]) == zoom)
         pixels = alpha_differing = gray_differing = largest = 0
+        rebuilt_alpha_differing = rebuilt_gray_differing = halves = 0
         for tile in tiles:
             ours_gray, ours_alpha = gray_and_alpha(ours_root / tile)
             theirs_gray, theirs_alpha = gray_and_alpha(theirs_root / tile)
@@ -138,12 +169,27 @@ for line in (work / "cases.txt").read_text().splitlines():
             alpha_differing += int((ours_alpha != theirs_alpha).sum())
             gray_differing += int((difference > 0).sum())
             largest = max(largest, int(difference.max(initial=0)))
+            if resampling == "average" and zoom < zooms[0]:
+                rebuilt_gray, rebuilt_alpha, exact_half = rebuilt_from_zoom_above(theirs_root, tile)
+                rounded_either_way = exact_half & ((theirs_gray == rebuilt_gray) | (theirs_gray == rebuilt_gray - 1))
+                rebuilt_alpha_differing += int((theirs_alpha != rebuilt_alpha).sum())
+                rebuilt_gray_differing += int(((theirs_gray != rebuilt_gray) & ~rounded_either_way).sum())
+                halves += int(exact_half.sum())
+        direct = (f"{len(tiles)} tiles, {alpha_differing} of {pixels} pixels differ in alpha, {gray_differing} opaque "
+                  f"pixels differ in gray, largest difference {largest}")
+        if resampling == "average" and zoom < zooms[0]:
+            if rebuilt_alpha_differing or rebuilt_gray_differing:
+                failures.append(f"{name} zoom {zoom}: against the tiles rebuilt from gdal2tiles' zoom {zoom + 1}, "
+                                f"{rebuilt_alpha_differing} pixels differ in alpha and {rebuilt_gray_differing} in gray")
+            print(f"RESULT {name} zoom {zoom}: against the tiles rebuilt from gdal2tiles' zoom {zoom + 1}, "
+                  f"{rebuilt_alpha_differing} of {pixels} pixels differ in alpha and {rebuilt_gray_differing} in gray, "
+                  f"{halves} exact halves taken either way; geoplumb against gdal2tiles, not gated: {direct} "
+                  f"{'PASS' if len(failures) == failures_before else 'FAIL'}")
+            continue
         if alpha_differing or gray_differing:
             failures.append(f"{name} zoom {zoom}: {alpha_differing} pixels differ in alpha and {gray_differing} opaque pixels "
                             f"in gray, largest gray difference {largest}")
-        print(f"RESULT {name} zoom {zoom}: {len(tiles)} tiles, {alpha_differing} of {pixels} pixels differ in alpha, "
-              f"{gray_differing} opaque pixels differ in gray, largest difference {largest} "
-              f"{'PASS' if len(failures) == failures_before else 'FAIL'}")
+        print(f"RESULT {name} zoom {zoom}: {direct} {'PASS' if len(failures) == failures_before else 'FAIL'}")
 
 for failure in failures:
     print("FAIL:", failure)
