@@ -1,0 +1,97 @@
+use geoplumb::elements::{Connectedness, Sieve};
+use geoplumb::{Bbox, Chunk, Crs, RasterBands, RasterChunk, Transform, WindowReq};
+use terrano_core::Raster;
+
+const CELL: f64 = 1.0;
+const NODATA: f64 = f64::NAN;
+
+fn sieved(sieve: &Sieve, columns: usize, rows: usize, values: Vec<f64>) -> Vec<f64> {
+    let bbox = Bbox::new(0.0, 0.0, columns as f64 * CELL, rows as f64 * CELL);
+    let input = RasterChunk {
+        bands: RasterBands::from_rasters(vec![
+            Raster::from_vec(columns, rows, values, CELL, f64::NAN).unwrap(),
+        ])
+        .unwrap(),
+        bbox,
+        resolution: CELL,
+        crs: Crs::from_epsg(32632).unwrap(),
+    };
+    let out = WindowReq {
+        bbox,
+        resolution: CELL,
+        time: None,
+    };
+    let output = sieve
+        .compute(&out, &Chunk::Raster(input))
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    output.bands.band(0).unwrap().to_raster().data().to_vec()
+}
+
+fn same_cells(left: &[f64], right: &[f64]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a == b || (a.is_nan() && b.is_nan()))
+}
+
+#[test]
+fn a_small_polygon_takes_its_largest_neighbours_value() {
+    #[rustfmt::skip]
+    let values = vec![
+        5.0, 5.0, 7.0, 7.0,
+        5.0, 9.0, 7.0, 7.0,
+        5.0, 5.0, 7.0, 7.0,
+    ];
+    let got = sieved(&Sieve::new(2, Connectedness::Four), 4, 3, values.clone());
+    let mut expected = values;
+    expected[5] = 7.0;
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn eight_connectedness_joins_diagonal_cells_into_one_polygon() {
+    #[rustfmt::skip]
+    let values = vec![
+        1.0, 1.0, 1.0, 1.0,
+        1.0, 2.0, 1.0, 1.0,
+        1.0, 1.0, 2.0, 1.0,
+        1.0, 1.0, 1.0, 1.0,
+    ];
+    let four = sieved(&Sieve::new(2, Connectedness::Four), 4, 4, values.clone());
+    assert_eq!(four, vec![1.0; 16]);
+    let eight = sieved(&Sieve::new(2, Connectedness::Eight), 4, 4, values.clone());
+    assert_eq!(eight, values);
+}
+
+#[test]
+fn a_small_polygon_follows_small_neighbours_to_a_large_one() {
+    // 2's only neighbour is the three cells of 3, whose largest neighbour is the four cells of 1
+    #[rustfmt::skip]
+    let values = vec![
+        1.0, 1.0, 1.0,
+        1.0, 3.0, 3.0,
+        NODATA, 3.0, 2.0,
+    ];
+    let got = sieved(&Sieve::new(4, Connectedness::Four), 3, 3, values);
+    #[rustfmt::skip]
+    let expected = [
+        1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0,
+        NODATA, 1.0, 1.0,
+    ];
+    assert!(same_cells(&got, &expected), "{got:?}");
+}
+
+#[test]
+fn a_small_polygon_beside_only_nodata_is_kept() {
+    #[rustfmt::skip]
+    let values = vec![
+        1.0, 1.0, NODATA, NODATA,
+        1.0, 1.0, NODATA, 4.0,
+    ];
+    let got = sieved(&Sieve::new(2, Connectedness::Eight), 4, 2, values.clone());
+    assert!(same_cells(&got, &values), "{got:?}");
+}

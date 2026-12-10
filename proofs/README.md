@@ -33,6 +33,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
 | `terrain-indices.sh` | `tri` with `riley` and `wilson`, `tpi` and `roughness` against `gdaldem TRI`, `TRI -alg Wilson`, `TPI` and `roughness` |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
+| `raster-cleanup.sh` | `fill_nodata`, `sieve` and `proximity` against `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity` |
 | `translate.sh` | `run --srcwin`, `--bbox` on the layer's grid, `--bands`, `--dtype`, `--scale`, `--outsize` and `--nodata` against `gdal_translate`, `pixel-info` against `gdallocationinfo` and `tile-index` against `gdaltindex` |
 | `vector-io.sh` | shapefile and CSV sources and `.gpkg` output against `ogr2ogr` and OGR's read |
 | `vector-convert.sh` | `geoplumb info` on GeoJSON, GeoPackage, shapefile and CSV against `ogrinfo -so -al`, and `vec_filter`, `vec_schema`, `vec_clip`, `--crs` and `--bbox` against `ogr2ogr -where`, `-select`, `-sql`, `-t_srs`, `-clipsrc` and `-clipdst` |

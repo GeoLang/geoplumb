@@ -43,12 +43,13 @@ use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
+    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression, FillNodata,
     FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc, Hillshade, HttpRange, IdwGrid,
     LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, OpenedSource,
-    Polygonize, QualityMask, RasterSrc, Rasterize, Reproject, Slope, StacSrc, StreamOrder,
-    TensorConv, TerrainIndex, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema,
-    VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    Polygonize, Proximity, ProximityOptions, QualityMask, RasterSrc, Rasterize, Reproject, Sieve,
+    Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex, ToRaster, ToTensor, VecClip,
+    VecExpression, VecFilter, VecSchema, VecSrc, Viewshed, Watershed, ZarrLayer, ZarrSrc,
+    ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -678,6 +679,38 @@ fn add_ops(
                     threshold: *threshold,
                 };
                 graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::FillNodata {
+                maximum_distance,
+                smoothing_iterations,
+            } => graph.add_transform(
+                node,
+                Box::new(FillNodata::new(*maximum_distance, *smoothing_iterations)),
+            ),
+            OpConfig::Sieve {
+                threshold,
+                connectedness,
+            } => graph.add_transform(
+                node,
+                Box::new(Sieve::new(*threshold, (*connectedness).into())),
+            ),
+            OpConfig::Proximity {
+                values,
+                distance_units,
+                maximum_distance,
+                nodata,
+                use_input_nodata,
+                fixed_buffer_value,
+            } => {
+                let options = ProximityOptions {
+                    target_values: values.clone(),
+                    distance_units: (*distance_units).into(),
+                    maximum_distance: *maximum_distance,
+                    nodata: *nodata,
+                    use_input_nodata: *use_input_nodata,
+                    fixed_buffer_value: *fixed_buffer_value,
+                };
+                graph.add_transform(node, Box::new(Proximity::new(options)))
             }
             OpConfig::ColorRelief {
                 color_file,

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
 use geoplumb::elements::{
-    Burn, ColorRelief, Composite, FocalOp, GridAlgorithm, IdwGrid, ItemMask, PointGrid,
-    RuggednessAlgorithm, SearchEllipse, StacSearch,
+    Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
+    ItemMask, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use serde::Deserialize;
@@ -530,6 +530,33 @@ pub enum OpConfig {
         region: [f64; 4],
         threshold: f64,
     },
+    // gdal_fillnodata -md and -si, the distance in pixels
+    FillNodata {
+        #[serde(default = "default_fill_maximum_distance")]
+        maximum_distance: f64,
+        #[serde(default)]
+        smoothing_iterations: u32,
+    },
+    // gdal_sieve -st and -4 or -8
+    Sieve {
+        #[serde(default = "default_sieve_threshold")]
+        threshold: u32,
+        #[serde(default)]
+        connectedness: ConnectednessConfig,
+    },
+    // gdal_proximity -values, -distunits, -maxdist, -nodata, -use_input_nodata and -fixed-buf-val
+    Proximity {
+        #[serde(default)]
+        values: Vec<f64>,
+        #[serde(default)]
+        distance_units: DistanceUnitsConfig,
+        maximum_distance: Option<f64>,
+        #[serde(default = "default_proximity_nodata")]
+        nodata: f64,
+        #[serde(default)]
+        use_input_nodata: bool,
+        fixed_buffer_value: Option<f64>,
+    },
     Cast {
         dtype: String,
         nodata: Option<f64>,
@@ -603,6 +630,52 @@ pub enum BurnConfig {
     Property(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(try_from = "u8")]
+pub enum ConnectednessConfig {
+    #[default]
+    Four,
+    Eight,
+}
+
+impl TryFrom<u8> for ConnectednessConfig {
+    type Error = String;
+
+    fn try_from(neighbours: u8) -> Result<ConnectednessConfig, String> {
+        match neighbours {
+            4 => Ok(ConnectednessConfig::Four),
+            8 => Ok(ConnectednessConfig::Eight),
+            other => Err(format!("sieve connectedness is 4 or 8, got {other}")),
+        }
+    }
+}
+
+impl From<ConnectednessConfig> for Connectedness {
+    fn from(connectedness: ConnectednessConfig) -> Connectedness {
+        match connectedness {
+            ConnectednessConfig::Four => Connectedness::Four,
+            ConnectednessConfig::Eight => Connectedness::Eight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DistanceUnitsConfig {
+    #[default]
+    Pixels,
+    Georeferenced,
+}
+
+impl From<DistanceUnitsConfig> for DistanceUnits {
+    fn from(units: DistanceUnitsConfig) -> DistanceUnits {
+        match units {
+            DistanceUnitsConfig::Pixels => DistanceUnits::Pixels,
+            DistanceUnitsConfig::Georeferenced => DistanceUnits::Georeferenced,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FocalOpConfig {
@@ -632,6 +705,19 @@ fn default_max_samples_per_class() -> usize {
 
 fn default_trees() -> u16 {
     100
+}
+
+fn default_fill_maximum_distance() -> f64 {
+    100.0
+}
+
+fn default_sieve_threshold() -> u32 {
+    2
+}
+
+// GDALComputeProximity writes 65535 past the maximum distance when given no nodata and the output band has none
+fn default_proximity_nodata() -> f64 {
+    65535.0
 }
 
 fn identity_scales() -> Vec<f32> {
@@ -1237,8 +1323,11 @@ impl LayerConfig {
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness
+                | OpConfig::Proximity { .. }
                 | OpConfig::ColorRelief { .. } => None,
                 OpConfig::Hillshade { .. }
+                | OpConfig::FillNodata { .. }
+                | OpConfig::Sieve { .. }
                 | OpConfig::Focal { .. }
                 | OpConfig::Mask { .. }
                 | OpConfig::Cast { .. }
