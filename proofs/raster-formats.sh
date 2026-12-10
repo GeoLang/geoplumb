@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/raster-formats.sh
 # converts copernicus glo-30 n46 e007 (float32) and an esa worldcover window (byte) with gdal_translate:
-# aaigrid: a 600 by 600 window of each;
+# aaigrid: a 600 by 600 window of each, and the dem window beside arc/info keyword .prj files, geographic and utm;
 # xyz: the same two windows, and the worldcover one with a 100 by 100 block of points removed;
 # envi: the dem band-interleaved, three distinct worldcover bands line- and pixel-interleaved;
 # hfa: the dem uncompressed and run-length compressed, three distinct worldcover bands both ways.
 # thresholds:
 # gdal opens each file with the driver its name gives, run-length compressed hfa reports COMPRESSION=RLE, envi
 # reports the interleave its name gives, and the gapped xyz holds fewer points than cells;
-# geoplumb info gives gdal's size, band count, sample format, nodata, geotransform within 1e-9 and EPSG code;
+# geoplumb info gives gdal's size, band count, sample format, nodata, geotransform within 1e-9, and an EPSG code
+# osr's IsSame finds equivalent to gdal's crs up to geographic axis order, or none where gdal reads none;
 # geoplumb run on the file's own grid gives gdal's size, band count and sample formats, its geotransform within
-# 1e-9, its crs where the file has one, and every cell of every band, a nan standing for gdal's nodata
+# 1e-9, a crs equivalent to gdal's in the same sense where the file has one, and every cell of every band, a nan
+# standing for gdal's nodata
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -67,6 +69,19 @@ with open(source) as lines, open(gapped, "w") as out:
 EOF
 entries+=("xyz_worldcover_gaps|xyz|$work/xyz_worldcover_gaps.xyz")
 
+# keyword_prj <name> <.prj lines>... copies the aaigrid dem beside an arc/info keyword .prj
+keyword_prj() {
+  local name=$1
+  shift
+  cp "$work/aaigrid_dem.asc" "$work/$name.asc" || exit 2
+  printf '%s\n' "$@" >"$work/$name.prj"
+  entries+=("$name|aaigrid|$work/$name.asc")
+}
+keyword_prj aaigrid_keyword_geographic "Projection    GEOGRAPHIC" "Datum         WGS84" "Spheroid      WGS84" \
+  "Units         DD" "Zunits        NO" "Parameters"
+keyword_prj aaigrid_keyword_utm "Projection    UTM" "Zone          32" "Datum         WGS84" "Spheroid      WGS84" \
+  "Units         METERS" "Zunits        NO" "Xshift        0.0" "Yshift        0.0" "Parameters"
+
 : >"$work/layers.toml"
 for entry in "${entries[@]}"; do
   IFS='|' read -r name kind file <<<"$entry"
@@ -104,12 +119,21 @@ failures = []
 inconclusive = []
 
 
-def epsg_of(dataset):
+equivalent = ["CRITERION=EQUIVALENT_EXCEPT_AXIS_ORDER_GEOGCRS"]
+
+
+def crs_of(dataset):
     if not dataset.GetProjection():
         return None
-    reference = osr.SpatialReference(wkt=dataset.GetProjection())
-    reference.AutoIdentifyEPSG()
-    return reference.GetAuthorityCode(None)
+    return osr.SpatialReference(wkt=dataset.GetProjection())
+
+
+def names_crs(info_crs, reference):
+    if not info_crs.startswith("EPSG:"):
+        return False
+    named = osr.SpatialReference()
+    named.ImportFromEPSG(int(info_crs.removeprefix("EPSG:")))
+    return named.IsSame(reference, equivalent) == 1
 
 
 def close(a, b):
@@ -142,17 +166,21 @@ for name, kind, path in entries:
     problems = []
     info = dict(line.split(": ", 1) for line in (work / f"{name}.info").read_text().splitlines())
     first = theirs.GetRasterBand(1)
-    their_epsg = epsg_of(theirs)
+    their_crs = crs_of(theirs)
     expected_info = {
         "format": drivers[kind],
         "size": f"{theirs.RasterXSize} x {theirs.RasterYSize}",
         "bands": str(theirs.RasterCount),
         "sample format": gdal_formats[gdal.GetDataTypeName(first.DataType)],
-        "crs": f"EPSG:{their_epsg}" if their_epsg else "none",
     }
     for key, value in expected_info.items():
         if info.get(key) != value:
             problems.append(f"info {key} {info.get(key)} against {value}")
+    info_crs = info.get("crs", "")
+    if their_crs is None and info_crs != "none":
+        problems.append(f"info crs {info_crs} where gdal reads none")
+    if their_crs is not None and not names_crs(info_crs, their_crs):
+        problems.append(f"info crs {info_crs} is not gdal's {their_crs.GetName()}")
     their_nodata = first.GetNoDataValue()
     if (info.get("nodata") == "none") != (their_nodata is None) or (
             their_nodata is not None and float(info["nodata"]) != their_nodata):
@@ -166,8 +194,9 @@ for name, kind, path in entries:
                         f"{theirs.RasterXSize} x {theirs.RasterYSize} x {theirs.RasterCount}")
     if not close(ours.GetGeoTransform(), theirs.GetGeoTransform()):
         problems.append(f"run geotransform {ours.GetGeoTransform()} against {theirs.GetGeoTransform()}")
-    if their_epsg and epsg_of(ours) != their_epsg:
-        problems.append(f"run crs EPSG:{epsg_of(ours)} against EPSG:{their_epsg}")
+    our_crs = crs_of(ours)
+    if their_crs is not None and (our_crs is None or our_crs.IsSame(their_crs, equivalent) != 1):
+        problems.append(f"run crs {our_crs and our_crs.GetName()} is not gdal's {their_crs.GetName()}")
     cells = absent = 0
     if not problems:
         for index in range(1, theirs.RasterCount + 1):

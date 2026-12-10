@@ -45,6 +45,7 @@ netcdf-reader = { version = "=0.13.0", default-features = false, features = ["ne
 inventory = "0.3"
 base64 = "0.22"
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
+robust = "1.2"
 spade = "2.15"
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"] }
 # ort 2.0 release candidates break their api between candidates

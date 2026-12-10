@@ -1,5 +1,5 @@
 use crate::bands::{PixelOffset, RasterBands, mosaicked, narrowed_like, picked};
-use crate::caps::{Caps, Constraint, ValueKind};
+use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::elements::raster_vector::one_band;
@@ -23,14 +23,15 @@ fn nearest_valid_cells(
     let mut nearest = vec![None; cells.len()];
     let mut carried: Vec<Option<ValidCell>> = vec![None; width];
     for row in rows {
-        for column in 0..width {
+        for (column, carried_cell) in carried.iter_mut().enumerate() {
             let index = row * width + column;
-            carried[column] = match cells[index] {
+            *carried_cell = match cells[index] {
                 Some(value) => Some(ValidCell { row, value }),
-                None => carried[column]
-                    .filter(|valid| valid.row.abs_diff(row) as f64 <= maximum_distance),
+                None => {
+                    carried_cell.filter(|valid| valid.row.abs_diff(row) as f64 <= maximum_distance)
+                }
             };
-            nearest[index] = carried[column];
+            nearest[index] = *carried_cell;
         }
     }
     nearest
@@ -225,9 +226,10 @@ impl Transform for FillNodata {
             )));
         }
         let dtype = input.raster().dtypes.band(0);
-        if !dtype.marks_absent_cells() {
+        // GDALFillNodata writes its float32 fill into an integer band before smoothing and rounds halves away from zero
+        if !matches!(dtype, Dtype::F32 | Dtype::F64) {
             return Err(Error::InvalidGraph(format!(
-                "fill nodata needs a band with nodata, its dtype {dtype:?} has none"
+                "fill nodata needs a float band to match GDAL's rounding, got {dtype:?}, cast it to f32 first"
             )));
         }
         self.input_extent = input_extent;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, decoded_sample, square_cell_size, typed_band};
+use super::{RasterFile, cell_count, decoded_sample, square_cell_size, typed_band};
 use crate::caps::Crs;
 
 pub(super) fn header_path(path: &Path) -> Option<PathBuf> {
@@ -128,14 +128,16 @@ struct MapInfo {
     origin_x: f64,
     origin_y: f64,
     cell_size: f64,
-    named_crs: Option<Crs>,
 }
 
 fn named_crs(fields: &[&str]) -> Result<Option<Crs>, String> {
     let projection = fields[0];
     let datum = |at: usize| fields.get(at).filter(|field| !field.contains('=')).copied();
     let code = if projection.to_ascii_lowercase().starts_with("utm") {
-        let zone: Option<u32> = fields.get(7).and_then(|zone| zone.parse().ok());
+        let zone: Option<u32> = fields
+            .get(7)
+            .and_then(|zone| zone.parse().ok())
+            .filter(|zone| (1..=60).contains(zone));
         let south = fields
             .get(8)
             .is_some_and(|hemisphere| hemisphere.eq_ignore_ascii_case("south"));
@@ -189,11 +191,10 @@ fn map_info(value: &str) -> Result<MapInfo, String> {
         origin_x: easting - (reference_x - 1.0) * cell_size,
         origin_y: northing + (reference_y - 1.0) * cell_size,
         cell_size,
-        named_crs: named_crs(&fields)?,
     })
 }
 
-pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
     let extension = path.extension().and_then(|extension| extension.to_str());
     if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("hdr")) {
         return Err("this is an ENVI header, open the data file beside it".into());
@@ -256,32 +257,35 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
         _ => Interleave::Bsq,
     };
     let nodata = value("data_ignore_value").map(number).transpose()?;
-    let map_info = map_info(
-        value("map_info")
-            .ok_or("the header has no map info, so the image has no georeferencing")?,
-    )?;
-    let crs = match value("coordinate_system_string") {
-        Some(text) => Some(
+    let map_info_text = value("map_info")
+        .ok_or("the header has no map info, so the image has no georeferencing")?;
+    let map_info = map_info(map_info_text)?;
+    let crs = match (configured_crs, value("coordinate_system_string")) {
+        (Some(crs), _) => Some(crs),
+        (None, Some(text)) => Some(
             Crs::from_esri_wkt(text.trim().trim_start_matches('{').trim_end_matches('}'))
                 .map_err(|e| format!("coordinate system string: {e}"))?,
         ),
-        None => map_info.named_crs,
+        (None, None) => named_crs(&list(map_info_text))?,
     };
 
     let size = format.bytes() as usize;
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let needed = cell_count(samples, lines)?
+        .checked_mul(bands)
+        .and_then(|values| values.checked_mul(size))
+        .and_then(|bytes| bytes.checked_add(header_offset));
+    if needed.is_none_or(|needed| data.len() < needed) {
+        return Err(format!(
+            "the file holds {} bytes, fewer than {samples} by {lines} cells in {bands} bands of {size} bytes past a {header_offset} byte header",
+            data.len()
+        ));
+    }
     let (pixel_step, line_step, band_step) = match interleave {
         Interleave::Bsq => (size, size * samples, size * samples * lines),
         Interleave::Bil => (size, size * samples * bands, size * samples),
         Interleave::Bip => (size * bands, size * samples * bands, size),
     };
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let needed = header_offset + samples * lines * bands * size;
-    if data.len() < needed {
-        return Err(format!(
-            "the file holds {} bytes, the header needs {needed}",
-            data.len()
-        ));
-    }
     let bands = (0..bands)
         .map(|band| {
             let values = (0..lines)

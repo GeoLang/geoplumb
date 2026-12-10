@@ -2,7 +2,8 @@ use std::path::Path;
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, square_cell_size, typed_band};
+use super::{RasterFile, cell_count, reserved_values, square_cell_size, typed_band};
+use crate::caps::Crs;
 
 // gdal's XYZ driver allows a coordinate this many steps off the grid
 const RELATIVE_ERROR: f64 = 1e-3;
@@ -202,7 +203,15 @@ fn axis(name: &str, coordinates: &[f64]) -> Result<Axis, String> {
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
     // gdal's XYZ driver sizes the grid from the extent and then spreads the extent evenly over it
-    let count = 1 + ((last - first) / step + 0.5).floor() as usize;
+    let count = 1.0 + ((last - first) / step + 0.5).floor();
+    // gdal's XYZDataset::Open refuses a side of the largest 32-bit signed integer or more
+    let fits = count < f64::from(i32::MAX);
+    if !fits {
+        return Err(format!(
+            "{name} from {first} to {last} in steps of {step} is {count} cells, too many"
+        ));
+    }
+    let count = count as usize;
     Ok(Axis {
         first,
         step: (last - first) / (count - 1) as f64,
@@ -229,7 +238,7 @@ fn widening_rank(z: f64) -> usize {
     }
 }
 
-pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let points = points(&text)?;
     if points.is_empty() {
@@ -242,7 +251,8 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
     let columns = axis("x", &x)?;
     let rows = axis("y", &y)?;
     let cell_size = square_cell_size(columns.step, rows.step)?;
-    let complete = points.len() == columns.count * rows.count;
+    let cells = cell_count(columns.count, rows.count)?;
+    let complete = points.len() == cells;
     if column_organized && !complete {
         return Err("the points are listed column by column with some missing, which gdal's XYZ driver refuses too".into());
     }
@@ -269,7 +279,8 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
         (false, _) if lowest > -32768.0 => Some(if lowest > 0.0 { 0.0 } else { -32768.0 }),
         (false, _) => None,
     };
-    let mut values = vec![nodata.unwrap_or(0.0); columns.count * rows.count];
+    let mut values = reserved_values(cells)?;
+    values.resize(cells, nodata.unwrap_or(0.0));
     let north = rows.first + (rows.count - 1) as f64 * rows.step;
     for point in &points {
         let off_grid = || {
@@ -299,6 +310,6 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
         origin_x: columns.first - cell_size / 2.0,
         origin_y: north + cell_size / 2.0,
         cell_size,
-        crs: None,
+        crs: configured_crs,
     })
 }

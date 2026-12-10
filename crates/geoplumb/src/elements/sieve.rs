@@ -1,5 +1,5 @@
 use crate::bands::{RasterBands, narrowed_like};
-use crate::caps::{Caps, Constraint, ValueKind};
+use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::elements::hydrology::check_region;
@@ -170,6 +170,38 @@ fn gdal_sieve(raster: &Raster, threshold: u32, connectedness: Connectedness) -> 
         .collect()
 }
 
+pub(crate) fn check_integer_band(element: &str, input: &Caps) -> Result<()> {
+    let dtype = input.raster().dtypes.band(0);
+    if matches!(dtype, Dtype::F32 | Dtype::F64) {
+        return Err(Error::InvalidGraph(format!(
+            "{element} compares cells as integers as GDAL does, so it needs an integer band, got {dtype:?}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn region_within_input_extent(
+    element: &str,
+    region: Option<Bbox>,
+    input_extent: Option<Bbox>,
+) -> Result<Bbox> {
+    if let Some(region) = &region {
+        check_region(element, region)?;
+    }
+    match (region, input_extent) {
+        (Some(region), Some(extent)) => region.intersection(&extent).ok_or_else(|| {
+            Error::InvalidGraph(format!(
+                "{element} region {region:?} does not overlap its input's extent {extent:?}"
+            ))
+        }),
+        (Some(region), None) => Ok(region),
+        (None, Some(extent)) => Ok(extent),
+        (None, None) => Err(Error::InvalidGraph(format!(
+            "{element} without a region runs over its whole input, which has no extent"
+        ))),
+    }
+}
+
 pub struct Sieve {
     pub threshold: u32,
     pub connectedness: Connectedness,
@@ -189,8 +221,8 @@ impl Sieve {
 impl Transform for Sieve {
     fn identity(&self) -> String {
         format!(
-            "Sieve threshold={} connectedness={:?}",
-            self.threshold, self.connectedness
+            "Sieve threshold={} connectedness={:?} region={:?}",
+            self.threshold, self.connectedness, self.region
         )
     }
 
@@ -200,20 +232,16 @@ impl Transform for Sieve {
 
     fn configure(
         &mut self,
-        _input: &Caps,
+        input: &Caps,
         input_extent: Option<Bbox>,
         _output: &Caps,
     ) -> Result<()> {
-        let region = match self.region {
-            Some(region) => region,
-            None => input_extent.ok_or_else(|| {
-                Error::InvalidGraph(
-                    "sieve without a region runs over its whole input, which has no extent".into(),
-                )
-            })?,
-        };
-        check_region("sieve", &region)?;
-        self.region = Some(region);
+        check_integer_band("sieve", input)?;
+        self.region = Some(region_within_input_extent(
+            "sieve",
+            self.region,
+            input_extent,
+        )?);
         Ok(())
     }
 

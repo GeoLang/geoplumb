@@ -77,12 +77,16 @@ pub struct RasterFile {
 }
 
 impl RasterFile {
-    pub fn read(path: &Path, format: RasterFileFormat) -> Result<RasterFile> {
+    pub fn read(
+        path: &Path,
+        format: RasterFileFormat,
+        configured_crs: Option<Crs>,
+    ) -> Result<RasterFile> {
         let read = match format {
-            RasterFileFormat::Aaigrid => aaigrid::read(path),
-            RasterFileFormat::Xyz => xyz::read(path),
-            RasterFileFormat::Envi => envi::read(path),
-            RasterFileFormat::Hfa => hfa::read(path),
+            RasterFileFormat::Aaigrid => aaigrid::read(path, configured_crs),
+            RasterFileFormat::Xyz => xyz::read(path, configured_crs),
+            RasterFileFormat::Envi => envi::read(path, configured_crs),
+            RasterFileFormat::Hfa => hfa::read(path, configured_crs),
         };
         read.map_err(|detail| Error::Source(format!("{}: {detail}", path.display())))
     }
@@ -137,6 +141,27 @@ fn square_cell_size(width: f64, height: f64) -> core::result::Result<f64, String
         ));
     }
     Ok(width)
+}
+
+fn cell_count(width: usize, height: usize) -> core::result::Result<usize, String> {
+    // gdal's GDALCheckDatasetDimensions refuses a side past the largest 32-bit signed integer
+    let largest_side = i32::MAX as usize;
+    if width > largest_side || height > largest_side {
+        return Err(format!(
+            "{width} by {height} cells is past gdal's limit of {largest_side} a side"
+        ));
+    }
+    width
+        .checked_mul(height)
+        .ok_or_else(|| format!("{width} by {height} cells overflow the address space"))
+}
+
+fn reserved_values(cells: usize) -> core::result::Result<Vec<f64>, String> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(cells)
+        .map_err(|e| format!("{cells} values do not fit in memory: {e}"))?;
+    Ok(values)
 }
 
 fn typed_band(
@@ -198,7 +223,7 @@ impl RasterFileSrc {
         let value_kinds = value_kinds.into();
         let named = |detail: String| Error::Source(format!("{}: {detail}", path.display()));
         let stamp = file_stamp(path);
-        let file = RasterFile::read(path, format)?;
+        let file = RasterFile::read(path, format, crs)?;
         let band_count = u16::try_from(file.bands.len()).map_err(|_| {
             named(format!(
                 "{} bands is more than a chunk carries",
@@ -211,7 +236,7 @@ impl RasterFileSrc {
                 file.bands.len()
             )));
         }
-        let Some(crs) = crs.or_else(|| file.crs.clone()) else {
+        let Some(crs) = file.crs.clone() else {
             return Err(named(format!(
                 "the {} file gives no crs geoplumb reads, name one with crs",
                 format.gdal_driver()

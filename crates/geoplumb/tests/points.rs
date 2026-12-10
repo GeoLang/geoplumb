@@ -205,6 +205,15 @@ async fn chunked_idw_matches_the_whole_window_reference() {
     }
 }
 
+fn unbounded_bbox() -> Bbox {
+    Bbox::new(
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    )
+}
+
 fn grid_at_unit_resolution(algorithm: GridAlgorithm, points: Vec<Point3>, bbox: Bbox) -> Vec<f64> {
     let out = WindowReq {
         bbox,
@@ -213,7 +222,7 @@ fn grid_at_unit_resolution(algorithm: GridAlgorithm, points: Vec<Point3>, bbox: 
     };
     let input = Chunk::PointCloud(PointChunk {
         points: PointCloud::from_points(points),
-        bbox,
+        bbox: unbounded_bbox(),
         resolution: 1.0,
         crs: Crs::wgs84(),
     });
@@ -368,7 +377,11 @@ fn scattered_cloud() -> PointCloud {
 
 #[tokio::test]
 async fn chunked_point_grids_match_the_whole_window_reference() {
-    let cloud = scattered_cloud();
+    let scattered = scattered_cloud();
+    let linear = GridAlgorithm::Linear {
+        radius_pixels: 2.0,
+        triangulation_margin_pixels: 16.0,
+    };
     let algorithms = [
         GridAlgorithm::Nearest(circle(1.5, 0.0)),
         GridAlgorithm::Nearest(SearchEllipse {
@@ -391,12 +404,23 @@ async fn chunked_point_grids_match_the_whole_window_reference() {
             maximum_points: 12,
             minimum_points: 2,
         },
-        GridAlgorithm::Linear {
-            radius_pixels: 2.0,
-            triangulation_margin_pixels: 16.0,
-        },
+        linear,
     ];
-    for algorithm in algorithms {
+    // every lattice square is cocircular, x * y differs along its two diagonals, and the 0.97 spacing leaves float incircle determinants nonzero
+    let saddle_lattice = PointCloud::from_points(
+        (0..H)
+            .flat_map(|row| (0..W).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let (x, y) = (0.1 + 0.97 * column as f64, 0.3 + 0.97 * row as f64);
+                Point3::new(x, y, x * y)
+            })
+            .collect(),
+    );
+    let cases = algorithms
+        .into_iter()
+        .map(|algorithm| (&scattered, algorithm))
+        .chain([(&saddle_lattice, linear)]);
+    for (cloud, algorithm) in cases {
         let mut g = Graph::new();
         let las = g.add_source(Box::new(LasSrc::new(cloud.clone(), Crs::wgs84()).unwrap()));
         let grid = g.add_transform(las, Box::new(PointGrid::new(algorithm).unwrap()));
@@ -426,7 +450,7 @@ async fn chunked_point_grids_match_the_whole_window_reference() {
         };
         let whole_cloud = Chunk::PointCloud(PointChunk {
             points: cloud.clone(),
-            bbox: got.bbox,
+            bbox: unbounded_bbox(),
             resolution: got.resolution,
             crs: Crs::wgs84(),
         });

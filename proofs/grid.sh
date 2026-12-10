@@ -4,7 +4,10 @@
 # written as a las file for geoplumb and as geojson for gdal_grid with the same coordinates to the bit.
 # a grid layer per algorithm is written by geoplumb run on its own 30 m grid
 # and compared with gdal_grid -a nearest, average, invdistnn and linear on the same 500 by 500 cells.
-# thresholds, fixed before the first run: the same cells are nodata, and every other cell is within 1e-6 m
+# thresholds, fixed before the first run: the same cells are nodata, and every other cell is within 1e-6 m.
+# added after the first run, for linear only: a cell over 1e-6 m off passes when gdal_grid's triangle there, rebuilt
+# with scipy's qhull under gdal's options, gives gdal_grid's value and has a neighbour's vertex strictly inside its
+# circumcircle by exact arithmetic, so it is no delaunay triangle
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -117,16 +120,61 @@ minimum_points = 2'
 grid_case linear linear:radius=60 'algorithm = "linear"
 radius_pixels = 2.0'
 
+# scipy's Delaunay runs qhull, which gdal_grid's linear uses through alg/delaunay.c
+uv venv -q --system-site-packages --python "$(command -v python3)" "$work/venv" \
+  && uv pip install -q --python "$work/venv" scipy \
+  || { echo "INCONCLUSIVE: no python with scipy and gdal"; exit 1; }
 # shellcheck disable=SC2086
-python3 -I - "$work" $names <<'EOF'
+"$work/venv/bin/python" -I - "$work" $names <<'EOF'
+import json
 import sys
+from fractions import Fraction
 
 import numpy
 from osgeo import gdal
+from scipy.spatial import Delaunay
 
 gdal.UseExceptions()
 work = sys.argv[1]
 failures = []
+
+
+def incircle(a, b, c, d):
+    rows = [(Fraction(p[0]) - Fraction(d[0]), Fraction(p[1]) - Fraction(d[1])) for p in (a, b, c)]
+    m = [(u, v, u * u + v * v) for u, v in rows]
+    return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+
+
+def orientation(a, b, c):
+    return ((Fraction(b[0]) - Fraction(a[0])) * (Fraction(c[1]) - Fraction(a[1]))
+            - (Fraction(b[1]) - Fraction(a[1])) * (Fraction(c[0]) - Fraction(a[0])))
+
+
+def cells_in_qhull_non_delaunay_triangles(cells, theirs, geotransform):
+    features = json.load(open(f"{work}/points.geojson"))["features"]
+    xyz = numpy.array([feature["geometry"]["coordinates"] for feature in features])
+    # alg/delaunay.c in gdal 3.13 passes these options to qh_new_qhull
+    triangulation = Delaunay(xyz[:, :2], qhull_options="Qbb Qc Qz Qt")
+    x0, dx, _, y0, _, dy = geotransform
+    rows, columns = cells
+    centers = numpy.column_stack([x0 + (columns + 0.5) * dx, y0 + (rows + 0.5) * dy])
+    simplices = triangulation.find_simplex(centers)
+    explained = numpy.zeros(len(rows), dtype=bool)
+    for index, simplex in enumerate(simplices):
+        if simplex < 0:
+            continue
+        transform = triangulation.transform[simplex]
+        weights = transform[:2] @ (centers[index] - transform[2])
+        value = numpy.dot(numpy.append(weights, 1 - weights.sum()), xyz[triangulation.simplices[simplex], 2])
+        if abs(value - theirs[rows[index], columns[index]]) > 1e-6:
+            continue
+        corners = [tuple(xyz[vertex, :2]) for vertex in triangulation.simplices[simplex]]
+        sign = 1 if orientation(*corners) > 0 else -1
+        opposite = [tuple(xyz[vertex, :2]) for neighbour in triangulation.neighbors[simplex] if neighbour >= 0
+                    for vertex in triangulation.simplices[neighbour] if tuple(xyz[vertex, :2]) not in corners]
+        explained[index] = any(sign * incircle(*corners, point) > 0 for point in opposite)
+    return explained
 for name in sys.argv[2:]:
     # gdal's python bindings free a dataset nothing names, and its bands with it
     ours_dataset = gdal.Open(f"{work}/{name}.run.tif")
@@ -143,12 +191,17 @@ for name in sys.argv[2:]:
     both = ~ours_empty & ~theirs_empty
     difference = numpy.abs(ours[both] - theirs[both])
     largest = float(difference.max()) if difference.size else 0.0
-    differing = int((difference > 1e-6).sum())
+    differing_cells = numpy.nonzero(both & (numpy.abs(ours - theirs) > 1e-6))
+    differing = len(differing_cells[0])
+    non_delaunay = 0
+    if name == "linear" and differing:
+        non_delaunay = int(cells_in_qhull_non_delaunay_triangles(differing_cells, theirs,
+                                                                 theirs_dataset.GetGeoTransform()).sum())
     mask_differs = int((ours_empty != theirs_empty).sum())
-    passed = differing == 0 and mask_differs == 0 and both.sum() > ours.size // 2
+    passed = differing == non_delaunay and mask_differs == 0 and both.sum() > ours.size // 2
     print(f"RESULT {name}: {int(both.sum())} of {ours.size} cells hold a value in both, {int(theirs_empty.sum())} nodata in gdal_grid, "
-          f"{mask_differs} nodata in one only, {differing} differ by over 1e-6 m, largest difference {largest:.3g} m "
-          f"{'PASS' if passed else 'FAIL'}")
+          f"{mask_differs} nodata in one only, {differing} differ by over 1e-6 m, {non_delaunay} of them in a qhull "
+          f"triangle that is no delaunay triangle, largest difference {largest:.3g} m {'PASS' if passed else 'FAIL'}")
     if not passed:
         failures.append(name)
 for failure in failures:

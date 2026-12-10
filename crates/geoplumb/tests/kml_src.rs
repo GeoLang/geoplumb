@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use geoplumb::VectorFeature;
@@ -62,6 +62,14 @@ fn write_file(dir: &Path, name: &str, contents: &str) -> PathBuf {
     path
 }
 
+fn read_layers(path: &Path) -> Vec<KmlLayer> {
+    let file = read_kml(path).unwrap();
+    file.layer_names()
+        .iter()
+        .map(|name| file.read_layer(name).unwrap())
+        .collect()
+}
+
 fn layer<'a>(layers: &'a [KmlLayer], name: &str) -> &'a KmlLayer {
     layers.iter().find(|layer| layer.name == name).unwrap()
 }
@@ -82,7 +90,7 @@ fn coords(pairs: &[(f64, f64)]) -> Vec<Coord> {
 #[test]
 fn every_folder_is_a_layer_named_as_gdal_names_it() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = read_kml(&write_file(dir.path(), "nested.kml", NESTED)).unwrap();
+    let layers = read_layers(&write_file(dir.path(), "nested.kml", NESTED));
     let names: Vec<&str> = layers.iter().map(|layer| layer.name.as_str()).collect();
     assert_eq!(
         names,
@@ -106,7 +114,7 @@ fn every_folder_is_a_layer_named_as_gdal_names_it() {
 #[test]
 fn schema_fields_take_their_type_and_reserved_names_get_a_number() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = read_kml(&write_file(dir.path(), "nested.kml", NESTED)).unwrap();
+    let layers = read_layers(&write_file(dir.path(), "nested.kml", NESTED));
     let outer = layer(&layers, "outer");
     assert_eq!(
         outer.fields,
@@ -157,7 +165,7 @@ fn schema_fields_take_their_type_and_reserved_names_get_a_number() {
 #[test]
 fn untyped_data_reads_as_laundered_text_fields() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = read_kml(&write_file(dir.path(), "nested.kml", NESTED)).unwrap();
+    let layers = read_layers(&write_file(dir.path(), "nested.kml", NESTED));
     let inner = layer(&layers, "inner");
     assert_eq!(
         inner.fields.last().unwrap(),
@@ -178,7 +186,7 @@ fn untyped_data_reads_as_laundered_text_fields() {
 #[test]
 fn a_multigeometry_reads_as_the_multi_type_its_members_share() {
     let dir = tempfile::tempdir().unwrap();
-    let layers = read_kml(&write_file(dir.path(), "nested.kml", NESTED)).unwrap();
+    let layers = read_layers(&write_file(dir.path(), "nested.kml", NESTED));
     let mixed = feature_named(layer(&layers, "deep"), "c");
     assert_eq!(
         mixed.geometry,
@@ -216,8 +224,8 @@ fn a_kmz_reads_its_first_kml_entry() {
         .unwrap();
     archive.write_all(NESTED.as_bytes()).unwrap();
     archive.finish().unwrap();
-    let from_kmz = read_kml(&path).unwrap();
-    let from_kml = read_kml(&write_file(dir.path(), "nested.kml", NESTED)).unwrap();
+    let from_kmz = read_layers(&path);
+    let from_kml = read_layers(&write_file(dir.path(), "nested.kml", NESTED));
     assert_eq!(from_kmz.len(), from_kml.len());
     for (zipped, plain) in from_kmz.iter().zip(&from_kml) {
         assert_eq!(zipped.name, plain.name);
@@ -237,7 +245,7 @@ fn a_placemark_at_the_root_is_a_layer_named_after_the_file() {
         "lone.kml",
         r#"<kml><Placemark><name>p</name><Point><coordinates>3,4</coordinates></Point></Placemark></kml>"#,
     );
-    let layers = read_kml(&path).unwrap();
+    let layers = read_layers(&path);
     assert_eq!(layers.len(), 1);
     assert_eq!(layers[0].name, "lone");
     assert_eq!(layers[0].features.features.len(), 1);
@@ -254,7 +262,12 @@ fn a_value_its_field_type_cannot_hold_is_refused() {
             "<SimpleData name=\"ratio\">half",
         ),
     );
-    let error = read_kml(&path).err().unwrap().to_string();
+    let error = read_kml(&path)
+        .unwrap()
+        .read_layer("outer")
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains("layer outer, placemark 1"), "{error}");
     assert!(error.contains("\"half\""), "{error}");
 }
@@ -358,7 +371,7 @@ fn a_written_layer_reads_back_with_the_types_gdal_gives_it() {
     let path = dir.path().join("out.kml");
     write_kml(std::fs::File::create(&path).unwrap(), "my layer", &features).unwrap();
 
-    let layers = read_kml(&path).unwrap();
+    let layers = read_layers(&path);
     assert_eq!(layers.len(), 1);
     let written = &layers[0];
     assert_eq!(written.name, "my_layer");
@@ -418,4 +431,109 @@ fn a_coordinate_off_the_globe_or_two_name_properties_fail_the_write() {
         .unwrap()
         .to_string();
     assert!(error.contains("NAME and name"), "{error}");
+}
+
+#[test]
+fn a_bad_placemark_fails_only_its_own_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_file(
+        dir.path(),
+        "bad.kml",
+        &NESTED.replace(
+            "<SimpleData name=\"ratio\">0.5",
+            "<SimpleData name=\"ratio\">half",
+        ),
+    );
+    let file = read_kml(&path).unwrap();
+    assert_eq!(file.read_layer("inner").unwrap().features.features.len(), 1);
+    assert!(VecSrc::from_kml(&path, Some("inner")).is_ok());
+    assert!(file.read_layer("outer").is_err());
+}
+
+fn zip_bytes(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, contents) in entries {
+        archive
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(contents.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_kmz_of_network_links_names_the_files_it_links() {
+    // ogr2ogr -f LIBKML out.kmz writes this doc.kml and a layers/<name>.kml per layer
+    let doc = r#"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document id="root_doc">
+    <NetworkLink><name>in</name><Link><href>layers/in.kml</href></Link></NetworkLink>
+  </Document>
+</kml>"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.kmz");
+    std::fs::write(
+        &path,
+        zip_bytes(&[("doc.kml", doc), ("layers/in.kml", NESTED)]),
+    )
+    .unwrap();
+    let error = read_kml(&path).err().unwrap().to_string();
+    assert!(error.contains("network links to layers/in.kml"), "{error}");
+}
+
+#[test]
+fn a_kmz_entry_declared_larger_than_the_cap_is_refused() {
+    let mut bytes = zip_bytes(&[("doc.kml", NESTED)]);
+    let declared = (300_u32 << 20).to_le_bytes();
+    // zip stores the uncompressed size 22 bytes into the local header and 24 into the central directory header
+    for (signature, offset) in [(b"PK\x03\x04", 22), (b"PK\x01\x02", 24)] {
+        let start = bytes
+            .windows(4)
+            .position(|window| window == signature)
+            .unwrap();
+        bytes[start + offset..start + offset + 4].copy_from_slice(&declared);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bomb.kmz");
+    std::fs::write(&path, bytes).unwrap();
+    let error = read_kml(&path).err().unwrap().to_string();
+    assert!(error.contains("doc.kml inflates to more than"), "{error}");
+}
+
+#[test]
+fn elements_nested_too_deep_are_refused() {
+    let depth = 500_000;
+    let kml = format!(
+        "<kml>{}{}</kml>",
+        "<Folder>".repeat(depth),
+        "</Folder>".repeat(depth)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let error = read_kml(&write_file(dir.path(), "deep.kml", &kml))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("nest more than 256 levels"), "{error}");
+}
+
+#[test]
+fn control_characters_are_dropped_from_written_text() {
+    let features = [feature(
+        0,
+        FeatureGeometry::Point(Point::new(1.0, 2.0)),
+        json!({"name": "a\u{1}b", "description": "c\u{1f}d", "no\u{2}te": "e\u{7}\tf"}),
+    )];
+    let mut kml = Vec::new();
+    write_kml(&mut kml, "points", &features).unwrap();
+    assert!(
+        !kml.iter()
+            .any(|byte| *byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r'))
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("points.kml");
+    std::fs::write(&path, kml).unwrap();
+    let layers = read_layers(&path);
+    let written = feature_named(&layers[0], "ab");
+    assert_eq!(written.properties["description"], json!("cd"));
+    assert_eq!(written.properties["note"], json!("e\tf"));
 }

@@ -2,7 +2,7 @@ use crate::bands::{RasterBands, narrowed};
 use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
-use crate::elements::hydrology::check_region;
+use crate::elements::sieve::{check_integer_band, region_within_input_extent};
 use crate::elements::terrain::single_band;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
@@ -85,7 +85,12 @@ impl ProximitySweep {
     }
 }
 
-fn gdal_proximity(raster: &Raster, options: &ProximityOptions, resolution: f64) -> Vec<f64> {
+fn gdal_proximity(
+    raster: &Raster,
+    stored_nodata: Option<f64>,
+    options: &ProximityOptions,
+    resolution: f64,
+) -> Vec<f64> {
     let (width, height) = (raster.width(), raster.height());
     let distance_scale = match options.distance_units {
         DistanceUnits::Pixels => 1.0,
@@ -102,13 +107,17 @@ fn gdal_proximity(raster: &Raster, options: &ProximityOptions, resolution: f64) 
         targets: data
             .iter()
             .map(|&value| {
-                // GDALComputeProximity measures from every nonzero cell when no target values are given
-                let target = if options.target_values.is_empty() {
-                    value != 0.0
-                } else {
-                    options.target_values.contains(&value)
+                // GDALComputeProximity tests the stored value, so a nodata cell is a target like any other
+                let stored = match stored_nodata {
+                    Some(nodata) if value.is_nan() => nodata,
+                    _ => value,
                 };
-                target && !raster.is_nodata(value)
+                // GDALComputeProximity measures from every nonzero cell when no target values are given
+                if options.target_values.is_empty() {
+                    stored != 0.0
+                } else {
+                    options.target_values.contains(&stored)
+                }
             })
             .collect(),
         measured: data
@@ -163,7 +172,7 @@ impl Proximity {
 
 impl Transform for Proximity {
     fn identity(&self) -> String {
-        format!("Proximity {:?}", self.options)
+        format!("Proximity {:?} region={:?}", self.options, self.region)
     }
 
     fn constraint(&self) -> Constraint {
@@ -172,10 +181,11 @@ impl Transform for Proximity {
 
     fn configure(
         &mut self,
-        _input: &Caps,
+        input: &Caps,
         input_extent: Option<Bbox>,
         _output: &Caps,
     ) -> Result<()> {
+        check_integer_band("proximity", input)?;
         if let Some(distance) = self.options.maximum_distance
             && !(distance.is_finite() && distance > 0.0)
         {
@@ -183,17 +193,11 @@ impl Transform for Proximity {
                 "proximity needs a positive maximum distance, got {distance}"
             )));
         }
-        let region = match self.region {
-            Some(region) => region,
-            None => input_extent.ok_or_else(|| {
-                Error::InvalidGraph(
-                    "proximity without a region runs over its whole input, which has no extent"
-                        .into(),
-                )
-            })?,
-        };
-        check_region("proximity", &region)?;
-        self.region = Some(region);
+        self.region = Some(region_within_input_extent(
+            "proximity",
+            self.region,
+            input_extent,
+        )?);
         Ok(())
     }
 
@@ -211,7 +215,12 @@ impl Transform for Proximity {
             .bands
             .band(0)
             .ok_or(Error::Source("empty input chunk".into()))?;
-        let distances = gdal_proximity(&band.to_raster(), &self.options, input.resolution);
+        let distances = gdal_proximity(
+            &band.to_raster(),
+            band.integer_nodata(),
+            &self.options,
+            input.resolution,
+        );
         let distances = narrowed(
             Dtype::F32,
             input.width(),

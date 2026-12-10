@@ -1,6 +1,8 @@
-use geoplumb::caps::ValueKind;
+use geoplumb::caps::{BandDtypes, BandKinds, Dtype, RasterCaps, ResRange, ValueKind};
 use geoplumb::elements::{FillNodata, RasterSrc};
-use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, RasterBands, RasterChunk, Transform, WindowReq};
+use geoplumb::{
+    Bbox, Caps, Chunk, Crs, Engine, Error, Graph, RasterBands, RasterChunk, Transform, WindowReq,
+};
 use terrano_core::{BandedRaster, Raster};
 
 const CELL: f64 = 1.0;
@@ -90,7 +92,7 @@ async fn chunked_pulls_equal_one_run_over_the_whole_raster() {
     // a hole on the top edge across the 256 px chunk seam, and one wider than twice the maximum distance
     let hole = |row: usize, column: usize| {
         (row < 6 && (250..262).contains(&column))
-            || ((20..30).contains(&row) && (100..130).contains(&column))
+            || ((10..30).contains(&row) && (100..130).contains(&column))
     };
     let values: Vec<f64> = (0..rows)
         .flat_map(|row| {
@@ -133,4 +135,25 @@ async fn chunked_pulls_equal_one_run_over_the_whole_raster() {
         .await
         .unwrap();
     assert!(same_cells(&band_values(pulled), &whole));
+}
+
+#[test]
+fn an_integer_band_is_refused() {
+    let caps = |dtype: Dtype| {
+        Caps::Raster(RasterCaps {
+            dtypes: BandDtypes::from(dtype),
+            bands: 1,
+            crs: Crs::from_epsg(32632).unwrap(),
+            resolution: ResRange::at_least(CELL),
+            chunk_px: 256,
+            value_kinds: BandKinds::from(ValueKind::Continuous),
+        })
+    };
+    let configured =
+        |dtype: Dtype| FillNodata::new(8.0, 0).configure(&caps(dtype), None, &caps(dtype));
+    let heights = Dtype::I16 {
+        nodata: Some(-9999),
+    };
+    assert!(matches!(configured(heights), Err(Error::InvalidGraph(_))));
+    assert!(configured(Dtype::F32).is_ok());
 }

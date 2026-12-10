@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/terrain-indices.sh
 # computes copernicus glo-30 n46 e007 in EPSG:4326 with the tri, tpi and roughness layer ops and with gdaldem TRI,
-# TPI and roughness: tri with algorithm riley against gdaldem TRI with no -alg, and with wilson against -alg Wilson.
+# TPI and roughness: tri with no algorithm and with riley against gdaldem TRI with no -alg, and with wilson against
+# -alg Wilson. each runs on the tile and on a copy with interior holes of nodata -9999: one cell, a 3 x 3 block, a
+# 50 x 80 block and one cell next to the top edge.
 # thresholds, fixed before the first run:
 # gdal's output holds at least 1000 distinct values, so the index varies over the tile;
 # geoplumb run gives gdal's grid and one float32 band, nan where gdal writes its -9999 nodata and bit-equal to gdal
@@ -17,30 +19,54 @@ require_inputs "$dem"
 read -r west south east north pixel epsg < <(file_grid "$dem")
 [ -n "${epsg:-}" ] || { echo "INCONCLUSIVE: no square-pixel grid with an epsg code for $dem"; exit 1; }
 
+python3 -I - "$dem" "$work/holes.tif" <<'EOF' || { echo "FAIL: cutting the holes"; exit 1; }
+import sys
+
+from osgeo import gdal
+
+gdal.UseExceptions()
+memory = gdal.GetDriverByName("MEM").CreateCopy("", gdal.Open(sys.argv[1]))
+band = memory.GetRasterBand(1)
+heights = band.ReadAsArray()
+heights[1800, 1800] = -9999
+heights[900:903, 2700:2703] = -9999
+heights[2400:2450, 600:680] = -9999
+heights[1, 500] = -9999
+band.SetNoDataValue(-9999)
+band.WriteArray(heights)
+gdal.GetDriverByName("GTiff").CreateCopy(sys.argv[2], memory, options=["TILED=YES", "COMPRESS=DEFLATE"])
+EOF
+
 # name, layer op lines, gdaldem arguments
-cases="tri_riley|kind = \"tri\"\nalgorithm = \"riley\"|TRI
+cases="tri_default|kind = \"tri\"|TRI
+tri_riley|kind = \"tri\"\nalgorithm = \"riley\"|TRI
 tri_wilson|kind = \"tri\"\nalgorithm = \"wilson\"|TRI -alg Wilson
 tpi|kind = \"tpi\"|TPI
 roughness|kind = \"roughness\"|roughness"
 names=""
-while IFS='|' read -r name op gdaldem_arguments; do
-  names="$names $name"
-  cat >"$work/$name.toml" <<TOML
+for input in "dem|$dem" "holes|$work/holes.tif"; do
+  input_name=${input%%|*}
+  input_path=${input#*|}
+  while IFS='|' read -r op_name op gdaldem_arguments; do
+    name="${input_name}_$op_name"
+    names="$names $name"
+    cat >"$work/$name.toml" <<TOML
 [[layer]]
 name = "$name"
 gray = { min = -100.0, max = 100.0 }
-source = { kind = "cog", path = "$dem" }
+source = { kind = "cog", path = "$input_path" }
 
 [[layer.op]]
 $(printf '%b' "$op")
 TOML
-  run_args=("$work/$name.toml" "$name" --bbox "$west,$south,$east,$north" --crs "EPSG:$epsg" --resolution "$pixel")
-  "$geoplumb" run "${run_args[@]}" -o "$work/$name.run.tif" >"$work/$name.run.log" 2>&1 \
-    || { cat "$work/$name.run.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
-  # shellcheck disable=SC2086
-  gdaldem $gdaldem_arguments -q "$dem" "$work/$name.gdal.tif" \
-    || { echo "FAIL: gdaldem on $name"; exit 1; }
-done <<<"$cases"
+    run_args=("$work/$name.toml" "$name" --bbox "$west,$south,$east,$north" --crs "EPSG:$epsg" --resolution "$pixel")
+    "$geoplumb" run "${run_args[@]}" -o "$work/$name.run.tif" >"$work/$name.run.log" 2>&1 \
+      || { cat "$work/$name.run.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
+    # shellcheck disable=SC2086
+    gdaldem $gdaldem_arguments -q "$input_path" "$work/$name.gdal.tif" \
+      || { echo "FAIL: gdaldem on $name"; exit 1; }
+  done <<<"$cases"
+done
 
 # shellcheck disable=SC2086
 python3 -I - "$work" $names <<'EOF'

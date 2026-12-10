@@ -1127,6 +1127,7 @@ dependencies = [
  "quick-xml",
  "rayon",
  "reqwest",
+ "robust",
  "rusqlite",
  "ruzstd",
  "serde",

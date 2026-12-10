@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::element::Source;
@@ -16,7 +17,7 @@ fn write(dir: &tempfile::TempDir, name: &str, bytes: impl AsRef<[u8]>) -> PathBu
 
 fn read(path: &Path, format: RasterFileFormat) -> RasterFile {
     assert_eq!(RasterFileFormat::detect(path).unwrap(), Some(format));
-    RasterFile::read(path, format).unwrap()
+    RasterFile::read(path, format, None).unwrap()
 }
 
 fn values(band: &TypedBand) -> Vec<f64> {
@@ -88,7 +89,7 @@ fn aaigrid_refuses_cells_that_are_not_square() {
         "grid.asc",
         "ncols 1\nnrows 1\nxllcorner 0.0\nyllcorner 0.0\ndx 1.0\ndy 2.0\n5\n",
     );
-    let error = RasterFile::read(&path, RasterFileFormat::Aaigrid)
+    let error = RasterFile::read(&path, RasterFileFormat::Aaigrid, None)
         .err()
         .unwrap()
         .to_string();
@@ -346,7 +347,7 @@ fn hfa_layer(pixel_type: u16, blocks: &[(u32, u32, u16)]) -> Node {
     }
 }
 
-fn hfa_file(pixel_type: u16) -> Vec<u8> {
+fn hfa_root_and_blocks(pixel_type: u16) -> (Node, Vec<u8>) {
     let raw: Vec<u8> = [1u16, 2, 4, 5]
         .iter()
         .flat_map(|value| value.to_le_bytes())
@@ -365,7 +366,12 @@ fn hfa_file(pixel_type: u16) -> Vec<u8> {
         data: Vec::new(),
         children: vec![hfa_layer(pixel_type, &blocks)],
     };
-    hfa_bytes(&root, HFA_DICTIONARY, &[raw, run_length].concat())
+    (root, [raw, run_length].concat())
+}
+
+fn hfa_file(pixel_type: u16) -> Vec<u8> {
+    let (root, blocks) = hfa_root_and_blocks(pixel_type);
+    hfa_bytes(&root, HFA_DICTIONARY, &blocks)
 }
 
 #[test]
@@ -384,7 +390,7 @@ fn hfa_reads_raw_and_run_length_blocks_cropped_to_the_image() {
 fn hfa_refuses_one_bit_layers_naming_them() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "image.img", hfa_file(0));
-    let error = RasterFile::read(&path, RasterFileFormat::Hfa)
+    let error = RasterFile::read(&path, RasterFileFormat::Hfa, None)
         .err()
         .unwrap()
         .to_string();
@@ -436,4 +442,253 @@ fn raster_file_source_asks_for_a_crs_the_file_lacks() {
         .unwrap()
         .to_string();
     assert!(error.contains("name one with crs"), "{error}");
+}
+
+#[test]
+fn aaigrid_refuses_more_cells_than_its_bytes_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    for (size, expected) in [
+        ("ncols 100000\nnrows 100000", "need more than"),
+        ("ncols 3000000000\nnrows 1", "past gdal's limit"),
+    ] {
+        let path = write(
+            &dir,
+            "grid.asc",
+            format!("{size}\nxllcorner 0.0\nyllcorner 0.0\ncellsize 1.0\n1 2 3\n"),
+        );
+        let error = RasterFile::read(&path, RasterFileFormat::Aaigrid, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn aaigrid_snaps_the_cell_size_of_a_global_grid_to_360_over_ncols() {
+    let dir = tempfile::tempdir().unwrap();
+    let values = "0 ".repeat(360);
+    let path = write(
+        &dir,
+        "global.asc",
+        format!(
+            "ncols 360\nnrows 1\nxllcorner -180\nyllcorner 0\ncellsize 1.0000000001\n{values}\n"
+        ),
+    );
+    assert_eq!(read(&path, RasterFileFormat::Aaigrid).cell_size, 1.0);
+}
+
+#[test]
+fn aaigrid_reads_an_arc_info_keyword_prj() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        &dir,
+        "grid.asc",
+        "ncols 1\nnrows 1\nxllcorner 0.0\nyllcorner 0.0\ncellsize 1.0\n5\n",
+    );
+    let utm = |y_shift: &str| {
+        format!(
+            "Projection    UTM\nZone          33\nDatum         WGS84\nSpheroid      WGS84\nUnits         METERS\nZunits        NO\nXshift        0.0\nYshift        {y_shift}\nParameters\n"
+        )
+    };
+    for (prj, code) in [
+        (
+            "Projection    GEOGRAPHIC\nDatum         WGS84\nSpheroid      WGS84\nUnits         DD\nZunits        NO\nParameters\n".to_string(),
+            4326,
+        ),
+        ("Projection GEOGRAPHIC\nDatum NAD83\nUnits DD\n".to_string(), 4269),
+        (utm("0.0"), 32633),
+        (utm("10000000.0"), 32733),
+    ] {
+        write(&dir, "grid.prj", &prj);
+        assert_eq!(epsg(&read(&path, RasterFileFormat::Aaigrid)), Some(code), "{prj}");
+    }
+    write(
+        &dir,
+        "grid.prj",
+        "Projection ALBERS\nDatum NAD83\nUnits METERS\n",
+    );
+    let error = RasterFile::read(&path, RasterFileFormat::Aaigrid, None)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("ALBERS"), "{error}");
+}
+
+#[test]
+fn raster_file_source_takes_its_crs_over_a_prj_that_does_not_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        &dir,
+        "grid.asc",
+        "ncols 1\nnrows 1\nxllcorner 0.0\nyllcorner 0.0\ncellsize 1.0\n5\n",
+    );
+    write(&dir, "grid.prj", r#"PROJCS["broken""#);
+    let open =
+        |crs| RasterFileSrc::open(&path, RasterFileFormat::Aaigrid, crs, ValueKind::Continuous);
+    assert!(open(None).is_err());
+    let src = open(Some(Crs::wgs84())).unwrap();
+    assert_eq!(src.extent(), Some(Bbox::new(0.0, 0.0, 1.0, 1.0)));
+}
+
+#[test]
+fn envi_refuses_a_header_whose_size_overflows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "scene.bil", [0u8; 8]);
+    for (size, expected) in [
+        (
+            "samples = 100000\nlines = 100000\nbands = 1000000000",
+            "fewer than",
+        ),
+        (
+            "samples = 3000000000\nlines = 1\nbands = 1",
+            "past gdal's limit",
+        ),
+    ] {
+        write(
+            &dir,
+            "scene.hdr",
+            format!(
+                "ENVI\n{size}\ndata type = 2\ninterleave = bil\nmap info = {{Geographic Lat/Lon, 1, 1, 10.0, 51.0, 0.5, 0.5, WGS-84}}\n"
+            ),
+        );
+        let error = RasterFile::read(&path, RasterFileFormat::Envi, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn xyz_refuses_a_grid_its_point_spacing_makes_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    for (points, expected) in [
+        ("0 0 1\n1e-300 0 2\n1 1 3\n", "too many"),
+        (
+            "0 0 1\n1 0 2\n0 1 3\n2000000000 2000000000 4\n",
+            "do not fit in memory",
+        ),
+    ] {
+        let path = write(&dir, "points.xyz", points);
+        let error = RasterFile::read(&path, RasterFileFormat::Xyz, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+fn hfa_read_error(bytes: Vec<u8>) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(&dir, "image.img", bytes);
+    RasterFile::read(&path, RasterFileFormat::Hfa, None)
+        .err()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn hfa_reads_l_items_as_signed() {
+    let (mut root, blocks) = hfa_root_and_blocks(5);
+    root.children[0].data[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let error = hfa_read_error(hfa_bytes(&root, HFA_DICTIONARY, &blocks));
+    assert!(error.contains("no Eimg_Layer"), "{error}");
+}
+
+#[test]
+fn hfa_refuses_blocks_too_large_to_allocate() {
+    let (mut root, blocks) = hfa_root_and_blocks(5);
+    let layer = &mut root.children[0];
+    layer.data[12..20].copy_from_slice(&[i32::MAX.to_le_bytes(), i32::MAX.to_le_bytes()].concat());
+    // the block directory's first logvalid flag sits 32 bytes in
+    layer.children[0].data[32..34].copy_from_slice(&0u16.to_le_bytes());
+    let error = hfa_read_error(hfa_bytes(&root, HFA_DICTIONARY, &blocks));
+    assert!(error.contains("do not fit in memory"), "{error}");
+}
+
+#[test]
+fn hfa_names_a_utm_crs_only_in_meters_and_a_geographic_one_only_in_degrees() {
+    for (projection_number, units, expected) in [
+        (1, "meters", Some(32633)),
+        (1, "feet", None),
+        (0, "meters", None),
+        (0, "degrees", Some(4326)),
+    ] {
+        let (mut root, blocks) = hfa_root_and_blocks(5);
+        let layer = &mut root.children[0];
+        let map_info = &mut layer.children[1].data;
+        map_info.truncate(map_info.len() - pointer_text("degrees").len());
+        map_info.extend(pointer_text(units));
+        let mut parameters = 0u16.to_le_bytes().to_vec();
+        parameters.extend(words(&[projection_number]));
+        parameters.extend(pointer_text(""));
+        parameters.extend(pointer_text("UTM"));
+        parameters.extend(words(&[33, 15, 0]));
+        parameters.extend((0..15).flat_map(|_| 1.0f64.to_le_bytes()));
+        parameters.extend(words(&[0, 0]));
+        let mut datum = pointer_text("WGS 84");
+        datum.extend(0u16.to_le_bytes());
+        datum.extend(words(&[0, 0, 0, 0]));
+        layer.children[3] = Node {
+            name: "Projection",
+            type_name: "Eprj_ProParameters",
+            data: parameters,
+            children: vec![Node {
+                name: "Datum",
+                type_name: "Eprj_Datum",
+                data: datum,
+                children: Vec::new(),
+            }],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "image.img", hfa_bytes(&root, HFA_DICTIONARY, &blocks));
+        let file = read(&path, RasterFileFormat::Hfa);
+        assert_eq!(
+            epsg(&file),
+            expected,
+            "projection {projection_number} in {units}"
+        );
+    }
+}
+
+fn hfa_read_error_within_a_minute(dictionary: String, root: Node, blocks: Vec<u8>) -> String {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(hfa_read_error(hfa_bytes(&root, &dictionary, &blocks))));
+    receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the read finishes within a minute")
+}
+
+#[test]
+fn hfa_sizes_each_dictionary_type_once() {
+    let (root, blocks) = hfa_root_and_blocks(5);
+    // each type holds two of the next, so walking every path visits 2 to the 40th leaves
+    let mut nested: String = (0..39)
+        .map(|depth| {
+            format!(
+                "{{1:oNested{0},first,1:oNested{0},second,}}Nested{1},",
+                depth + 1,
+                depth
+            )
+        })
+        .collect();
+    nested.push_str("{1:lvalue,}Nested39,");
+    let dictionary = HFA_DICTIONARY
+        .replacen("{1:lwidth", "{1:oNested0,nested,1:lwidth", 1)
+        .replace(",.", &format!(",{nested}."));
+    let error = hfa_read_error_within_a_minute(dictionary, root, blocks);
+    assert!(error.contains("ends before width"), "{error}");
+}
+
+#[test]
+fn hfa_refuses_object_instances_of_zero_bytes() {
+    let (mut root, blocks) = hfa_root_and_blocks(5);
+    let layer = &mut root.children[0];
+    layer.data.splice(0..0, words(&[u32::MAX, 0]));
+    let dictionary = HFA_DICTIONARY
+        .replacen("{1:lwidth", "{1:*oEmpty,empties,1:lwidth", 1)
+        .replace(",.", ",{}Empty,.");
+    let error = hfa_read_error_within_a_minute(dictionary, root, blocks);
+    assert!(error.contains("zero bytes"), "{error}");
 }

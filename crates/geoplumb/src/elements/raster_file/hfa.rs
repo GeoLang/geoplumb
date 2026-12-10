@@ -1,9 +1,12 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use terrano_core::{SampleFormat, TypedBand};
 
-use super::{RasterFile, decoded_sample, square_cell_size, typed_band};
+use super::{
+    RasterFile, cell_count, decoded_sample, reserved_values, square_cell_size, typed_band,
+};
 use crate::caps::Crs;
 
 pub(super) const HEADER_TAG: &[u8] = b"EHFA_HEADER_TAG";
@@ -183,6 +186,7 @@ fn parse_type(text: &str) -> Result<(String, Vec<Field>, &str), String> {
 
 struct Dictionary {
     types: HashMap<String, Vec<Field>>,
+    fixed_sizes: RefCell<HashMap<String, Option<usize>>>,
 }
 
 impl Dictionary {
@@ -198,7 +202,10 @@ impl Dictionary {
             types.insert(name, fields);
             rest = after.trim_start();
         }
-        Ok(Dictionary { types })
+        Ok(Dictionary {
+            types,
+            fixed_sizes: RefCell::default(),
+        })
     }
 
     fn fields(&self, type_name: &str) -> Result<&[Field], String> {
@@ -216,32 +223,47 @@ impl Dictionary {
     }
 
     fn fixed_bytes(&self, type_name: &str, depth: usize) -> Result<Option<usize>, String> {
+        if let Some(bytes) = self.fixed_sizes.borrow().get(type_name) {
+            return Ok(*bytes);
+        }
         if depth > MAX_NESTING {
             return Err(format!(
                 "type {type_name} nests more than {MAX_NESTING} deep"
             ));
         }
-        let mut total = 0;
+        let mut total = 0usize;
+        let mut fixed = true;
         for field in self.fields(type_name)? {
-            match self.fixed_field_bytes(field, depth)? {
-                Some(bytes) => total += bytes,
-                None => return Ok(None),
-            }
+            let Some(bytes) = self.fixed_field_bytes(field, depth)? else {
+                fixed = false;
+                break;
+            };
+            total = total
+                .checked_add(bytes)
+                .ok_or_else(|| format!("type {type_name} overflows the address space"))?;
         }
-        Ok(Some(total))
+        let bytes = fixed.then_some(total);
+        self.fixed_sizes
+            .borrow_mut()
+            .insert(type_name.to_string(), bytes);
+        Ok(bytes)
     }
 
     fn fixed_field_bytes(&self, field: &Field, depth: usize) -> Result<Option<usize>, String> {
         if field.pointer {
             return Ok(None);
         }
-        match field.item_type {
-            b'b' => Ok(None),
-            b'o' => Ok(self
-                .fixed_bytes(self.object_type(field), depth + 1)?
-                .map(|bytes| bytes * field.count)),
-            item_type => Ok(Some(item_bytes(item_type) * field.count)),
-        }
+        let one = match field.item_type {
+            b'b' => return Ok(None),
+            b'o' => match self.fixed_bytes(self.object_type(field), depth + 1)? {
+                Some(bytes) => bytes,
+                None => return Ok(None),
+            },
+            item_type => item_bytes(item_type),
+        };
+        one.checked_mul(field.count)
+            .map(Some)
+            .ok_or_else(|| format!("field {} overflows the address space", field.name))
     }
 
     fn field_bytes(&self, field: &Field, data: &[u8], depth: usize) -> Result<usize, String> {
@@ -262,7 +284,10 @@ impl Dictionary {
                 let base_type = i16::from_le_bytes(le_bytes(body, 8)?);
                 let cells = usize::try_from(i64::from(rows) * i64::from(columns))
                     .map_err(|_| format!("base data of {rows} by {columns} values"))?;
-                Ok(header + 12 + base_value_bytes(base_type)? * cells)
+                base_value_bytes(base_type)?
+                    .checked_mul(cells)
+                    .and_then(|bytes| bytes.checked_add(header + 12))
+                    .ok_or_else(|| format!("base data of {rows} by {columns} values"))
             }
             b'o' => {
                 let mut total = 0;
@@ -270,7 +295,15 @@ impl Dictionary {
                     if total >= body.len() {
                         break;
                     }
-                    total += self.type_bytes(self.object_type(field), &body[total..], depth + 1)?;
+                    let object = self.object_type(field);
+                    let instance = self.type_bytes(object, &body[total..], depth + 1)?;
+                    if instance == 0 {
+                        return Err(format!(
+                            "{} holds {object} instances of zero bytes",
+                            field.name
+                        ));
+                    }
+                    total += instance;
                 }
                 Ok(header + total)
             }
@@ -370,8 +403,8 @@ impl Dictionary {
             b'c' | b'C' => Ok(f64::from(item(1)?[0])),
             b'e' | b's' => little(2, SampleFormat::U16),
             b'S' => little(2, SampleFormat::I16),
-            b't' | b'l' => little(4, SampleFormat::U32),
-            b'L' => little(4, SampleFormat::I32),
+            // gdal's HFAField::ExtractInstValue returns t and l items through a signed int
+            b't' | b'l' | b'L' => little(4, SampleFormat::I32),
             b'f' => little(4, SampleFormat::F32),
             b'd' => little(8, SampleFormat::F64),
             b'b' => {
@@ -498,7 +531,7 @@ fn run_length_block(
         .ok_or("the run values lie past the block")?;
     let mut packed = PackedValues::new(packed_bytes, bits)?;
     let mut counts_at = 13;
-    let mut values = Vec::with_capacity(pixels);
+    let mut values = reserved_values(pixels)?;
     for _ in 0..runs {
         let (repeat, used) = repeat_count(stored, counts_at)?;
         counts_at += used;
@@ -517,7 +550,7 @@ fn run_length_block(
 
 fn raw_block(stored: &[u8], format: SampleFormat, pixels: usize) -> Result<Vec<f64>, String> {
     let bytes = format.bytes() as usize;
-    if stored.len() < pixels * bytes {
+    if stored.len() / bytes < pixels {
         return Err(format!(
             "{} bytes hold fewer than {pixels} values",
             stored.len()
@@ -534,6 +567,7 @@ struct Georeference {
     origin_x: f64,
     origin_y: f64,
     cell_size: f64,
+    map_units: String,
 }
 
 struct ImagineFile {
@@ -615,8 +649,9 @@ impl ImagineFile {
             return Err("rows run south to north, the engine takes north-up grids".into());
         }
         let cell_size = square_cell_size(number("pixelSize.width")?, number("pixelSize.height")?)?;
+        let map_units = self.text(map_info, "units")?;
         // gdal's HFAGetGeoTransform reads map units of ds as seconds of arc
-        let scale = match self.text(map_info, "units")?.eq_ignore_ascii_case("ds") {
+        let scale = match map_units.eq_ignore_ascii_case("ds") {
             true => 3600.0,
             false => 1.0,
         };
@@ -624,10 +659,11 @@ impl ImagineFile {
             origin_x: (left - cell_size / 2.0) / scale,
             origin_y: (top + cell_size / 2.0) / scale,
             cell_size: cell_size / scale,
+            map_units,
         })
     }
 
-    fn crs(&self, layer: &Entry) -> Result<Option<Crs>, String> {
+    fn crs(&self, layer: &Entry, map_units: &str) -> Result<Option<Crs>, String> {
         if let Some(projection) = self.named_child(layer, "ProjectionX")? {
             let data = self.data(&projection)?;
             let tag = data
@@ -651,11 +687,23 @@ impl ImagineFile {
         if datum != "WGS 84" {
             return Ok(None);
         }
+        let units_in = |names: &[&str]| {
+            names
+                .iter()
+                .any(|name| map_units.eq_ignore_ascii_case(name))
+        };
+        // gdal's HFAGetUnitMap names meters three ways, and HFAGetGeoTransform converts ds to degrees
+        let meters = units_in(&["meters", "meter", "m"]);
+        let degrees = units_in(&["dd", "degrees", "ds"]);
         // erdas projection numbers: 0 is geographic, 1 is UTM with a negative fourth parameter south of the equator
         let code = match self.number(&projection, "proNumber")? as i64 {
-            0 => 4326,
-            1 => {
-                let zone = self.number(&projection, "proZone")? as u32;
+            0 if degrees => 4326,
+            1 if meters => {
+                let zone = self.number(&projection, "proZone")?;
+                if !(1.0..=60.0).contains(&zone) {
+                    return Ok(None);
+                }
+                let zone = zone as u32;
                 match self.number(&projection, "proParams[3]")? < 0.0 {
                     true => 32700 + zone,
                     false => 32600 + zone,
@@ -679,6 +727,8 @@ impl ImagineFile {
         if block_width == 0 || block_height == 0 {
             return Err(named(format!("blocks of {block_width} by {block_height}")));
         }
+        let block_pixels = cell_count(block_width, block_height).map_err(named)?;
+        let cells = cell_count(width, height).map_err(named)?;
         let nodata = match self.named_child(layer, "Eimg_NonInitializedValue")? {
             Some(entry) => Some(self.number(&entry, "valueBD")?),
             None => None,
@@ -698,8 +748,8 @@ impl ImagineFile {
         };
         let directory_data = self.data(directory)?;
         let blocks_across = width.div_ceil(block_width);
-        let block_pixels = block_width * block_height;
-        let mut values = vec![0.0; width * height];
+        let mut values = reserved_values(cells).map_err(named)?;
+        values.resize(cells, 0.0);
         for block in 0..blocks_across * height.div_ceil(block_height) {
             let info = |field: &str| {
                 let path = format!("blockinfo[{block}].{field}");
@@ -707,12 +757,19 @@ impl ImagineFile {
                     .number(&directory.type_name, directory_data, &path)
             };
             let block_values = match info("logvalid")? == 0.0 {
-                true => vec![nodata.unwrap_or(0.0); block_pixels],
+                true => {
+                    let mut fill = reserved_values(block_pixels).map_err(named)?;
+                    fill.resize(block_pixels, nodata.unwrap_or(0.0));
+                    fill
+                }
                 false => {
                     // gdal's HFABand::LoadBlockInfo reads block offsets as unsigned 32-bit
                     let offset = info("offset")? as i64 as u32 as usize;
                     let size = info("size")? as usize;
-                    let stored = self.bytes.get(offset..offset + size).ok_or_else(|| {
+                    let stored = offset
+                        .checked_add(size)
+                        .and_then(|end| self.bytes.get(offset..end));
+                    let stored = stored.ok_or_else(|| {
                         named(format!("block {block} lies past the end of the file"))
                     })?;
                     let decoded = match info("compressionType")? == 0.0 {
@@ -751,7 +808,7 @@ fn dictionary_text(bytes: &[u8], position: usize) -> Result<&str, String> {
     std::str::from_utf8(&rest[..end]).map_err(|e| format!("the dictionary: {e}"))
 }
 
-pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if !bytes.starts_with(HEADER_TAG) {
         return Err("the file does not start with EHFA_HEADER_TAG".into());
@@ -805,6 +862,9 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
         origin_x: georeference.origin_x,
         origin_y: georeference.origin_y,
         cell_size: georeference.cell_size,
-        crs: file.crs(first)?,
+        crs: match configured_crs {
+            Some(crs) => Some(crs),
+            None => file.crs(first, &georeference.map_units)?,
+        },
     })
 }

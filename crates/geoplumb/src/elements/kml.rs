@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use quick_xml::escape::{escape, resolve_predefined_entity};
-use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, XmlVersion};
+use quick_xml::escape::escape;
 use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 use topoi_core::{
@@ -12,6 +10,7 @@ use topoi_core::{
 };
 
 use super::vector::{OgrFieldType, VecSrc};
+use super::xml::{Element, parse_xml};
 use crate::caps::Crs;
 use crate::chunk::VectorFeature;
 use crate::error::{Error, Result};
@@ -25,25 +24,18 @@ pub struct KmlLayer {
 impl VecSrc {
     pub fn from_kml(path: &Path, layer: Option<&str>) -> Result<Self> {
         let named = |message: String| Error::Source(format!("{}: {message}", path.display()));
-        let mut layers = read_kml(path)?;
-        let index = match layer {
-            Some(name) => layers
-                .iter()
-                .position(|candidate| candidate.name == name)
-                .ok_or_else(|| {
-                    named(format!(
-                        "no layer is named {name}, the layers are {}",
-                        layers
-                            .iter()
-                            .map(|candidate| candidate.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                })?,
-            None if layers.is_empty() => return Err(named("holds no placemark".to_string())),
-            None => 0,
+        let file = read_kml(path)?;
+        let layer = match layer {
+            Some(name) => file.read_layer(name)?,
+            None => {
+                let first = file
+                    .layer_names()
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| named("holds no placemark".to_string()))?;
+                file.read_layer(&first)?
+            }
         };
-        let layer = layers.swap_remove(index);
         if layer
             .features
             .features
@@ -59,7 +51,13 @@ impl VecSrc {
     }
 }
 
-pub fn read_kml(path: &Path) -> Result<Vec<KmlLayer>> {
+pub struct KmlFile {
+    path: PathBuf,
+    root: Element,
+    file_stem: String,
+}
+
+pub fn read_kml(path: &Path) -> Result<KmlFile> {
     let named = |message: String| Error::Source(format!("{}: {message}", path.display()));
     let bytes = std::fs::read(path).map_err(|e| named(e.to_string()))?;
     // kmz is a zip archive, and zip files start with this signature
@@ -68,120 +66,65 @@ pub fn read_kml(path: &Path) -> Result<Vec<KmlLayer>> {
     } else {
         String::from_utf8(bytes).map_err(|_| named("is not utf-8 text".to_string()))?
     };
-    let stem = path
+    let file_stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .ok_or_else(|| named("the file name is not utf-8".to_string()))?;
+        .ok_or_else(|| named("the file name is not utf-8".to_string()))?
+        .to_string();
     let document = parse_xml(&xml).map_err(named)?;
-    kml_layers(&document, stem).map_err(named)
+    let file = KmlFile {
+        path: path.to_path_buf(),
+        root: kml_root(document).map_err(named)?,
+        file_stem,
+    };
+    let link_hrefs: Vec<&str> = file
+        .root
+        .children_named("NetworkLink")
+        .filter_map(|link| link.child("Link")?.child("href"))
+        .map(|href| href.text.trim())
+        .collect();
+    let has_placemark = file
+        .layers()
+        .iter()
+        .any(|(_, container)| container.child("Placemark").is_some());
+    if !link_hrefs.is_empty() && !has_placemark {
+        return Err(named(format!(
+            "holds no placemark, only network links to {}, which are not read",
+            link_hrefs.join(", ")
+        )));
+    }
+    Ok(file)
 }
+
+// 256 MiB is over five times the 47 MB kml ogr2ogr writes for natural earth's 1:10m states and provinces
+const KMZ_KML_MAX_BYTES: u64 = 256 << 20;
 
 fn kmz_document(bytes: Vec<u8>) -> std::result::Result<String, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
-        let is_kml = entry
-            .name()
-            .map_err(|e| e.to_string())?
-            .to_ascii_lowercase()
-            .ends_with(".kml");
-        if is_kml {
-            let mut xml = String::new();
-            entry
-                .read_to_string(&mut xml)
-                .map_err(|e| format!("the archive's first .kml is not utf-8 text: {e}"))?;
-            return Ok(xml);
+        let entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+        if !name.to_ascii_lowercase().ends_with(".kml") {
+            continue;
         }
+        let too_large =
+            || format!("the archive's {name} inflates to more than {KMZ_KML_MAX_BYTES} bytes");
+        if entry.size() > KMZ_KML_MAX_BYTES {
+            return Err(too_large());
+        }
+        let mut xml = Vec::new();
+        // zip entries declare their size in a header that can understate the inflated data
+        entry
+            .take(KMZ_KML_MAX_BYTES + 1)
+            .read_to_end(&mut xml)
+            .map_err(|e| e.to_string())?;
+        if xml.len() as u64 > KMZ_KML_MAX_BYTES {
+            return Err(too_large());
+        }
+        return String::from_utf8(xml)
+            .map_err(|_| format!("the archive's {name} is not utf-8 text"));
     }
     Err("the archive holds no .kml".to_string())
-}
-
-#[derive(Clone, Default)]
-struct Element {
-    name: String,
-    attributes: Vec<(String, String)>,
-    children: Vec<Element>,
-    text: String,
-}
-
-impl Element {
-    fn open(start: &BytesStart<'_>) -> std::result::Result<Element, String> {
-        let mut attributes = Vec::new();
-        for attribute in start.attributes() {
-            let attribute = attribute.map_err(|e| e.to_string())?;
-            let value = attribute
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(|e| e.to_string())?;
-            attributes.push((
-                attribute.key.local_name().as_ref().to_string(),
-                value.into_owned(),
-            ));
-        }
-        Ok(Element {
-            name: start.local_name().as_ref().to_string(),
-            attributes,
-            children: Vec::new(),
-            text: String::new(),
-        })
-    }
-
-    fn child(&self, name: &str) -> Option<&Element> {
-        self.children.iter().find(|child| child.name == name)
-    }
-
-    fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
-        self.children.iter().filter(move |child| child.name == name)
-    }
-
-    fn attribute(&self, name: &str) -> Option<&str> {
-        self.attributes
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    }
-}
-
-fn parse_xml(xml: &str) -> std::result::Result<Element, String> {
-    let mut reader = Reader::from_str(xml);
-    let mut open = vec![Element::default()];
-    loop {
-        let event = reader
-            .read_event()
-            .map_err(|e| format!("xml at byte {}: {e}", reader.error_position()))?;
-        let current = open.last_mut().expect("the document holder stays open");
-        match event {
-            Event::Start(start) => open.push(Element::open(&start)?),
-            Event::Empty(start) => current.children.push(Element::open(&start)?),
-            Event::End(_) => {
-                let closed = open
-                    .pop()
-                    .expect("quick-xml matches every end tag with its start tag");
-                open.last_mut()
-                    .expect("quick-xml matches every end tag with its start tag")
-                    .children
-                    .push(closed);
-            }
-            Event::Text(text) => current.text.push_str(&text.xml10_content()),
-            Event::CData(data) => current.text.push_str(&data.xml10_content()),
-            Event::GeneralRef(reference) => {
-                match reference.resolve_char_ref().map_err(|e| e.to_string())? {
-                    Some(character) => current.text.push(character),
-                    None => current.text.push_str(
-                        resolve_predefined_entity(&reference)
-                            .ok_or_else(|| format!("unknown entity &{};", &*reference))?,
-                    ),
-                }
-            }
-            Event::Eof => break,
-            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
-        }
-    }
-    // quick-xml reaches the end of a truncated file without an error
-    if open.len() > 1 {
-        let unclosed = open.last().expect("more than one element is open");
-        return Err(format!("the file ends inside <{}>", unclosed.name));
-    }
-    Ok(open.pop().expect("the document holder stays open"))
 }
 
 const FEATURE_ELEMENTS: [&str; 8] = [
@@ -205,61 +148,87 @@ fn is_container(element: &Element) -> bool {
     CONTAINER_ELEMENTS.contains(&element.name.as_str())
 }
 
-fn kml_layers(document: &Element, file_stem: &str) -> std::result::Result<Vec<KmlLayer>, String> {
-    let kml = document
-        .child("kml")
+fn kml_root(mut document: Element) -> std::result::Result<Element, String> {
+    let kml_index = document
+        .children
+        .iter()
+        .position(|child| child.name == "kml")
         .ok_or("the file has no kml root element")?;
-    let feature = kml
+    let mut kml = document.children.swap_remove(kml_index);
+    let feature_index = kml
         .children
         .iter()
-        .find(|child| is_feature(child))
+        .position(is_feature)
         .ok_or("the kml element holds no Document, Folder or Placemark")?;
-    let placemark_document;
-    let root = match feature.name.as_str() {
-        "Document" | "Folder" => feature,
+    let feature = kml.children.swap_remove(feature_index);
+    match feature.name.as_str() {
+        "Document" | "Folder" => Ok(feature),
         // gdal's LIBKML driver reads a placemark at the root as a document holding it
-        "Placemark" => {
-            placemark_document = Element {
-                name: "Document".to_string(),
-                children: vec![feature.clone()],
-                ..Element::default()
-            };
-            &placemark_document
-        }
-        other => {
-            return Err(format!(
-                "the kml element holds a {other}, not a Document, Folder or Placemark"
-            ));
-        }
-    };
-    let mut containers = Vec::new();
-    if root
-        .children
-        .iter()
-        .any(|child| is_feature(child) && !is_container(child))
-    {
-        let name = root
-            .child("name")
-            .map_or(file_stem, |name| name.text.as_str());
-        containers.push((name.to_string(), root));
+        "Placemark" => Ok(Element {
+            name: "Document".to_string(),
+            children: vec![feature],
+            ..Element::default()
+        }),
+        other => Err(format!(
+            "the kml element holds a {other}, not a Document, Folder or Placemark"
+        )),
     }
-    nested_containers(root, &mut containers);
-    let root_schemas: Vec<&Element> = root.children_named("Schema").collect();
-    let mut layers: Vec<KmlLayer> = Vec::new();
-    for (name, container) in containers {
-        let mut unique = name.clone();
-        let mut counter = 2;
-        while layers
+}
+
+impl KmlFile {
+    fn layers(&self) -> Vec<(String, &Element)> {
+        let root = &self.root;
+        let mut containers = Vec::new();
+        if root
+            .children
             .iter()
-            .any(|layer| layer.name.eq_ignore_ascii_case(&unique))
+            .any(|child| is_feature(child) && !is_container(child))
         {
-            unique = format!("{name} (#{counter})");
-            counter += 1;
+            let name = root
+                .child("name")
+                .map_or(self.file_stem.as_str(), |name| name.text.as_str());
+            containers.push((name.to_string(), root));
         }
-        let layer = read_layer(unique, container, &root_schemas)?;
-        layers.push(layer);
+        nested_containers(root, &mut containers);
+        let mut layers: Vec<(String, &Element)> = Vec::new();
+        for (name, container) in containers {
+            let mut unique = name.clone();
+            let mut counter = 2;
+            while layers
+                .iter()
+                .any(|(layer, _)| layer.eq_ignore_ascii_case(&unique))
+            {
+                unique = format!("{name} (#{counter})");
+                counter += 1;
+            }
+            layers.push((unique, container));
+        }
+        layers
     }
-    Ok(layers)
+
+    pub fn layer_names(&self) -> Vec<String> {
+        self.layers().into_iter().map(|(name, _)| name).collect()
+    }
+
+    pub fn read_layer(&self, name: &str) -> Result<KmlLayer> {
+        let named = |message: String| Error::Source(format!("{}: {message}", self.path.display()));
+        let layers = self.layers();
+        let (_, container) = layers
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .ok_or_else(|| {
+                named(format!(
+                    "no layer is named {name}, the layers are {}",
+                    layers
+                        .iter()
+                        .map(|(candidate, _)| candidate.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+        let root_schemas: Vec<&Element> = self.root.children_named("Schema").collect();
+        read_layer(name.to_string(), container, &root_schemas).map_err(named)
+    }
 }
 
 fn nested_containers<'a>(container: &'a Element, containers: &mut Vec<(String, &'a Element)>) {
@@ -764,6 +733,15 @@ fn value_text(value: &Value) -> String {
     }
 }
 
+fn escape_xml(text: &str) -> String {
+    // xml 1.0 forbids control characters other than tab, line feed and carriage return, and gdal drops them
+    let allowed: String = text
+        .chars()
+        .filter(|character| *character >= ' ' || matches!(character, '\t' | '\n' | '\r'))
+        .collect();
+    escape(&allowed).into_owned()
+}
+
 fn property_named<'a>(
     field_types: &BTreeMap<&'a str, Option<OgrFieldType>>,
     element: &str,
@@ -829,7 +807,7 @@ pub fn write_kml(out: impl Write, layer: &str, features: &[VectorFeature]) -> Re
             };
             header.push_str(&format!(
                 "\t<SimpleField name=\"{}\" type=\"{kml_type}\"></SimpleField>\n",
-                escape(*name)
+                escape_xml(name)
             ));
         }
         header.push_str("</Schema>\n");
@@ -853,7 +831,7 @@ pub fn write_kml(out: impl Write, layer: &str, features: &[VectorFeature]) -> Re
             };
             placemark.push_str(&format!(
                 "\t<{element}>{}</{element}>\n",
-                escape(value_text(value).trim_start_matches(' '))
+                escape_xml(value_text(value).trim_start_matches(' '))
             ));
         }
         if matches!(
@@ -885,8 +863,8 @@ pub fn write_kml(out: impl Write, layer: &str, features: &[VectorFeature]) -> Re
             for (name, value) in present {
                 placemark.push_str(&format!(
                     "\t\t<SimpleData name=\"{}\">{}</SimpleData>\n",
-                    escape(name),
-                    escape(value_text(value).trim_start_matches(' '))
+                    escape_xml(name),
+                    escape_xml(value_text(value).trim_start_matches(' '))
                 ));
             }
             placemark.push_str("\t</SchemaData></ExtendedData>\n");

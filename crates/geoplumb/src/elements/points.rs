@@ -17,7 +17,8 @@ use crate::spill::Fnv1a;
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use nubis_core::{GridWindow, Point3, PointCloud, idw_window, thin_voxel};
-use spade::{DelaunayTriangulation, FloatTriangulation, HasPosition, Point2};
+use spade::handles::{FaceHandle, InnerTag};
+use spade::{DelaunayTriangulation, HasPosition, Point2, PositionInTriangulation, Triangulation};
 use terrano_core::Raster;
 
 const TILE_PX: u32 = 256;
@@ -515,6 +516,62 @@ impl HasPosition for HeightVertex {
     }
 }
 
+fn interpolate_in_cocircular_polygon(
+    face: FaceHandle<'_, InnerTag, HeightVertex, (), (), ()>,
+    x: f64,
+    y: f64,
+) -> f64 {
+    // spade keeps the diagonal it inserted first in a cocircular quad, and chunks insert in different orders
+    let coordinate = |p: Point2<f64>| robust::Coord { x: p.x, y: p.y };
+    let [a, b, c] = face.positions().map(coordinate);
+    let mut polygon = face.vertices().to_vec();
+    let mut faces = vec![face];
+    while let Some(face) = faces.pop() {
+        for edge in face.adjacent_edges() {
+            let across = edge.rev();
+            let Some(neighbour) = across.face().as_inner() else {
+                continue;
+            };
+            let opposite = across.prev().from();
+            if polygon.contains(&opposite)
+                || robust::incircle(a, b, c, coordinate(opposite.position())) != 0.0
+            {
+                continue;
+            }
+            let after_from = polygon
+                .iter()
+                .position(|vertex| *vertex == edge.from())
+                .expect("edge in polygon")
+                + 1;
+            polygon.insert(after_from, opposite);
+            faces.push(neighbour);
+        }
+    }
+    let smallest = (0..polygon.len())
+        .min_by(|&i, &j| {
+            let (p, q) = (polygon[i].position(), polygon[j].position());
+            p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y))
+        })
+        .expect("polygon has three vertices");
+    polygon.rotate_left(smallest);
+    let origin = polygon[0].position();
+    let fan_triangle = 1 + polygon[2..polygon.len() - 1]
+        .iter()
+        .take_while(|vertex| {
+            let to = vertex.position();
+            (to.x - origin.x) * (y - origin.y) - (to.y - origin.y) * (x - origin.x) > 0.0
+        })
+        .count();
+    let [first, second, third] = [polygon[0], polygon[fan_triangle], polygon[fan_triangle + 1]];
+    let (p1, p2, p3) = (first.position(), second.position(), third.position());
+    let determinant = (p2.y - p3.y) * (p1.x - p3.x) + (p3.x - p2.x) * (p1.y - p3.y);
+    let weight1 = ((p2.y - p3.y) * (x - p3.x) + (p3.x - p2.x) * (y - p3.y)) / determinant;
+    let weight2 = ((p3.y - p1.y) * (x - p3.x) + (p1.x - p3.x) * (y - p3.y)) / determinant;
+    weight1 * first.data().z
+        + weight2 * second.data().z
+        + (1.0 - weight1 - weight2) * third.data().z
+}
+
 fn linear_grid(points: &[Point3], out: &WindowReq, radius_pixels: f64) -> Result<Raster> {
     let mut sorted: Vec<&Point3> = points.iter().collect();
     sorted.sort_by(|a, b| position_order(a, b));
@@ -528,7 +585,6 @@ fn linear_grid(points: &[Point3], out: &WindowReq, radius_pixels: f64) -> Result
     // spade keeps the first of the vertices sharing a position
     let triangulation = DelaunayTriangulation::<HeightVertex>::bulk_load_stable(vertices)
         .map_err(|e| Error::Source(format!("linear grid triangulation: {e}")))?;
-    let barycentric = triangulation.barycentric();
     let fallback = MapEllipse::new(
         SearchEllipse {
             x_radius_pixels: radius_pixels,
@@ -539,18 +595,30 @@ fn linear_grid(points: &[Point3], out: &WindowReq, radius_pixels: f64) -> Result
     );
     let bins = (radius_pixels > 0.0).then(|| PointBins::new(points, fallback.reach()));
     Ok(grid_cells(out, |x, y| {
-        if let Some(z) = barycentric.interpolate(|vertex| vertex.data().z, Point2::new(x, y)) {
-            return z;
-        }
-        let Some(bins) = &bins else {
-            return f64::NAN;
+        let located_face = match triangulation.locate(Point2::new(x, y)) {
+            PositionInTriangulation::OnVertex(vertex) => {
+                return triangulation.vertex(vertex).data().z;
+            }
+            PositionInTriangulation::OnFace(face) => Some(triangulation.face(face)),
+            PositionInTriangulation::OnEdge(edge) => {
+                let edge = triangulation.directed_edge(edge);
+                edge.face().as_inner().or(edge.rev().face().as_inner())
+            }
+            PositionInTriangulation::OutsideOfConvexHull(_)
+            | PositionInTriangulation::NoTriangulation => None,
         };
-        nearest_value(
-            bins.near(x, y)
-                .filter(|point| fallback.contains(point.x - x, point.y - y)),
-            x,
-            y,
-        )
+        let Some(face) = located_face else {
+            let Some(bins) = &bins else {
+                return f64::NAN;
+            };
+            return nearest_value(
+                bins.near(x, y)
+                    .filter(|point| fallback.contains(point.x - x, point.y - y)),
+                x,
+                y,
+            );
+        };
+        interpolate_in_cocircular_polygon(face, x, y)
     }))
 }
 
@@ -596,7 +664,7 @@ impl Transform for PointGrid {
                     }
                 };
                 grid_cells(out, |x, y| {
-                    nearest_value(bins.near(x, y).filter(|point| searched(*point, x, y)), x, y)
+                    nearest_value(bins.near(x, y).filter(|point| searched(point, x, y)), x, y)
                 })
             }
             GridAlgorithm::Average {

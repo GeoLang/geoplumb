@@ -16,6 +16,8 @@
 # info: geoplumb info on every .kml lists the layers ogrinfo -so -al -json does, in its order, with the same feature
 # count, geometry type, epsg code, fields as in read, and an extent within 1e-9 of the envelope of OGR's features.
 # geoplumb info on the .kmz prints what it prints on the .kml inside it
+# network links: geoplumb info on the .kmz ogr2ogr -f LIBKML writes from the nested kml fails, naming every
+# layers/<name>.kml its doc.kml links to
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -106,22 +108,37 @@ reads=(
 } >"$work/layers.toml"
 
 world=(--bbox=-180,-90,180,90 --crs EPSG:4326 --resolution 0.00001)
+# geoplumb gives a layer of only points a base resolution of its extent over 1024, about 1e-5 degrees for moorings,
+# and a world pull at that resolution exceeds geoplumb's tile cap
+moorings_window=(--bbox=7.2,46.1,7.4,46.3 --crs EPSG:4326 --resolution 0.00001)
 run() {
   local layer=$1 output=$2
-  "$geoplumb" run "$work/layers.toml" "$layer" "${world[@]}" -o "$work/$output" >"$work/$output.log" 2>&1 \
+  shift 2
+  "$geoplumb" run "$work/layers.toml" "$layer" "$@" -o "$work/$output" >"$work/$output.log" 2>&1 \
     || { cat "$work/$output.log"; echo "FAIL: run $layer -o $output"; exit 1; }
 }
 for read in "${reads[@]}"; do
   read -r layer _ <<<"$read"
-  run "$layer" "$layer.read.gpkg"
+  window=("${world[@]}")
+  [[ $layer == moorings ]] && window=("${moorings_window[@]}")
+  run "$layer" "$layer.read.gpkg" "${window[@]}"
 done
-run ne_110m_admin_0_countries countries.written.kml
-run countries countries.roundtrip.kml
+run ne_110m_admin_0_countries countries.written.kml "${world[@]}"
+run countries countries.roundtrip.kml "${world[@]}"
 
 for input in countries.kml sites.kml countries.written.kml countries.kmz; do
   "$geoplumb" info "$work/$input" >"$work/$input.info" 2>&1 \
     || { cat "$work/$input.info"; echo "FAIL: geoplumb info $input"; exit 1; }
 done
+ogr2ogr -q -f LIBKML "$work/sites.libkml.kmz" "$work/sites.kml" || { echo "FAIL: ogr2ogr sites.libkml.kmz"; exit 1; }
+if "$geoplumb" info "$work/sites.libkml.kmz" >"$work/sites.libkml.kmz.info" 2>&1; then
+  echo "FAIL: geoplumb info reads the network links of sites.libkml.kmz as layers"; exit 1
+fi
+for linked in sites harbour moorings Layer2 "Harbour (#2)" empty; do
+  grep -qF "layers/$linked.kml" "$work/sites.libkml.kmz.info" \
+    || { cat "$work/sites.libkml.kmz.info"; echo "FAIL: geoplumb info on sites.libkml.kmz does not name layers/$linked.kml"; exit 1; }
+done
+echo "RESULT network links: geoplumb info on sites.libkml.kmz names its 6 linked layers PASS"
 for input in countries.kml sites.kml countries.written.kml; do
   ogrinfo -so -al -json "$work/$input" >"$work/$input.ogrinfo" || { echo "FAIL: ogrinfo $input"; exit 1; }
 done

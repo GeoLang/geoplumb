@@ -107,7 +107,7 @@ fn uniform_or_each(values: Vec<String>) -> String {
 }
 
 fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, String> {
-    let file = RasterFile::read(path, format).map_err(|e| e.to_string())?;
+    let file = RasterFile::read(path, format, None).map_err(|e| e.to_string())?;
     let formats = file
         .bands
         .iter()
@@ -166,10 +166,15 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
         }
         (Some("kml" | "kmz"), None) => {
-            let layers = read_kml(path).map_err(|e| e.to_string())?;
-            let summaries: Vec<String> = layers
+            let file = read_kml(path).map_err(|e| e.to_string())?;
+            let summaries: Vec<String> = file
+                .layer_names()
                 .iter()
-                .map(|layer| {
+                .map(|name| {
+                    let layer = match file.read_layer(name) {
+                        Ok(layer) => layer,
+                        Err(error) => return format!("layer: {name}\nerror: {error}\n"),
+                    };
                     let geometries = layer
                         .features
                         .features

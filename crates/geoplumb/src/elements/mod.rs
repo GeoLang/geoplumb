@@ -45,6 +45,7 @@ pub mod viewshed;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 mod where_clause;
+mod xml;
 pub mod zarr;
 
 #[cfg(feature = "cuda")]

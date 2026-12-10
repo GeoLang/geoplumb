@@ -2,7 +2,7 @@ use std::path::Path;
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, square_cell_size, typed_band};
+use super::{RasterFile, cell_count, reserved_values, square_cell_size, typed_band};
 use crate::caps::Crs;
 
 // gdal's AAIGDataset::Identify takes a file of 40 bytes or more that starts with one of these
@@ -122,19 +122,72 @@ fn cell_value(token: &str, format: SampleFormat) -> Result<f64, String> {
     }
 }
 
+fn arc_info_crs(prj: &str) -> Result<Crs, String> {
+    // gdal's OSR_GDS takes the second word of the first line that starts with the keyword
+    let value = |keyword: &str| {
+        prj.lines()
+            .find(|line| {
+                line.get(..keyword.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(keyword))
+            })
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    };
+    let keyword_number = |keyword: &str| -> Result<f64, String> {
+        match value(keyword).as_str() {
+            // gdal's OSR_GDV reads a missing value as 0
+            "" => Ok(0.0),
+            text => number(text).map_err(|e| format!("{keyword}: {e}")),
+        }
+    };
+    let (projection, datum, units) = (value("Projection"), value("Datum"), value("Units"));
+    let code = match (projection.as_str(), datum.as_str(), units.as_str()) {
+        ("GEOGRAPHIC", "WGS84", "" | "DD") => 4326,
+        ("GEOGRAPHIC", "NAD83", "" | "DD") => 4269,
+        ("UTM", "WGS84" | "NAD83", "" | "METERS") => {
+            let zone = keyword_number("Zone")?;
+            if !(1.0..61.0).contains(&zone) {
+                return Err(format!("UTM zone {zone} is not 1 to 60"));
+            }
+            // gdal's importFromESRI puts a UTM zone with a nonzero Yshift south of the equator
+            let south = keyword_number("Yshift")? != 0.0;
+            match (datum.as_str(), south, zone as u32) {
+                ("WGS84", false, zone) => 32600 + zone,
+                ("WGS84", true, zone) => 32700 + zone,
+                ("NAD83", false, zone @ 1..=23) => 26900 + zone,
+                (_, _, zone) => {
+                    return Err(format!(
+                        "UTM zone {zone} on {datum} has no EPSG code geoplumb reads"
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(format!(
+                "projection {projection:?} on datum {datum:?} in units {units:?} is not read"
+            ));
+        }
+    };
+    Crs::from_epsg(code).map_err(|e| e.to_string())
+}
+
 fn prj_crs(path: &Path) -> Result<Option<Crs>, String> {
     let lower = path.with_extension("prj");
     let upper = path.with_extension("PRJ");
     let Some(prj) = [lower, upper].into_iter().find(|prj| prj.is_file()) else {
         return Ok(None);
     };
-    let wkt = std::fs::read_to_string(&prj).map_err(|e| format!("{}: {e}", prj.display()))?;
-    Crs::from_esri_wkt(wkt.trim())
-        .map(Some)
-        .map_err(|e| format!("{}: {e}", prj.display()))
+    let text = std::fs::read_to_string(&prj).map_err(|e| format!("{}: {e}", prj.display()))?;
+    // arc/info .prj files list keywords one per line, without the brackets of wkt
+    let crs = match text.contains('[') {
+        true => Crs::from_esri_wkt(text.trim()).map_err(|e| e.to_string()),
+        false => arc_info_crs(&text),
+    };
+    crs.map(Some).map_err(|e| format!("{}: {e}", prj.display()))
 }
 
-pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
     let text = std::fs::read(path).map_err(|e| e.to_string())?;
     let start = data_start(&text).ok_or("no data values follow the header")?;
     let header_text = std::str::from_utf8(&text[..start]).map_err(|e| e.to_string())?;
@@ -143,19 +196,28 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
     };
     let columns = header.count("ncols")?;
     let rows = header.count("nrows")?;
-    let cell_size = match header.number("cellsize")? {
-        Some(cell_size) => square_cell_size(cell_size, cell_size)?,
-        None => {
-            let width = header
+    let (mut cell_width, mut cell_height) = match header.number("cellsize")? {
+        Some(cell_size) => (cell_size, cell_size),
+        None => (
+            header
                 .number("dx")?
-                .ok_or("the header has no cellsize or dx")?;
-            let height = header
+                .ok_or("the header has no cellsize or dx")?,
+            header
                 .number("dy")?
-                .ok_or("the header has no cellsize or dy")?;
-            square_cell_size(width, height)?
-        }
+                .ok_or("the header has no cellsize or dy")?,
+        ),
     };
     let corner = (header.number("xllcorner")?, header.number("yllcorner")?);
+    // gdal's AAIGDataset::ParseHeader snaps the cell size of a global grid that starts at -180 to 360 / ncols
+    let global = matches!(corner, (Some(x), Some(_)) if (x + 180.0).abs() < 1e-12)
+        && columns % 360 == 0
+        && cell_width == cell_height
+        && (cell_width - 360.0 / columns as f64).abs() < 1e-9;
+    if global {
+        cell_width = 360.0 / columns as f64;
+        cell_height = cell_width;
+    }
+    let cell_size = square_cell_size(cell_width, cell_height)?;
     let center = (header.number("xllcenter")?, header.number("yllcenter")?);
     let (west, south) = match (corner, center) {
         ((Some(x), Some(y)), _) => (x, y),
@@ -175,8 +237,15 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
     }
     let data = std::str::from_utf8(data).map_err(|e| e.to_string())?;
     let mut tokens = data.split_ascii_whitespace();
-    let cells = columns * rows;
-    let mut values = Vec::with_capacity(cells);
+    let cells = cell_count(columns, rows)?;
+    // gdal's AAIGDataset::CommonOpen needs a digit and a separator, two bytes, per cell
+    if cells > text.len() / 2 {
+        return Err(format!(
+            "{columns} by {rows} cells need more than the {} bytes in the file",
+            text.len()
+        ));
+    }
+    let mut values = reserved_values(cells)?;
     for read in 0..cells {
         let token = tokens
             .next()
@@ -195,6 +264,9 @@ pub(super) fn read(path: &Path) -> Result<RasterFile, String> {
         origin_x: west,
         origin_y: south + rows as f64 * cell_size,
         cell_size,
-        crs: prj_crs(path)?,
+        crs: match configured_crs {
+            Some(crs) => Some(crs),
+            None => prj_crs(path)?,
+        },
     })
 }

@@ -102,11 +102,11 @@ impl Crs {
     }
 
     pub(crate) fn from_esri_wkt(wkt: &str) -> crate::error::Result<Crs> {
-        if let Some(code) = epsg::parse_wkt_epsg(wkt) {
-            return Crs::from_epsg(code);
-        }
         let projicio_error = |e: projicio_core::Error| Error::Crs(e.to_string());
         let parsed = iso19111::Crs::from_wkt(wkt).map_err(projicio_error)?;
+        if let Some(code) = epsg_identifier(&parsed) {
+            return Crs::from_epsg(code);
+        }
         let identified = parsed
             .identify_in(projicio_core::operation_factory::OperationAuthority::Epsg)
             .map_err(projicio_error)?;
@@ -1486,5 +1486,18 @@ mod tests {
             written.is_equivalent_to(&read, iso19111::Criterion::Equivalent),
             "{written:?} read back as {read:?}"
         );
+    }
+
+    #[test]
+    fn esri_wkt_takes_the_epsg_code_of_its_root_not_of_its_geogcs() {
+        let custom = r#"PROJCS["Custom_TM",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",15.3],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",123456],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+        let crs = Crs::from_esri_wkt(custom).unwrap();
+        assert_eq!(crs.epsg(), None);
+        assert!(!crs.is_geographic().unwrap());
+        let coded = custom.replace(
+            r#"UNIT["metre",1]]"#,
+            r#"UNIT["metre",1],AUTHORITY["EPSG","32633"]]"#,
+        );
+        assert_eq!(Crs::from_esri_wkt(&coded).unwrap().epsg(), Some(32633));
     }
 }

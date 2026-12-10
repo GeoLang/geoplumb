@@ -1,5 +1,6 @@
+use geoplumb::caps::{BandDtypes, BandKinds, Dtype, RasterCaps, ResRange, ValueKind};
 use geoplumb::elements::{Connectedness, Sieve};
-use geoplumb::{Bbox, Chunk, Crs, RasterBands, RasterChunk, Transform, WindowReq};
+use geoplumb::{Bbox, Caps, Chunk, Crs, Error, RasterBands, RasterChunk, Transform, WindowReq};
 use terrano_core::Raster;
 
 const CELL: f64 = 1.0;
@@ -114,4 +115,48 @@ fn a_small_polygon_beside_only_nodata_is_kept() {
         values.clone(),
     );
     assert!(same_cells(&got, &values), "{got:?}");
+}
+
+fn caps(dtype: Dtype) -> Caps {
+    Caps::Raster(RasterCaps {
+        dtypes: BandDtypes::from(dtype),
+        bands: 1,
+        crs: Crs::from_epsg(32632).unwrap(),
+        resolution: ResRange::at_least(CELL),
+        chunk_px: 256,
+        value_kinds: BandKinds::from(ValueKind::Categorical),
+    })
+}
+
+fn configured(region: Option<Bbox>, dtype: Dtype) -> Result<Sieve, Error> {
+    let mut sieve = Sieve::new(2, Connectedness::Four, region);
+    let extent = Bbox::new(0.0, 0.0, 10.0, 10.0);
+    sieve.configure(&caps(dtype), Some(extent), &caps(dtype))?;
+    Ok(sieve)
+}
+
+const CLASSES: Dtype = Dtype::U8 { nodata: Some(0) };
+
+#[test]
+fn a_float_band_is_refused() {
+    assert!(matches!(
+        configured(None, Dtype::F32),
+        Err(Error::InvalidGraph(_))
+    ));
+    assert!(configured(None, CLASSES).is_ok());
+}
+
+#[test]
+fn the_region_is_cut_to_the_input_extent() {
+    let sieve = configured(Some(Bbox::new(-5.0, -5.0, 5.0, 5.0)), CLASSES).unwrap();
+    assert_eq!(sieve.region(), Some(Bbox::new(0.0, 0.0, 5.0, 5.0)));
+    let outside = configured(Some(Bbox::new(20.0, 20.0, 30.0, 30.0)), CLASSES);
+    assert!(matches!(outside, Err(Error::InvalidGraph(_))));
+}
+
+#[test]
+fn the_identity_includes_the_region() {
+    let left = configured(Some(Bbox::new(0.0, 0.0, 5.0, 5.0)), CLASSES).unwrap();
+    let right = configured(Some(Bbox::new(5.0, 5.0, 10.0, 10.0)), CLASSES).unwrap();
+    assert_ne!(left.identity(), right.identity());
 }

@@ -574,10 +574,24 @@ and COPC readers.
       One week.
 - [x] 10.2 `gdalwarp -r` cubic, cubicspline, lanczos, average, mode, min,
       max and med. One to two weeks.
-- [ ] 10.3 `gdaldem TRI`, `TPI` and `roughness`. Under a week.
-- [ ] 10.4 `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity`, the rest
+- [x] 10.3 `gdaldem TRI`, `TPI` and `roughness`. Under a week.
+      Built: `tri` with `riley` and `wilson`, `tpi` and `roughness` layer
+      ops. Proof: `proofs/terrain-indices.sh`, 10 cases on Copernicus
+      GLO-30 N46E007 with and without nodata holes, every cell bit-equal.
+- [x] 10.4 `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity`, the rest
       of 9.4. One to two weeks.
-- [ ] 10.5 `gdal_grid` nearest, average, invdistnn and linear. One week.
+      Built: `fill_nodata`, `sieve` and `proximity` layer ops with a
+      `region`. Proof: `proofs/raster-cleanup.sh`, 7 cases, every cell
+      equal. Left: `fill_nodata` raises on integer bands and `sieve` and
+      `proximity` on float bands, where GDAL rounds.
+- [x] 10.5 `gdal_grid` nearest, average, invdistnn and linear. One week.
+      Built: the `grid` op over `las` and `copc` sources. Proof:
+      `proofs/grid.sh` on 250000 points, nearest, average and invdistnn
+      equal in every cell. linear differs in 86 cells, by up to 3.2 m, all
+      inside triangles qhull gives gdal_grid that are no Delaunay triangles.
+      Left: a cell whose triangle's circumcircle reaches past
+      `triangulation_margin_pixels` can differ from gdal_grid, and
+      gdal_grid's data metrics.
 - [x] 10.6 `gdal_translate` `-ot`, `-scale`, `-srcwin`, `-projwin`, `-b`,
       `-outsize` and `-a_nodata` as `geoplumb run` options. One to two
       weeks.
@@ -613,7 +627,11 @@ and COPC readers.
       feature. Proof: `proofs/geoparquet.sh`. Left: native GeoArrow
       encodings, date, binary, list and struct columns, and polygon ring
       orientation on write.
-- [ ] 10.12 KML read and write. verne reads KML. One week.
+- [x] 10.12 KML read and write. verne reads KML. One week.
+      Built: a `kml` source over `.kml` and `.kmz`, one layer per folder as
+      LIBKML splits them, `.kml` output and `geoplumb info`. Proof:
+      `proofs/kml.sh`, every case equal. Left: the KMZs `ogr2ogr -f LIBKML`
+      writes with a NetworkLink per layer raise instead of being followed.
 - [x] 10.13 `ogrinfo`, as `geoplumb info` on a vector file. Days.
       Built: `geoplumb info` on a `.geojson`, `.gpkg`, `.shp` or `.csv`,
       field types from the values as OGR's GeoJSON driver types them.
@@ -628,7 +646,10 @@ and COPC readers.
 - [ ] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
       feature binds. One to two weeks.
 - [ ] 10.16 VRT read and write, and `gdalbuildvrt`. Two to three weeks.
-- [ ] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
+- [x] 10.17 AAIGrid, XYZ, ENVI and ERDAS IMG read. Days each.
+      Built: `aaigrid`, `xyz`, `envi` and `hfa` sources and `geoplumb info`
+      on them, AAIGrid with ESRI WKT and Arc/Info keyword `.prj` files.
+      Proof: `proofs/raster-formats.sh`, 14 files, every cell equal.
 - [ ] 10.18 WMS, WMTS and XYZ tile sources. One to two weeks.
 - [ ] 10.19 PostGIS vector and raster read. One to two weeks.
 - [x] 10.20 NetCDF-4 and HDF5 read.
