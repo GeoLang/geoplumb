@@ -690,9 +690,14 @@ fn add_ops(
             OpConfig::Sieve {
                 threshold,
                 connectedness,
+                region,
             } => graph.add_transform(
                 node,
-                Box::new(Sieve::new(*threshold, (*connectedness).into())),
+                Box::new(Sieve::new(
+                    *threshold,
+                    (*connectedness).into(),
+                    region.map(region_bbox),
+                )),
             ),
             OpConfig::Proximity {
                 values,
@@ -701,6 +706,7 @@ fn add_ops(
                 nodata,
                 use_input_nodata,
                 fixed_buffer_value,
+                region,
             } => {
                 let options = ProximityOptions {
                     target_values: values.clone(),
@@ -710,7 +716,10 @@ fn add_ops(
                     use_input_nodata: *use_input_nodata,
                     fixed_buffer_value: *fixed_buffer_value,
                 };
-                graph.add_transform(node, Box::new(Proximity::new(options)))
+                graph.add_transform(
+                    node,
+                    Box::new(Proximity::new(options, region.map(region_bbox))),
+                )
             }
             OpConfig::ColorRelief {
                 color_file,

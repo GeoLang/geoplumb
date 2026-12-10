@@ -2,6 +2,7 @@ use crate::bands::{RasterBands, narrowed_like};
 use crate::caps::{Caps, Constraint, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
+use crate::elements::hydrology::check_region;
 use crate::elements::raster_vector::one_band;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
@@ -176,11 +177,11 @@ pub struct Sieve {
 }
 
 impl Sieve {
-    pub fn new(threshold: u32, connectedness: Connectedness) -> Sieve {
+    pub fn new(threshold: u32, connectedness: Connectedness, region: Option<Bbox>) -> Sieve {
         Sieve {
             threshold,
             connectedness,
-            region: None,
+            region,
         }
     }
 }
@@ -203,10 +204,16 @@ impl Transform for Sieve {
         input_extent: Option<Bbox>,
         _output: &Caps,
     ) -> Result<()> {
-        let extent = input_extent.ok_or_else(|| {
-            Error::InvalidGraph("sieve runs over its whole input, which has no extent".into())
-        })?;
-        self.region = Some(extent);
+        let region = match self.region {
+            Some(region) => region,
+            None => input_extent.ok_or_else(|| {
+                Error::InvalidGraph(
+                    "sieve without a region runs over its whole input, which has no extent".into(),
+                )
+            })?,
+        };
+        check_region("sieve", &region)?;
+        self.region = Some(region);
         Ok(())
     }
 

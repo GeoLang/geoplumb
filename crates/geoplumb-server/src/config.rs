@@ -449,6 +449,7 @@ pub enum OpConfig {
     Aspect,
     #[serde(rename = "tri")]
     Ruggedness {
+        #[serde(default)]
         algorithm: RuggednessAlgorithm,
     },
     #[serde(rename = "tpi")]
@@ -562,6 +563,7 @@ pub enum OpConfig {
         threshold: u32,
         #[serde(default)]
         connectedness: ConnectednessConfig,
+        region: Option<[f64; 4]>,
     },
     // gdal_proximity -values, -distunits, -maxdist, -nodata, -use_input_nodata and -fixed-buf-val
     Proximity {
@@ -575,6 +577,7 @@ pub enum OpConfig {
         #[serde(default)]
         use_input_nodata: bool,
         fixed_buffer_value: Option<f64>,
+        region: Option<[f64; 4]>,
     },
     Cast {
         dtype: String,

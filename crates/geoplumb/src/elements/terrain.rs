@@ -306,9 +306,10 @@ impl Transform for Aspect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuggednessAlgorithm {
+    #[default]
     Riley,
     Wilson,
 }

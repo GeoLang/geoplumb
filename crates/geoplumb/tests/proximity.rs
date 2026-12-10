@@ -37,7 +37,7 @@ fn distances(
         resolution: cell,
         time: None,
     };
-    let output = Proximity::new(options)
+    let output = Proximity::new(options, None)
         .compute(&out, &Chunk::Raster(input))
         .unwrap()
         .into_raster()

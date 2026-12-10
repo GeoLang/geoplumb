@@ -2,6 +2,7 @@ use crate::bands::{RasterBands, narrowed};
 use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
+use crate::elements::hydrology::check_region;
 use crate::elements::terrain::single_band;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
@@ -155,11 +156,8 @@ pub struct Proximity {
 }
 
 impl Proximity {
-    pub fn new(options: ProximityOptions) -> Proximity {
-        Proximity {
-            options,
-            region: None,
-        }
+    pub fn new(options: ProximityOptions, region: Option<Bbox>) -> Proximity {
+        Proximity { options, region }
     }
 }
 
@@ -185,10 +183,17 @@ impl Transform for Proximity {
                 "proximity needs a positive maximum distance, got {distance}"
             )));
         }
-        let extent = input_extent.ok_or_else(|| {
-            Error::InvalidGraph("proximity runs over its whole input, which has no extent".into())
-        })?;
-        self.region = Some(extent);
+        let region = match self.region {
+            Some(region) => region,
+            None => input_extent.ok_or_else(|| {
+                Error::InvalidGraph(
+                    "proximity without a region runs over its whole input, which has no extent"
+                        .into(),
+                )
+            })?,
+        };
+        check_region("proximity", &region)?;
+        self.region = Some(region);
         Ok(())
     }
 

@@ -45,7 +45,12 @@ fn a_small_polygon_takes_its_largest_neighbours_value() {
         5.0, 9.0, 7.0, 7.0,
         5.0, 5.0, 7.0, 7.0,
     ];
-    let got = sieved(&Sieve::new(2, Connectedness::Four), 4, 3, values.clone());
+    let got = sieved(
+        &Sieve::new(2, Connectedness::Four, None),
+        4,
+        3,
+        values.clone(),
+    );
     let mut expected = values;
     expected[5] = 7.0;
     assert_eq!(got, expected);
@@ -60,9 +65,19 @@ fn eight_connectedness_joins_diagonal_cells_into_one_polygon() {
         1.0, 1.0, 2.0, 1.0,
         1.0, 1.0, 1.0, 1.0,
     ];
-    let four = sieved(&Sieve::new(2, Connectedness::Four), 4, 4, values.clone());
+    let four = sieved(
+        &Sieve::new(2, Connectedness::Four, None),
+        4,
+        4,
+        values.clone(),
+    );
     assert_eq!(four, vec![1.0; 16]);
-    let eight = sieved(&Sieve::new(2, Connectedness::Eight), 4, 4, values.clone());
+    let eight = sieved(
+        &Sieve::new(2, Connectedness::Eight, None),
+        4,
+        4,
+        values.clone(),
+    );
     assert_eq!(eight, values);
 }
 
@@ -75,7 +90,7 @@ fn a_small_polygon_follows_small_neighbours_to_a_large_one() {
         1.0, 3.0, 3.0,
         NODATA, 3.0, 2.0,
     ];
-    let got = sieved(&Sieve::new(4, Connectedness::Four), 3, 3, values);
+    let got = sieved(&Sieve::new(4, Connectedness::Four, None), 3, 3, values);
     #[rustfmt::skip]
     let expected = [
         1.0, 1.0, 1.0,
@@ -92,6 +107,11 @@ fn a_small_polygon_beside_only_nodata_is_kept() {
         1.0, 1.0, NODATA, NODATA,
         1.0, 1.0, NODATA, 4.0,
     ];
-    let got = sieved(&Sieve::new(2, Connectedness::Eight), 4, 2, values.clone());
+    let got = sieved(
+        &Sieve::new(2, Connectedness::Eight, None),
+        4,
+        2,
+        values.clone(),
+    );
     assert!(same_cells(&got, &values), "{got:?}");
 }
