@@ -770,9 +770,7 @@ fn open_cog_file(
     value_kind: ValueKind,
     nodata: Option<f64>,
 ) -> Result<CogSrc<std::fs::File>, String> {
-    let named = |e: String| format!("{}: {e}", path.display());
-    let file = std::fs::File::open(path).map_err(|e| named(e.to_string()))?;
-    CogSrc::open(file, value_kind, nodata).map_err(|e| named(e.to_string()))
+    CogSrc::open_file(path, value_kind, nodata).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn open_vector_tiles(

@@ -28,7 +28,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::{HttpRange, band_count, cog_dtype, read_chunk};
+use crate::elements::cog::{HttpRange, band_count, cog_dtype, pixel_grid, read_chunk};
 use crate::elements::mask::mask_by_quality;
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
 use crate::engine::align_outward;
@@ -37,7 +37,7 @@ use crate::resample::resample_to_grid;
 use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 use futures::future::BoxFuture;
 use projicio_core::Coord3d;
-use terrano_core::CogReader;
+use terrano_core::{CogReader, GeoTiffMetadata};
 
 /// lon/lat side of one search block. two degrees keeps a glo-30 block
 /// (one item per degree square) far under the default page limit
@@ -683,8 +683,10 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
 }
 
 fn open_asset(asset: &str, href: &str) -> Result<CogReader<HttpRange>> {
-    CogReader::open(HttpRange::new(href))
-        .map_err(|e| Error::Source(format!("stac item asset {asset} at {href}: {e}")))
+    let in_asset = |e: Error| Error::Source(format!("stac item asset {asset} at {href}: {e}"));
+    let reader = CogReader::open(HttpRange::new(href)).map_err(|e| in_asset(e.into()))?;
+    pixel_grid(&reader).map_err(in_asset)?;
+    Ok(reader)
 }
 
 impl StacSrc {
@@ -734,6 +736,8 @@ impl StacSrc {
         let finest = readers[..output_assets]
             .iter()
             .map(|reader| reader.meta())
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
             .min_by(|a, b| a.pixel_width.total_cmp(&b.pixel_width))
             .cloned()
             .expect("a search names at least one asset");
@@ -1037,7 +1041,7 @@ impl Inner {
                 slot.get_or_init(|| opened)
             }
         };
-        let meta = reader.meta().clone();
+        let meta = reader.meta()?.clone();
         let asset_bands = band_count(reader)?;
         if asset_bands != self.asset_bands[k] {
             return Err(Error::Source(format!(
@@ -1054,7 +1058,9 @@ impl Inner {
         }
         let value_kinds = BandKinds::from(self.asset_value_kinds[k]);
         match &item.reprojection {
-            None if meta.pixel_width > self.base_resolution || !on_asset_grid(reader, req) => {
+            None if meta.pixel_width > self.base_resolution
+                || !on_asset_grid(reader, &meta, req) =>
+            {
                 read_resampled(reader, req, self.crs.clone(), &value_kinds)
             }
             None => read_chunk(
@@ -1119,8 +1125,8 @@ impl Inner {
     }
 }
 
-fn on_asset_grid(reader: &CogReader<HttpRange>, req: &WindowReq) -> bool {
-    let (origin_x, origin_y) = (reader.meta().origin_x, reader.meta().origin_y);
+fn on_asset_grid(reader: &CogReader<HttpRange>, meta: &GeoTiffMetadata, req: &WindowReq) -> bool {
+    let (origin_x, origin_y) = (meta.origin_x, meta.origin_y);
     // read_chunk rounds the window's top left corner onto the pixel grid of the level it reads
     let level_resolution = reader.levels()[reader.select_level(req.resolution)].pixel_width;
     let aligned = align_outward(&req.bbox, origin_x, origin_y, level_resolution);
@@ -1135,7 +1141,8 @@ fn read_resampled(
     crs: Crs,
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
-    let (origin_x, origin_y) = (reader.meta().origin_x, reader.meta().origin_y);
+    let meta = reader.meta()?;
+    let (origin_x, origin_y) = (meta.origin_x, meta.origin_y);
     let level_resolution = reader.levels()[reader.select_level(req.resolution)].pixel_width;
     let resolution = (req.resolution / level_resolution).round().max(1.0) * level_resolution;
     let region = align_outward(
@@ -1171,7 +1178,8 @@ fn read_warped(
     scale_window: &Bbox,
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
-    let (origin_x, origin_y) = (reader.meta().origin_x, reader.meta().origin_y);
+    let meta = reader.meta()?;
+    let (origin_x, origin_y) = (meta.origin_x, meta.origin_y);
     let (region, _) = inverse_window(&reprojection.from_anchor, &req.bbox, req.resolution, 2.0)?;
     // the source resolution comes from the whole pull window, so a strip of
     // a chunked read picks the overview the whole window picks and two

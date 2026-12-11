@@ -34,6 +34,7 @@ mod ogr_text;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod osm;
+pub mod pam;
 pub mod points;
 pub mod postgis;
 pub mod postgis_raster;

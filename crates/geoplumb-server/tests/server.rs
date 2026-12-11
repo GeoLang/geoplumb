@@ -2935,7 +2935,7 @@ fn read_tif(bytes: &[u8]) -> (BandedRaster, GeoTiffMetadata) {
     let bands = reader
         .read_window_bands(0, 0, 0, base.width, base.height)
         .unwrap();
-    (bands, reader.meta().clone())
+    (bands, reader.meta().unwrap().clone())
 }
 
 #[tokio::test]

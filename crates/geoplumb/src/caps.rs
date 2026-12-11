@@ -13,7 +13,10 @@ use projicio_core::epsg::{self, CrsKind};
 use projicio_core::iso19111;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
 use projicio_core::iso19111::coordinate_system::AxisDirection;
-use terrano_core::{GeoKeyDirectory, SampleFormat, TypedBand};
+use terrano_core::{
+    GT_RASTER_TYPE_KEY, GeoKey, GeoKeyDirectory, GeoKeyValue, RASTER_PIXEL_IS_AREA, SampleFormat,
+    TypedBand,
+};
 
 use crate::error::Error;
 
@@ -159,6 +162,17 @@ impl Crs {
         if let Some(code) = keys.epsg() {
             return Crs::from_epsg(u32::from(code));
         }
+        // gdal reads a geotiff without geokeys as it reads one whose keys give only the raster type, without a crs
+        let raster_type_only = GeoKeyDirectory {
+            keys: vec![GeoKey {
+                id: GT_RASTER_TYPE_KEY,
+                value: GeoKeyValue::Short(RASTER_PIXEL_IS_AREA),
+            }],
+        };
+        let keys = match keys.keys.is_empty() {
+            true => &raster_type_only,
+            false => keys,
+        };
         let crs = iso19111::Crs::from_geokeys(keys)
             .map_err(|e| Error::Source(format!("the geotiff geokeys give no crs: {e}")))?;
         Crs::from_projicio(&crs)
@@ -1501,6 +1515,20 @@ mod tests {
 
         assert!(Crs::parse("EPSG:abc").is_err());
         assert!(Crs::parse("not a crs").is_err());
+    }
+
+    #[test]
+    fn a_geotiff_without_geokeys_reads_as_one_whose_keys_give_only_the_raster_type() {
+        let raster_type_only = GeoKeyDirectory {
+            keys: vec![GeoKey {
+                id: GT_RASTER_TYPE_KEY,
+                value: GeoKeyValue::Short(RASTER_PIXEL_IS_AREA),
+            }],
+        };
+        assert_eq!(
+            Crs::from_geo_keys(&GeoKeyDirectory::default()).unwrap(),
+            Crs::from_geo_keys(&raster_type_only).unwrap()
+        );
     }
 
     #[test]

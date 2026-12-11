@@ -30,7 +30,7 @@ pub fn pixel_values(
     let in_file = |message: String| format!("{}: {message}", path.display());
     let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
     let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
-    let meta = reader.meta();
+    let meta = reader.meta().map_err(|e| in_file(e.to_string()))?;
     let (x, y) = match &coordinates {
         PointCoordinates::Crs(text) => {
             let from = Crs::parse(text).map_err(|e| e.to_string())?;

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Write;
 use std::iter::repeat_n;
+use std::path::Path;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 use crate::bands::{RasterBands, narrowed, narrowed_like, picked};
@@ -10,12 +12,14 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
+use crate::elements::pam::{PamDataset, read_pam};
+use crate::elements::vrt::{SquarePixelGrid, square_pixel_grid};
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
 use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
-use terrano_core::{CogReader, RangeRead, TypedBand};
+use terrano_core::{CogReader, GeoTiffMetadata, RangeRead, TypedBand};
 
 pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     reader: Arc<CogReader<R>>,
@@ -29,24 +33,108 @@ pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     nodata: Option<f64>,
 }
 
+impl CogSrc<File> {
+    pub fn open_file(
+        path: &Path,
+        value_kinds: impl Into<BandKinds>,
+        nodata: Option<f64>,
+    ) -> Result<Self> {
+        let file = File::open(path).map_err(|e| Error::Source(e.to_string()))?;
+        let reader = CogReader::open(file)?;
+        let pam = read_pam(path, usize::from(band_count(&reader)?)).map_err(Error::Source)?;
+        CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
+    }
+}
+
+pub(crate) fn pixel_grid<R: RangeRead>(reader: &CogReader<R>) -> Result<GeoTiffMetadata> {
+    let meta = reader.meta()?;
+    square_pixel_grid([
+        meta.origin_x,
+        meta.pixel_width,
+        0.0,
+        meta.origin_y,
+        0.0,
+        -meta.pixel_height,
+    ])
+    .map_err(Error::Source)?;
+    Ok(meta.clone())
+}
+
+fn pam_nodata(pam: &PamDataset) -> Result<Option<f64>> {
+    let [first, rest @ ..] = pam.nodata.as_slice() else {
+        return Ok(None);
+    };
+    if rest
+        .iter()
+        .any(|band| band.map(f64::to_bits) != first.map(f64::to_bits))
+    {
+        return Err(Error::Source(format!(
+            "the .aux.xml gives the bands the nodata values {:?}, and a cog layer takes one",
+            pam.nodata
+        )));
+    }
+    Ok(*first)
+}
+
 impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
     pub fn open(source: R, value_kinds: impl Into<BandKinds>, nodata: Option<f64>) -> Result<Self> {
-        let value_kinds = value_kinds.into();
         let reader = CogReader::open(source)?;
-        let meta = reader.meta().clone();
+        let pam = PamDataset {
+            crs: None,
+            grid: None,
+            nodata: Vec::new(),
+        };
+        CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
+    }
+
+    fn with_reader(
+        reader: CogReader<R>,
+        value_kinds: BandKinds,
+        nodata: Option<f64>,
+        pam: PamDataset,
+    ) -> Result<Self> {
+        let meta = match (pixel_grid(&reader), &pam.grid) {
+            (Ok(meta), _) => meta,
+            (Err(e), Some(_)) => {
+                return Err(Error::Source(format!(
+                    "{e}, and geoplumb does not read the GeoTransform in the .aux.xml"
+                )));
+            }
+            (Err(e), None) => return Err(e),
+        };
+        let tiff_grid = SquarePixelGrid {
+            origin_x: meta.origin_x,
+            origin_y: meta.origin_y,
+            pixel_size: meta.pixel_width,
+        };
+        if pam.grid.is_some_and(|grid| grid != tiff_grid) {
+            return Err(Error::Source(
+                "the .aux.xml GeoTransform differs from the tiff's, and geoplumb reads the tiff's"
+                    .into(),
+            ));
+        }
         let bands = band_count(&reader)?;
         if !value_kinds.fits(usize::from(bands)) {
             return Err(Error::Source(format!(
                 "{value_kinds:?} does not fit a cog of {bands} bands"
             )));
         }
+        // gdal takes the tiff's GDAL_NODATA before the one in the .aux.xml, and the .aux.xml SRS before the geokeys
+        let nodata = match reader.levels()[0].nodata() {
+            Some(_) => nodata,
+            None => nodata.or(pam_nodata(&pam)?),
+        };
+        let crs = match pam.crs {
+            Some(crs) => crs,
+            None => Crs::from_geo_keys(&meta.geo_keys)?,
+        };
         let dtype = cog_dtype(&reader, nodata)?;
         Ok(CogSrc {
             origin_x: meta.origin_x,
             origin_y: meta.origin_y,
             base_resolution: meta.pixel_width,
             bands,
-            crs: Crs::from_geo_keys(&meta.geo_keys)?,
+            crs,
             value_kinds,
             dtype,
             nodata,
@@ -112,7 +200,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         write!(layout, "{:?}", self.reader.levels()).expect("hashing never fails");
         format!(
             "CogSrc meta={:?} layout={:016x} value_kinds={:?} nodata={:?}",
-            self.reader.meta(),
+            self.reader.georeferencing(),
             layout.finish(),
             self.value_kinds,
             self.nodata

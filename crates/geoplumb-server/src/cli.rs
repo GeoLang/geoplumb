@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use geoplumb::caps::ValueKind;
+use geoplumb::elements::pam::read_pam;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
 use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
@@ -12,7 +13,7 @@ use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, writ
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
-use terrano_core::{CogReader, Compression, Predictor};
+use terrano_core::{CogReader, Compression, Georeferencing, Predictor};
 use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
 
 use crate::config::{Config, LayerConfig};
@@ -552,19 +553,47 @@ pub async fn write_pyramid(
 }
 
 pub fn cog_info(path: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let reader = CogReader::open(file).map_err(|e| format!("{}: {e}", path.display()))?;
-    let meta = reader.meta();
+    let in_file = |message: String| format!("{}: {message}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
+    let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
     let (base, overviews) = reader
         .levels()
         .split_first()
         .expect("CogReader::open fails on a tiff with no image");
     let format = base.sample_format();
-    let crs = match meta.geo_keys.keys.is_empty() {
-        true => "none".to_string(),
-        false => Crs::from_geo_keys(&meta.geo_keys)
-            .map_err(|e| format!("{}: {e}", path.display()))?
+    let pam = read_pam(path, base.samples)?;
+    let crs = match (pam.crs, reader.geo_keys().keys.is_empty()) {
+        (Some(crs), _) => crs.to_string(),
+        (None, true) => "none".to_string(),
+        (None, false) => Crs::from_geo_keys(reader.geo_keys())
+            .map_err(|e| in_file(e.to_string()))?
             .to_string(),
+    };
+    let georeferencing = match reader.georeferencing() {
+        Georeferencing::Grid(meta) => vec![format!(
+            "geotransform: {}, {}, 0, {}, 0, {}",
+            meta.origin_x, meta.pixel_width, meta.origin_y, -meta.pixel_height
+        )],
+        Georeferencing::Rotated(
+            [
+                origin_x,
+                pixel_width,
+                row_rotation,
+                origin_y,
+                column_rotation,
+                pixel_height,
+            ],
+        ) => {
+            vec![format!(
+                "geotransform: {origin_x}, {pixel_width}, {row_rotation}, {origin_y}, {column_rotation}, {pixel_height}"
+            )]
+        }
+        Georeferencing::Tiepoints(tiepoints) => vec![
+            "geotransform: none".to_string(),
+            format!("ground control points: {}", tiepoints.len()),
+        ],
+        Georeferencing::Rpc => vec!["geotransform: none".to_string(), "rpc: yes".to_string()],
+        Georeferencing::Missing => vec!["geotransform: none".to_string()],
     };
     // tiff compression and predictor tag values
     let compression = match base.compression() {
@@ -572,6 +601,8 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
         5 => "lzw".to_string(),
         7 => "jpeg".to_string(),
         8 => "deflate".to_string(),
+        32773 => "packbits".to_string(),
+        34925 => "lzma".to_string(),
         50000 => "zstd".to_string(),
         50001 => "webp".to_string(),
         other => format!("tiff code {other}"),
@@ -582,7 +613,8 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
         3 => "floating point".to_string(),
         other => format!("tiff code {other}"),
     };
-    let nodata = match base.nodata() {
+    // gdal takes the tiff's GDAL_NODATA before the first band's in the .aux.xml
+    let nodata = match base.nodata().or(pam.nodata.first().copied().flatten()) {
         Some(value) => value.to_string(),
         None => "none".to_string(),
     };
@@ -592,14 +624,13 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
         format!("sample format: {}", format.name()),
         format!("bits: {}", format.bits()),
         format!("crs: {crs}"),
-        format!(
-            "geotransform: {}, {}, 0, {}, 0, {}",
-            meta.origin_x, meta.pixel_width, meta.origin_y, -meta.pixel_height
-        ),
+    ];
+    lines.extend(georeferencing);
+    lines.extend([
         format!("compression: {compression}"),
         format!("predictor: {predictor}"),
         format!("nodata: {nodata}"),
-    ];
+    ]);
     if overviews.is_empty() {
         lines.push("overviews: none".to_string());
     } else {

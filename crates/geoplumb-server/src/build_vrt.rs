@@ -79,7 +79,7 @@ impl InputFile {
         let in_file = |message: String| format!("{}: {message}", path.display());
         let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
         let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
-        let meta = reader.meta();
+        let meta = reader.meta().map_err(|e| in_file(e.to_string()))?;
         let base = &reader.levels()[0];
         if meta.pixel_width != meta.pixel_height {
             return Err(in_file(format!(
