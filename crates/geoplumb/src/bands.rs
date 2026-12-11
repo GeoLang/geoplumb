@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use terrano_core::{Raster, SampleFormat, SampleGrid, TypedBand};
@@ -368,6 +369,8 @@ struct PlacedRows<'a, T> {
     rows: Range<usize>,
 }
 
+static ROW_COPY_POOL: OnceLock<(u32, rayon::ThreadPool)> = OnceLock::new();
+
 fn mosaicked_samples<T: Sample>(
     sources: &[(&TypedBand, PixelOffset)],
     width: usize,
@@ -395,23 +398,32 @@ fn mosaicked_samples<T: Sample>(
         })
         .collect();
     if width > 0 {
-        values
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each(|(out_row, out)| {
-                for placed in &placed {
-                    let source_row = out_row as isize - placed.offset.row;
-                    if source_row < 0 || !placed.rows.contains(&(source_row as usize)) {
-                        continue;
-                    }
-                    let source_start = source_row as usize * placed.width;
-                    let out_start = (placed.columns.start as isize + placed.offset.col) as usize;
-                    out[out_start..out_start + placed.columns.len()].copy_from_slice(
-                        &placed.samples[source_start + placed.columns.start
-                            ..source_start + placed.columns.end],
-                    );
+        let copy_row = |(out_row, out): (usize, &mut [T])| {
+            for placed in &placed {
+                let source_row = out_row as isize - placed.offset.row;
+                if source_row < 0 || !placed.rows.contains(&(source_row as usize)) {
+                    continue;
                 }
-            });
+                let source_start = source_row as usize * placed.width;
+                let out_start = (placed.columns.start as isize + placed.offset.col) as usize;
+                out[out_start..out_start + placed.columns.len()].copy_from_slice(
+                    &placed.samples
+                        [source_start + placed.columns.start..source_start + placed.columns.end],
+                );
+            }
+        };
+        let (pool_process, pool) = ROW_COPY_POOL.get_or_init(|| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .build()
+                .expect("rayon starts the row copy threads");
+            (std::process::id(), pool)
+        });
+        // rayon pool threads are absent in a forked python worker, so a parallel copy there never finishes
+        if *pool_process == std::process::id() {
+            pool.install(|| values.par_chunks_mut(width).enumerate().for_each(copy_row));
+        } else {
+            values.chunks_mut(width).enumerate().for_each(copy_row);
+        }
     }
     T::build(width, height, cell_size, values, nodata)
 }
