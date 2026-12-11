@@ -16,7 +16,9 @@ use geoplumb::resample::resample_to_grid;
 use geoplumb::window::GridSpec;
 use geoplumb::{Chunk, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
 use projicio_core::iso19111::Criterion;
-use terrano_core::{BandedRaster, CogReader, Compression, Predictor, Raster, TypedBand};
+use terrano_core::{
+    BandedRaster, CogReader, Compression, GT_RASTER_TYPE_KEY, Predictor, Raster, TypedBand,
+};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 const W: usize = 1200;
@@ -103,6 +105,7 @@ async fn export(engine: &Arc<Engine>, node: NodeId) -> Vec<u8> {
     )
     .await
     .expect("the export must write")
+    .tiff
     .into_inner()
 }
 
@@ -221,6 +224,7 @@ async fn a_plain_geotiff_holds_the_base_level_in_strips_and_in_tiles() {
         )
         .await
         .unwrap()
+        .tiff
         .into_inner();
         let reader = CogReader::open(bytes.as_slice()).unwrap();
         assert_eq!(reader.levels().len(), 1, "{layout:?}: overviews");
@@ -379,6 +383,7 @@ async fn an_export_off_the_source_grid_resamples_by_the_value_kind() {
         )
         .await
         .expect("the export must write")
+        .tiff
         .into_inner();
         let levels = CogReader::open(bytes.as_slice()).unwrap().levels().len();
         assert!(levels > 1, "{levels} levels");
@@ -430,6 +435,56 @@ async fn a_multi_band_export_keeps_its_band_order() {
             assert!(checked > 0, "level {level} band {band} holds no value");
         }
     }
+}
+
+// gdal_create -a_srs "+proj=eqearth +datum=WGS84" writes this WKT to the .aux.xml, GDAL 3.13.3
+const EQUAL_EARTH_WKT: &str = r#"PROJCRS["unknown",BASEGEOGCRS["unknown",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]],ID["EPSG",6326]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8901]]],CONVERSION["unknown",METHOD["Equal Earth",ID["EPSG",1078]],PARAMETER["Longitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["False easting",0,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1,ID["EPSG",9001]]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1,ID["EPSG",9001]]]]"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crs_without_geokeys_is_written_to_the_aux_xml() {
+    let crs = Crs::parse(EQUAL_EARTH_WKT).unwrap();
+    let src = RasterSrc::new(
+        BandedRaster::new(vec![rough_dem(0)]).unwrap(),
+        ORIGIN_X,
+        ORIGIN_Y,
+        crs.clone(),
+        ValueKind::Continuous,
+    );
+    let mut graph = Graph::new();
+    let node = graph.add_source(Box::new(src));
+    let engine = Arc::new(Engine::new(graph, 256 << 20).unwrap());
+    let written = write_geotiff(
+        engine,
+        node,
+        export_grid(),
+        None,
+        TiffOptions::DEFLATE_COG,
+        Cursor::new(Vec::new()),
+    )
+    .await
+    .unwrap();
+
+    let bytes = written.tiff.into_inner();
+    let reader = CogReader::open(bytes.as_slice()).unwrap();
+    let keys = &reader.meta().unwrap().geo_keys;
+    assert!(
+        keys.keys.iter().all(|key| key.id == GT_RASTER_TYPE_KEY),
+        "{keys:?}"
+    );
+    let aux_xml = written.aux_xml.expect("an .aux.xml for the crs");
+    let srs = aux_xml
+        .split_once("<SRS>")
+        .and_then(|(_, rest)| rest.split_once("</SRS>"))
+        .expect("an SRS element")
+        .0;
+    let (written, read) = (
+        crs.projicio().unwrap(),
+        Crs::parse(srs).unwrap().projicio().unwrap(),
+    );
+    assert!(
+        written.is_equivalent_to(&read, Criterion::Equivalent),
+        "{written:?} read back as {read:?}"
+    );
 }
 
 // a transverse mercator no epsg code matches, so the cog holds user-defined geokeys

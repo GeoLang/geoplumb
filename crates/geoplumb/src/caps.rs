@@ -251,7 +251,7 @@ impl Crs {
         })
     }
 
-    pub fn geo_keys(&self) -> crate::error::Result<GeoKeyDirectory> {
+    pub fn geo_keys(&self) -> crate::error::Result<Option<GeoKeyDirectory>> {
         let Some(epsg) = self.epsg else {
             return self
                 .projicio()?
@@ -266,8 +266,8 @@ impl Crs {
         let metadata = epsg::metadata(epsg)
             .ok_or_else(|| Error::Write(format!("{self} is not in the epsg registry")))?;
         match metadata.kind {
-            CrsKind::Geographic => Ok(GeoKeyDirectory::geographic(code)),
-            CrsKind::Projected => Ok(GeoKeyDirectory::projected(code)),
+            CrsKind::Geographic => Ok(Some(GeoKeyDirectory::geographic(code))),
+            CrsKind::Projected => Ok(Some(GeoKeyDirectory::projected(code))),
             CrsKind::Other => Err(Error::Write(format!(
                 "{self} is neither geographic nor projected, the two kinds a geotiff stores by code"
             ))),
@@ -1437,11 +1437,11 @@ mod tests {
     #[test]
     fn geo_keys_take_the_crs_kind_from_the_epsg_registry() {
         assert_eq!(
-            Crs::from_epsg(7844).unwrap().geo_keys().unwrap(),
+            Crs::from_epsg(7844).unwrap().geo_keys().unwrap().unwrap(),
             GeoKeyDirectory::geographic(7844)
         );
         assert_eq!(
-            Crs::from_epsg(4087).unwrap().geo_keys().unwrap(),
+            Crs::from_epsg(4087).unwrap().geo_keys().unwrap().unwrap(),
             GeoKeyDirectory::projected(4087)
         );
         assert!(Crs::from_epsg(5498).unwrap().geo_keys().is_err());
@@ -1545,7 +1545,7 @@ mod tests {
     #[test]
     fn geo_keys_of_a_crs_without_a_code_read_back_to_the_same_crs() {
         let crs = Crs::parse(CUSTOM_LAMBERT_WKT).unwrap();
-        let keys = crs.geo_keys().unwrap();
+        let keys = crs.geo_keys().unwrap().unwrap();
         assert_eq!(keys.epsg(), None);
         let back = Crs::from_geo_keys(&keys).unwrap();
         assert_eq!(back.epsg(), None);

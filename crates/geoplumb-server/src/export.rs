@@ -179,7 +179,8 @@ pub(crate) async fn cog(
             file,
         )
         .await
-        .map_err(|e| engine_failure(&e))?;
+        .map_err(|e| engine_failure(&e))?
+        .tiff;
         Ok::<_, Response>(file)
     };
     let file = match tokio::time::timeout(EXPORT_TIMEOUT, exporting).await {
@@ -233,9 +234,16 @@ fn plan(layer: &Layer, query: &ExportQuery) -> Result<Plan, String> {
         ));
     };
     let plan = Plan::from_query(query, &layer.chain_crs)?;
-    plan.crs
+    let geo_keys = plan
+        .crs
         .geo_keys()
         .map_err(|error| format!("cannot export in {}: {error}", plan.crs))?;
+    if geo_keys.is_none() {
+        return Err(format!(
+            "cannot export in {}: gdal writes it to an .aux.xml beside the geotiff, and an export is one file",
+            plan.crs
+        ));
+    }
     let (cols, rows) = (plan.grid.cols as f64, plan.grid.rows as f64);
     let tile = COG_TILE_PX as f64;
     // two 32 bit sides and a band count overflow a usize product

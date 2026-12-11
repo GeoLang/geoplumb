@@ -224,6 +224,21 @@ fn translate_window(
     })
 }
 
+pub(crate) fn replace_aux_xml(output: &Path, aux_xml: Option<String>) -> Result<(), String> {
+    let mut aux_path = output.as_os_str().to_owned();
+    aux_path.push(".aux.xml");
+    let aux_path = PathBuf::from(aux_path);
+    let written = match aux_xml {
+        Some(aux_xml) => std::fs::write(&aux_path, aux_xml),
+        // gdal reads an .aux.xml srs before the tiff's geokeys, so one left by an earlier output overrides the crs
+        None => std::fs::remove_file(&aux_path).or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        }),
+    };
+    written.map_err(|e| format!("{}: {e}", aux_path.display()))
+}
+
 pub async fn write_layer(
     layers: &Path,
     layer: &str,
@@ -336,9 +351,12 @@ pub async fn write_layer(
         (LayerKind::Raster, OutputFormat::Tiff) => {
             let options = tiff_options(&tiff_arguments)?;
             let LayerJob { engine, node, plan } = job;
-            file = write_geotiff(Arc::new(engine), node, plan.grid, plan.time, options, file)
-                .await
-                .map_err(|e| e.to_string())?;
+            let written =
+                write_geotiff(Arc::new(engine), node, plan.grid, plan.time, options, file)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            file = written.tiff;
+            aux_xml = written.aux_xml;
         }
         (LayerKind::Raster, OutputFormat::Image(image_format)) => {
             let encoded = encoded_image(
@@ -440,13 +458,7 @@ pub async fn write_layer(
     }
     file.persist(output)
         .map_err(|e| format!("{}: {}", output.display(), e.error))?;
-    if let Some(aux_xml) = aux_xml {
-        let mut aux_path = output.as_os_str().to_owned();
-        aux_path.push(".aux.xml");
-        std::fs::write(&aux_path, aux_xml)
-            .map_err(|e| format!("{}: {e}", Path::new(&aux_path).display()))?;
-    }
-    Ok(())
+    replace_aux_xml(output, aux_xml)
 }
 
 pub struct PyramidQuery {

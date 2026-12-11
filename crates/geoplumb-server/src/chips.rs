@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 use terrano_core::Raster;
 
 use crate::DEFAULT_CACHE_BYTES;
-use crate::cli::read_layer_file;
+use crate::cli::{read_layer_file, replace_aux_xml};
 use crate::export::{ExportQuery, Plan, engine_onto_grid};
 use crate::{DEFAULT_GPU_CACHE_BYTES, build_layer_graph, open_cuda_graphs};
 
@@ -433,7 +433,7 @@ async fn write_chip(
     let directory = path.parent().expect("chip paths sit in a split directory");
     let file = NamedTempFile::new_in(directory)
         .map_err(|e| format!("no temp file in {}: {e}", directory.display()))?;
-    let file = write_geotiff(
+    let written = write_geotiff(
         Arc::clone(&layer.engine),
         layer.node,
         grid,
@@ -443,9 +443,11 @@ async fn write_chip(
     )
     .await
     .map_err(|e| e.to_string())?;
-    file.persist(path)
+    written
+        .tiff
+        .persist(path)
         .map_err(|e| format!("{}: {}", path.display(), e.error))?;
-    Ok(())
+    replace_aux_xml(path, written.aux_xml)
 }
 
 fn create_directories(output: &Path) -> Result<(), String> {

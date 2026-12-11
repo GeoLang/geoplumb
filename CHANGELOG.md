@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-11
+
+- GeoTIFF output in a CRS GDAL writes no geokeys for, such as Equal Earth from `gdalwarp -t_srs "+proj=eqearth"`, is written as GDAL writes it, with no geokeys in the tiff and the CRS and geotransform in an `.aux.xml` beside it, by `geoplumb run` and `chips`. Mollweide and other projections with no GeoTIFF projection code are written with user-defined geokeys and an ESRI PE string citation, as GDAL writes them. Both were refused. `/export` and GeoTIFF tiles still refuse a CRS that needs the `.aux.xml`, since their response is one file. projicio-core is 0.4.0, whose `Crs::to_geokeys` returns no keys for these CRSs
+
 ## 2026-12-10
 
 - The `jp2` source decodes as GDAL's JP2Grok driver does: one asynchronous Grok decode over a pull window, or over the window `advise_read` names, with each tile row handed to the chunks it completes as Grok finishes it. A GeoTIFF export pulls full width strips in order after advising the source of each level, as `gdal_translate` reads, and encodes its tiles straight from the strip. Output is byte-identical. On the grok-bench Sentinel-2 images, region reads match or beat JP2Grok, and translate to GeoTIFF takes 30 to 42 percent less time than before. terrano-core is at 3da74c9, which builds tiles from rows. In the crate, `BatchSource` and `Source::batch_reader` are new

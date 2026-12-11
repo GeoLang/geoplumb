@@ -119,6 +119,11 @@ fn rows_per_strip(grid: &ExportGrid) -> usize {
     (COG_TILE_PX * COG_TILE_PX / grid.cols).clamp(1, grid.rows)
 }
 
+pub struct WrittenGeotiff<W> {
+    pub tiff: W,
+    pub aux_xml: Option<String>,
+}
+
 pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     engine: Arc<Engine>,
     node: NodeId,
@@ -126,11 +131,15 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     time: Option<TimeInterval>,
     options: TiffOptions,
     mut writer: W,
-) -> Result<W> {
+) -> Result<WrittenGeotiff<W>> {
     let Caps::Raster(caps) = engine.caps(node) else {
         return Err(Error::Kind("raster"));
     };
     let geo_keys = caps.crs.geo_keys()?;
+    // gdal writes a crs with no geokeys to the .aux.xml with the geotransform, and no geokeys to the tiff
+    let aux_xml = geo_keys
+        .is_none()
+        .then(|| pam_dataset_xml(&grid, &caps.crs, &[]));
     let bands = usize::from(caps.bands);
     let value_kinds = caps.value_kinds.clone();
     let first = caps.dtypes.band(0);
@@ -161,7 +170,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         tile_width: block_width as u32,
         tile_height: block_height as u32,
         overview_levels: levels,
-        geo_keys,
+        geo_keys: geo_keys.unwrap_or_default(),
         origin_x: grid.origin_x,
         origin_y: grid.origin_y,
         pixel_width: grid.pixel_size,
@@ -272,7 +281,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     if let Some(error) = failed_tile {
         return Err(error);
     }
-    written
+    written.map(|tiff| WrittenGeotiff { tiff, aux_xml })
 }
 
 fn typed_bands(exact: RasterChunk, dtype: Dtype) -> Vec<TypedBand> {

@@ -534,6 +534,7 @@ async fn exported(source: TypedSrc) -> Vec<u8> {
     )
     .await
     .unwrap()
+    .tiff
     .into_inner()
 }
 
@@ -658,7 +659,7 @@ fn cog_of(band: &TypedBand, palette: Option<Vec<[u16; 3]>>) -> CogBytes {
         tile_width: 256,
         tile_height: 256,
         overview_levels: 0,
-        geo_keys: utm_32n().geo_keys().unwrap(),
+        geo_keys: utm_32n().geo_keys().unwrap().unwrap(),
         origin_x: ORIGIN_X,
         origin_y: ORIGIN_Y,
         pixel_width: CELL,
@@ -885,6 +886,7 @@ async fn a_paletted_cog_exports_its_palette_and_a_computed_layer_does_not() {
             )
             .await
             .unwrap()
+            .tiff
             .into_inner()
         }
     };

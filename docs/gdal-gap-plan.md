@@ -481,13 +481,13 @@ that opens the user's file and writes it back in its own dtype.
       Proof: `gdal_translate` on Copernicus GLO-30 and an ESA WorldCover
       window, where `geoplumb run` over each file's own grid equals GDAL's
       read of every pixel and band, JPEG and WebP included.
-      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 190 pass
-      or are refused as above. Left with no creation options: integer
+      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 195 pass
+      or are refused as above. Equal Earth and Mollweide outputs of
+      `gdalwarp -t_srs` are written as GDAL writes them, Equal Earth with
+      its CRS in an `.aux.xml`. Left with no creation options: integer
       samples under an internal mask with no nodata, which a plain
       `gdal_translate` of a masked RGB COG writes and which still needs a
-      layer `nodata`, and Equal Earth and Mollweide CRSs from `gdalwarp
-      -t_srs`, which geoplumb reads, Equal Earth from the `.aux.xml`, but
-      cannot write to its output. Left with options:
+      layer `nodata`. Left with options:
       LERC, CCITT, 12 bit JPEG, an external `.msk` or `.ovr`, a
       geotransform only in the `.aux.xml` (PROFILE=BASELINE), and compound
       CRSs, read as their horizontal part. A CRS given as

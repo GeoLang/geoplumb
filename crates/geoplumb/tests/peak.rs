@@ -353,6 +353,7 @@ async fn an_export_keeps_a_peak_line_on_every_overview() {
         )
         .await
         .expect("the export must write")
+        .tiff
         .into_inner()
     };
 

@@ -11,8 +11,7 @@ use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
 use geoplumb_server::config::Config;
 use geoplumb_server::{Layer, router};
-use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
-use projicio_core::iso19111::{Criterion, WktDialect, WktLayout};
+use projicio_core::iso19111::Criterion;
 use projicio_core::{Coord3d, Transform};
 use terrano_core::{
     CogParams, CogReader, Compression, GeoKeyDirectory, RangeRead, Raster, SampleFormat, write_cog,
@@ -290,17 +289,8 @@ fn query_text(text: &str) -> String {
         .collect()
 }
 
-// gdal writes a krovak crs without its epsg code only as an esri pe string, never as geokeys
-fn krovak_without_a_code() -> String {
-    let mut crs = create_coordinate_reference_system(5514).unwrap();
-    let projicio_core::iso19111::Crs::Projected(projected) = &mut crs else {
-        panic!("EPSG:5514 is projected");
-    };
-    projected.identifiers.clear();
-    projected.name = "S-JTSK renamed".to_string();
-    crs.to_wkt(WktDialect::Wkt2_2019, WktLayout::SingleLine)
-        .unwrap()
-}
+// gdal_create -a_srs "+proj=eqearth +datum=WGS84" writes no geokeys and this WKT to the .aux.xml, GDAL 3.13.3
+const EQUAL_EARTH_WKT: &str = r#"PROJCRS["unknown",BASEGEOGCRS["unknown",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]],ID["EPSG",6326]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8901]]],CONVERSION["unknown",METHOD["Equal Earth",ID["EPSG",1078]],PARAMETER["Longitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["False easting",0,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1,ID["EPSG",9001]]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1,ID["EPSG",9001]]]]"#;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
@@ -338,9 +328,9 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
         (
             format!(
                 "/export/dem?bbox={bbox}&crs={}&resolution=100",
-                query_text(&krovak_without_a_code())
+                query_text(EQUAL_EARTH_WKT)
             ),
-            "Krovak",
+            ".aux.xml",
         ),
         (format!("/export/dem?bbox={bbox}&resolution=100"), "crs"),
         (

@@ -377,7 +377,12 @@ pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<
         tile_width: width.next_multiple_of(16) as u32,
         tile_height: height.next_multiple_of(16) as u32,
         overview_levels: 0,
-        geo_keys: chunk.crs.geo_keys()?,
+        geo_keys: chunk.crs.geo_keys()?.ok_or_else(|| {
+            Error::Write(format!(
+                "{} has no geotiff geokeys, and gdal keeps it in an .aux.xml beside the file",
+                chunk.crs
+            ))
+        })?,
         origin_x: chunk.bbox.min_x,
         origin_y: chunk.bbox.max_y,
         pixel_width: chunk.resolution,
