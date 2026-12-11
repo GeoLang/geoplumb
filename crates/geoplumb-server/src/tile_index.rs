@@ -11,7 +11,7 @@ fn footprint(path: &Path) -> Result<(FeatureGeometry, Crs), String> {
     let in_file = |message: String| format!("{}: {message}", path.display());
     let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
     let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
-    let meta = reader.meta();
+    let meta = reader.meta().map_err(|e| in_file(e.to_string()))?;
     let base = &reader.levels()[0];
     let crs = Crs::from_geo_keys(&meta.geo_keys).map_err(|e| in_file(e.to_string()))?;
     let left = meta.origin_x;

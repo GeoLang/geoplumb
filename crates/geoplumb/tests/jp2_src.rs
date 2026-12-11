@@ -20,7 +20,7 @@ fn geotiff(name: &str) -> (Vec<Raster>, GeoTiffMetadata) {
     let bands = reader
         .read_window_bands(0, 0, 0, base.width, base.height)
         .unwrap();
-    (bands.into_bands(), reader.meta().clone())
+    (bands.into_bands(), reader.meta().unwrap().clone())
 }
 
 async fn read_whole(source: &Jp2Src, resolution: f64) -> RasterChunk {

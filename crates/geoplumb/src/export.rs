@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::{FutureExt, StreamExt};
 use terrano_core::{
-    CogParams, CogTile, Compression, Predictor, TypedBand, cog_tile_order, encoded_tile,
-    typed_tile_bytes, write_cog_encoded_tiles,
+    CogParams, CogTile, Compression, Predictor, SampleFormat, TypedBand, cog_tile_order,
+    encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
 };
 
 use crate::caps::{BandKinds, Caps, Crs, Dtype};
@@ -146,6 +146,17 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         TiffLayout::Tiled => (GEOTIFF_TILE_PX, GEOTIFF_TILE_PX, 0),
         TiffLayout::Striped => (grid.cols, rows_per_strip(&grid), 0),
     };
+    let palette = engine.palette(node).map(|colours| {
+        let mut colours = colours.to_vec();
+        // tiff ColorMap holds an entry for each sample value, and gdal pads a shorter colour table with black
+        if let SampleFormat::U8 | SampleFormat::U16 = dtype.format() {
+            let entries = 1usize << dtype.format().bits();
+            if colours.len() < entries {
+                colours.resize(entries, [0, 0, 0]);
+            }
+        }
+        colours
+    });
     let params = CogParams {
         tile_width: block_width as u32,
         tile_height: block_height as u32,
@@ -160,7 +171,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         striped: options.layout == TiffLayout::Striped,
         format: dtype.format(),
         nodata: dtype.integer_nodata(),
-        palette: engine.palette(node).map(<[[u16; 3]]>::to_vec),
+        palette,
     };
     let order = cog_tile_order(grid.cols, grid.rows, &params);
     let params = Arc::new(params);

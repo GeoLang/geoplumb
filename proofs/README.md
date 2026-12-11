@@ -19,6 +19,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | Script | Compares |
 |---|---|
 | `geotiff-read.sh` | `geoplumb info` and `geoplumb run` against GDAL's read of 31 GeoTIFFs `gdal_translate` writes: LZW, striped, multi-band, ZSTD, BigTIFF, JPEG and WebP |
+| `geotiff-matrix.sh` | `geoplumb info` and `geoplumb run` against GDAL's read of 220 GeoTIFFs GDAL 3.13 writes: the default output of 15 GDAL tools in 20 runs and 23 `gdal raster` and `gdal vector` subcommands, every data type, every codec, NBITS, odd tiles and strips, BigTIFF, interleaves, palettes, alpha bands, masks, sparse files, nodata, sidecars, 36 georeferencing variants, overviews and COGs. Files geoplumb refuses by design pass when they fail with the expected error |
 | `cli.sh` | `geoplumb info` against `gdalinfo`, `geoplumb run` to UTM 32N against `gdalwarp -r bilinear -et 0` |
 | `geotiff-write.sh` | `geoplumb run --format gtiff` and a ZSTD COG against `gdal_translate -co` with LZW, deflate, ZSTD, predictors 2 and 3, strips and tiles, both ways |
 | `image-write.sh` | `.png`, `.jpg` and `.webp` outputs against `gdal_translate -of PNG`, `JPEG` and `WEBP` |

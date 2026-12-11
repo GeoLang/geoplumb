@@ -175,7 +175,7 @@ async fn a_wgs84_layer_exports_onto_the_utm_grid_it_was_asked_for() {
 
 fn assert_holds_the_dem_on_the_100_m_utm_grid<R: RangeRead>(reader: &CogReader<R>) {
     let [min_x, _, _, max_y] = utm_window();
-    let meta = reader.meta();
+    let meta = reader.meta().unwrap();
     assert_eq!(meta.geo_keys.epsg(), Some(32632));
     assert_eq!((meta.origin_x, meta.origin_y), (min_x, max_y));
     assert_eq!((meta.pixel_width, meta.pixel_height), (100.0, 100.0));
@@ -270,7 +270,10 @@ async fn an_export_sizes_its_grid_the_way_gdalwarp_sizes_te_and_tr() {
         );
         let reader = CogReader::open(answer.body.as_slice()).unwrap();
         assert_eq!(
-            (reader.meta().origin_x, reader.meta().origin_y),
+            (
+                reader.meta().unwrap().origin_x,
+                reader.meta().unwrap().origin_y
+            ),
             (min_x, max_y)
         );
         let base = &reader.levels()[0];
@@ -396,7 +399,7 @@ async fn an_export_in_a_crs_without_a_code_writes_its_geokeys_and_the_dem() {
     );
 
     let reader = CogReader::open(answer.body.as_slice()).unwrap();
-    let meta = reader.meta();
+    let meta = reader.meta().unwrap();
     assert_eq!(meta.geo_keys.epsg(), None);
     let asked = Crs::parse(CUSTOM_TM_WKT).unwrap();
     assert_eq!(asked.epsg(), None);
@@ -448,6 +451,7 @@ async fn a_lowercase_epsg_authority_names_the_same_crs() {
         CogReader::open(answer.body.as_slice())
             .unwrap()
             .meta()
+            .unwrap()
             .geo_keys
             .epsg(),
         Some(32632)

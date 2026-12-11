@@ -471,10 +471,26 @@ that opens the user's file and writes it back in its own dtype.
       GeoTIFF, BigTIFF and band interleave (PlanarConfiguration 2), raw, LZW,
       deflate or ZSTD with either predictor, including the floating-point
       predictor over pixel-interleaved bands, JPEG through libjpeg-turbo and
-      lossless or lossy WebP.
+      lossless or lossy WebP, PackBits, LZMA, NBITS 1 to 7 and 9 to 15,
+      Float16 as f32, striped internal masks, a last strip GDAL padded to
+      full height, south-up rows, no GeoKeyDirectory, and the CRS and nodata
+      of a local `.aux.xml`. Refused at startup, naming the reason: Int64,
+      UInt64 and complex samples, non-square pixels (gdal_grid's default
+      256 by 256 output among them), rotated, GCP-only, RPC-only and
+      ungeoreferenced files, which `geoplumb info` still opens.
       Proof: `gdal_translate` on Copernicus GLO-30 and an ESA WorldCover
       window, where `geoplumb run` over each file's own grid equals GDAL's
-      read of every pixel and band, JPEG and WebP included. A CRS given as
+      read of every pixel and band, JPEG and WebP included.
+      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 190 pass
+      or are refused as above. Left with no creation options: integer
+      samples under an internal mask with no nodata, which a plain
+      `gdal_translate` of a masked RGB COG writes and which still needs a
+      layer `nodata`, and Equal Earth and Mollweide CRSs from `gdalwarp
+      -t_srs`, which geoplumb reads, Equal Earth from the `.aux.xml`, but
+      cannot write to its output. Left with options:
+      LERC, CCITT, 12 bit JPEG, an external `.msk` or `.ovr`, a
+      geotransform only in the `.aux.xml` (PROFILE=BASELINE), and compound
+      CRSs, read as their horizontal part. A CRS given as
       WKT or PROJ JSON is 8.10. Vector: the `shapefile` and `csv` layer
       sources are built, read by geoplumb itself, dBase text in the
       encoding GDAL picks. Proof: the 9.1 `.gpkg` inputs, read as

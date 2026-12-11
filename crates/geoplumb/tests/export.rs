@@ -188,7 +188,7 @@ async fn the_base_level_is_the_engine_pull_resampled_onto_the_grid() {
     let bytes = export(&engine, node).await;
 
     let reader = CogReader::open(bytes.as_slice()).unwrap();
-    let meta = reader.meta();
+    let meta = reader.meta().unwrap();
     assert_eq!(meta.geo_keys.epsg(), Some(32632));
     assert_eq!((meta.origin_x, meta.origin_y), (ORIGIN_X, ORIGIN_Y));
     assert_eq!((meta.pixel_width, meta.pixel_height), (CELL, CELL));
@@ -450,7 +450,15 @@ async fn a_cog_in_a_crs_without_a_code_reads_back_in_that_crs() {
     let node = graph.add_source(Box::new(src));
     let engine = Arc::new(Engine::new(graph, 256 << 20).unwrap());
     let bytes: &'static [u8] = export(&engine, node).await.leak();
-    assert_eq!(CogReader::open(bytes).unwrap().meta().geo_keys.epsg(), None);
+    assert_eq!(
+        CogReader::open(bytes)
+            .unwrap()
+            .meta()
+            .unwrap()
+            .geo_keys
+            .epsg(),
+        None
+    );
 
     let mut read_graph = Graph::new();
     let read_node = read_graph.add_source(Box::new(

@@ -688,3 +688,60 @@ async fn reproject_keeps_every_band() {
         assert!(compared > 100, "band {bi} had no overlapping finite pixels");
     }
 }
+
+#[test]
+fn non_square_pixels_fail_at_open_instead_of_resampling() {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let tall = CogParams {
+        pixel_height: CELL * 2.0,
+        ..params(0)
+    };
+    write_cog(&dem(), &tall, &mut buf).unwrap();
+    let err = CogSrc::open(MemRange::new(buf.into_inner()), ValueKind::Continuous, None)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("not square"), "{err}");
+}
+
+#[tokio::test]
+async fn a_local_cog_takes_its_crs_and_nodata_from_the_aux_xml_beside_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("dem.tif");
+    let mut buf = std::io::Cursor::new(Vec::new());
+    // gdal takes a GDAL_NODATA tag in the tiff before the .aux.xml nodata, so the file has none
+    let without_nodata = CogParams {
+        nodata: None,
+        ..params(0)
+    };
+    write_cog(&dem(), &without_nodata, &mut buf).unwrap();
+    std::fs::write(&path, buf.into_inner()).unwrap();
+    let corner = dem().data()[0];
+    // gdal writes the SRS and band nodata it cannot store in the tiff into the .aux.xml
+    std::fs::write(
+        directory.path().join("dem.tif.aux.xml"),
+        format!(
+            "<PAMDataset>\n  <SRS>EPSG:4258</SRS>\n  <PAMRasterBand band=\"1\">\n    \
+             <NoDataValue>{corner:?}</NoDataValue>\n  </PAMRasterBand>\n</PAMDataset>\n"
+        ),
+    )
+    .unwrap();
+    let (engine, node) = engine_of(CogSrc::open_file(&path, ValueKind::Continuous, None).unwrap());
+    let chunk = engine
+        .pull(
+            node,
+            WindowReq {
+                bbox: window(0, 0, 2, 1),
+                resolution: CELL,
+                time: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    assert_eq!(chunk.crs, Crs::parse("EPSG:4258").unwrap());
+    let values = chunk.bands.bands()[0].to_raster();
+    assert!(values.data()[0].is_nan(), "{:?}", values.data());
+    assert_eq!(values.data()[1], dem().data()[1]);
+}
