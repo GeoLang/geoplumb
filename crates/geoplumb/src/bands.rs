@@ -1,3 +1,6 @@
+use std::ops::Range;
+
+use rayon::prelude::*;
 use terrano_core::{Raster, SampleFormat, SampleGrid, TypedBand};
 
 use crate::caps::Dtype;
@@ -357,6 +360,14 @@ pub(crate) struct PixelOffset {
     pub(crate) row: isize,
 }
 
+struct PlacedRows<'a, T> {
+    samples: &'a [T],
+    width: usize,
+    offset: PixelOffset,
+    columns: Range<usize>,
+    rows: Range<usize>,
+}
+
 fn mosaicked_samples<T: Sample>(
     sources: &[(&TypedBand, PixelOffset)],
     width: usize,
@@ -367,23 +378,40 @@ fn mosaicked_samples<T: Sample>(
         .expect("callers pass bands of one format")
         .1;
     let mut values = vec![T::fill(nodata); width * height];
-    for (band, offset) in sources {
-        let samples = T::view(band).expect("callers pass bands of one format").0;
-        let source_width = band.width();
-        let first_col = (-offset.col).max(0) as usize;
-        let end_col = (width as isize - offset.col).clamp(0, source_width as isize) as usize;
-        if end_col <= first_col {
-            continue;
-        }
-        let first_row = (-offset.row).max(0) as usize;
-        let end_row = (height as isize - offset.row).clamp(0, band.height() as isize) as usize;
-        for source_row in first_row..end_row {
-            let source_start = source_row * source_width;
-            let out_start = (source_row as isize + offset.row) as usize * width
-                + (first_col as isize + offset.col) as usize;
-            values[out_start..out_start + end_col - first_col]
-                .copy_from_slice(&samples[source_start + first_col..source_start + end_col]);
-        }
+    let placed: Vec<PlacedRows<T>> = sources
+        .iter()
+        .filter_map(|(band, offset)| {
+            let first_col = (-offset.col).max(0) as usize;
+            let end_col = (width as isize - offset.col).clamp(0, band.width() as isize) as usize;
+            let first_row = (-offset.row).max(0) as usize;
+            let end_row = (height as isize - offset.row).clamp(0, band.height() as isize) as usize;
+            (first_col < end_col).then_some(PlacedRows {
+                samples: T::view(band).expect("callers pass bands of one format").0,
+                width: band.width(),
+                offset: *offset,
+                columns: first_col..end_col,
+                rows: first_row..end_row,
+            })
+        })
+        .collect();
+    if width > 0 {
+        values
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(out_row, out)| {
+                for placed in &placed {
+                    let source_row = out_row as isize - placed.offset.row;
+                    if source_row < 0 || !placed.rows.contains(&(source_row as usize)) {
+                        continue;
+                    }
+                    let source_start = source_row as usize * placed.width;
+                    let out_start = (placed.columns.start as isize + placed.offset.col) as usize;
+                    out[out_start..out_start + placed.columns.len()].copy_from_slice(
+                        &placed.samples[source_start + placed.columns.start
+                            ..source_start + placed.columns.end],
+                    );
+                }
+            });
     }
     T::build(width, height, cell_size, values, nodata)
 }

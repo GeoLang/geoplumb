@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::element::Source;
 use geoplumb::elements::{Jp2Dataset, Jp2Level, Jp2Src};
-use geoplumb::{Crs, Engine, Graph, RasterChunk, WindowReq};
+use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, WindowReq};
 use terrano_core::{CogReader, GeoTiffMetadata, Raster};
 
 fn fixture(name: &str) -> PathBuf {
@@ -116,6 +116,55 @@ async fn an_engine_pull_of_an_overview_reads_chunks_of_one_tile_at_that_level() 
     let chunk = engine.pull(node, request).await.unwrap();
     let (expected, _) = geotiff("elevation-overview-1.tif");
     assert_same_cells(&chunk.into_raster().unwrap(), &expected);
+}
+
+#[tokio::test]
+async fn engine_pulls_of_a_window_read_as_the_geotiff_with_and_without_cached_chunks() {
+    let mut graph = Graph::new();
+    let source = Jp2Src::open(&fixture("elevation.jp2"), ValueKind::Continuous).unwrap();
+    let node = graph.add_source(Box::new(source));
+    let engine = Engine::new(graph, 64 << 20).unwrap();
+    let grid = *engine.grid(node);
+    let (expected, _) = geotiff("elevation.tif");
+    // columns 10 to 290 and rows 0 to 195 hold the whole 128 pixel chunk in column 1 and row 0, and parts of the rest
+    let (first_column, first_row, columns, rows) = (10, 0, 280, 195);
+    let pixel = grid.base_resolution;
+    let request = WindowReq {
+        bbox: Bbox::new(
+            grid.origin_x + first_column as f64 * pixel,
+            grid.origin_y - (first_row + rows) as f64 * pixel,
+            grid.origin_x + (first_column + columns) as f64 * pixel,
+            grid.origin_y - first_row as f64 * pixel,
+        ),
+        resolution: pixel,
+        time: None,
+    };
+    for pull in ["uncached", "cached"] {
+        let chunk = engine
+            .pull(node, request)
+            .await
+            .unwrap()
+            .into_raster()
+            .unwrap();
+        let ours = &chunk.bands.clone().into_rasters()[0];
+        assert_eq!(
+            (ours.width(), ours.height()),
+            (columns, rows),
+            "{pull} pull"
+        );
+        let differing = (0..rows)
+            .flat_map(|row| (0..columns).map(move |column| (row, column)))
+            .filter(|&(row, column)| {
+                let ours = ours.get(row, column).unwrap();
+                let theirs = expected[0]
+                    .get(first_row + row, first_column + column)
+                    .unwrap();
+                ours != theirs && !(ours.is_nan() && theirs.is_nan())
+            })
+            .count();
+        assert_eq!(differing, 0, "{pull} pull");
+    }
+    assert!(engine.system_bytes() > 0, "the whole chunk is cached");
 }
 
 #[tokio::test]

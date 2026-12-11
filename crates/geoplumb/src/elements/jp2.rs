@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex, Once};
 
+use futures::StreamExt;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use grokj2k_sys::{
     _GRK_COLOR_SPACE_GRK_CLRSPC_CMYK, _GRK_COLOR_SPACE_GRK_CLRSPC_CUSTOM_CIE,
     _GRK_COLOR_SPACE_GRK_CLRSPC_DEFAULT_CIE, _GRK_COLOR_SPACE_GRK_CLRSPC_EYCC,
@@ -15,7 +17,8 @@ use grokj2k_sys::{
     grk_image_comp, grk_initialize, grk_msg_handlers, grk_object, grk_object_unref,
     grk_palette_data, grk_set_msg_handlers, grk_stream_params, grk_swath_buffer, grk_wait_swath,
 };
-use terrano_core::{CogReader, SampleFormat, TypedBand};
+use rayon::prelude::*;
+use terrano_core::{CogReader, SampleFormat};
 
 use crate::bands::{RasterBands, Sample};
 use crate::caps::{
@@ -23,7 +26,7 @@ use crate::caps::{
     SetField,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Source;
+use crate::element::{BatchSource, Source};
 use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
 use crate::elements::pam::{pam_path, read_pam};
@@ -278,84 +281,198 @@ impl SwathSample for i16 {
     const SIGNED: bool = true;
 }
 
-struct GrokWindow {
-    reduce: u8,
+#[derive(Clone, PartialEq)]
+struct PixelWindow {
     columns: Range<usize>,
     rows: Range<usize>,
 }
 
-fn decode_window<T: SwathSample>(
-    codec: &Codec,
-    dataset: &Jp2Dataset,
-    window: &GrokWindow,
-) -> std::result::Result<Vec<T>, String> {
-    let GrokWindow {
-        reduce,
-        columns,
-        rows,
-    } = window;
-    let failure = || {
-        grok_failure(&format!(
-            "Grok cannot decode columns {columns:?} and rows {rows:?} of resolution level {reduce}"
-        ))
-    };
-    let mut parameters: grk_decompress_parameters = unsafe { std::mem::zeroed() };
-    parameters.asynchronous = true;
-    parameters.simulate_synchronous = true;
-    parameters.core.tile_cache_strategy = GRK_TILE_CACHE_NONE;
-    // grok keeps a single tile's pixels in the composite image
-    parameters.core.skip_allocate_composite = !dataset.single_tile();
-    parameters.core.reduce = *reduce;
-    parameters.dw_reduced = true;
-    parameters.dw_x0 = columns.start as f64;
-    parameters.dw_x1 = columns.end as f64;
-    parameters.dw_y0 = rows.start as f64;
-    parameters.dw_y1 = rows.end as f64;
-    if !unsafe { grk_decompress_update(&mut parameters, codec.0) } {
-        return Err(failure());
+impl PixelWindow {
+    fn contains(&self, other: &PixelWindow) -> bool {
+        self.columns.start <= other.columns.start
+            && other.columns.end <= self.columns.end
+            && self.rows.start <= other.rows.start
+            && other.rows.end <= self.rows.end
     }
-    if !unsafe { grk_decompress(codec.0, ptr::null_mut()) } {
-        return Err(failure());
-    }
-    let (width, height) = (columns.len(), rows.len());
-    let mut samples = vec![T::default(); dataset.bands() * width * height];
-    let sample_bytes = size_of::<T>();
-    let mut buffer = grk_swath_buffer {
-        data: samples.as_mut_ptr().cast(),
-        prec: T::PRECISION,
-        sgnd: T::SIGNED,
-        numcomps: dataset.bands() as u16,
-        pixel_space: sample_bytes as i64,
-        line_space: (width * sample_bytes) as i64,
-        band_space: (width * height * sample_bytes) as i64,
-        band_map: ptr::null_mut(),
-        promote_alpha: -1,
-        x0: columns.start as u32,
-        y0: rows.start as u32,
-        x1: columns.end as u32,
-        y1: rows.end as u32,
-    };
-    let tile_rows = dataset.tile_rows.div_ceil(1 << reduce);
-    for top in rows.clone().step_by(tile_rows) {
+
+    fn swath(&self) -> grk_wait_swath {
         let mut swath: grk_wait_swath = unsafe { std::mem::zeroed() };
-        swath.x0 = columns.start as u32;
-        swath.y0 = top as u32;
-        swath.x1 = columns.end as u32;
-        swath.y1 = (top + tile_rows).min(rows.end) as u32;
-        // grok releases the tile rows above a waited swath, so each row is copied before the next wait
-        if !unsafe { grk_decompress_wait(codec.0, &mut swath) } {
-            return Err(failure());
-        }
-        unsafe {
-            grk_decompress_schedule_swath_copy(codec.0, &swath, &mut buffer);
-            grk_decompress_wait_swath_copy(codec.0);
-        }
+        swath.x0 = self.columns.start as u32;
+        swath.y0 = self.rows.start as u32;
+        swath.x1 = self.columns.end as u32;
+        swath.y1 = self.rows.end as u32;
+        swath
     }
-    // grok joins a decode's workers on a null wait, which a codec needs before its next grk_decompress_update
-    if !unsafe { grk_decompress_wait(codec.0, ptr::null_mut()) } {
-        return Err(failure());
+}
+
+fn copy_swath(codec: &Codec, swath: &grk_wait_swath, buffer: &mut grk_swath_buffer) {
+    // grok keys a scheduled copy by the swath's first tile, so a second schedule before the wait replaces the first
+    unsafe {
+        grk_decompress_schedule_swath_copy(codec.0, swath, buffer);
+        grk_decompress_wait_swath_copy(codec.0);
     }
-    Ok(samples)
+}
+
+struct Decode {
+    window: PixelWindow,
+    first_resident_row: usize,
+    waited_through_row: usize,
+}
+
+#[derive(Default)]
+struct LevelDecoder {
+    codec: Option<Codec>,
+    advised: Option<PixelWindow>,
+    decode: Option<Decode>,
+    cached: bool,
+}
+
+impl LevelDecoder {
+    // jp2grok rebuilds a codec whose wait failed
+    fn forget_failed_read(&mut self) {
+        *self = LevelDecoder {
+            advised: self.advised.take(),
+            ..LevelDecoder::default()
+        };
+    }
+
+    fn retarget(&mut self, path: &Path) -> std::result::Result<(), String> {
+        let decode = self
+            .decode
+            .take()
+            .expect("a cached decode ran on the codec");
+        self.cached = false;
+        let codec = self.codec.as_ref().expect("a decode runs on a codec");
+        // grok has no cancel, a null swath wait decodes the rest of the window
+        let joined = decode.waited_through_row >= decode.window.rows.end
+            && unsafe { grk_decompress_wait(codec.0, ptr::null_mut()) };
+        if !joined {
+            let mut header: grk_header_info = unsafe { std::mem::zeroed() };
+            self.codec = Some(open_codec(path, &mut header)?);
+        }
+        Ok(())
+    }
+
+    // a wait releases the tile rows above the one containing swath.y0, and the decoded rows above swath.y0 of a single tile
+    fn wait_for_swath(
+        &mut self,
+        swath: &mut grk_wait_swath,
+        tile_height: usize,
+        single_tile: bool,
+    ) -> std::result::Result<(), String> {
+        let codec = self.codec.as_ref().expect("a decode runs on a codec");
+        if !unsafe { grk_decompress_wait(codec.0, swath) } {
+            return Err(grok_failure(&format!(
+                "Grok cannot decode rows {} to {}",
+                swath.y0, swath.y1
+            )));
+        }
+        let decode = self.decode.as_mut().expect("a wait follows a decode");
+        let resident_top = match single_tile {
+            true => swath.y0 as usize,
+            false => swath.y0 as usize / tile_height * tile_height,
+        };
+        decode.first_resident_row = decode.first_resident_row.max(resident_top);
+        decode.waited_through_row = decode.waited_through_row.max(swath.y1 as usize);
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        path: &Path,
+        dataset: &Jp2Dataset,
+        reduce: u8,
+        window: &PixelWindow,
+        mut copy_tiles: impl FnMut(&Codec, &grk_wait_swath),
+    ) -> std::result::Result<(), String> {
+        let single_tile = dataset.single_tile();
+        let tile_height = dataset.tile_rows.div_ceil(1 << reduce);
+        if self.codec.is_none() {
+            let mut header: grk_header_info = unsafe { std::mem::zeroed() };
+            self.codec = Some(open_codec(path, &mut header)?);
+        }
+        if self.cached {
+            let decode = self
+                .decode
+                .as_ref()
+                .expect("a cached decode ran on the codec");
+            let reusable =
+                decode.window.contains(window) && window.rows.start >= decode.first_resident_row;
+            if !reusable {
+                self.retarget(path)?;
+            }
+        }
+        if self.cached {
+            let mut swath = window.swath();
+            self.wait_for_swath(&mut swath, tile_height, single_tile)?;
+            let codec = self.codec.as_ref().expect("a decode runs on a codec");
+            copy_tiles(codec, &swath);
+            return Ok(());
+        }
+        if self.decode.is_some() {
+            self.retarget(path)?;
+        }
+        let level = PixelWindow {
+            columns: 0..dataset.columns.div_ceil(1 << reduce),
+            rows: 0..dataset.rows.div_ceil(1 << reduce),
+        };
+        // jp2grok compares the advised window with the full resolution image, so only level 0 decodes without a window
+        let full_decompress = reduce == 0 && self.advised.as_ref() == Some(&level);
+        let single_tile_strip = single_tile && window.columns == level.columns;
+        let mut parameters: grk_decompress_parameters = unsafe { std::mem::zeroed() };
+        parameters.asynchronous = true;
+        parameters.simulate_synchronous = true;
+        parameters.core.tile_cache_strategy = GRK_TILE_CACHE_NONE;
+        // grok keeps a single tile's pixels in the composite image
+        parameters.core.skip_allocate_composite = !single_tile;
+        parameters.core.reduce = reduce;
+        let decoded = match (full_decompress, &self.advised) {
+            (true, _) => level,
+            (false, None) if single_tile_strip => level,
+            (false, None) => window.clone(),
+            (false, Some(advised)) => advised.clone(),
+        };
+        if !full_decompress {
+            parameters.dw_reduced = true;
+            parameters.dw_x0 = decoded.columns.start as f64;
+            parameters.dw_x1 = decoded.columns.end as f64;
+            parameters.dw_y0 = decoded.rows.start as f64;
+            parameters.dw_y1 = decoded.rows.end as f64;
+        }
+        let codec = self.codec.as_ref().expect("a decode runs on a codec");
+        let started = unsafe {
+            grk_decompress_update(&mut parameters, codec.0)
+                && grk_decompress(codec.0, ptr::null_mut())
+        };
+        if !started {
+            return Err(grok_failure(&format!(
+                "Grok cannot decode columns {:?} and rows {:?} of resolution level {reduce}",
+                decoded.columns, decoded.rows
+            )));
+        }
+        self.decode = Some(Decode {
+            window: decoded,
+            first_resident_row: 0,
+            waited_through_row: 0,
+        });
+        let swath_rows = match single_tile {
+            true => window.rows.len(),
+            // grok's scheduler holds back new tiles until earlier tile rows are released, so a multi-tile window is waited on row by row
+            false => tile_height,
+        };
+        for top in window.rows.clone().step_by(swath_rows) {
+            let mut swath = PixelWindow {
+                columns: window.columns.clone(),
+                rows: top..(top + swath_rows).min(window.rows.end),
+            }
+            .swath();
+            self.wait_for_swath(&mut swath, tile_height, single_tile)?;
+            let codec = self.codec.as_ref().expect("a decode runs on a codec");
+            copy_tiles(codec, &swath);
+        }
+        self.cached = true;
+        Ok(())
+    }
 }
 
 fn sample_format(precision: u8, signed: bool) -> std::result::Result<SampleFormat, String> {
@@ -629,82 +746,178 @@ struct Jp2File {
     path: PathBuf,
     dataset: Jp2Dataset,
     dtypes: Vec<Dtype>,
-    idle_codecs_by_level: Vec<Mutex<Vec<Codec>>>,
+    decoders: Vec<Mutex<LevelDecoder>>,
 }
 
-fn window_bands<T: SwathSample>(
-    file: &Jp2File,
-    window: &GrokWindow,
-    cell_size: f64,
-) -> std::result::Result<Vec<TypedBand>, String> {
-    let plane = window.columns.len() * window.rows.len();
-    let samples = match plane {
-        0 => Vec::new(),
-        _ => {
-            let idle_codecs = &file.idle_codecs_by_level[usize::from(window.reduce)];
-            let idle = idle_codecs.lock().unwrap().pop();
-            let codec = match idle {
-                Some(codec) => codec,
-                None => {
-                    let mut header: grk_header_info = unsafe { std::mem::zeroed() };
-                    open_codec(&file.path, &mut header)?
-                }
-            };
-            let samples = decode_window::<T>(&codec, &file.dataset, window)?;
-            idle_codecs.lock().unwrap().push(codec);
-            samples
-        }
-    };
-    Ok(file
-        .dataset
-        .nodata
-        .iter()
-        .enumerate()
-        .map(|(band, nodata)| {
-            T::build(
-                window.columns.len(),
-                window.rows.len(),
-                cell_size,
-                samples[band * plane..(band + 1) * plane].to_vec(),
-                nodata.map(T::saturate),
-            )
-        })
-        .collect())
-}
-
-fn read_chunk(file: &Jp2File, req: &WindowReq, value_kinds: &BandKinds) -> Result<RasterChunk> {
-    let dataset = &file.dataset;
-    let grid = level_for(dataset, req.resolution);
-    let sampling = LevelSampling::new(
+fn level_sampling(dataset: &Jp2Dataset, grid: &LevelGrid, req: &WindowReq) -> LevelSampling {
+    LevelSampling::new(
         req,
         (dataset.origin_x, dataset.origin_y),
         (grid.pixel_width, grid.pixel_height),
         (grid.level.columns, grid.level.rows),
-    );
-    let window = GrokWindow {
-        reduce: grid.reduce,
+    )
+}
+
+fn read_window(sampling: &LevelSampling) -> PixelWindow {
+    PixelWindow {
         columns: sampling.columns.read_start
             ..sampling.columns.read_start + sampling.columns.read_len,
         rows: sampling.rows.read_start..sampling.rows.read_start + sampling.rows.read_len,
+    }
+}
+
+fn window_is_output(sampling: &LevelSampling) -> bool {
+    [&sampling.columns, &sampling.rows].iter().all(|axis| {
+        axis.level_pixels.len() == axis.read_len
+            && axis
+                .level_pixels
+                .iter()
+                .enumerate()
+                .all(|(index, pixels)| pixels.as_slice() == [(index, 1)])
+    })
+}
+
+fn read_typed_batch<T: SwathSample>(
+    file: &Jp2File,
+    reqs: &[WindowReq],
+    value_kinds: &BandKinds,
+    send: &mut impl FnMut(usize, Result<Chunk>),
+) {
+    let dataset = &file.dataset;
+    let grid = level_for(dataset, reqs[0].resolution);
+    let samplings: Vec<LevelSampling> = reqs
+        .iter()
+        .map(|req| level_sampling(dataset, &grid, req))
+        .collect();
+    let chunk = |index: usize, window: &PixelWindow, samples: Vec<Vec<T>>| {
+        let sampling = &samplings[index];
+        let window_is_output = window_is_output(sampling);
+        let bands = samples
+            .into_iter()
+            .zip(&dataset.nodata)
+            .enumerate()
+            .map(|(band, (samples, nodata))| {
+                let (width, height) = (window.columns.len(), window.rows.len());
+                let nodata = nodata.map(T::saturate);
+                match window_is_output {
+                    true => T::build(width, height, reqs[index].resolution, samples, nodata),
+                    false => sampling.output_band(
+                        &T::build(width, height, grid.pixel_width, samples, nodata),
+                        value_kinds.band(band),
+                    ),
+                }
+            })
+            .collect();
+        Ok(Chunk::Raster(RasterChunk {
+            bands: RasterBands::new(bands)?,
+            bbox: reqs[index].bbox,
+            resolution: reqs[index].resolution,
+            crs: dataset.crs.clone(),
+        }))
     };
-    let window_bands = match dataset.format {
-        SampleFormat::U8 => window_bands::<u8>(file, &window, grid.pixel_width),
-        SampleFormat::U16 => window_bands::<u16>(file, &window, grid.pixel_width),
-        SampleFormat::I16 => window_bands::<i16>(file, &window, grid.pixel_width),
+    let mut indices = Vec::new();
+    let mut parts = Vec::new();
+    for (index, sampling) in samplings.iter().enumerate() {
+        let window = read_window(sampling);
+        if window.columns.is_empty() || window.rows.is_empty() {
+            send(
+                index,
+                chunk(index, &window, vec![Vec::new(); dataset.bands()]),
+            );
+            continue;
+        }
+        indices.push(index);
+        parts.push(window);
+    }
+    if parts.is_empty() {
+        return;
+    }
+    let window = PixelWindow {
+        columns: parts.iter().map(|p| p.columns.start).min().unwrap_or(0)
+            ..parts.iter().map(|p| p.columns.end).max().unwrap_or(0),
+        rows: parts.iter().map(|p| p.rows.start).min().unwrap_or(0)
+            ..parts.iter().map(|p| p.rows.end).max().unwrap_or(0),
+    };
+    let width = window.columns.len();
+    let plane = width * window.rows.len();
+    let mut window_bands: Vec<Vec<T>> = vec![vec![T::default(); plane]; dataset.bands()];
+    let mut sent = vec![false; reqs.len()];
+    let mut unfinished: Vec<bool> = vec![true; parts.len()];
+    let copy_tiles = |codec: &Codec, swath: &grk_wait_swath| {
+        let sample_bytes = size_of::<T>();
+        for (band, samples) in window_bands.iter_mut().enumerate() {
+            let mut component = band as i32 + 1;
+            let mut buffer = grk_swath_buffer {
+                data: samples.as_mut_ptr().cast(),
+                prec: T::PRECISION,
+                sgnd: T::SIGNED,
+                numcomps: 1,
+                pixel_space: sample_bytes as i64,
+                line_space: (width * sample_bytes) as i64,
+                band_space: (plane * sample_bytes) as i64,
+                band_map: &mut component,
+                promote_alpha: -1,
+                x0: window.columns.start as u32,
+                y0: window.rows.start as u32,
+                x1: window.columns.end as u32,
+                y1: window.rows.end as u32,
+            };
+            copy_swath(codec, swath, &mut buffer);
+        }
+        let mut finishing: Vec<usize> = (0..parts.len())
+            .filter(|&index| unfinished[index] && parts[index].rows.end <= swath.y1 as usize)
+            .collect();
+        // the part covering the whole window takes its buffer, so it finishes after the parts copied out of it
+        finishing.sort_by_key(|&index| parts[index] == window);
+        for position in finishing {
+            let part = &parts[position];
+            unfinished[position] = false;
+            let samples = match *part == window {
+                true => std::mem::take(&mut window_bands),
+                false => window_bands
+                    .par_iter()
+                    .map(|samples| {
+                        let column = part.columns.start - window.columns.start;
+                        let mut part_samples =
+                            Vec::with_capacity(part.columns.len() * part.rows.len());
+                        for row in part.rows.clone() {
+                            let from = (row - window.rows.start) * width + column;
+                            part_samples
+                                .extend_from_slice(&samples[from..from + part.columns.len()]);
+                        }
+                        part_samples
+                    })
+                    .collect(),
+            };
+            let index = indices[position];
+            sent[index] = true;
+            send(index, chunk(index, part, samples));
+        }
+    };
+    let mut decoder = file.decoders[usize::from(grid.reduce)].lock().unwrap();
+    let read = decoder.read(&file.path, dataset, grid.reduce, &window, copy_tiles);
+    let Err(message) = read else {
+        return;
+    };
+    decoder.forget_failed_read();
+    let error = format!("{}: {message}", file.path.display());
+    for index in indices.into_iter().filter(|index| !sent[*index]) {
+        send(index, Err(Error::Source(error.clone())));
+    }
+}
+
+fn read_batch(
+    file: &Jp2File,
+    reqs: &[WindowReq],
+    value_kinds: &BandKinds,
+    mut send: impl FnMut(usize, Result<Chunk>),
+) {
+    match file.dataset.format {
+        SampleFormat::U8 => read_typed_batch::<u8>(file, reqs, value_kinds, &mut send),
+        SampleFormat::U16 => read_typed_batch::<u16>(file, reqs, value_kinds, &mut send),
+        SampleFormat::I16 => read_typed_batch::<i16>(file, reqs, value_kinds, &mut send),
         other => unreachable!("sample_format reads no {other:?} samples"),
     }
-    .map_err(|message| Error::Source(format!("{}: {message}", file.path.display())))?;
-    let bands = window_bands
-        .iter()
-        .enumerate()
-        .map(|(index, band)| sampling.output_band(band, value_kinds.band(index)))
-        .collect();
-    Ok(RasterChunk {
-        bands: RasterBands::new(bands)?,
-        bbox: req.bbox,
-        resolution: req.resolution,
-        crs: dataset.crs.clone(),
-    })
 }
 
 fn tile_chunks(dataset: &Jp2Dataset) -> bool {
@@ -741,16 +954,19 @@ impl Jp2Src {
             file_stamp(&pam_path(path))
         );
         // jp2grok decodes full resolution reads on the codec that read the header
-        let idle_codecs_by_level = std::iter::once(vec![codec])
-            .chain(dataset.overviews.iter().map(|_| Vec::new()))
-            .map(Mutex::new)
-            .collect();
+        let decoders = std::iter::once(LevelDecoder {
+            codec: Some(codec),
+            ..LevelDecoder::default()
+        })
+        .chain(dataset.overviews.iter().map(|_| LevelDecoder::default()))
+        .map(Mutex::new)
+        .collect();
         Ok(Jp2Src {
             file: Arc::new(Jp2File {
                 path: path.to_path_buf(),
                 dataset,
                 dtypes,
-                idle_codecs_by_level,
+                decoders,
             }),
             value_kinds,
             identity,
@@ -822,8 +1038,47 @@ impl Source for Jp2Src {
         let req = *req;
         let value_kinds = self.value_kinds.clone();
         Box::pin(async move {
-            crate::engine::offload(move || read_chunk(&file, &req, &value_kinds).map(Chunk::Raster))
-                .await
+            crate::engine::offload(move || {
+                let mut chunk = None;
+                read_batch(&file, &[req], &value_kinds, |_, read| chunk = Some(read));
+                chunk.expect("a batch read sends every chunk")
+            })
+            .await
         })
+    }
+
+    fn batch_reader(&self) -> Option<&dyn BatchSource> {
+        Some(self)
+    }
+}
+
+impl BatchSource for Jp2Src {
+    fn read_batch(&self, reqs: Vec<WindowReq>) -> BoxStream<'static, (usize, Result<Chunk>)> {
+        let file = Arc::clone(&self.file);
+        let value_kinds = self.value_kinds.clone();
+        let (sender, receiver) = futures::channel::mpsc::unbounded();
+        let reading = crate::engine::offload(move || {
+            // a dropped pull stops listening, and the read runs on to the end of its window
+            read_batch(&file, &reqs, &value_kinds, |index, chunk| {
+                let _ = sender.unbounded_send((index, chunk));
+            });
+        });
+        let finished = futures::stream::once(reading).filter_map(|()| futures::future::ready(None));
+        Box::pin(futures::stream::select(receiver, finished))
+    }
+
+    fn advise_read(&self, window: Option<&WindowReq>) {
+        let dataset = &self.file.dataset;
+        let Some(req) = window else {
+            for decoder in &self.file.decoders {
+                decoder.lock().unwrap().advised = None;
+            }
+            return;
+        };
+        let grid = level_for(dataset, req.resolution);
+        let advised = read_window(&level_sampling(dataset, &grid, req));
+        let mut decoder = self.file.decoders[usize::from(grid.reduce)].lock().unwrap();
+        decoder.advised = Some(advised);
+        decoder.cached = false;
     }
 }

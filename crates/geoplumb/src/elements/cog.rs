@@ -296,7 +296,7 @@ fn read_window<R: RangeRead>(
 pub(crate) struct LevelAxis {
     pub(crate) read_start: usize,
     pub(crate) read_len: usize,
-    level_pixels: Vec<Vec<(usize, usize)>>,
+    pub(crate) level_pixels: Vec<Vec<(usize, usize)>>,
 }
 
 impl LevelAxis {

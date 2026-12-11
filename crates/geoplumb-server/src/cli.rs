@@ -432,6 +432,12 @@ pub async fn write_layer(
             ));
         }
     }
+    // btrfs flushes a file that is renamed over an existing one
+    if let Err(e) = std::fs::remove_file(output)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {e}", output.display()));
+    }
     file.persist(output)
         .map_err(|e| format!("{}: {}", output.display(), e.error))?;
     if let Some(aux_xml) = aux_xml {

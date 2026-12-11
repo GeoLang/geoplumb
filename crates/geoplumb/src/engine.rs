@@ -5,8 +5,10 @@
 //! over, so cancellation never wedges a chunk
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use tokio::sync::{broadcast, oneshot};
 
@@ -18,7 +20,7 @@ use crate::chunk::{
     Chunk, PointChunk, RasterChunk, TensorChunk, TensorData, VectorChunk, VectorFeature,
     clip_geometry, tile_contains,
 };
-use crate::element::{Fanin, Source, Transform};
+use crate::element::{BatchSource, Fanin, Source, Transform};
 use crate::error::{Error, Result};
 use crate::graph::{Graph, Node, NodeId};
 use crate::solver;
@@ -55,6 +57,7 @@ struct RtNode {
     palette: Option<Vec<[u16; 3]>>,
     extent: Option<Bbox>,
     levels_below_base: bool,
+    advised_read: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -235,6 +238,7 @@ impl Engine {
                 palette,
                 extent,
                 levels_below_base,
+                advised_read: AtomicBool::new(false),
             });
         }
         let (events, _) = broadcast::channel(64);
@@ -582,11 +586,138 @@ impl Engine {
                 })
                 .map(|k| k.at_time(time))
                 .collect();
-            let chunks =
-                futures::future::try_join_all(keys.iter().map(|k| self.chunk(node, *k))).await?;
-            let chunk_bboxes = keys.iter().map(|k| grid.chunk_bbox(*k)).collect();
+            let (chunk_bboxes, chunks) = match self.batch_reader(NodeId(node)) {
+                Some(batch_reader) => {
+                    self.batch_chunks(node, batch_reader, &keys, &aligned)
+                        .await?
+                }
+                None => {
+                    let chunks =
+                        futures::future::try_join_all(keys.iter().map(|k| self.chunk(node, *k)))
+                            .await?;
+                    (keys.iter().map(|k| grid.chunk_bbox(*k)).collect(), chunks)
+                }
+            };
             assemble_pulled(chunk_bboxes, chunks, aligned, res, caps).await
         })
+    }
+
+    async fn batch_chunks(
+        &self,
+        node: usize,
+        batch_reader: &dyn BatchSource,
+        keys: &[ChunkKey],
+        window: &Bbox,
+    ) -> Result<(Vec<Bbox>, Vec<Arc<Chunk>>)> {
+        let Some(first_key) = keys.first() else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let grid = self.nodes[node].grid;
+        // gdal reads an advised window once and in order, past its block cache
+        let caches_chunks =
+            self.cache.budget_bytes > 0 && !self.nodes[node].advised_read.load(Ordering::Relaxed);
+        let mut known = Vec::new();
+        let mut whole = Vec::new();
+        let mut partial: Vec<Bbox> = Vec::new();
+        let mut last_partial: Option<ChunkKey> = None;
+        {
+            let mut state = self.cache.state.lock().unwrap();
+            for key in keys {
+                if state.entries.contains_key(&(node, *key)) {
+                    known.push(*key);
+                    continue;
+                }
+                let bbox = grid.chunk_bbox(*key);
+                let clipped = bbox
+                    .intersection(window)
+                    .expect("cover returns chunks overlapping the window");
+                let pixel = grid.resolution_at(key.level);
+                let inside = clipped.width() > bbox.width() - pixel / 2.0
+                    && clipped.height() > bbox.height() - pixel / 2.0;
+                if inside && caches_chunks {
+                    let guard = PendingGuard {
+                        cache: Arc::clone(&self.cache),
+                        key: (node, *key),
+                        pending_id: state.insert_pending((node, *key)),
+                        done: false,
+                    };
+                    whole.push((bbox, Some((*key, guard))));
+                    continue;
+                }
+                let follows_last_partial =
+                    last_partial.is_some_and(|last| last.iy == key.iy && last.ix + 1 == key.ix);
+                match (follows_last_partial, partial.last_mut()) {
+                    (true, Some(merged)) => *merged = merged.union(&clipped),
+                    _ => partial.push(clipped),
+                }
+                last_partial = Some(*key);
+            }
+        }
+        // a pull with no chunk in the cache reads its window as one piece, which is the pull's result
+        let read_whole_window = known.is_empty();
+        if read_whole_window {
+            partial = vec![*window];
+        }
+        let mut batch: Vec<(Bbox, Option<(ChunkKey, PendingGuard)>)> =
+            partial.into_iter().map(|bbox| (bbox, None)).collect();
+        let pieces = batch.len();
+        batch.extend(whole);
+        let reqs = batch
+            .iter()
+            .map(|(bbox, _)| WindowReq {
+                bbox: *bbox,
+                resolution: grid.resolution_at(first_key.level),
+                time: first_key.time,
+            })
+            .collect();
+        let mut chunks: Vec<Option<Arc<Chunk>>> = vec![None; batch.len()];
+        let mut bboxes: Vec<Bbox> = batch.iter().map(|(bbox, _)| *bbox).collect();
+        let mut cached: Vec<_> = batch.into_iter().map(|(_, cached)| Some(cached)).collect();
+        let mut read = batch_reader.read_batch(reqs);
+        let loaded = futures::future::try_join_all(known.iter().map(|key| self.chunk(node, *key)));
+        let reading = async {
+            while let Some((index, chunk)) = read.next().await {
+                let cached = cached[index]
+                    .take()
+                    .expect("a batch read sends each chunk once");
+                chunks[index] = Some(match cached {
+                    Some((key, guard)) => {
+                        self.cache.finish_and_spill(guard, chunk, node, key).await?
+                    }
+                    // pieces of chunks the pull window covers in part, or of an advised read, are not cached
+                    None => Arc::new(chunk?),
+                });
+            }
+            Ok::<_, Error>(())
+        };
+        let (loaded, ()) = futures::future::try_join(loaded, reading).await?;
+        let mut chunks: Vec<Arc<Chunk>> = chunks
+            .into_iter()
+            .map(|chunk| chunk.expect("a batch read sends every chunk"))
+            .collect();
+        if read_whole_window {
+            bboxes.truncate(pieces);
+            chunks.truncate(pieces);
+        }
+        bboxes.extend(known.iter().map(|key| grid.chunk_bbox(*key)));
+        chunks.extend(loaded);
+        Ok((bboxes, chunks))
+    }
+
+    pub fn batch_reader(&self, node: NodeId) -> Option<&dyn BatchSource> {
+        match &self.nodes[node.0].elem {
+            RtElem::Source(source) => source.batch_reader(),
+            _ => None,
+        }
+    }
+
+    pub fn advise_read(&self, node: NodeId, window: Option<&WindowReq>) {
+        if let Some(batch_reader) = self.batch_reader(node) {
+            batch_reader.advise_read(window);
+            self.nodes[node.0]
+                .advised_read
+                .store(window.is_some(), Ordering::Relaxed);
+        }
     }
 
     async fn chunk(&self, node: usize, key: ChunkKey) -> Result<Arc<Chunk>> {
@@ -1023,6 +1154,22 @@ async fn assemble_pulled(
     res: f64,
     caps: &Caps,
 ) -> Result<Chunk> {
+    if let ([bbox], [_]) = (chunk_bboxes.as_slice(), chunks.as_slice())
+        && (bbox.min_x - window.min_x).abs() < res / 2.0
+        && (bbox.max_y - window.max_y).abs() < res / 2.0
+        && (bbox.width() - window.width()).abs() < res / 2.0
+        && (bbox.height() - window.height()).abs() < res / 2.0
+        && matches!(chunks[0].as_ref(), Chunk::Raster(_))
+    {
+        let chunk = chunks.into_iter().next().expect("one chunk");
+        let raster = Arc::try_unwrap(chunk)
+            .unwrap_or_else(|shared| (*shared).clone())
+            .into_raster()?;
+        return Ok(Chunk::Raster(RasterChunk {
+            bbox: window,
+            ..raster
+        }));
+    }
     let on_device = chunks
         .first()
         .is_some_and(|c| cache_budget(memory_domain(c)) == CacheBudget::Gpu);
