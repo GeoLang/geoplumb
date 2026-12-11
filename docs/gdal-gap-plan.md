@@ -475,7 +475,9 @@ that opens the user's file and writes it back in its own dtype.
       or zstd, CCITT on 1 bit samples, NBITS 1 to 7 and 9 to 15,
       Float16 as f32, striped internal masks, a last strip GDAL padded to
       full height, south-up rows, no GeoKeyDirectory, and the CRS, nodata
-      and GeoTransform of a local `.aux.xml`, PROFILE=BASELINE included. Refused at startup, naming the reason: Int64,
+      and GeoTransform of a local `.aux.xml`, PROFILE=BASELINE included, and
+      the overviews of a local `.ovr` and mask of a local `.msk` when the
+      tiff has none of its own. Refused at startup, naming the reason: Int64,
       UInt64 and complex samples, non-square pixels (gdal_grid's default
       256 by 256 output among them), rotated, GCP-only, RPC-only and
       ungeoreferenced files, which `geoplumb info` still opens.
@@ -487,12 +489,12 @@ that opens the user's file and writes it back in its own dtype.
       the mask. `geoplumb run` writes the mask back on the layer's grid
       or one of its levels, and a `cast` to a type with a nodata turns
       masked cells into that nodata.
-      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 217 pass
+      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 219 pass
       or are refused as above, comparing both files' per-dataset masks.
       Equal Earth and Mollweide outputs of `gdalwarp -t_srs` are written
       as GDAL writes them, Equal Earth with its CRS in an `.aux.xml`.
       Left, all with creation options:
-      12 bit JPEG, an external `.msk` or `.ovr`, and
+      12 bit JPEG and
       compound CRSs, read as their horizontal part. A CRS given as
       WKT or PROJ JSON is 8.10. Vector: the `shapefile` and `csv` layer
       sources are built, read by geoplumb itself, dBase text in the

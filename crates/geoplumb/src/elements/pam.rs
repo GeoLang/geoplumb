@@ -6,10 +6,10 @@ use crate::caps::Crs;
 use crate::elements::vrt::{SquarePixelGrid, geotransform_numbers, number, square_pixel_grid};
 use crate::elements::xml::parse_xml;
 
-pub(crate) fn pam_path(path: &Path) -> PathBuf {
-    let mut pam = path.as_os_str().to_owned();
-    pam.push(".aux.xml");
-    PathBuf::from(pam)
+pub(crate) fn sidecar_path(path: &Path, extension: &str) -> PathBuf {
+    let mut sidecar = path.as_os_str().to_owned();
+    sidecar.push(extension);
+    PathBuf::from(sidecar)
 }
 
 pub struct PamDataset {
@@ -36,7 +36,7 @@ impl PamDataset {
 }
 
 pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, String> {
-    let pam = pam_path(path);
+    let pam = sidecar_path(path, ".aux.xml");
     let text = match std::fs::read_to_string(&pam) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

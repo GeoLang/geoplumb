@@ -29,7 +29,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{BatchSource, Source};
 use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
-use crate::elements::pam::{pam_path, read_pam};
+use crate::elements::pam::{read_pam, sidecar_path};
 use crate::elements::vrt::{SquarePixelGrid, number, square_pixel_grid};
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
@@ -951,7 +951,7 @@ impl Jp2Src {
             "Jp2Src {} {} aux {} value_kinds={value_kinds:?}",
             path.display(),
             file_stamp(path),
-            file_stamp(&pam_path(path))
+            file_stamp(&sidecar_path(path, ".aux.xml"))
         );
         // jp2grok decodes full resolution reads on the codec that read the header
         let decoders = std::iter::once(LevelDecoder {

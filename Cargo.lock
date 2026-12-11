@@ -1226,9 +1226,9 @@ dependencies = [
 
 [[package]]
 name = "geolang-geotiff-reader"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "835ad2e9147f4535dc952676e2d217b8c76ce264b095747ec582defb6db0ca16"
+checksum = "81df35fd48b375ee031dde12eb5e97f33b2d7935fd1b034ce8401ba91641984d"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -3875,7 +3875,7 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#6dc050d34b1fed73ee1fee17251838db0e59475c"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#e314cf7e2e6f7e21a935b6440e74bf408ffbd1f5"
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",

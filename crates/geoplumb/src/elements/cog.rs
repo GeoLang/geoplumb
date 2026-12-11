@@ -12,7 +12,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::pam::{PamDataset, read_pam};
+use crate::elements::pam::{PamDataset, read_pam, sidecar_path};
 use crate::elements::vrt::square_pixel_grid;
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
@@ -42,11 +42,37 @@ impl CogSrc<File> {
         value_kinds: impl Into<BandKinds>,
         nodata: Option<f64>,
     ) -> Result<Self> {
-        let file = File::open(path).map_err(|e| Error::Source(e.to_string()))?;
-        let reader = CogReader::open(file)?;
-        let pam = read_pam(path, usize::from(band_count(&reader)?)).map_err(Error::Source)?;
+        let (reader, pam) = open_local_tiff(path)?;
         CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
     }
+}
+
+fn open_sidecar(path: &Path, extension: &str) -> Result<Option<File>> {
+    let sidecar = sidecar_path(path, extension);
+    match File::open(&sidecar) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Source(format!("{}: {e}", sidecar.display()))),
+    }
+}
+
+pub fn open_local_tiff(path: &Path) -> Result<(CogReader<File>, PamDataset)> {
+    let file = File::open(path).map_err(|e| Error::Source(e.to_string()))?;
+    let mut reader = CogReader::open(file)?;
+    // gdal reads overviews from an .ovr beside a tiff without internal ones
+    if reader.levels().len() == 1
+        && let Some(overviews) = open_sidecar(path, ".ovr")?
+    {
+        reader = reader.with_overview_file(overviews)?;
+    }
+    // gdal reads the mask from a .msk beside a tiff without an internal one
+    if !reader.levels()[0].masked()
+        && let Some(masks) = open_sidecar(path, ".msk")?
+    {
+        reader = reader.with_mask_file(masks)?;
+    }
+    let pam = read_pam(path, usize::from(band_count(&reader)?)).map_err(Error::Source)?;
+    Ok((reader, pam))
 }
 
 pub(crate) fn pixel_grid<R: RangeRead>(reader: &CogReader<R>) -> Result<GeoTiffMetadata> {

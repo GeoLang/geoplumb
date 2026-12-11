@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use geoplumb::caps::ValueKind;
-use geoplumb::elements::pam::read_pam;
+use geoplumb::elements::cog::open_local_tiff;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
 use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
@@ -13,7 +13,7 @@ use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, writ
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
-use terrano_core::{CogReader, Compression, Georeferencing, Predictor};
+use terrano_core::{Compression, Georeferencing, Predictor};
 use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
 
 use crate::config::{Config, LayerConfig};
@@ -572,9 +572,7 @@ pub async fn write_pyramid(
 
 pub fn cog_info(path: &Path) -> Result<String, String> {
     let in_file = |message: String| format!("{}: {message}", path.display());
-    let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
-    let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
-    let pam = read_pam(path, reader.levels()[0].samples)?;
+    let (reader, pam) = open_local_tiff(path).map_err(|e| in_file(e.to_string()))?;
     let reader = pam.georeference(reader);
     let (base, overviews) = reader
         .levels()
