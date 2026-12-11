@@ -556,6 +556,7 @@ impl Source for PostgisRasterSrc {
             origin_y: self.tiles.origin_y,
             base_resolution: self.tiles.pixel_size,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

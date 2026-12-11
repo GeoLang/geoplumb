@@ -136,6 +136,7 @@ fn tile(ix: i64, iy: i64) -> WindowReq {
         origin_y: ORIGIN_Y,
         base_resolution: CELL,
         chunk_px: 16,
+        chunk_px_halving_levels: 0,
     };
     WindowReq {
         bbox: grid.chunk_bbox(ChunkKey {

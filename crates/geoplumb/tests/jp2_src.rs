@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::element::Source;
 use geoplumb::elements::{Jp2Dataset, Jp2Level, Jp2Src};
-use geoplumb::{Crs, RasterChunk, WindowReq};
+use geoplumb::{Crs, Engine, Graph, RasterChunk, WindowReq};
 use terrano_core::{CogReader, GeoTiffMetadata, Raster};
 
 fn fixture(name: &str) -> PathBuf {
@@ -96,6 +96,26 @@ async fn a_coarser_pull_reads_the_resolution_level_gdal_reads_as_an_overview() {
     let source = Jp2Src::open(&fixture("elevation.jp2"), ValueKind::Continuous).unwrap();
     let (expected, _) = geotiff("elevation-overview-1.tif");
     assert_same_cells(&read_whole(&source, 60.0).await, &expected);
+}
+
+#[tokio::test]
+async fn an_engine_pull_of_an_overview_reads_chunks_of_one_tile_at_that_level() {
+    let mut graph = Graph::new();
+    let source = Jp2Src::open(&fixture("elevation.jp2"), ValueKind::Continuous).unwrap();
+    let extent = source.extent().unwrap();
+    let node = graph.add_source(Box::new(source));
+    let engine = Engine::new(graph, 0).unwrap();
+    let grid = *engine.grid(node);
+    // the fixture's 128 pixel tiles are 64 pixels wide at overview 1
+    assert_eq!(grid.chunk_ground_size(1), 64.0 * grid.resolution_at(1));
+    let request = WindowReq {
+        bbox: extent,
+        resolution: 60.0,
+        time: None,
+    };
+    let chunk = engine.pull(node, request).await.unwrap();
+    let (expected, _) = geotiff("elevation-overview-1.tif");
+    assert_same_cells(&chunk.into_raster().unwrap(), &expected);
 }
 
 #[tokio::test]

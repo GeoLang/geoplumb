@@ -855,6 +855,7 @@ impl Source for VectorTileSrc {
             origin_y: WEB_MERCATOR_EXTENT,
             base_resolution: self.base_resolution(),
             chunk_px: TILE_PX as u32,
+            chunk_px_halving_levels: 0,
         }
     }
 

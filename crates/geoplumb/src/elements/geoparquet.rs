@@ -562,6 +562,7 @@ impl Source for GeoparquetSrc {
             origin_y: self.extent.max_y,
             base_resolution: self.base_resolution,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

@@ -185,7 +185,10 @@ impl Engine {
                     )
                 }
             };
-            grid.chunk_px = caps[i].chunk_px();
+            if grid.chunk_px != caps[i].chunk_px() {
+                grid.chunk_px = caps[i].chunk_px();
+                grid.chunk_px_halving_levels = 0;
+            }
             let up = |p: usize| nodes[p].as_ref().expect("parents built first").time_varying;
             let time_varying = match &elem {
                 RtElem::Source(s) => s.time_varying(),

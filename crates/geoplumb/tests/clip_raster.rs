@@ -100,6 +100,7 @@ impl Source for BandsSrc {
             origin_y: self.full.bbox.max_y,
             base_resolution: self.full.resolution,
             chunk_px: self.chunk_px,
+            chunk_px_halving_levels: 0,
         }
     }
 

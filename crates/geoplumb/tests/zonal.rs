@@ -201,6 +201,7 @@ impl Source for ClockSrc {
             origin_y: ORIGIN_Y,
             base_resolution: CELL,
             chunk_px: CHUNK_PX as u32,
+            chunk_px_halving_levels: 0,
         }
     }
 

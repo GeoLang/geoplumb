@@ -219,6 +219,7 @@ impl<S: RangeRead + Send + 'static> Source for CopcSrc<S> {
             origin_y: self.dataset.origin_y,
             base_resolution: self.dataset.base_resolution,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 
