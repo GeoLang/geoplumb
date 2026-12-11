@@ -146,6 +146,7 @@ impl Source for RasterSrc {
             resolution: ResRange::at_least(self.base_resolution),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
+            masked: SetField::one(false),
         })))
     }
 

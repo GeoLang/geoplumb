@@ -401,6 +401,7 @@ mod tests {
             resolution: ResRange::ANY,
             chunk_px: 256,
             value_kinds: BandKinds::from_bands(vec![ValueKind::Continuous, ValueKind::Categorical]),
+            masked: false,
         };
         let options = |bands: Vec<usize>| TranslateOptions {
             bands,

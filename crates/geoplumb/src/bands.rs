@@ -10,6 +10,7 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct RasterBands {
     bands: Vec<TypedBand>,
+    mask: Option<TypedBand>,
 }
 
 impl RasterBands {
@@ -28,7 +29,35 @@ impl RasterBands {
                 .into());
             }
         }
-        Ok(RasterBands { bands })
+        Ok(RasterBands { bands, mask: None })
+    }
+
+    // gdal mask bands hold 255 where every band of a cell is valid and 0 where none is
+    pub fn with_mask(bands: Vec<TypedBand>, mask: TypedBand) -> Result<RasterBands> {
+        let unmasked = RasterBands::new(bands)?;
+        if !matches!(mask, TypedBand::U8 { nodata: None, .. }) {
+            return Err(Error::InvalidGraph(format!(
+                "a mask band holds bytes without nodata, not {:?}",
+                Dtype::of(&mask)
+            )));
+        }
+        if (mask.width(), mask.height()) != (unmasked.width(), unmasked.height()) {
+            return Err(Error::InvalidGraph(format!(
+                "the mask is {}x{}, the bands are {}x{}",
+                mask.width(),
+                mask.height(),
+                unmasked.width(),
+                unmasked.height()
+            )));
+        }
+        Ok(RasterBands {
+            mask: Some(mask),
+            ..unmasked
+        })
+    }
+
+    pub fn mask(&self) -> Option<&TypedBand> {
+        self.mask.as_ref()
     }
 
     pub fn from_rasters(rasters: Vec<Raster>) -> Result<RasterBands> {
@@ -72,6 +101,7 @@ impl RasterBands {
     pub fn byte_size(&self) -> usize {
         self.bands
             .iter()
+            .chain(&self.mask)
             .map(|band| band.width() * band.height() * band.format().bytes() as usize)
             .sum()
     }

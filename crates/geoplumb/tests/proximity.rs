@@ -146,6 +146,7 @@ fn caps(dtype: Dtype) -> Caps {
         resolution: ResRange::at_least(1.0),
         chunk_px: 256,
         value_kinds: BandKinds::from(ValueKind::Categorical),
+        masked: false,
     })
 }
 

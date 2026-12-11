@@ -824,6 +824,7 @@ impl Source for VrtSrc {
             resolution: ResRange::at_least(self.raster.pixel_size),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
+            masked: SetField::one(false),
         })))
     }
 

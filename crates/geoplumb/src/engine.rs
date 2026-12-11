@@ -13,7 +13,7 @@ use futures::future::BoxFuture;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::bands::{PixelOffset, RasterBands, mosaicked, narrowed};
-use crate::caps::{Caps, Domain, TensorCaps};
+use crate::caps::{Caps, Domain, Dtype, TensorCaps};
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use crate::chunk::WindowCopy;
 use crate::chunk::{
@@ -381,6 +381,15 @@ impl Engine {
     /// pull a window from a node: snap to the node's ladder, pull the
     /// covering chunks concurrently, mosaic, crop to the aligned window
     pub async fn pull(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
+        if let Caps::Raster(caps) = &self.nodes[node.0].caps
+            && caps.masked
+        {
+            return Err(Error::MaskedPull { node });
+        }
+        self.pull_assembled(node.0, req).await
+    }
+
+    pub async fn pull_with_mask(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
         self.pull_assembled(node.0, req).await
     }
 
@@ -1299,8 +1308,32 @@ fn assemble_raster(
             mosaicked(&placed, cols, rows, res)
         })
         .collect::<Result<Vec<_>>>()?;
+    let bands = match raster_caps.masked {
+        true => {
+            let placed: Vec<_> = chunks
+                .iter()
+                .zip(&offsets)
+                .map(|(chunk, offset)| {
+                    let mask = chunk.bands.mask().expect("a masked link carries masks");
+                    (mask, *offset)
+                })
+                .collect();
+            let mask = match placed.is_empty() {
+                true => narrowed(
+                    Dtype::U8 { nodata: None },
+                    cols,
+                    rows,
+                    res,
+                    vec![0.0; cols * rows],
+                ),
+                false => mosaicked(&placed, cols, rows, res)?,
+            };
+            RasterBands::with_mask(bands, mask)?
+        }
+        false => RasterBands::new(bands)?,
+    };
     Ok(RasterChunk {
-        bands: RasterBands::new(bands)?,
+        bands,
         bbox: *window,
         resolution: res,
         crs: raster_caps.crs.clone(),

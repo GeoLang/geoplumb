@@ -31,6 +31,7 @@ fn raster_to_features(value_kind: ValueKind) -> Constraint {
             dtypes: false,
             bands: false,
             value_kinds: false,
+            masked: false,
         },
         output: CapsPattern::Vector(VectorPattern::default()),
     }

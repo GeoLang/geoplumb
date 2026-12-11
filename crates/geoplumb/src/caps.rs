@@ -576,6 +576,7 @@ pub struct RasterPattern {
     pub resolution: ResRange,
     pub chunk_px: SetField<u32>,
     pub value_kinds: SetField<BandKinds>,
+    pub masked: SetField<bool>,
 }
 
 impl Default for RasterPattern {
@@ -587,6 +588,7 @@ impl Default for RasterPattern {
             resolution: ResRange::ANY,
             chunk_px: SetField::Any,
             value_kinds: SetField::Any,
+            masked: SetField::one(false),
         }
     }
 }
@@ -600,6 +602,7 @@ impl RasterPattern {
             resolution: self.resolution.intersect(&other.resolution),
             chunk_px: self.chunk_px.intersect(&other.chunk_px),
             value_kinds: self.value_kinds.intersect(&other.value_kinds),
+            masked: self.masked.intersect(&other.masked),
         }
     }
 
@@ -610,6 +613,7 @@ impl RasterPattern {
             || self.resolution.is_empty()
             || self.chunk_px.is_empty()
             || self.value_kinds.is_empty()
+            || self.masked.is_empty()
     }
 }
 
@@ -790,6 +794,7 @@ impl CapsPattern {
                 ("resolution", r.resolution.is_empty()),
                 ("chunk_px", r.chunk_px.is_empty()),
                 ("value_kinds", r.value_kinds.is_empty()),
+                ("masked", r.masked.is_empty()),
             ],
             CapsPattern::PointCloud(p) => vec![
                 ("crs", p.crs.is_empty()),
@@ -931,7 +936,10 @@ impl CapsSet {
     pub fn any() -> Self {
         CapsSet {
             alternatives: vec![
-                CapsPattern::Raster(RasterPattern::default()),
+                CapsPattern::Raster(RasterPattern {
+                    masked: SetField::Any,
+                    ..RasterPattern::default()
+                }),
                 CapsPattern::PointCloud(PointPattern::default()),
                 CapsPattern::Vector(VectorPattern::default()),
                 CapsPattern::Tensor(TensorPattern {
@@ -975,6 +983,7 @@ impl CapsSet {
                     .value_kinds
                     .fixate()
                     .unwrap_or_else(|| BandKinds::from(ValueKind::Continuous)),
+                masked: first.masked.fixate().unwrap_or(false),
             })),
             CapsPattern::PointCloud(first) => Some(Caps::PointCloud(PointCaps {
                 crs: first.crs.fixate()?,
@@ -1015,6 +1024,7 @@ pub struct RasterCaps {
     pub resolution: ResRange,
     pub chunk_px: u32,
     pub value_kinds: BandKinds,
+    pub masked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1102,6 +1112,7 @@ impl Caps {
                 resolution: r.resolution,
                 chunk_px: SetField::one(r.chunk_px),
                 value_kinds: SetField::one(r.value_kinds.clone()),
+                masked: SetField::one(r.masked),
             }),
             Caps::PointCloud(p) => CapsPattern::PointCloud(PointPattern {
                 crs: SetField::one(p.crs.clone()),
@@ -1138,6 +1149,7 @@ impl Caps {
                 r.resolution.min.to_bits().hash(&mut h);
                 r.resolution.max.to_bits().hash(&mut h);
                 r.value_kinds.hash(&mut h);
+                r.masked.hash(&mut h);
             }
             Caps::PointCloud(p) => {
                 1u8.hash(&mut h);
@@ -1176,6 +1188,7 @@ pub struct FieldMask {
     pub resolution: bool,
     pub chunk_px: bool,
     pub value_kinds: bool,
+    pub masked: bool,
 }
 
 impl FieldMask {
@@ -1186,6 +1199,7 @@ impl FieldMask {
         resolution: true,
         chunk_px: true,
         value_kinds: true,
+        masked: true,
     };
 
     pub fn without_crs_resolution() -> Self {
@@ -1232,6 +1246,11 @@ pub fn mask_project(from: &CapsPattern, onto: &CapsPattern, mask: FieldMask) -> 
                 o.value_kinds.intersect(&f.value_kinds)
             } else {
                 o.value_kinds.clone()
+            },
+            masked: if mask.masked {
+                o.masked.intersect(&f.masked)
+            } else {
+                o.masked.clone()
             },
         }),
         (from, onto) => onto.project_common(&from.common(), mask),
@@ -1347,6 +1366,7 @@ impl Constraint {
                         resolution: coupled.resolution || member.resolution,
                         chunk_px: coupled.chunk_px || member.chunk_px,
                         value_kinds: coupled.value_kinds || member.value_kinds,
+                        masked: coupled.masked || member.masked,
                     })
                 },
             ),

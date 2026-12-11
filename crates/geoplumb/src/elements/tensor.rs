@@ -24,6 +24,7 @@ fn cross_kind_passthrough() -> FieldMask {
         dtypes: false,
         resolution: false,
         value_kinds: false,
+        masked: false,
     }
 }
 

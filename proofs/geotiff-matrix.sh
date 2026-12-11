@@ -377,14 +377,14 @@ def nodata_of(band):
     return band.GetNoDataValue()
 
 
-def invalid_cells(band, values, masked):
+def invalid_cells(band, values, nan_is_nodata):
     # geoplumb writes float nodata as nan without a GDAL_NODATA tag
-    invalid = numpy.isnan(values) if values.dtype.kind == "f" and not masked else numpy.zeros(values.shape, bool)
+    invalid = numpy.isnan(values) if values.dtype.kind == "f" and nan_is_nodata else numpy.zeros(values.shape, bool)
     nodata = nodata_of(band)
     if nodata is not None:
         invalid |= numpy.isnan(values) if numpy.isnan(float(nodata)) else values == nodata
     # gdal GMF_PER_DATASET alone marks an internal or external mask, alpha bands add GMF_ALPHA and stay bands
-    if masked and band.GetMaskFlags() == gdal.GMF_PER_DATASET:
+    if band.GetMaskFlags() == gdal.GMF_PER_DATASET:
         invalid |= band.GetMaskBand().ReadAsArray() == 0
     return invalid
 
@@ -395,8 +395,8 @@ def compare(source, run, tolerance):
     for index in range(1, min(source.RasterCount, run.RasterCount) + 1):
         source_band, run_band = source.GetRasterBand(index), run.GetRasterBand(index)
         theirs, ours = source_band.ReadAsArray(), run_band.ReadAsArray()
-        invalid_theirs = invalid_cells(source_band, theirs, masked=True)
-        invalid_ours = invalid_cells(run_band, ours, masked=False)
+        invalid_theirs = invalid_cells(source_band, theirs, nan_is_nodata=False)
+        invalid_ours = invalid_cells(run_band, ours, nan_is_nodata=True)
         if numpy.iscomplexobj(theirs):
             difference = numpy.abs(theirs.astype(numpy.complex128) - ours)
         else:

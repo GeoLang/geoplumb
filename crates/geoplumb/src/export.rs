@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::{FutureExt, StreamExt};
 use terrano_core::{
-    CogParams, CogTile, Compression, Predictor, SampleFormat, TypedBand, cog_tile_order,
-    encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
+    CogParams, CogTile, Compression, EncodedTile, Predictor, SampleFormat, TypedBand,
+    cog_tile_order, encoded_mask_tile, encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
 };
 
 use crate::caps::{BandKinds, Caps, Crs, Dtype};
@@ -96,7 +96,11 @@ pub fn overview_levels(cols: usize, rows: usize) -> u32 {
         .clamp(0.0, MAX_OVERVIEW_LEVELS) as u32
 }
 
-fn tile_from_chunk(chunk: &RasterChunk, tile: &ExportGrid, value_kinds: &BandKinds) -> RasterChunk {
+fn tile_from_chunk(
+    chunk: &RasterChunk,
+    tile: &ExportGrid,
+    value_kinds: &BandKinds,
+) -> Result<RasterChunk> {
     let bbox = tile.bbox();
     let resolution = chunk.resolution;
     let col0 = (bbox.min_x - chunk.bbox.min_x) / resolution;
@@ -109,9 +113,21 @@ fn tile_from_chunk(chunk: &RasterChunk, tile: &ExportGrid, value_kinds: &BandKin
         && col0.round() as usize + tile.cols <= chunk.width()
         && row0.round() as usize + tile.rows <= chunk.height();
     if same_resolution && whole_pixel_offset && covers_tile {
-        return chunk.crop_to(&bbox);
+        return Ok(chunk.crop_to(&bbox));
     }
-    resample_to_grid(chunk, &bbox, tile.cols, tile.rows, value_kinds)
+    if chunk.bands.mask().is_some() {
+        return Err(Error::Write(
+            "a masked layer exports only on its own pixel grid, since resampling drops the mask"
+                .into(),
+        ));
+    }
+    Ok(resample_to_grid(
+        chunk,
+        &bbox,
+        tile.cols,
+        tile.rows,
+        value_kinds,
+    ))
 }
 
 fn rows_per_strip(grid: &ExportGrid) -> usize {
@@ -181,6 +197,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         format: dtype.format(),
         nodata: dtype.integer_nodata(),
         palette,
+        mask: caps.masked,
     };
     let order = cog_tile_order(grid.cols, grid.rows, &params);
     let params = Arc::new(params);
@@ -219,7 +236,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
                 resolution: strip_grid.pixel_size,
                 time,
             };
-            let chunk = engine.pull(node, request).await?.into_raster()?;
+            let chunk = engine.pull_with_mask(node, request).await?.into_raster()?;
             let on_strip_grid = chunk.width() == strip_grid.cols
                 && chunk.height() == strip_grid.rows
                 && (chunk.bbox.min_x - strip_grid.origin_x).abs() < chunk.resolution / 2.0
@@ -227,17 +244,34 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
                 && (chunk.resolution / strip_grid.pixel_size - 1.0).abs() < 1e-9;
             let exact = match on_strip_grid {
                 true => chunk,
-                false => tile_from_chunk(&chunk, &strip_grid, value_kinds),
+                false => tile_from_chunk(&chunk, &strip_grid, value_kinds)?,
             };
-            Ok::<_, Error>((strip, Arc::new(typed_bands(exact, dtype))))
+            let valid = exact.bands.mask().map(|mask| {
+                let mask = mask.to_raster();
+                mask.data().iter().map(|&value| value != 0.0).collect()
+            });
+            let strip_bands = StripBands {
+                bands: typed_bands(exact, dtype),
+                valid,
+            };
+            Ok::<_, Error>((strip, Arc::new(strip_bands)))
         }
     };
-    let encode_tile = |strip_bands: Arc<Vec<TypedBand>>, tile: CogTile| {
+    let encode_tile = |strip: Arc<StripBands>, tile: CogTile| {
         let params = Arc::clone(&params);
         let (task, handle) = async move {
             // typed_tile_bytes fills cells past the band edge with nodata, or nan for floats
-            let raw = typed_tile_bytes(&strip_bands, tile.col, 0, &params)?;
-            Ok::<_, Error>(encoded_tile(raw, bands, &params)?)
+            let raw = typed_tile_bytes(&strip.bands, tile.col, 0, &params)?;
+            let width = strip.bands[0].width();
+            let mask = strip
+                .valid
+                .as_ref()
+                .map(|valid| encoded_mask_tile(valid, width, tile.col, 0, &params))
+                .transpose()?;
+            Ok::<_, Error>(EncodedTile {
+                image: encoded_tile(raw, bands, &params)?,
+                mask,
+            })
         }
         .remote_handle();
         tokio::spawn(task);
@@ -284,6 +318,11 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     written.map(|tiff| WrittenGeotiff { tiff, aux_xml })
 }
 
+struct StripBands {
+    bands: Vec<TypedBand>,
+    valid: Option<Vec<bool>>,
+}
+
 fn typed_bands(exact: RasterChunk, dtype: Dtype) -> Vec<TypedBand> {
     match dtype {
         Dtype::F64 => exact
@@ -324,7 +363,7 @@ pub async fn encoded_image(
         time,
     };
     let pulled = engine.pull(node, request).await?;
-    let chunk = tile_from_chunk(pulled.raster()?, &grid, &caps.value_kinds);
+    let chunk = tile_from_chunk(pulled.raster()?, &grid, &caps.value_kinds)?;
     let image = match format {
         ImageFormat::Png => png_image(&chunk, engine.palette(node))?,
         ImageFormat::Jpeg => jpeg_image(&chunk)?,

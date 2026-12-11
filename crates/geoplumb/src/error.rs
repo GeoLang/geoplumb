@@ -35,6 +35,10 @@ pub enum Error {
     Kind(&'static str),
     #[error("gpu: {0}")]
     Gpu(String),
+    #[error(
+        "node {node:?} carries a transparency mask and no nodata, which this output cannot hold, so name a nodata for the source"
+    )]
+    MaskedPull { node: NodeId },
     #[error("pull covers {tiles} tiles, over the {cap} cap")]
     PullTooLarge { tiles: i128, cap: i128 },
     #[error(

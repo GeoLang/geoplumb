@@ -1156,6 +1156,7 @@ mod tests {
                 resolution: ResRange::ANY,
                 chunk_px: 256,
                 value_kinds: BandKinds::from(ValueKind::Continuous),
+                masked: false,
             })
         };
         let mut reproject = Reproject::new(to.clone());

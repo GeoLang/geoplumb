@@ -393,6 +393,7 @@ pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<
         format: dtype.format(),
         nodata: dtype.integer_nodata(),
         palette: palette.map(<[[u16; 3]]>::to_vec),
+        mask: false,
     };
     let mut out = Cursor::new(Vec::new());
     write_cog_tiles(

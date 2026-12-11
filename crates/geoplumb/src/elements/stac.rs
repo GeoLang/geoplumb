@@ -28,7 +28,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::{HttpRange, band_count, cog_dtype, pixel_grid, read_chunk};
+use crate::elements::cog::{CogRead, HttpRange, band_count, cog_dtype, pixel_grid, read_chunk};
 use crate::elements::mask::mask_by_quality;
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
 use crate::engine::align_outward;
@@ -1066,11 +1066,10 @@ impl Inner {
             None => read_chunk(
                 reader,
                 req,
-                meta.origin_x,
-                meta.origin_y,
+                (meta.origin_x, meta.origin_y),
                 self.crs.clone(),
                 &value_kinds,
-                None,
+                CogRead::Typed(None),
             ),
             Some(reprojection) => read_warped(
                 reader,
@@ -1154,11 +1153,10 @@ fn read_resampled(
     let chunk = read_chunk(
         reader,
         &req.with_window(region, resolution),
-        origin_x,
-        origin_y,
+        (origin_x, origin_y),
         crs,
         value_kinds,
-        None,
+        CogRead::Typed(None),
     )?;
     let cols = (req.bbox.width() / req.resolution).round() as usize;
     let rows = (req.bbox.height() / req.resolution).round() as usize;
@@ -1205,11 +1203,10 @@ fn read_warped(
     let chunk = read_chunk(
         reader,
         &source,
-        origin_x,
-        origin_y,
+        (origin_x, origin_y),
         reprojection.crs.clone(),
         value_kinds,
-        None,
+        CogRead::Typed(None),
     )?;
     warp_to_grid(&chunk, req, &reprojection.from_anchor, anchor, value_kinds)
 }
@@ -1752,6 +1749,7 @@ impl Source for StacSrc {
             resolution: ResRange::at_least(self.inner.base_resolution),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
+            masked: SetField::one(false),
         })))
     }
 

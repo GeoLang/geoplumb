@@ -267,6 +267,7 @@ pub(crate) fn image_constraint(
             resolution: ResRange::at_least(base_resolution),
             chunk_px,
             value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
+            masked: SetField::one(false),
         })
     };
     // chunks the size of the service's tiles or blocks fetch each image once

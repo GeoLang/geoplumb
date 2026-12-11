@@ -629,18 +629,18 @@ impl RasterChunk {
         let cols = cols.min(self.width().saturating_sub(col0));
         let rows = rows.min(self.height().saturating_sub(row0));
         let width = self.width();
-        let bands = self
-            .bands
-            .bands()
-            .iter()
-            .map(|band| {
-                picked(band, cols, rows, res, |index| {
-                    Some((row0 + index / cols) * width + col0 + index % cols)
-                })
+        let cropped = |band| {
+            picked(band, cols, rows, res, |index| {
+                Some((row0 + index / cols) * width + col0 + index % cols)
             })
-            .collect();
+        };
+        let bands = self.bands.bands().iter().map(cropped).collect();
+        let bands = match self.bands.mask() {
+            Some(mask) => RasterBands::with_mask(bands, cropped(mask)),
+            None => RasterBands::new(bands),
+        };
         RasterChunk {
-            bands: RasterBands::new(bands).expect("uniform crop"),
+            bands: bands.expect("uniform crop"),
             bbox: Bbox {
                 min_x: self.bbox.min_x + col0 as f64 * res,
                 max_y: self.bbox.max_y - row0 as f64 * res,

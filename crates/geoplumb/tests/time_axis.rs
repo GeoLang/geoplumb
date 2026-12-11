@@ -66,6 +66,7 @@ impl Source for ClockSrc {
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::Any,
             value_kinds: SetField::Any,
+            masked: SetField::one(false),
         })))
     }
 
@@ -297,6 +298,7 @@ fn raster_caps(crs: Crs) -> Caps {
         resolution: ResRange::at_least(CELL),
         chunk_px: 256,
         value_kinds: BandKinds::from(ValueKind::Continuous),
+        masked: false,
     })
 }
 

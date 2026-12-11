@@ -157,6 +157,7 @@ impl Source for PrefSrc {
                         resolution: ResRange::at_least(CELL),
                         chunk_px: SetField::Any,
                         value_kinds: SetField::Any,
+                        masked: SetField::one(false),
                     })
                 })
                 .collect(),

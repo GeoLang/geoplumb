@@ -6,6 +6,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Adapter, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
+use terrano_core::{Raster, TypedBand};
 
 pub struct Cast {
     to: BandDtypes,
@@ -14,9 +15,13 @@ pub struct Cast {
 
 fn cast_constraint(to: SetField<BandDtypes>) -> Constraint {
     Constraint::Derived {
-        input: CapsSet::any_raster(),
+        input: CapsSet::one(CapsPattern::Raster(RasterPattern {
+            masked: SetField::Any,
+            ..RasterPattern::default()
+        })),
         passthrough: FieldMask {
             dtypes: false,
+            masked: false,
             ..FieldMask::ALL
         },
         output: CapsPattern::Raster(RasterPattern {
@@ -77,7 +82,7 @@ impl Transform for Cast {
                     "dtype of band {band} cannot go from {from:?} to {to:?} without losing values"
                 )));
             }
-            if from.marks_absent_cells() && !to.marks_absent_cells() {
+            if (input.masked || from.marks_absent_cells()) && !to.marks_absent_cells() {
                 return Err(Error::InvalidGraph(format!(
                     "a cast of band {band} from {from:?} to {to:?} has no nodata to mark absent cells"
                 )));
@@ -92,6 +97,7 @@ impl Transform for Cast {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?.crop_to(&out.bbox);
+        let mask = input.bands.mask().map(TypedBand::to_raster);
         let bands = input
             .bands
             .bands()
@@ -99,12 +105,29 @@ impl Transform for Cast {
             .enumerate()
             .map(|(bi, band)| {
                 let to = self.to.band(bi);
-                if Dtype::of(band) == to {
-                    return band.clone();
-                }
-                narrowed_raster(to, &band.to_raster())
+                let Some(mask) = &mask else {
+                    if Dtype::of(band) == to {
+                        return Ok(band.clone());
+                    }
+                    return Ok(narrowed_raster(to, &band.to_raster()));
+                };
+                let widened = band.to_raster();
+                let values = widened
+                    .data()
+                    .iter()
+                    .zip(mask.data())
+                    .map(|(&value, &valid)| if valid == 0.0 { f64::NAN } else { value })
+                    .collect();
+                let unmasked = Raster::from_vec(
+                    widened.width(),
+                    widened.height(),
+                    values,
+                    widened.cell_size,
+                    f64::NAN,
+                )?;
+                Ok(narrowed_raster(to, &unmasked))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,

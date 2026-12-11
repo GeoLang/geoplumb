@@ -19,7 +19,9 @@ use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
 use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
-use terrano_core::{CogReader, GeoTiffMetadata, RangeRead, TypedBand};
+use terrano_core::{
+    CogReader, GeoTiffMetadata, MaskedBands, RangeRead, Raster, SampleGrid, TypedBand,
+};
 
 pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     reader: Arc<CogReader<R>>,
@@ -31,6 +33,7 @@ pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     value_kinds: BandKinds,
     dtype: Dtype,
     nodata: Option<f64>,
+    masked: bool,
 }
 
 impl CogSrc<File> {
@@ -129,6 +132,8 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             None => Crs::from_geo_keys(&meta.geo_keys)?,
         };
         let dtype = cog_dtype(&reader, nodata)?;
+        let base = &reader.levels()[0];
+        let masked = base.masked() && !dtype.marks_absent_cells();
         Ok(CogSrc {
             origin_x: meta.origin_x,
             origin_y: meta.origin_y,
@@ -138,6 +143,7 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             value_kinds,
             dtype,
             nodata,
+            masked,
             reader: Arc::new(reader),
         })
     }
@@ -172,7 +178,6 @@ pub(crate) fn cog_dtype<R: RangeRead>(reader: &CogReader<R>, nodata: Option<f64>
         .first()
         .ok_or_else(|| Error::Source("cog has no levels".into()))?;
     let (format, file_nodata) = (base.sample_format(), base.nodata());
-    let integer = format.integer_range().is_some();
     for (index, level) in levels.iter().enumerate() {
         let same_nodata = level.nodata().map(f64::to_bits) == file_nodata.map(f64::to_bits);
         if level.sample_format() != format || !same_nodata {
@@ -182,12 +187,6 @@ pub(crate) fn cog_dtype<R: RangeRead>(reader: &CogReader<R>, nodata: Option<f64>
                 level.nodata(),
                 format.name()
             )));
-        }
-        if integer && nodata.is_none() {
-            // read_window_typed refuses an integer level with a transparency mask and no nodata before it fetches a tile
-            reader
-                .read_window_typed(index, 0, 0, 0, 0)
-                .map_err(|e| Error::Source(format!("{e}, name a nodata for the source")))?;
         }
     }
     Dtype::from_format(format, nodata.or(file_nodata))
@@ -216,6 +215,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
                 resolution: ResRange::at_least(self.base_resolution),
                 chunk_px,
                 value_kinds: SetField::one(self.value_kinds.clone()),
+                masked: SetField::one(self.masked),
             })
         };
         let base = &self.reader.levels()[0];
@@ -253,12 +253,15 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         let reader = self.reader.clone();
         let req = *req;
-        let (origin_x, origin_y, crs, nodata) =
-            (self.origin_x, self.origin_y, self.crs.clone(), self.nodata);
+        let (origin_x, origin_y, crs) = (self.origin_x, self.origin_y, self.crs.clone());
         let value_kinds = self.value_kinds.clone();
+        let read = match self.masked {
+            true => CogRead::Masked(self.dtype),
+            false => CogRead::Typed(self.nodata),
+        };
         Box::pin(async move {
             crate::engine::offload(move || {
-                read_chunk(&reader, &req, origin_x, origin_y, crs, &value_kinds, nodata)
+                read_chunk(&reader, &req, (origin_x, origin_y), crs, &value_kinds, read)
                     .map(Chunk::Raster)
             })
             .await
@@ -420,42 +423,115 @@ impl LevelSampling {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CogRead {
+    Typed(Option<f64>),
+    Masked(Dtype),
+}
+
 pub(crate) fn read_chunk<R: RangeRead>(
     reader: &CogReader<R>,
     req: &WindowReq,
-    origin_x: f64,
-    origin_y: f64,
+    origin: (f64, f64),
     crs: Crs,
     value_kinds: &BandKinds,
-    nodata: Option<f64>,
+    read: CogRead,
 ) -> Result<RasterChunk> {
     let level = reader.select_level(req.resolution);
     let cog_level = &reader.levels()[level];
     let sampling = LevelSampling::new(
         req,
-        (origin_x, origin_y),
+        origin,
         (cog_level.pixel_width, cog_level.pixel_height),
         (cog_level.width, cog_level.height),
     );
-    let window = read_window(
-        reader,
-        level,
-        (sampling.columns.read_start, sampling.rows.read_start),
-        (sampling.columns.read_len, sampling.rows.read_len),
-        nodata,
-    )?;
-
-    let bands = window
-        .iter()
-        .enumerate()
-        .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
-        .collect();
+    let start = (sampling.columns.read_start, sampling.rows.read_start);
+    let size = (sampling.columns.read_len, sampling.rows.read_len);
+    let bands = match read {
+        CogRead::Typed(nodata) => {
+            let window = read_window(reader, level, start, size, nodata)?;
+            let bands = window
+                .iter()
+                .enumerate()
+                .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
+                .collect();
+            RasterBands::new(bands)?
+        }
+        CogRead::Masked(dtype) => {
+            let window = reader.read_window_masked(level, start.0, start.1, size.0, size.1)?;
+            masked_output(&sampling, window, dtype, value_kinds, cog_level.pixel_width)?
+        }
+    };
     Ok(RasterChunk {
-        bands: RasterBands::new(bands)?,
+        bands,
         bbox: req.bbox,
         resolution: req.resolution,
         crs,
     })
+}
+
+fn masked_output(
+    sampling: &LevelSampling,
+    window: MaskedBands,
+    dtype: Dtype,
+    value_kinds: &BandKinds,
+    pixel_width: f64,
+) -> Result<RasterBands> {
+    let (cols, rows) = (sampling.columns.read_len, sampling.rows.read_len);
+    if sampling.factor == 1 {
+        let mask = mask_band(&window.valid, cols, rows, pixel_width);
+        let bands = window
+            .bands
+            .iter()
+            .enumerate()
+            .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
+            .collect();
+        return RasterBands::with_mask(bands, sampling.output_band(&mask, ValueKind::Categorical));
+    }
+    // a block reduces only its valid cells, and a block with none is masked
+    let reduced: Vec<Raster> = window
+        .bands
+        .iter()
+        .enumerate()
+        .map(|(bi, band)| {
+            let values = band
+                .to_raster()
+                .data()
+                .iter()
+                .zip(&window.valid)
+                .map(|(&value, &valid)| if valid { value } else { f64::NAN })
+                .collect();
+            let widened = Raster::from_vec(cols, rows, values, pixel_width, f64::NAN)?;
+            Ok(sampling
+                .output_band(&TypedBand::F64(widened), value_kinds.band(bi))
+                .to_raster()
+                .into_owned())
+        })
+        .collect::<Result<_>>()?;
+    let first = &reduced[0];
+    let valid: Vec<bool> = first.data().iter().map(|value| value.is_finite()).collect();
+    let mask = mask_band(&valid, first.width(), first.height(), first.cell_size);
+    let bands = reduced
+        .into_iter()
+        .map(|band| {
+            let (width, height, cell_size) = (band.width(), band.height(), band.cell_size);
+            narrowed(dtype, width, height, cell_size, band.into_data())
+        })
+        .collect();
+    RasterBands::with_mask(bands, mask)
+}
+
+fn mask_band(valid: &[bool], width: usize, height: usize, cell_size: f64) -> TypedBand {
+    let values = valid
+        .iter()
+        .map(|&valid| if valid { 255 } else { 0 })
+        .collect();
+    let samples =
+        SampleGrid::new(width, height, cell_size, values).expect("one mask cell per window cell");
+    TypedBand::U8 {
+        samples,
+        nodata: None,
+    }
 }
 
 pub(crate) fn decimate_band(

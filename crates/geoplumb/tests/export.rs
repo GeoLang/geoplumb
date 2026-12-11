@@ -581,6 +581,7 @@ impl Source for GatedSrc {
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::one(COG_TILE_PX as u32),
             value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
+            masked: SetField::one(false),
         })))
     }
 

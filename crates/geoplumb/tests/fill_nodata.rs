@@ -147,6 +147,7 @@ fn an_integer_band_is_refused() {
             resolution: ResRange::at_least(CELL),
             chunk_px: 256,
             value_kinds: BandKinds::from(ValueKind::Continuous),
+            masked: false,
         })
     };
     let configured =

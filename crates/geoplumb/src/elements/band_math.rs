@@ -415,6 +415,7 @@ impl Transform for BandMath {
                 resolution: true,
                 chunk_px: true,
                 value_kinds: false,
+                masked: false,
             },
             output: CapsPattern::Raster(RasterPattern {
                 dtypes: SetField::one(BandDtypes::from(Dtype::F64)),

@@ -23,7 +23,7 @@ use topoi_core::{
 };
 
 const MAGIC: u32 = 0x47504C43;
-const VERSION: u16 = 5;
+const VERSION: u16 = 6;
 const KIND_RASTER: u8 = 0;
 const KIND_POINTS: u8 = 1;
 const KIND_VECTOR: u8 = 2;
@@ -180,10 +180,12 @@ fn write_chunk_file(path: &Path, chunk: &Chunk) -> Result<()> {
             let (cols, rows) = (chunk.width() as u32, chunk.height() as u32);
             f.write_all(&(chunk.bands.band_count() as u16).to_le_bytes())
                 .map_err(io)?;
+            f.write_all(&[u8::from(chunk.bands.mask().is_some())])
+                .map_err(io)?;
             f.write_all(&cols.to_le_bytes()).map_err(io)?;
             f.write_all(&rows.to_le_bytes()).map_err(io)?;
             write_geo(&mut f, chunk.resolution, &chunk.bbox, &chunk.crs).map_err(io)?;
-            for band in chunk.bands.bands() {
+            for band in chunk.bands.bands().iter().chain(chunk.bands.mask()) {
                 f.write_all(&[format_tag(band.format())]).map_err(io)?;
                 f.write_all(&encoded_band(band)).map_err(io)?;
             }
@@ -383,14 +385,16 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
     match kind {
         KIND_RASTER => {
             let band_count = u16::from_le_bytes(rd(&mut f).map_err(io)?) as usize;
+            let masked = rd::<1>(&mut f).map_err(io)?[0] != 0;
             let cols = rd_u32(&mut f).map_err(io)? as usize;
             let rows = rd_u32(&mut f).map_err(io)? as usize;
             let (resolution, bbox, crs) = rd_geo(&mut f)?;
             if band_count == 0 || cols == 0 || rows == 0 || cols * rows > (1 << 28) {
                 return Err(bad("geometry"));
             }
-            let mut bands = Vec::with_capacity(band_count);
-            for _ in 0..band_count {
+            let stored_bands = band_count + usize::from(masked);
+            let mut bands = Vec::with_capacity(stored_bands);
+            for _ in 0..stored_bands {
                 let tag = rd::<1>(&mut f).map_err(io)?[0];
                 let format = *SampleFormat::ALL
                     .get(usize::from(tag))
@@ -410,8 +414,15 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
                     resolution,
                 ));
             }
+            let bands = match masked {
+                true => {
+                    let mask = bands.pop().expect("a masked file stores its mask last");
+                    RasterBands::with_mask(bands, mask)?
+                }
+                false => RasterBands::new(bands)?,
+            };
             Ok(Chunk::Raster(RasterChunk {
-                bands: RasterBands::new(bands)?,
+                bands,
                 bbox,
                 resolution,
                 crs,
@@ -656,6 +667,31 @@ mod tests {
             panic!("the u8 band came back as another format");
         };
         assert_eq!(samples.values(), &[0, 1, 2, 3, 4, 255]);
+    }
+
+    #[test]
+    fn a_masked_chunk_round_trips_through_a_spill_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0_0_0_0.bin");
+        let band = TypedBand::U8 {
+            samples: grid(vec![10u8, 20, 30, 40, 50, 60]),
+            nodata: None,
+        };
+        let mask = TypedBand::U8 {
+            samples: grid(vec![255u8, 0, 255, 255, 0, 255]),
+            nodata: None,
+        };
+        let chunk = RasterChunk {
+            bands: RasterBands::with_mask(vec![band], mask).unwrap(),
+            ..typed_chunk()
+        };
+        let written = write_temporary_chunk(&path, &Chunk::Raster(chunk)).unwrap();
+        let back = read_chunk(&written).unwrap().into_raster().unwrap();
+        assert_eq!(back.bands.band_count(), 1);
+        let Some(TypedBand::U8 { samples, .. }) = back.bands.mask() else {
+            panic!("the mask came back missing or as another format");
+        };
+        assert_eq!(samples.values(), &[255, 0, 255, 255, 0, 255]);
     }
 
     #[test]

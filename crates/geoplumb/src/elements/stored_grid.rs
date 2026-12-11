@@ -260,6 +260,7 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
             resolution: ResRange::at_least(array.grid.cell_size),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(BandKinds::from(array.value_kind)),
+            masked: SetField::one(false),
         })))
     }
 

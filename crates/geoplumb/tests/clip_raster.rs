@@ -91,6 +91,7 @@ impl Source for BandsSrc {
             resolution: ResRange::at_least(self.full.resolution),
             chunk_px: SetField::one(self.chunk_px),
             value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
+            masked: SetField::one(false),
         })))
     }
 

@@ -368,6 +368,7 @@ impl Source for RasterFileSrc {
             resolution: ResRange::at_least(self.file.cell_size),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
+            masked: SetField::one(false),
         })))
     }
 

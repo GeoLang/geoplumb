@@ -8,14 +8,15 @@ use geoplumb::caps::{
 };
 use geoplumb::element::Source;
 use geoplumb::elements::algebra::AlgebraOp;
-use geoplumb::elements::{CogSrc, MapAlgebra, Mosaic, QualityMask, Viewshed};
+use geoplumb::elements::{Cast, CogSrc, MapAlgebra, Mosaic, QualityMask, Viewshed};
 use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterBands, RasterChunk, WindowReq};
 use terrano_core::{
-    CogParams, CogReader, Compression, RangeRead, SampleFormat, SampleGrid, TypedBand,
-    typed_tile_bytes, write_cog_tiles,
+    CogParams, CogReader, Compression, EncodedTile, RangeRead, SampleFormat, SampleGrid, TypedBand,
+    cog_tile_order, encoded_mask_tile, encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
+    write_cog_tiles,
 };
 
 const SIDE: usize = 512;
@@ -178,6 +179,7 @@ impl Source for TypedSrc {
             resolution: ResRange::at_least(CELL),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.value_kinds.clone()),
+            masked: SetField::one(false),
         })))
     }
 
@@ -1020,4 +1022,225 @@ async fn reclassify_picks_the_smallest_integer_dtype_with_its_top_value_free() {
         _ => 2,
     });
     assert_eq!(values, want.as_slice());
+}
+
+const MASKED_BANDS: usize = 3;
+
+fn opaque(col: usize, row: usize) -> bool {
+    let corner = col < 64 && row < 64;
+    !corner && !(col * 3 + row).is_multiple_of(4)
+}
+
+fn masked_value(band: usize, col: usize, row: usize) -> u8 {
+    if !opaque(col, row) {
+        return 0;
+    }
+    100 + ((col + row + band) % 100) as u8
+}
+
+fn masked_bands() -> Vec<TypedBand> {
+    (0..MASKED_BANDS)
+        .map(|band| u8_band(|col, row| masked_value(band, col, row), None))
+        .collect()
+}
+
+fn opaque_cells() -> Vec<bool> {
+    (0..SIDE * SIDE)
+        .map(|index| opaque(index % SIDE, index / SIDE))
+        .collect()
+}
+
+fn masked_cog() -> CogBytes {
+    let bands = masked_bands();
+    let valid = opaque_cells();
+    let params = CogParams {
+        tile_width: 256,
+        tile_height: 256,
+        overview_levels: 0,
+        geo_keys: utm_32n().geo_keys().unwrap().unwrap(),
+        origin_x: ORIGIN_X,
+        origin_y: ORIGIN_Y,
+        pixel_width: CELL,
+        pixel_height: CELL,
+        compression: Compression::Deflate,
+        nodata: None,
+        format: SampleFormat::U8,
+        mask: true,
+        ..CogParams::default()
+    };
+    let tiles = cog_tile_order(SIDE, SIDE, &params).into_iter().map(|tile| {
+        Ok(EncodedTile {
+            image: encoded_tile(
+                typed_tile_bytes(&bands, tile.col, tile.row, &params)?,
+                MASKED_BANDS,
+                &params,
+            )?,
+            mask: Some(encoded_mask_tile(
+                &valid, SIDE, tile.col, tile.row, &params,
+            )?),
+        })
+    });
+    let mut file = Cursor::new(Vec::new());
+    write_cog_encoded_tiles(SIDE, SIDE, MASKED_BANDS, &params, tiles, &mut file).unwrap();
+    CogBytes(file.into_inner())
+}
+
+fn masked_src() -> CogSrc<CogBytes> {
+    CogSrc::open(masked_cog(), ValueKind::Continuous, None).unwrap()
+}
+
+#[tokio::test]
+async fn a_masked_cog_reads_its_mask_and_refuses_a_pull_that_drops_it() {
+    let (engine, node) = engine_over_cog(masked_src());
+    let caps = engine.caps(node).raster();
+    assert!(caps.masked);
+    assert_eq!(caps.dtypes.band(0), Dtype::U8 { nodata: None });
+    let req = WindowReq {
+        bbox: window(0, 0, 128, 96),
+        resolution: CELL,
+        time: None,
+    };
+    let refused = engine.pull(node, req).await.expect_err("a masked pull");
+    assert!(
+        matches!(refused, geoplumb::Error::MaskedPull { .. }),
+        "{refused}"
+    );
+
+    let chunk = masked_src()
+        .read(&req)
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    let (mask, _) = u8s(chunk.bands.mask().expect("a masked chunk"));
+    let want_mask = in_window(&req.bbox, |col, row| if opaque(col, row) { 255 } else { 0 });
+    assert_eq!(mask, want_mask.as_slice());
+    for (band, got) in chunk.bands.bands().iter().enumerate() {
+        let want = in_window(&req.bbox, |col, row| masked_value(band, col, row));
+        assert_eq!(u8s(got).0, want.as_slice(), "band {band}");
+    }
+
+    // only the 64 by 64 corner has blocks with no opaque cell
+    let coarse = WindowReq {
+        bbox: window(0, 0, 256, 256),
+        resolution: 2.0 * CELL,
+        time: None,
+    };
+    let chunk = masked_src()
+        .read(&coarse)
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    let (mask, _) = u8s(chunk.bands.mask().expect("a masked chunk"));
+    for (index, &valid) in mask.iter().enumerate() {
+        let (col, row) = (index % 128, index / 128);
+        let corner = col < 32 && row < 32;
+        assert_eq!(valid, if corner { 0 } else { 255 }, "cell {index}");
+        for band in chunk.bands.bands() {
+            let value = u8s(band).0[index];
+            // masked cells hold 0 on disk, so an average that took one in falls below 100
+            assert!(
+                corner || value >= 100,
+                "cell {index} averaged in a masked cell: {value}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_element_without_mask_support_refuses_a_masked_input() {
+    let mut graph = Graph::new();
+    let source = graph.add_source(Box::new(masked_src()));
+    graph.add_transform(source, Box::new(QualityMask::new(2, vec![150.0])));
+    let refused = Engine::new(graph, 256 << 20)
+        .err()
+        .expect("quality_mask takes no masked input");
+    assert!(refused.to_string().contains("masked"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_of_a_masked_cog_writes_its_mask() {
+    let (engine, node) = engine_over_cog(masked_src());
+    // the grid is twice the image on each side, so it has one overview and cells past the image
+    let side = 2 * SIDE;
+    let grid = ExportGrid {
+        origin_x: ORIGIN_X,
+        origin_y: ORIGIN_Y,
+        pixel_size: CELL,
+        cols: side,
+        rows: side,
+    };
+    let bytes = write_geotiff(
+        Arc::new(engine),
+        node,
+        grid,
+        None,
+        TiffOptions::DEFLATE_COG,
+        Cursor::new(Vec::new()),
+    )
+    .await
+    .unwrap()
+    .tiff
+    .into_inner();
+    let reader = CogReader::open(bytes.as_slice()).unwrap();
+    assert_eq!(reader.levels().len(), 2);
+    for level in reader.levels() {
+        assert!(level.masked());
+        assert_eq!(level.nodata(), None);
+    }
+    let read = reader.read_window_masked(0, 0, 0, side, side).unwrap();
+    let want_bands = masked_bands();
+    for (index, &valid) in read.valid.iter().enumerate() {
+        let (col, row) = (index % side, index / side);
+        let inside = col < SIDE && row < SIDE;
+        assert_eq!(valid, inside && opaque(col, row), "cell {index}");
+        if !valid {
+            continue;
+        }
+        for (band, (got, want)) in read.bands.iter().zip(&want_bands).enumerate() {
+            let want = u8s(want).0[row * SIDE + col];
+            assert_eq!(u8s(got).0[index], want, "band {band} cell {index}");
+        }
+    }
+
+    let overview = reader.read_window_masked(1, 0, 0, SIDE, SIDE).unwrap();
+    for (index, &valid) in overview.valid.iter().enumerate() {
+        let (col, row) = (index % SIDE, index / SIDE);
+        let inside = col < SIDE / 2 && row < SIDE / 2;
+        let corner = col < 32 && row < 32;
+        assert_eq!(valid, inside && !corner, "overview cell {index}");
+    }
+}
+
+#[tokio::test]
+async fn a_cast_writes_nodata_into_masked_cells() {
+    let mut graph = Graph::new();
+    let source = graph.add_source(Box::new(masked_src()));
+    graph.add_transform(
+        source,
+        Box::new(Cast::new(BandDtypes::from(Dtype::U8 { nodata: None }))),
+    );
+    let refused = Engine::new(graph, 256 << 20)
+        .err()
+        .expect("a u8 band without nodata cannot mark masked cells");
+    assert!(refused.to_string().contains("no nodata"), "{refused}");
+
+    let mut graph = Graph::new();
+    let source = graph.add_source(Box::new(masked_src()));
+    let cast = graph.add_transform(
+        source,
+        Box::new(Cast::new(BandDtypes::from(Dtype::U8 { nodata: Some(0) }))),
+    );
+    let engine = Engine::new(graph, 256 << 20).unwrap();
+    assert!(!engine.caps(cast).raster().masked);
+    let bbox = window(32, 16, 160, 112);
+    let pulled = pull(&engine, cast, bbox).await;
+    assert!(pulled.bands.mask().is_none());
+    for (band, got) in pulled.bands.bands().iter().enumerate() {
+        let (values, nodata) = u8s(got);
+        assert_eq!(nodata, Some(0));
+        let want = in_window(&bbox, |col, row| masked_value(band, col, row));
+        assert_eq!(values, want.as_slice(), "band {band}");
+    }
 }
