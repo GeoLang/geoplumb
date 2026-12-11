@@ -8,6 +8,7 @@ use crate::chunk::Chunk;
 use crate::error::Result;
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 
 /// auto-plug candidate: a transform the solver may splice onto a link that
 /// fails negotiation. the template constraint leaves retargeted fields
@@ -63,6 +64,16 @@ pub trait Source: Send + Sync {
     fn refresh(&self) -> BoxFuture<'_, Result<Option<Bbox>>> {
         Box::pin(async { Ok(None) })
     }
+
+    fn batch_reader(&self) -> Option<&dyn BatchSource> {
+        None
+    }
+}
+
+pub trait BatchSource: Send + Sync {
+    fn read_batch(&self, reqs: Vec<WindowReq>) -> BoxStream<'static, (usize, Result<Chunk>)>;
+
+    fn advise_read(&self, window: Option<&WindowReq>);
 }
 
 pub trait Transform: Send + Sync {

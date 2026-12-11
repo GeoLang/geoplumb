@@ -175,31 +175,72 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
             Ok(writer)
         })
     };
-    let encode_tile = |tile: CogTile| {
-        let engine = Arc::clone(&engine);
-        let params = Arc::clone(&params);
-        let value_kinds = Arc::clone(&value_kinds);
-        let (task, handle) = async move {
-            let tile_grid = grid.level(tile.level).block(&params, tile);
-            let bbox = tile_grid.bbox();
+    // gdal_translate reads a source in full width strips, in order, after advising it of the whole image
+    let pull_strip = |strip: Vec<CogTile>| {
+        let (engine, params, value_kinds) = (&engine, &params, &value_kinds);
+        async move {
+            let level_grid = grid.level(strip[0].level);
+            if strip[0].row == 0 {
+                let level_request = WindowReq {
+                    bbox: level_grid.bbox(),
+                    resolution: level_grid.pixel_size,
+                    time,
+                };
+                engine.advise_read(node, Some(&level_request));
+            }
+            let first_tile = level_grid.block(params, strip[0]);
+            let strip_grid = ExportGrid {
+                origin_y: first_tile.origin_y,
+                rows: first_tile.rows,
+                ..level_grid
+            };
             let request = WindowReq {
-                bbox,
-                resolution: tile_grid.pixel_size,
+                bbox: strip_grid.bbox(),
+                resolution: strip_grid.pixel_size,
                 time,
             };
-            let chunk = engine.pull(node, request).await?;
-            let exact = tile_from_chunk(chunk.raster()?, &tile_grid, &value_kinds);
-            let raw = tile_bytes(exact, dtype, &params)?;
+            let chunk = engine.pull(node, request).await?.into_raster()?;
+            let on_strip_grid = chunk.width() == strip_grid.cols
+                && chunk.height() == strip_grid.rows
+                && (chunk.bbox.min_x - strip_grid.origin_x).abs() < chunk.resolution / 2.0
+                && (chunk.bbox.max_y - strip_grid.origin_y).abs() < chunk.resolution / 2.0
+                && (chunk.resolution / strip_grid.pixel_size - 1.0).abs() < 1e-9;
+            let exact = match on_strip_grid {
+                true => chunk,
+                false => tile_from_chunk(&chunk, &strip_grid, value_kinds),
+            };
+            Ok::<_, Error>((strip, Arc::new(typed_bands(exact, dtype))))
+        }
+    };
+    let encode_tile = |strip_bands: Arc<Vec<TypedBand>>, tile: CogTile| {
+        let params = Arc::clone(&params);
+        let (task, handle) = async move {
+            // typed_tile_bytes fills cells past the band edge with nodata, or nan for floats
+            let raw = typed_tile_bytes(&strip_bands, tile.col, 0, &params)?;
             Ok::<_, Error>(encoded_tile(raw, bands, &params)?)
         }
         .remote_handle();
         tokio::spawn(task);
-        handle
+        handle.boxed()
     };
+    let strips: Vec<Vec<CogTile>> = order
+        .chunk_by(|a, b| (a.level, a.row) == (b.level, b.row))
+        .map(<[CogTile]>::to_vec)
+        .collect();
     // futures cancels a remote_handle task when its handle is dropped, so a dropped export stops pulling
-    let mut tiles = futures::stream::iter(order)
-        .map(encode_tile)
-        .buffered(in_flight);
+    let mut tiles = futures::stream::iter(strips)
+        .then(pull_strip)
+        .flat_map(|pulled| {
+            futures::stream::iter(match pulled {
+                Ok((strip, strip_bands)) => strip
+                    .into_iter()
+                    .map(|tile| encode_tile(Arc::clone(&strip_bands), tile))
+                    .collect(),
+                Err(error) => vec![futures::future::ready(Err(error)).boxed()],
+            })
+        })
+        .buffered(in_flight)
+        .boxed();
     let mut failed_tile = None;
     while let Some(tile) = tiles.next().await {
         let sent = match tile {
@@ -214,6 +255,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         }
     }
     drop(tiles);
+    engine.advise_read(node, None);
     drop(sender);
     let written = writing.await.expect("geotiff export task panicked");
     if let Some(error) = failed_tile {
@@ -222,12 +264,8 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     written
 }
 
-fn tile_bytes(
-    exact: RasterChunk,
-    dtype: Dtype,
-    params: &CogParams,
-) -> core::result::Result<Vec<u8>, terrano_core::Error> {
-    let bands: Vec<TypedBand> = match dtype {
+fn typed_bands(exact: RasterChunk, dtype: Dtype) -> Vec<TypedBand> {
+    match dtype {
         Dtype::F64 => exact
             .bands
             .into_rasters()
@@ -235,9 +273,7 @@ fn tile_bytes(
             .map(TypedBand::F64)
             .collect(),
         _ => exact.bands.into_bands(),
-    };
-    // typed_tile_bytes fills cells past the band edge with nodata, or nan for floats
-    typed_tile_bytes(&bands, 0, 0, params)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
