@@ -1560,6 +1560,7 @@ impl Transform for BlendWindows {
                 bands: false,
                 dtypes: false,
                 value_kinds: false,
+                masked: false,
             },
             output: CapsPattern::Tensor(tensor_pattern(
                 SetField::one(self.output_channels as u16),

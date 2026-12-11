@@ -989,6 +989,7 @@ impl Source for Jp2Src {
                 resolution: ResRange::at_least(dataset.pixel_size),
                 chunk_px,
                 value_kinds: SetField::one(self.value_kinds.clone()),
+                masked: SetField::one(false),
             })
         };
         if !tile_chunks(dataset) {

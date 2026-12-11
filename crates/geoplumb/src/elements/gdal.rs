@@ -401,6 +401,7 @@ impl Source for GdalSrc {
             resolution: ResRange::at_least(self.file.level_pixel_sizes[0].width),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(self.file.value_kinds.clone()),
+            masked: SetField::one(false),
         })))
     }
 
