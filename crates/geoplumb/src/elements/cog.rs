@@ -13,7 +13,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::pam::{PamDataset, read_pam};
-use crate::elements::vrt::{SquarePixelGrid, square_pixel_grid};
+use crate::elements::vrt::square_pixel_grid;
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
@@ -96,26 +96,8 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
         nodata: Option<f64>,
         pam: PamDataset,
     ) -> Result<Self> {
-        let meta = match (pixel_grid(&reader), &pam.grid) {
-            (Ok(meta), _) => meta,
-            (Err(e), Some(_)) => {
-                return Err(Error::Source(format!(
-                    "{e}, and geoplumb does not read the GeoTransform in the .aux.xml"
-                )));
-            }
-            (Err(e), None) => return Err(e),
-        };
-        let tiff_grid = SquarePixelGrid {
-            origin_x: meta.origin_x,
-            origin_y: meta.origin_y,
-            pixel_size: meta.pixel_width,
-        };
-        if pam.grid.is_some_and(|grid| grid != tiff_grid) {
-            return Err(Error::Source(
-                "the .aux.xml GeoTransform differs from the tiff's, and geoplumb reads the tiff's"
-                    .into(),
-            ));
-        }
+        let reader = pam.georeference(reader);
+        let meta = pixel_grid(&reader)?;
         let bands = band_count(&reader)?;
         if !value_kinds.fits(usize::from(bands)) {
             return Err(Error::Source(format!(

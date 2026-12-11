@@ -471,10 +471,11 @@ that opens the user's file and writes it back in its own dtype.
       GeoTIFF, BigTIFF and band interleave (PlanarConfiguration 2), raw, LZW,
       deflate or ZSTD with either predictor, including the floating-point
       predictor over pixel-interleaved bands, JPEG through libjpeg-turbo and
-      lossless or lossy WebP, PackBits, LZMA, NBITS 1 to 7 and 9 to 15,
+      lossless or lossy WebP, PackBits, LZMA, LERC bare or inside deflate
+      or zstd, CCITT on 1 bit samples, NBITS 1 to 7 and 9 to 15,
       Float16 as f32, striped internal masks, a last strip GDAL padded to
-      full height, south-up rows, no GeoKeyDirectory, and the CRS and nodata
-      of a local `.aux.xml`. Refused at startup, naming the reason: Int64,
+      full height, south-up rows, no GeoKeyDirectory, and the CRS, nodata
+      and GeoTransform of a local `.aux.xml`, PROFILE=BASELINE included. Refused at startup, naming the reason: Int64,
       UInt64 and complex samples, non-square pixels (gdal_grid's default
       256 by 256 output among them), rotated, GCP-only, RPC-only and
       ungeoreferenced files, which `geoplumb info` still opens.
@@ -486,14 +487,13 @@ that opens the user's file and writes it back in its own dtype.
       the mask. `geoplumb run` writes the mask back on the layer's grid
       or one of its levels, and a `cast` to a type with a nodata turns
       masked cells into that nodata.
-      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 201 pass
+      `geotiff-matrix.sh` writes 220 files with GDAL 3.13.3, and 217 pass
       or are refused as above, comparing both files' per-dataset masks.
       Equal Earth and Mollweide outputs of `gdalwarp -t_srs` are written
       as GDAL writes them, Equal Earth with its CRS in an `.aux.xml`.
       Left, all with creation options:
-      LERC, CCITT, 12 bit JPEG, an external `.msk` or `.ovr`, a
-      geotransform only in the `.aux.xml` (PROFILE=BASELINE), and compound
-      CRSs, read as their horizontal part. A CRS given as
+      12 bit JPEG, an external `.msk` or `.ovr`, and
+      compound CRSs, read as their horizontal part. A CRS given as
       WKT or PROJ JSON is 8.10. Vector: the `shapefile` and `csv` layer
       sources are built, read by geoplumb itself, dBase text in the
       encoding GDAL picks. Proof: the 9.1 `.gpkg` inputs, read as

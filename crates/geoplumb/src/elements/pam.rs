@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use terrano_core::{CogReader, RangeRead};
+
 use crate::caps::Crs;
 use crate::elements::vrt::{SquarePixelGrid, geotransform_numbers, number, square_pixel_grid};
 use crate::elements::xml::parse_xml;
@@ -14,6 +16,23 @@ pub struct PamDataset {
     pub crs: Option<Crs>,
     pub(crate) grid: Option<SquarePixelGrid>,
     pub nodata: Vec<Option<f64>>,
+}
+
+impl PamDataset {
+    pub fn georeference<R: RangeRead>(&self, reader: CogReader<R>) -> CogReader<R> {
+        // gdal GTiff GEOREF_SOURCES lists PAM before INTERNAL by default
+        match &self.grid {
+            None => reader,
+            Some(grid) => reader.with_geotransform([
+                grid.origin_x,
+                grid.pixel_size,
+                0.0,
+                grid.origin_y,
+                0.0,
+                -grid.pixel_size,
+            ]),
+        }
+    }
 }
 
 pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, String> {

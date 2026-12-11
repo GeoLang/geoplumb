@@ -574,12 +574,13 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
     let in_file = |message: String| format!("{}: {message}", path.display());
     let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
     let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
+    let pam = read_pam(path, reader.levels()[0].samples)?;
+    let reader = pam.georeference(reader);
     let (base, overviews) = reader
         .levels()
         .split_first()
         .expect("CogReader::open fails on a tiff with no image");
     let format = base.sample_format();
-    let pam = read_pam(path, base.samples)?;
     let crs = match (pam.crs, reader.geo_keys().keys.is_empty()) {
         (Some(crs), _) => crs.to_string(),
         (None, true) => "none".to_string(),
@@ -616,10 +617,14 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
     // tiff compression and predictor tag values
     let compression = match base.compression() {
         1 => "none".to_string(),
+        2 => "ccitt rle".to_string(),
+        3 => "ccitt group 3".to_string(),
+        4 => "ccitt group 4".to_string(),
         5 => "lzw".to_string(),
         7 => "jpeg".to_string(),
         8 => "deflate".to_string(),
         32773 => "packbits".to_string(),
+        34887 => "lerc".to_string(),
         34925 => "lzma".to_string(),
         50000 => "zstd".to_string(),
         50001 => "webp".to_string(),
