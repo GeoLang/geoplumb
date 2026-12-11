@@ -12,8 +12,8 @@ use nubis_core::{Classification, Point3, PointCloud};
 use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, PointPattern, ResRange, SetField};
 use crate::chunk::{Chunk, PointChunk, tile_contains};
 use crate::element::Source;
-use crate::elements::cog::HttpRange;
 use crate::elements::file_stamp;
+use crate::elements::remote::RemoteRange;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
 
@@ -73,11 +73,11 @@ impl CopcSrc<File> {
     }
 }
 
-impl CopcSrc<CopcHttpRange> {
+impl CopcSrc<CopcRemoteRange> {
     // blocking like `open`, and the fetches run on the cog transport's runtime
     pub fn open_url(url: impl Into<String>, crs: Option<Crs>) -> Result<Self> {
         let url = url.into();
-        let source = CopcHttpRange::new(&url)?;
+        let source = CopcRemoteRange::new(&url)?;
         Self::open_with(url, None, Box::new(move || Ok(source.clone())), crs)
     }
 }
@@ -244,24 +244,24 @@ impl<S: RangeRead + Send + 'static> Source for CopcSrc<S> {
 
 // copc-reader's byte source over the cog transport, with its retries and range cache
 #[derive(Clone)]
-pub struct CopcHttpRange {
-    range: Arc<HttpRange>,
+pub struct CopcRemoteRange {
+    range: Arc<RemoteRange>,
     len: u64,
 }
 
-impl CopcHttpRange {
+impl CopcRemoteRange {
     // one HEAD request for the length, blocking
     pub fn new(url: &str) -> Result<Self> {
-        let range = HttpRange::new(url);
+        let range = RemoteRange::new(url)?;
         let len = range.content_length()?;
-        Ok(CopcHttpRange {
+        Ok(CopcRemoteRange {
             range: Arc::new(range),
             len,
         })
     }
 }
 
-impl RangeRead for CopcHttpRange {
+impl RangeRead for CopcRemoteRange {
     fn len(&mut self) -> copc_core::Result<u64> {
         Ok(self.len)
     }

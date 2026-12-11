@@ -48,13 +48,13 @@ use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
     FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
-    Hillshade, HttpRange, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer,
-    NetcdfSrc, OpenedSource, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
+    Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
+    OpenedSource, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
     ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex, TileServiceSrc,
-    ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
-    VectorTileSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore,
-    file_stamp,
+    RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
+    TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer,
+    ZarrSrc, ZarrStore, file_stamp,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -840,7 +840,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             let src: Box<dyn Source> = match (path.clone(), url.clone(), poll_seconds) {
                 (Some(path), None, None) => Box::new(open_cog_file(&path, value_kind, nodata)?),
                 (None, Some(url), None) => {
-                    let range = HttpRange::pinned(&url).map_err(|e| e.to_string())?;
+                    let range = RemoteRange::pinned(&url).map_err(|e| e.to_string())?;
                     Box::new(
                         CogSrc::open(range, value_kind, nodata)
                             .map_err(|e| format!("{url}: {e}"))?,
@@ -862,12 +862,12 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     Box::new(live.map_err(|e| e.to_string())?)
                 }
                 (None, Some(url), Some(_)) => {
-                    let watched = HttpRange::new(&url);
+                    let watched = RemoteRange::new(&url).map_err(|e| e.to_string())?;
                     let live = LiveSource::open(
                         move || watched.version(),
                         move || {
                             let source =
-                                CogSrc::open(HttpRange::pinned(&url)?, value_kind, nodata)?;
+                                CogSrc::open(RemoteRange::pinned(&url)?, value_kind, nodata)?;
                             Ok(OpenedSource {
                                 extent: source.extent(),
                                 source: Box::new(source),

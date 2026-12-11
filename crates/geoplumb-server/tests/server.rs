@@ -2824,7 +2824,7 @@ source = {{ kind = "cog", url = "{url}", poll_seconds = 1 }}
 gray = {{ min = 0.0, max = 2000.0 }}
 "#
     );
-    // tokio panics when HttpRange blocks on its runtime from inside this one
+    // tokio panics when RemoteRange blocks on its runtime from inside this one
     let layers = tokio::task::spawn_blocking(move || {
         Layer::build_all(Config::parse(&text).unwrap(), 64 << 20, None, None).unwrap()
     })
@@ -3038,7 +3038,7 @@ async fn a_cog_layer_over_a_url_serves_the_tile_of_the_same_file_on_disk() {
         &format!("url = \"{url}\""),
     );
     assert!(over_url.contains("url = "), "{over_url}");
-    // tokio panics when HttpRange blocks on its runtime from inside this one
+    // tokio panics when RemoteRange blocks on its runtime from inside this one
     let url_app = tokio::task::spawn_blocking(move || app(&over_url))
         .await
         .unwrap();
@@ -3067,7 +3067,7 @@ source = {{ kind = "cog", url = "{url}" }}
 gray = {{ min = 0.0, max = 2000.0 }}
 "#
     );
-    // tokio panics when HttpRange blocks on its runtime from inside this one
+    // tokio panics when RemoteRange blocks on its runtime from inside this one
     let app = tokio::task::spawn_blocking(move || app(&text))
         .await
         .unwrap();

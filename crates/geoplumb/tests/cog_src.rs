@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
-use geoplumb::elements::{CogSrc, Hillshade, HttpRange, RasterSrc, Reproject};
+use geoplumb::elements::{CogSrc, Hillshade, RasterSrc, RemoteRange, Reproject};
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
 use terrano_core::{
     BandedRaster, CogParams, Compression, GeoKeyDirectory, RangeRead, Raster, write_cog,
@@ -411,7 +411,7 @@ async fn identical_ranges_are_fetched_once_across_readers() {
     let url = format!("http://{addr}/dem.tif");
     let u = url.clone();
     let src = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::new(u), ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::new(u).unwrap(), ValueKind::Continuous, None)
     })
     .await
     .unwrap()
@@ -426,7 +426,7 @@ async fn identical_ranges_are_fetched_once_across_readers() {
     assert!(after_first > 0, "nothing was fetched at all");
 
     let src2 = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::new(url), ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::new(url).unwrap(), ValueKind::Continuous, None)
     })
     .await
     .unwrap()
@@ -462,7 +462,7 @@ async fn http_transport_retries_transient_faults() {
 
     let url = format!("http://{addr}/dem.tif");
     let src = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::new(url), ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::new(url).unwrap(), ValueKind::Continuous, None)
     })
     .await
     .unwrap()
@@ -496,7 +496,7 @@ async fn http_transport_does_not_retry_client_errors() {
 
     let url = format!("http://{addr}/dem.tif");
     let opened = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::new(url), ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::new(url).unwrap(), ValueKind::Continuous, None)
     })
     .await
     .unwrap();
@@ -516,7 +516,7 @@ async fn http_transport_feeds_the_engine() {
 
     let url = format!("http://{addr}/dem.tif");
     let src = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::new(url), ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::new(url).unwrap(), ValueKind::Continuous, None)
     })
     .await
     .unwrap()
@@ -624,7 +624,7 @@ async fn multi_band_over_the_http_transport() {
 
     let url = format!("http://{addr}/rgb.tif");
     let src = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::new(url), ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::new(url).unwrap(), ValueKind::Continuous, None)
     })
     .await
     .unwrap()

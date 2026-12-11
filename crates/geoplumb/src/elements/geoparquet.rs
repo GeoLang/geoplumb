@@ -29,8 +29,8 @@ use serde_json::{Value, json};
 use terrano_core::RangeRead;
 use topoi_core::geojson::FeatureGeometry;
 
-use super::cog::HttpRange;
 use super::file_stamp;
+use super::remote::RemoteRange;
 use super::vector::{geometry_envelope, window_fragments};
 use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern};
 use crate::chunk::{Chunk, VectorChunk, VectorFeature};
@@ -141,7 +141,7 @@ impl GeoparquetSrc {
     }
 
     pub fn open_url(url: &str, crs: Option<Crs>) -> Result<Self> {
-        let range = HttpRange::pinned(url)?;
+        let range = RemoteRange::pinned(url)?;
         let length = range.content_length()?;
         GeoparquetSrc::open(url.to_string(), None, Box::new(range), length, crs)
     }

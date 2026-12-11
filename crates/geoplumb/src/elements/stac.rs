@@ -28,8 +28,9 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::{CogRead, HttpRange, band_count, cog_dtype, pixel_grid, read_chunk};
+use crate::elements::cog::{CogRead, band_count, cog_dtype, pixel_grid, read_chunk};
 use crate::elements::mask::mask_by_quality;
+use crate::elements::remote::RemoteRange;
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
 use crate::engine::align_outward;
 use crate::error::{Error, Result};
@@ -386,7 +387,7 @@ struct Item {
     reprojection: Option<Reprojection>,
     /// one reader per asset, opened on first read and shared by every
     /// concurrent read of the item after
-    readers: Vec<OnceLock<CogReader<HttpRange>>>,
+    readers: Vec<OnceLock<CogReader<RemoteRange>>>,
 }
 
 /// what reading an item off the anchor crs needs: its own crs, and the
@@ -513,15 +514,6 @@ pub struct StacSrc {
     value_kinds: BandKinds,
 }
 
-/// stac asset hrefs on aws are often `s3://bucket/key`, publicly readable
-/// at the corresponding https endpoint
-pub fn s3_to_https(href: &str) -> String {
-    match href.strip_prefix("s3://").and_then(|r| r.split_once('/')) {
-        Some((bucket, key)) => format!("https://{bucket}.s3.amazonaws.com/{key}"),
-        None => href.to_string(),
-    }
-}
-
 /// one search, following the response's `next` links until the api runs
 /// out of pages, so coverage never depends on `limit`
 fn search_page(
@@ -643,7 +635,7 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
     // every asset or none: a partial item cannot serve a full band stack
     let Some(hrefs) = assets
         .iter()
-        .map(|a| f["assets"][a]["href"].as_str().map(s3_to_https))
+        .map(|a| f["assets"][a]["href"].as_str().map(str::to_string))
         .collect::<Option<Vec<String>>>()
     else {
         return Ok(None);
@@ -682,9 +674,10 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
     }))
 }
 
-fn open_asset(asset: &str, href: &str) -> Result<CogReader<HttpRange>> {
+fn open_asset(asset: &str, href: &str) -> Result<CogReader<RemoteRange>> {
     let in_asset = |e: Error| Error::Source(format!("stac item asset {asset} at {href}: {e}"));
-    let reader = CogReader::open(HttpRange::new(href)).map_err(|e| in_asset(e.into()))?;
+    let reader = CogReader::open(RemoteRange::new(href).map_err(in_asset)?)
+        .map_err(|e| in_asset(e.into()))?;
     pixel_grid(&reader).map_err(in_asset)?;
     Ok(reader)
 }
@@ -1124,7 +1117,7 @@ impl Inner {
     }
 }
 
-fn on_asset_grid(reader: &CogReader<HttpRange>, meta: &GeoTiffMetadata, req: &WindowReq) -> bool {
+fn on_asset_grid(reader: &CogReader<RemoteRange>, meta: &GeoTiffMetadata, req: &WindowReq) -> bool {
     let (origin_x, origin_y) = (meta.origin_x, meta.origin_y);
     // read_chunk rounds the window's top left corner onto the pixel grid of the level it reads
     let level_resolution = reader.levels()[reader.select_level(req.resolution)].pixel_width;
@@ -1135,7 +1128,7 @@ fn on_asset_grid(reader: &CogReader<HttpRange>, meta: &GeoTiffMetadata, req: &Wi
 }
 
 fn read_resampled(
-    reader: &CogReader<HttpRange>,
+    reader: &CogReader<RemoteRange>,
     req: &WindowReq,
     crs: Crs,
     value_kinds: &BandKinds,
@@ -1169,7 +1162,7 @@ fn read_resampled(
 /// rounds the window onto it and the warp samples what comes back, so an
 /// off-grid window would misregister by up to half a pixel
 fn read_warped(
-    reader: &CogReader<HttpRange>,
+    reader: &CogReader<RemoteRange>,
     req: &WindowReq,
     reprojection: &Reprojection,
     anchor: &Crs,

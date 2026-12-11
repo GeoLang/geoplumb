@@ -32,11 +32,11 @@ use zarrs::storage::{
 };
 
 use crate::caps::{Crs, Dtype, ValueKind};
-use crate::elements::cog::HttpRange;
 use crate::elements::netcdf::{
     Axis, LeadingIndices, coordinate_axis, grid_mapping_crs, leading_indices, regular_grid,
     time_instants, time_pairing, time_steps,
 };
+use crate::elements::remote::RemoteRange;
 use crate::elements::stored_grid::{
     CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks,
 };
@@ -95,7 +95,7 @@ impl GridArraySrc<ZarrBlocks> {
             ZarrStore::Path(path) => {
                 Arc::new(FilesystemStore::new(path).map_err(|e| named(e.to_string()))?)
             }
-            ZarrStore::Url(url) => Arc::new(ZarrHttpStore {
+            ZarrStore::Url(url) => Arc::new(ZarrRemoteStore {
                 base_url: url.trim_end_matches('/').to_string(),
             }),
         };
@@ -547,13 +547,13 @@ fn text_attribute<'a>(
     }
 }
 
-struct ZarrHttpStore {
+struct ZarrRemoteStore {
     base_url: String,
 }
 
-impl ZarrHttpStore {
-    fn object(&self, key: &StoreKey) -> HttpRange {
-        HttpRange::new(format!("{}/{}", self.base_url, key.as_str()))
+impl ZarrRemoteStore {
+    fn object(&self, key: &StoreKey) -> core::result::Result<RemoteRange, StorageError> {
+        RemoteRange::new(format!("{}/{}", self.base_url, key.as_str())).map_err(storage_error)
     }
 }
 
@@ -561,9 +561,9 @@ fn storage_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::Other(error.to_string())
 }
 
-impl ReadableStorageTraits for ZarrHttpStore {
+impl ReadableStorageTraits for ZarrRemoteStore {
     fn get(&self, key: &StoreKey) -> core::result::Result<MaybeBytes, StorageError> {
-        let object = self.object(key).read_object().map_err(storage_error)?;
+        let object = self.object(key)?.read_object().map_err(storage_error)?;
         Ok(object.map(|bytes| Bytes::copy_from_slice(&bytes)))
     }
 
@@ -582,7 +582,7 @@ impl ReadableStorageTraits for ZarrHttpStore {
                 bytes,
             )))));
         }
-        let object = self.object(key);
+        let object = self.object(key)?;
         let bounded: Option<Vec<(u64, u64)>> = byte_ranges
             .iter()
             .map(|range| match range {
@@ -602,7 +602,7 @@ impl ReadableStorageTraits for ZarrHttpStore {
                     .collect()
             }
         };
-        // HttpRange asks for an inclusive end byte, which an empty span has none of
+        // RemoteRange asks for an inclusive end byte, which an empty span has none of
         let nonempty: Vec<(u64, u64)> = spans
             .iter()
             .copied()
@@ -625,7 +625,7 @@ impl ReadableStorageTraits for ZarrHttpStore {
     }
 
     fn size_key(&self, key: &StoreKey) -> core::result::Result<Option<u64>, StorageError> {
-        self.object(key).length_if_found().map_err(storage_error)
+        self.object(key)?.length_if_found().map_err(storage_error)
     }
 
     fn supports_get_partial(&self) -> bool {

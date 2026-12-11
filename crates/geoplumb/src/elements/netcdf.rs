@@ -11,7 +11,7 @@ use projicio_core::iso19111::{self, CfAttributeValue};
 use terrano_core::RangeRead;
 
 use crate::caps::{Crs, Dtype, ValueKind};
-use crate::elements::HttpRange;
+use crate::elements::RemoteRange;
 use crate::elements::stac::{format_rfc3339, parse_rfc3339};
 use crate::elements::stored_grid::{
     CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid, north_up_extent,
@@ -76,7 +76,7 @@ impl GridArraySrc<NetcdfBlocks> {
                 Some(path.clone()),
             ),
             NetcdfFile::Url(url) => {
-                let range = HttpRange::new(url.clone());
+                let range = RemoteRange::new(url.clone())?;
                 let length = range.content_length()?;
                 let version = range.version()?;
                 let storage = RangeRequestStorage::new(length, move |offset, len| {

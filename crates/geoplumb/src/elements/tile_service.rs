@@ -12,7 +12,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::HttpRange;
+use crate::elements::RemoteRange;
 use crate::error::{Error, Result};
 use crate::tile::{TILE_PX, WEB_MERCATOR_EXTENT};
 use crate::window::{Bbox, GridSpec, MAX_LEVEL, WindowReq};
@@ -370,7 +370,8 @@ impl TileService {
         let url = self.tile_url(matrix, column, row);
         let named = |e: Error| Error::Source(format!("{url}: {e}"));
         // gdal's WMTS driver fills a tile answered 204 or 404 with zeros
-        let Some(bytes) = HttpRange::new(&url)
+        let Some(bytes) = RemoteRange::new(&url)
+            .map_err(named)?
             .read_object()
             .map_err(|e| named(e.into()))?
         else {

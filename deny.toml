@@ -3,8 +3,9 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes only through gdal and las" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes through gdal, las, arrow and object_store" },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, and comes only through zarrs" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, and comes only through object_store" },
 ]
 
 [licenses]

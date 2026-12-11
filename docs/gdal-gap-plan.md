@@ -87,7 +87,7 @@ windowed (section 4), otherwise it holds the whole layer resident the way
 
 One to two days, most of it in terrano. `CogSrc` serializes every range read
 on its file behind a mutex because `RangeRead::read_range` and
-`CogReader::read_window` take `&mut self`. `HttpRange` is already
+`CogReader::read_window` take `&mut self`. `RemoteRange` is already
 multiplexed internally, so the mutex is only the trait signature.
 
 - [x] terrano: `RangeRead::read_range` and `read_ranges` take `&self`. The
@@ -98,7 +98,7 @@ multiplexed internally, so the mutex is only the trait signature.
       open. `read_window` and `read_window_bands` take `&self`. `levels` and
       `meta` are read-only already.
 - [x] geoplumb: `CogSrc` drops the `Arc<Mutex<_>>`, concurrent chunks of one
-      pull read concurrently. `HttpRange` drops its `&mut`.
+      pull read concurrently. `RemoteRange` drops its `&mut`.
 - [x] A test that pulls two chunks of one COG from two tasks and asserts the
       range reads interleave (the recording reader logs order).
 
@@ -114,7 +114,7 @@ is adapted in its own commit and takes the change at its next lock bump.
       stays resident.
 - [x] COPC. `CopcSrc` reads the octree hierarchy at open and fetches only
       the nodes a window at a ladder level touches, through `copc-reader`
-      0.10 over a local file or geoplumb's `HttpRange`, so a remote COPC over
+      0.10 over a local file or geoplumb's `RemoteRange`, so a remote COPC over
       HTTP works. The COPC level maps onto the ladder level directly, which
       replaces the per-level voxel thinning for this source. copc-reader
       merges chunk fetches less than 64 KiB apart, so a tile of a small
@@ -403,7 +403,7 @@ only after a proof script passes on real input, recorded in
       array's dimension names, regular spacing, time per pull, `select` for
       other dimensions, packing and fill values, and EPSG:4326 only for
       lat/lon coordinates without a layer `crs`. Bands keep the array's
-      dtype when unpacked. HTTP goes through `HttpRange`, its retries and
+      dtype when unpacked. HTTP goes through `RemoteRange`, its retries and
       its range cache, not `zarrs_http` or `object_store`. Codecs are
       pure Rust (owner decision 2026-11-27): raw, gzip, zlib, crc32c,
       sharding, transpose, and zstd through a decode-only `ruzstd` codec.
@@ -844,6 +844,58 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
 
 ECW and MrSID stay out: GDAL reads both only through proprietary SDKs.
 
+## 13. The large gaps
+
+What a routine user still hits after sections 9 to 12, in build order. A
+box is ticked on the terms of section 10, against GDAL 3.13.3. A codec
+comes from a pure-Rust crate when one passes the proof, else from the C
+library behind a cargo feature. Drivers past 12.13 stay on `GdalSrc`.
+
+- [x] 13.1 Cloud storage. Every source that reads a url today, `cog`,
+      `copc`, `netcdf`, `zarr`, `geoparquet`, `flatgeobuf` and STAC
+      assets, also reads `s3://`, `gs://` and `az://` through object_store
+      0.14, a `RangeRead` over its ranged get. Credentials come from the
+      environment and instance metadata as object_store reads them, never
+      from the layer TOML. An unsigned read needs `AWS_NO_SIGN_REQUEST=YES`
+      as in GDAL, and without credentials a read fails naming that
+      variable. The STAC `s3://` to https rewrite goes. Requester-pays
+      buckets read with `AWS_REQUEST_PAYER=requester`. Proof: a private
+      bucket in a MinIO container, read by GDAL through `/vsis3/`.
+      Built: `RemoteRange` in `elements/remote.rs` reads http(s) through
+      reqwest 0.13 and the three cloud schemes through object_store 0.14.2,
+      both with aws-lc-rs for TLS. `proofs/cloud-storage.sh` runs a
+      versitygw S3 gateway in place of MinIO, whose images are no longer
+      published: the `cog` and `zarr` sources equal GDAL's `/vsis3/` read
+      in every cell, `netcdf`, `flatgeobuf` and `geoparquet` equal their
+      read of the file on disk, geoplumb and GDAL both refuse a read without
+      credentials, with wrong ones and unsigned, and the public GLO-30 tile
+      reads unsigned from AWS. `gs://`, `az://` and requester-pays reads
+      are built and not proven.
+- [ ] 13.2 Codecs. GRIB2: terrano's parser, grib 0.18 and grib-reader 0.4
+      are compared with GDAL on HRRR, GFS and ECMWF messages, and the one
+      that matches replaces terrano's parser. Packings 5.2, 5.3, 5.40, 5.41
+      and 5.42, grids Lambert conformal, polar stereographic and Gaussian,
+      a Gaussian grid warped onto a regular one at open. Zarr blosc, pure
+      Rust only if a crate reads the Blosc1 chunks zarr-python writes. HDF5
+      and NetCDF-4 zstd and bzip2 chunks. CF `noleap`, `360_day` and
+      `julian` calendars.
+- [ ] 13.3 Compound CRSs read as their horizontal part, left from 9.2.
+- [ ] 13.4 The section 12 readers, 12.7 to 12.13.
+- [ ] 13.5 Writers. Shapefile, GeoJSON in any CRS, NetCDF classic (CDF-2
+      and CDF-5) with CF georeferencing, Zarr v3 through zarrs, MBTiles and
+      PMTiles from the `pyramid` and MVT tiles, a PostGIS table, and JPEG
+      2000 through Grok behind the `jp2` feature. NetCDF-4 by demand.
+- [ ] 13.6 Int64, UInt64 and complex samples as band kinds of their own.
+      Read, windows, `translate` and export keep them bit for bit, and
+      every other element refuses them naming the kind.
+- [ ] 13.7 Rotated geotransforms and non-square pixels: the source warps
+      onto a square north-up grid at open, as gdalwarp does. GCP-only and
+      RPC-only files read through gdalwarp's transformers: polynomials of
+      order 1 to 3, thin plate spline, and RPC at a constant height.
+      RPC with a DEM by demand.
+- [ ] 13.8 `ogr2ogr -sql` with `LEFT JOIN` between layers of one source on
+      attribute keys, as OGR SQL joins. No spatial SQL.
+
 ## Order
 
 1. Section 1, the `gdal` source: the coverage, and the driver name that
@@ -856,5 +908,5 @@ ECW and MrSID stay out: GDAL reads both only through proprietary SDKs.
 5. Section 6, GPU, when a workload needs it. Nothing above depends on it.
 
 Every box in sections 1 to 6 is ticked. What remains is `OgrSrc` (section 1),
-the inference decision (section 6), section 7, section 10, section 11 and
-section 12.
+the inference decision (section 6), section 7, section 10, section 11,
+section 12 and section 13.

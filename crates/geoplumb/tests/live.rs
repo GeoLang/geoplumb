@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
-use geoplumb::elements::{CogSrc, HttpRange, LiveSource, OpenedSource, file_stamp};
+use geoplumb::elements::{CogSrc, LiveSource, OpenedSource, RemoteRange, file_stamp};
 use geoplumb::{Bbox, Engine, Graph, NodeId, WindowReq};
 use hosted_file::{HostedFile, host};
 use terrano_core::{BandedRaster, CogParams, GeoKeyDirectory, Raster, write_cog_bands};
@@ -126,9 +126,9 @@ async fn a_rewrite_with_another_band_count_is_refused_and_the_old_file_kept() {
 async fn read_error_after_replacing(first: HostedFile, replacement: HostedFile) -> String {
     let hosted = Arc::new(RwLock::new(first));
     let url = host(hosted.clone()).await;
-    // tokio panics when HttpRange blocks on its runtime from inside this one
+    // tokio panics when RemoteRange blocks on its runtime from inside this one
     let source = tokio::task::spawn_blocking(move || {
-        CogSrc::open(HttpRange::pinned(url)?, ValueKind::Continuous, None)
+        CogSrc::open(RemoteRange::pinned(url)?, ValueKind::Continuous, None)
     })
     .await
     .unwrap()

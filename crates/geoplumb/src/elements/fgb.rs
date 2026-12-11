@@ -17,8 +17,8 @@ use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
 
-use super::cog::HttpRange;
 use super::file_stamp;
+use super::remote::RemoteRange;
 use super::vector::window_fragments;
 use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern};
 use crate::chunk::{Chunk, VectorChunk, VectorFeature};
@@ -70,8 +70,8 @@ impl FlatgeobufSrc {
     }
 
     pub fn open_url(url: &str, crs: Option<Crs>) -> Result<Self> {
-        // HttpRange::pinned and content_length each send one blocking HEAD request
-        let range = HttpRange::pinned(url)?;
+        // RemoteRange::pinned and content_length each send one blocking HEAD request
+        let range = RemoteRange::pinned(url)?;
         let length = range.content_length()?;
         Self::open(url.to_string(), None, Box::new(range), length, crs)
     }

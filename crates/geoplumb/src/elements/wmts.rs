@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use projicio_core::Coord3d;
 
 use crate::caps::Crs;
-use crate::elements::HttpRange;
+use crate::elements::RemoteRange;
 use crate::elements::tile_service::{TileMatrix, TileServiceSrc, gdal_true, url_with_parameter};
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
@@ -527,7 +527,7 @@ fn pyramid(matrices: &[TileMatrix], area: &Bbox) -> Option<(Bbox, Vec<TileMatrix
 impl TileServiceSrc {
     pub fn wmts(wmts: &WmtsLayer) -> Result<Self> {
         let named = |detail: String| Error::Source(format!("{}: {detail}", wmts.capabilities_url));
-        let bytes = HttpRange::new(&wmts.capabilities_url)
+        let bytes = RemoteRange::new(&wmts.capabilities_url)?
             .read_object()?
             .ok_or_else(|| named("not found".into()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| named(e.to_string()))?;

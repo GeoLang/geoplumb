@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use crate::caps::{Constraint, Crs};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::HttpRange;
+use crate::elements::RemoteRange;
 use crate::elements::tile_service::{
     decoded_image, gdal_true, image_constraint, query_value, u8_bands, url_with_parameter,
 };
@@ -156,7 +156,8 @@ impl WmsService {
 
     fn get_map(&self, url: &str, size: (usize, usize)) -> Result<Option<Vec<Vec<u8>>>> {
         let named = |e: Error| Error::Source(format!("{url}: {e}"));
-        let bytes = HttpRange::new(url)
+        let bytes = RemoteRange::new(url)
+            .map_err(named)?
             .read_object()
             .map_err(|e| named(e.into()))?
             .ok_or_else(|| named(Error::Source("not found".into())))?;

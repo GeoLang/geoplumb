@@ -13,10 +13,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use geoplumb::caps::{BandKinds, Dtype, ValueKind};
 use geoplumb::element::Source;
-use geoplumb::elements::{
-    Composite, ItemMask, StacSearch, StacSrc,
-    stac::{STACK_VALUE_BUDGET, s3_to_https},
-};
+use geoplumb::elements::{Composite, ItemMask, StacSearch, StacSrc, stac::STACK_VALUE_BUDGET};
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
@@ -994,15 +991,6 @@ async fn assets_of_one_item_read_in_parallel() {
         nir_requested.is_some() && red_answered.is_some() && nir_requested < red_answered,
         "assets did not overlap: {events:?}"
     );
-}
-
-#[test]
-fn s3_hrefs_rewrite_to_https() {
-    assert_eq!(
-        s3_to_https("s3://copernicus-dem-30m/some/key.tif"),
-        "https://copernicus-dem-30m.s3.amazonaws.com/some/key.tif"
-    );
-    assert_eq!(s3_to_https("https://x/y.tif"), "https://x/y.tif");
 }
 
 async fn open_composite_over(base: &str, composite: Composite, bbox: [f64; 4]) -> StacSrc {
