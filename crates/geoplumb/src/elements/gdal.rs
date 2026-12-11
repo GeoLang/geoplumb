@@ -410,6 +410,7 @@ impl Source for GdalSrc {
             origin_y: self.file.origin_y,
             base_resolution: self.file.level_pixel_sizes[0].width,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

@@ -269,6 +269,7 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
             origin_y: self.array.extent.max_y,
             base_resolution: self.array.grid.cell_size,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

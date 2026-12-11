@@ -169,6 +169,7 @@ impl Source for PrefSrc {
             origin_y: ORIGIN_Y,
             base_resolution: CELL,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

@@ -137,6 +137,7 @@ pub struct GridSpec {
     pub origin_y: f64,
     pub base_resolution: f64,
     pub chunk_px: u32,
+    pub chunk_px_halving_levels: u8,
 }
 
 /// cache-addressable unit: ladder level plus tile indices in the node
@@ -182,7 +183,9 @@ impl GridSpec {
     }
 
     pub fn chunk_ground_size(&self, level: i8) -> f64 {
-        self.resolution_at(level) * f64::from(self.chunk_px)
+        let halvings = i32::from(level).clamp(0, i32::from(self.chunk_px_halving_levels));
+        let chunk_px = self.chunk_px.div_ceil(1 << halvings);
+        self.resolution_at(level) * f64::from(chunk_px)
     }
 
     pub fn chunk_bbox(&self, key: ChunkKey) -> Bbox {

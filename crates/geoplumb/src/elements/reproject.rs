@@ -433,6 +433,7 @@ impl Transform for Reproject {
                 origin_y: anchor.origin_y,
                 base_resolution: anchor.base_resolution,
                 chunk_px: input.chunk_px,
+                chunk_px_halving_levels: 0,
             };
             return Ok((grid, projected_extent()?));
         }
@@ -483,6 +484,7 @@ impl Transform for Reproject {
             origin_y,
             base_resolution: resolution,
             chunk_px: input.chunk_px,
+            chunk_px_halving_levels: 0,
         };
         Ok((grid, Some(extent)))
     }
@@ -573,6 +575,7 @@ fn probed_vector_grid(
         origin_y,
         base_resolution: local_scale(forward, cx, cy, input.base_resolution)?,
         chunk_px: input.chunk_px,
+        chunk_px_halving_levels: 0,
     })
 }
 
@@ -1165,6 +1168,7 @@ mod tests {
             origin_y: 90.0,
             base_resolution: 0.1,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         };
         let (grid, extent) = reproject
             .output_grid(&input, Some(Bbox::new(-180.0, -90.0, 180.0, 90.0)))

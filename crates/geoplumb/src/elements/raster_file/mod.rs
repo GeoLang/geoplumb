@@ -377,6 +377,7 @@ impl Source for RasterFileSrc {
             origin_y: self.file.origin_y,
             base_resolution: self.file.cell_size,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

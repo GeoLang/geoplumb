@@ -833,6 +833,7 @@ impl Source for VrtSrc {
             origin_y: self.raster.origin_y,
             base_resolution: self.raster.pixel_size,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

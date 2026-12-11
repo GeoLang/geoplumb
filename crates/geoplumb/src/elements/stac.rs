@@ -1753,6 +1753,7 @@ impl Source for StacSrc {
             origin_y: self.origin_y,
             base_resolution: self.inner.base_resolution,
             chunk_px: 256,
+            chunk_px_halving_levels: 0,
         }
     }
 

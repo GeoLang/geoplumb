@@ -491,6 +491,7 @@ impl Source for TileServiceSrc {
             origin_y: self.service.extent.max_y,
             base_resolution: finest.pixel_size,
             chunk_px: finest.tile_width as u32,
+            chunk_px_halving_levels: 0,
         }
     }
 

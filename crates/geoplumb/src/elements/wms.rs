@@ -248,6 +248,7 @@ impl Source for WmsSrc {
             origin_y: service.extent.max_y,
             base_resolution: service.base_resolution,
             chunk_px: BLOCK_PX,
+            chunk_px_halving_levels: 0,
         }
     }
 
