@@ -37,8 +37,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use geoplumb::caps::{BandDtypes, ValueKind};
-#[cfg(feature = "gdal")]
-use geoplumb::elements::GdalSrc;
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
@@ -164,7 +162,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `gdal`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `osm`, `gpx`, `gml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
+    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `osm`, `gpx`, `gml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -889,31 +887,6 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
-        #[cfg(feature = "gdal")]
-        SourceConfig::Gdal {
-            path,
-            band,
-            value_kind,
-        } => {
-            let src = match band {
-                None => GdalSrc::open(path, ValueKind::from(*value_kind)),
-                Some(band) => GdalSrc::open_band(path, *band, ValueKind::from(*value_kind)),
-            }
-            .map_err(|e| e.to_string())?;
-            println!("layer {layer}: gdal driver {}", src.driver());
-            Ok((
-                Box::new(src),
-                LayerInfo {
-                    name,
-                    source: "gdal",
-                    collection: None,
-                    default_datetime: None,
-                    temporal_extent: None,
-                },
-            ))
-        }
-        #[cfg(not(feature = "gdal"))]
-        SourceConfig::Gdal { .. } => Err(config::GDAL_NOT_BUILT.into()),
         SourceConfig::Geojson { path } => {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;

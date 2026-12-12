@@ -13,8 +13,6 @@ mod device_transfer;
 pub mod fgb;
 pub mod filegdb;
 pub mod fill_nodata;
-#[cfg(feature = "gdal")]
-pub mod gdal;
 #[cfg(feature = "geoparquet")]
 pub mod geoparquet;
 pub mod gml;
@@ -68,8 +66,6 @@ pub mod zarr;
 
 #[cfg(feature = "cuda")]
 pub use self::cuda::{CudaDownload, CudaUpload};
-#[cfg(feature = "gdal")]
-pub use self::gdal::GdalSrc;
 #[cfg(feature = "jp2")]
 pub use self::jp2::{Jp2Dataset, Jp2Level, Jp2Src};
 #[cfg(feature = "onnx")]
@@ -85,7 +81,12 @@ pub use color_relief::ColorRelief;
 pub use copc::{CopcRemoteRange, CopcSrc};
 pub use csv_reader::read_csv;
 pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
-pub use filegdb::{filegdb_layers, read_filegdb_layer};
+pub use filegdb::{
+    Cardinality, CodedValue, CoordinateResolution, DomainFieldType, DomainKind, FieldDomain,
+    FileGdbTable, Geodatabase, MergePolicy, RangeBound, RangeDateTime, RelatedTableType,
+    Relationship, RelationshipType, ShapeTransform, SplitPolicy, WrittenTable, filegdb_layers,
+    read_filegdb_layer, write_filegdb_geopackage,
+};
 pub use fill_nodata::FillNodata;
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};

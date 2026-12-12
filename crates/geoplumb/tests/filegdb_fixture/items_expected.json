@@ -1,0 +1,207 @@
+{
+ "domains": [
+  {
+   "name": "class_codes",
+   "description": "land use class",
+   "field_type": "Integer",
+   "field_subtype": "None",
+   "split_policy": "default value",
+   "merge_policy": "default value",
+   "coded_values": [
+    [
+     "1",
+     "Residential"
+    ],
+    [
+     "2",
+     "Commercial"
+    ],
+    [
+     "3",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "esri_window",
+   "description": "written by esri",
+   "field_type": "DateTime",
+   "field_subtype": "None",
+   "split_policy": "default value",
+   "merge_policy": "sum",
+   "minimum": "2020-02-29T08:30:16",
+   "maximum": "2021-06-30T18:45:00"
+  },
+  {
+   "name": "float_range",
+   "description": "single precision",
+   "field_type": "Real",
+   "field_subtype": "Float32",
+   "split_policy": "default value",
+   "merge_policy": "default value",
+   "minimum": "-2.5",
+   "maximum": "2.5"
+  },
+  {
+   "name": "height_range",
+   "description": "height in metres",
+   "field_type": "Integer",
+   "field_subtype": "None",
+   "split_policy": "default value",
+   "merge_policy": "default value",
+   "minimum": "0",
+   "maximum": "500"
+  },
+  {
+   "name": "ratio_range",
+   "description": "",
+   "field_type": "Real",
+   "field_subtype": "None",
+   "split_policy": "geometry ratio",
+   "merge_policy": "geometry weighted",
+   "minimum": "0.125",
+   "maximum": "1.5"
+  },
+  {
+   "name": "small_codes",
+   "description": "small integers",
+   "field_type": "Integer",
+   "field_subtype": "Int16",
+   "split_policy": "default value",
+   "merge_policy": "default value",
+   "coded_values": [
+    [
+     "-1",
+     "Unknown"
+    ],
+    [
+     "0",
+     "None"
+    ]
+   ]
+  },
+  {
+   "name": "survey_window",
+   "description": "survey dates",
+   "field_type": "DateTime",
+   "field_subtype": "None",
+   "split_policy": "default value",
+   "merge_policy": "default value",
+   "minimum": "2000-01-01T00:00:00",
+   "maximum": "2030-12-31T23:59:59"
+  },
+  {
+   "name": "zone_codes",
+   "description": "",
+   "field_type": "String",
+   "field_subtype": "None",
+   "split_policy": "duplicate",
+   "merge_policy": "sum",
+   "coded_values": [
+    [
+     "A",
+     "Agricultural"
+    ],
+    [
+     "B",
+     "Business"
+    ],
+    [
+     "C",
+     ""
+    ]
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "name": "parcel_attachments",
+   "left_table_name": "parcels",
+   "right_table_name": "parcels__ATTACH",
+   "mapping_table_name": "",
+   "left_table_fields": [
+    "OBJECTID"
+   ],
+   "right_table_fields": [
+    "REL_OBJECTID"
+   ],
+   "left_mapping_table_fields": [],
+   "right_mapping_table_fields": [],
+   "cardinality": "one to many",
+   "relationship_type": "association",
+   "related_table_type": "media",
+   "forward_path_label": "",
+   "backward_path_label": ""
+  },
+  {
+   "name": "parcel_deed",
+   "left_table_name": "parcels",
+   "right_table_name": "deeds",
+   "mapping_table_name": "",
+   "left_table_fields": [
+    "OBJECTID"
+   ],
+   "right_table_fields": [
+    "parcel_id"
+   ],
+   "left_mapping_table_fields": [],
+   "right_mapping_table_fields": [],
+   "cardinality": "one to one",
+   "relationship_type": "association",
+   "related_table_type": "features",
+   "forward_path_label": "has deed",
+   "backward_path_label": "deed of"
+  },
+  {
+   "name": "parcel_owners",
+   "left_table_name": "parcels",
+   "right_table_name": "owners",
+   "mapping_table_name": "",
+   "left_table_fields": [
+    "OBJECTID"
+   ],
+   "right_table_fields": [
+    "parcel_id"
+   ],
+   "left_mapping_table_fields": [],
+   "right_mapping_table_fields": [],
+   "cardinality": "one to many",
+   "relationship_type": "composite",
+   "related_table_type": "features",
+   "forward_path_label": "owned by",
+   "backward_path_label": ""
+  },
+  {
+   "name": "parcel_surveys",
+   "left_table_name": "parcels",
+   "right_table_name": "surveys",
+   "mapping_table_name": "parcel_surveys",
+   "left_table_fields": [
+    "OBJECTID"
+   ],
+   "right_table_fields": [
+    "OBJECTID"
+   ],
+   "left_mapping_table_fields": [
+    "origin_fk"
+   ],
+   "right_mapping_table_fields": [
+    "destination_fk"
+   ],
+   "cardinality": "many to many",
+   "relationship_type": "association",
+   "related_table_type": "features",
+   "forward_path_label": "",
+   "backward_path_label": "surveyed parcels"
+  }
+ ],
+ "parcels_field_domains": {
+  "class": "class_codes",
+  "zone": "zone_codes",
+  "small": "small_codes",
+  "height": "height_range",
+  "ratio": "ratio_range",
+  "surveyed": "survey_window",
+  "note": ""
+ }
+}

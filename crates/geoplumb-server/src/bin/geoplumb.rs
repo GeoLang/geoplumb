@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use geoplumb::elements::{Geodatabase, write_filegdb_geopackage};
 use geoplumb_server::ExportQuery;
 use geoplumb_server::build_vrt::{BuildVrtQuery, ResolutionStrategy, build_vrt};
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
@@ -234,6 +235,19 @@ enum Command {
         bands: Option<Vec<usize>>,
     },
     #[command(
+        about = "Copy every layer of an Esri file geodatabase into a GeoPackage as ogr2ogr -f GPKG does, keeping object ids, Z, M, curves and multipatches, and print each layer's feature count"
+    )]
+    Convert {
+        #[arg(help = "a .gdb directory")]
+        input: PathBuf,
+        #[arg(
+            short = 'o',
+            long = "output",
+            help = "a .gpkg path, an existing .gpkg keeps its other layers"
+        )]
+        output: PathBuf,
+    },
+    #[command(
         about = "Write one polygon per GeoTIFF, its footprint, with the file path in a location field, as gdaltindex"
     )]
     TileIndex {
@@ -414,6 +428,18 @@ async fn main() {
             pixel_values(&file, (x, y), coordinates, bands.as_deref())
                 .map(|values| values.iter().for_each(|value| println!("{value}")))
         }
+        Command::Convert { input, output } => Geodatabase::open(&input)
+            .and_then(|geodatabase| {
+                let layers = geodatabase.layers();
+                let layers: Vec<&str> = layers.iter().map(String::as_str).collect();
+                write_filegdb_geopackage(&geodatabase, &layers, &output)
+            })
+            .map(|written| {
+                for table in written {
+                    println!("{}: {} features", table.name, table.feature_count);
+                }
+            })
+            .map_err(|e| e.to_string()),
         Command::TileIndex { output, files } => write_tile_index(&files, &output),
         Command::BuildVrt {
             output,

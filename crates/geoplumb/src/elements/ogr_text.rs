@@ -442,3 +442,53 @@ impl OgrDateTime {
         }
     }
 }
+
+pub(crate) fn printf_g(value: f64, precision: usize) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return match value {
+            v if v.is_nan() => "nan".into(),
+            v if v == f64::INFINITY => "inf".into(),
+            v if v == f64::NEG_INFINITY => "-inf".into(),
+            v if v.is_sign_negative() => "-0".into(),
+            _ => "0".into(),
+        };
+    }
+    let scientific = format!("{value:.*e}", precision - 1);
+    let (mantissa, exponent) = scientific.split_once('e').expect("rust writes an exponent");
+    let exponent: i32 = exponent.parse().expect("rust writes an integer exponent");
+    let trim = |digits: String| match digits.contains('.') {
+        true => digits
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string(),
+        false => digits,
+    };
+    let precision = i32::try_from(precision).expect("printf precisions are small");
+    if !(-4..precision).contains(&exponent) {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{}e{sign}{:02}", trim(mantissa.to_string()), exponent.abs());
+    }
+    let decimals =
+        usize::try_from(precision - 1 - exponent).expect("the exponent is below the precision");
+    trim(format!("{value:.decimals$}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printf_g_matches_c() {
+        assert_eq!(printf_g(0.1, 16), "0.1");
+        assert_eq!(printf_g(1.0 / 3.0, 16), "0.3333333333333333");
+        assert_eq!(printf_g(1e16, 16), "1e+16");
+        assert_eq!(printf_g(123456789.5, 16), "123456789.5");
+        assert_eq!(printf_g(0.00001234, 16), "1.234e-05");
+        assert_eq!(printf_g(-2.5, 16), "-2.5");
+        assert_eq!(printf_g(0.0001, 6), "0.0001");
+        assert_eq!(printf_g(1.0 / 3.0, 6), "0.333333");
+        assert_eq!(printf_g(1e-5, 6), "1e-05");
+        assert_eq!(printf_g(1234567.0, 6), "1.23457e+06");
+        assert_eq!(printf_g(999999.5, 6), "1e+06");
+    }
+}

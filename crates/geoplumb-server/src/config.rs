@@ -158,14 +158,6 @@ pub enum SourceConfig {
         nodata: Option<f64>,
         poll_seconds: Option<u64>,
     },
-    /// any raster gdal opens, in a server built with the `gdal` feature
-    Gdal {
-        path: PathBuf,
-        /// the one 1-based band served, every band when absent
-        band: Option<u16>,
-        #[serde(default)]
-        value_kind: ValueKindConfig,
-    },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
     Geojson {
         path: PathBuf,
@@ -1004,9 +996,6 @@ pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
 pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
     "the netcdf source names exactly one of path and url";
 
-pub(crate) const GDAL_NOT_BUILT: &str =
-    "the gdal source needs a server built with the gdal feature, this one was built without it";
-
 pub(crate) const JP2_NOT_BUILT: &str =
     "the jp2 source needs a geoplumb built with the jp2 feature, this one was built without it";
 
@@ -1123,9 +1112,6 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Geoparquet { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(GEOPARQUET_NEEDS_ONE_LOCATION.into());
-        }
-        SourceConfig::Gdal { .. } if cfg!(not(feature = "gdal")) => {
-            return Err(GDAL_NOT_BUILT.into());
         }
         SourceConfig::Jp2 { .. } if cfg!(not(feature = "jp2")) => {
             return Err(JP2_NOT_BUILT.into());
@@ -1534,7 +1520,6 @@ impl SourceConfig {
     pub fn stac_search(&self) -> Option<StacSearch> {
         match self {
             SourceConfig::Cog { .. }
-            | SourceConfig::Gdal { .. }
             | SourceConfig::Geojson { .. }
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Geoparquet { .. }

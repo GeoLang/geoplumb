@@ -36,8 +36,6 @@ quick-xml = "0.42"
 osmpbf = "0.3.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sqlparser = { version = "0.64", default-features = false, features = ["std"] }
-# gdal 0.19.0 on crates.io fails to compile against GDAL 3.13, the fix is only on master
-gdal = { git = "https://github.com/georust/gdal", rev = "c0a6266b987a2c2d44aea9956c2cae1ed71445cf", optional = true }
 copc-reader.workspace = true
 copc-core.workspace = true
 parquet = { version = "60.2", optional = true, default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2-zlib-rs"] }
@@ -65,7 +63,6 @@ libc = "0.2"
 [features]
 default = ["geoparquet"]
 geoparquet = ["dep:parquet", "dep:arrow-array", "dep:arrow-schema", "dep:bytes"]
-gdal = ["dep:gdal"]
 webp = ["dep:libwebp-sys"]
 wgpu = ["dep:wgpu"]
 onnx = ["dep:ort"]

@@ -14,14 +14,9 @@ Where GDAL still is today, across the org:
   `read_info`, the QGIS `gdal` provider under `run_qgis_algorithm`. `GDAL_SKIP`
   removes `VRT`, `OGR_VRT` and `GDALG` at import so an uploaded document
   cannot name a local file.
-- `verne-gdb`: 317 lines over `gdal-sys` for the OpenFileGDB driver, behind
-  the `gdb` feature. The owner decision of 2026-07-29 in
-  `viewtopia/DESIGN_TODO.md`: GDAL stays behind one crate or adapter trait,
-  feature-gated, shipped in a container with GDAL from the distro.
-- geoplumb: `GdalSrc` over the `gdal` crate, behind the `gdal` feature and
-  off in the default build (section 1). Its other layer sources, `stac`,
-  `cog`, `geojson`, `gpkg`, `shapefile`, `csv`, `las` and `copc`, use no
-  GDAL.
+- `verne-gdb`: none. It reads and writes through geoplumb, and its tests
+  build their geodatabases with GDAL's python bindings.
+- geoplumb: none. A format with no native reader in geoplumb is not read.
 
 Pure-Rust coverage today: terrano reads COGs compressed with deflate or LZW or
 uncompressed and writes deflate or uncompressed ones (horizontal and floating-point predictors, u8 through f64, multi-band pixel
@@ -32,56 +27,8 @@ octree.
 
 ## 1. A feature-gated `gdal` raster source
 
-Two to three days. The item with the most coverage per day: every raster
-format GDAL opens becomes a geoplumb layer, and the engine's cache, ladder
-and halos apply unchanged.
-
-Shape: a `GdalSrc` in `crates/geoplumb/src/elements/gdal.rs` implementing
-`Source`, mirroring `CogSrc`.
-
-- [x] `constraint`: `Produces` one raster pattern from the dataset. Dtype
-      is `F64`, the one dtype the caps have, every band read as f64 whatever
-      the file stores. Bands from the band count. CRS from the
-      dataset's spatial reference: its EPSG authority code, or for an SRS
-      without one the PROJJSON GDAL exports, read by projicio. Chunk size from the first band's block size, rounded to
-      the ladder's power of two.
-- [x] `grid`: origin and base resolution from the geotransform. A rotated or
-      sheared geotransform fails at open, the ladder has no row for it.
-- [x] `read`: pick the overview whose pixel width is nearest at or below
-      the request, as `CogReader::select_level` does, read the window with
-      `RasterBand::read_as` at that overview, block-average the remainder
-      with the same code `CogSrc` uses. Nodata from `RasterBand::no_data_value`
-      mapped to NaN. `read` is a `BoxFuture`, the GDAL call runs inside
-      `spawn_blocking`. GDAL's `AVERAGE` overviews treat NaN as a value
-      unless the file declares NaN as nodata, so a NaN-hole file without a
-      nodata tag serves NaN at partial-hole overview pixels where
-      `RasterSrc` averages the finite ones.
-- [x] Concurrency: `gdal::Dataset` is `Send` and not `Sync` (gdal 0.18
-      docs), so it cannot sit behind an `Arc` across tasks. Hold a pool of
-      opened datasets per path, the pattern `StacSrc` uses for its per-asset
-      readers (take one, open fresh when empty, put it back).
-- [x] Feature `gdal` on the `geoplumb` crate pulling the `gdal` crate, off by
-      default, so the default build and the wasm-adjacent crates keep no C
-      dependency. The `gdal` crate's newest release is 0.19.0 (2025-12-23,
-      MSRV 1.80) with bindings for GDAL 3.4 through 3.11. Pin the GDAL
-      version the Dockerfile installs to one in that range (bookworm's
-      3.6, behind the `GDAL=1` build arg).
-- [x] `SourceConfig::Gdal { path, band: Option<u16> }` in `geoplumb-server`,
-      behind the same feature, a layer naming it in a build without the
-      feature failing at parse with a message that names the feature.
-- [x] Dockerfile: a second stage or a build arg that installs `libgdal` from
-      bookworm and builds with the feature. The default image stays GDAL
-      free.
-- [x] CI: the ubuntu leg adds a job with `libgdal-dev` and `--features gdal`.
-      Windows and macOS stay on the default features.
-- [x] Test: a striped (non-COG) GeoTIFF with an overview and a nodata value
-      written by terrano, pulled at two ladder levels through `GdalSrc`,
-      compared pixel for pixel against `RasterSrc` over the same file.
-
-A vector counterpart, `OgrSrc` over `gdal::vector`, is a second two to three
-days with the same pool and feature. It only pays once `VecSrc` reads
-windowed (section 4), otherwise it holds the whole layer resident the way
-`VecSrc` does.
+Deleted, with the `OgrSrc` it planned. geoplumb has no `gdal` source and no
+`gdal` feature.
 
 ## 2. `RangeRead` by shared reference
 
@@ -209,13 +156,9 @@ outside this repo, so that is a decision before it is a task.
 The question splits by who brings the file.
 
 For the stack's own paths, yes, in two to three years at one or two
-engineers, and section 1 is the mechanism rather than a detour.
-`GdalSrc::driver()` returns the short name of the driver that opened a file,
-and `geoplumb-server` prints it at startup for each `gdal` layer. No counter
-of opens per driver exists. The plan needs one in production: each driver
-with opens gets a pure-Rust reader, most opens first, and when the counter
-has been zero for a year the feature is deleted. What that porting list looks
-like today, by what the org already touches:
+engineers, each format users bring getting a pure-Rust reader, most used
+first. What that porting list looks like today, by what the org already
+touches:
 
 - COG tile compressions beyond deflate, LZW, ZSTD, JPEG and WebP: LERC has a
   C binding crate and no pure-Rust decoder that I know of.
@@ -293,8 +236,8 @@ only after a proof script passes on real input, recorded in
       terrain, focal, bandmath, unary, convolve and idw elements pin
       `Continuous`, everything else passes it through. Categorical data
       decimates by mode (ties to the smaller code) and warps and resamples by
-      nearest neighbour, in `RasterSrc`, `cog::decimate` (`CogSrc`,
-      `GdalSrc`), `warp_to_grid` (`Reproject`, cross-crs `StacSrc` items),
+      nearest neighbour, in `RasterSrc`, `cog::decimate` (`CogSrc`),
+      `warp_to_grid` (`Reproject`, cross-crs `StacSrc` items),
       `resample_to_grid`, `Mosaic` and `Combine`. Continuous output stays
       byte-identical. Proof: an ESA WorldCover COG served categorical, every
       tile value at z6 to z12 and in EPSG:4326 and 3857 a WorldCover class
@@ -415,8 +358,8 @@ only after a proof script passes on real input, recorded in
       store is refused naming blosc. xarray writes v2 coordinates with blosc
       by default, so a v2 store needs another compressor named for them.
 - [x] 8.9 Native dtype. terrano's `TypedBand` holds each band in its file
-      format, raster caps carry a dtype per band, and `CogSrc`, `StacSrc`
-      and `GdalSrc` serve the file's own format through export and `.tif`
+      format, raster caps carry a dtype per band, and `CogSrc` and `StacSrc`
+      serve the file's own format through export and `.tif`
       tiles, palette included. Proven on WorldCover and Copernicus GLO-30
       against `gdal_translate` and `gdalwarp` (`native-dtype.sh`).
 - [x] 8.10 Colour ramps on png tiles, dogfooding `jung-core`'s `ColorRamp`,
@@ -849,7 +792,7 @@ ECW and MrSID stay out: GDAL reads both only through proprietary SDKs.
 What a routine user still hits after sections 9 to 12, in build order. A
 box is ticked on the terms of section 10, against GDAL 3.13.3. A codec
 comes from a pure-Rust crate when one passes the proof, else from the C
-library behind a cargo feature. Drivers past 12.13 stay on `GdalSrc`.
+library behind a cargo feature. Drivers past 12.13 are not read.
 
 - [x] 13.1 Cloud storage. Every source that reads a url today, `cog`,
       `copc`, `netcdf`, `zarr`, `geoparquet`, `flatgeobuf` and STAC
@@ -906,15 +849,12 @@ library behind a cargo feature. Drivers past 12.13 stay on `GdalSrc`.
 
 ## Order
 
-1. Section 1, the `gdal` source: the coverage, and the driver name that
-   section 7's counter needs.
-2. Section 2, `RangeRead` by shared reference: a small change that removes
+1. Section 2, `RangeRead` by shared reference: a small change that removes
    the one serialization point on the hot path.
-3. Sections 3 and 4, windowed point and vector sources: they stop two
+2. Sections 3 and 4, windowed point and vector sources: they stop two
    sources from holding whole files resident.
-4. Section 5, the small items.
-5. Section 6, GPU, when a workload needs it. Nothing above depends on it.
+3. Section 5, the small items.
+4. Section 6, GPU, when a workload needs it. Nothing above depends on it.
 
-Every box in sections 1 to 6 is ticked. What remains is `OgrSrc` (section 1),
-the inference decision (section 6), section 7, section 10, section 11,
+Every box in sections 1 to 6 is ticked. What remains is the inference decision (section 6), section 7, section 10, section 11,
 section 12 and section 13.

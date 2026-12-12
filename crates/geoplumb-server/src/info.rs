@@ -5,13 +5,14 @@ use std::path::Path;
 use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Dataset;
+use geoplumb::elements::filegdb::GeometryDefinition;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
-    FeatureQuery, FlatgeobufSrc, GPX_LAYERS, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc,
-    RasterFile, RasterFileFormat, VectorTileFormat, VrtDataset, feature_tables, filegdb_layers,
-    geometry_tables, read_csv, read_filegdb_layer, read_gml, read_gpx_layer, read_kml, read_osm,
-    read_shapefile, vector_tile_layers,
+    DomainKind, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc, GPX_LAYERS, Geodatabase,
+    GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound, RasterFile,
+    RasterFileFormat, Relationship, VectorTileFormat, VrtDataset, feature_tables, geometry_tables,
+    read_csv, read_gml, read_gpx_layer, read_kml, read_osm, read_shapefile, vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -23,7 +24,7 @@ fn summary_text<'a>(
     geometry: &str,
     features: u64,
     extent: Option<Bbox>,
-    crs: Option<&Crs>,
+    crs: Option<String>,
     fields: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> String {
     let extent = match extent {
@@ -38,10 +39,7 @@ fn summary_text<'a>(
         format!("geometry: {geometry}"),
         format!("features: {features}"),
         format!("extent: {extent}"),
-        format!(
-            "crs: {}",
-            crs.map_or("none".to_string(), |crs| crs.to_string())
-        ),
+        format!("crs: {}", crs.as_deref().unwrap_or("none")),
         "fields:".to_string(),
     ];
     lines.extend(
@@ -82,7 +80,7 @@ fn layer_summary(name: &str, collection: &FeatureCollection, crs: Option<&Crs>) 
         geometry,
         collection.features.len() as u64,
         extent,
-        crs,
+        crs.map(Crs::to_string),
         fields,
     )
 }
@@ -97,11 +95,159 @@ fn ogr_layer_summary(name: &str, read: geoplumb::Result<OgrLayer>) -> String {
         read.ogr_geometry_type,
         read.collection.features.len() as u64,
         read.extent,
-        read.crs.as_ref(),
+        read.crs.as_ref().map(Crs::to_string),
         read.ogr_field_types
             .iter()
             .map(|(field, kind)| (field.as_str(), *kind)),
     )
+}
+
+fn filegdb_crs_text(geometry: &GeometryDefinition) -> Option<String> {
+    // geoplumb::Crs keeps only the horizontal part of a compound crs, so the name comes from the spatial reference
+    match geometry.crs.as_ref()?.epsg() {
+        Some(code) => Some(format!("EPSG:{code}")),
+        None => geometry.crs_name().map(str::to_string),
+    }
+}
+
+fn filegdb_table_summary(table: &FileGdbTable) -> String {
+    let geometry = table.geometry.as_ref();
+    let summary = summary_text(
+        &table.name,
+        &geometry.map_or("None".to_string(), |geometry| geometry.ogc_name()),
+        table.row_count() as u64,
+        geometry.and_then(|geometry| geometry.extent),
+        geometry.and_then(filegdb_crs_text),
+        std::iter::empty(),
+    );
+    let mut text = summary
+        .strip_suffix("fields:\n")
+        .expect("summary_text ends with the fields heading")
+        .to_string();
+    let resolution = geometry.map(|geometry| geometry.resolution);
+    let resolutions: Vec<String> = [
+        ("xy", resolution.and_then(|resolution| resolution.xy)),
+        ("z", resolution.and_then(|resolution| resolution.z)),
+        ("m", resolution.and_then(|resolution| resolution.m)),
+    ]
+    .into_iter()
+    .filter_map(|(axis, value)| Some(format!("{axis} {}", value?)))
+    .collect();
+    if !resolutions.is_empty() {
+        text += &format!("coordinate resolution: {}\n", resolutions.join(", "));
+    }
+    text += "fields:\n";
+    for field in &table.fields {
+        text += &format!("- {}: {}\n", field.name, field.ogr_type());
+        if let Some(alias) = &field.alias {
+            text += &format!("  alias: {alias}\n");
+        }
+        if let Some(domain) = &field.domain {
+            text += &format!("  domain: {domain}\n");
+        }
+        if !field.nullable {
+            text += "  nullable: false\n";
+        }
+    }
+    text
+}
+
+fn range_bound_text(bound: RangeBound) -> String {
+    match bound {
+        RangeBound::Integer(value) => value.to_string(),
+        RangeBound::Real(value) => value.to_string(),
+        RangeBound::DateTime(value) => value.to_string(),
+    }
+}
+
+fn domain_summary(domain: &FieldDomain) -> String {
+    let field_type = match domain.field_type.ogr_subtype() {
+        "None" => domain.field_type.ogr_type().to_string(),
+        subtype => format!("{}({subtype})", domain.field_type.ogr_type()),
+    };
+    let (kind, details) = match &domain.kind {
+        DomainKind::Coded(values) => (
+            "coded",
+            std::iter::once("values:".to_string())
+                .chain(values.iter().map(|value| match value.label.as_str() {
+                    "" => format!("- {}:", value.code),
+                    label => format!("- {}: {label}", value.code),
+                }))
+                .collect(),
+        ),
+        DomainKind::Range { minimum, maximum } => (
+            "range",
+            vec![
+                format!("minimum: {}", range_bound_text(*minimum)),
+                format!("maximum: {}", range_bound_text(*maximum)),
+            ],
+        ),
+    };
+    let mut lines = vec![format!("domain: {}", domain.name)];
+    if !domain.description.is_empty() {
+        lines.push(format!("description: {}", domain.description));
+    }
+    lines.extend([
+        format!("type: {kind}"),
+        format!("field type: {field_type}"),
+        format!("split policy: {}", domain.split_policy),
+        format!("merge policy: {}", domain.merge_policy),
+    ]);
+    lines.extend(details);
+    lines.join("\n") + "\n"
+}
+
+fn relationship_summary(relationship: &Relationship) -> String {
+    let mut lines = vec![
+        format!("relationship: {}", relationship.name),
+        format!("type: {}", relationship.relationship_type),
+        format!("related table type: {}", relationship.related_table_type),
+        format!("cardinality: {}", relationship.cardinality),
+        format!("left table: {}", relationship.left_table_name),
+        format!("right table: {}", relationship.right_table_name),
+        format!("left fields: {}", relationship.left_table_fields.join(", ")),
+        format!(
+            "right fields: {}",
+            relationship.right_table_fields.join(", ")
+        ),
+    ];
+    if let Some(mapping_table) = &relationship.mapping_table_name {
+        lines.extend([
+            format!("mapping table: {mapping_table}"),
+            format!(
+                "left mapping fields: {}",
+                relationship.left_mapping_table_fields.join(", ")
+            ),
+            format!(
+                "right mapping fields: {}",
+                relationship.right_mapping_table_fields.join(", ")
+            ),
+        ]);
+    }
+    for (label, text) in [
+        ("forward label", &relationship.forward_path_label),
+        ("backward label", &relationship.backward_path_label),
+    ] {
+        if !text.is_empty() {
+            lines.push(format!("{label}: {text}"));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+fn geodatabase_info(path: &Path) -> Result<String, String> {
+    let geodatabase = Geodatabase::open(path).map_err(|e| e.to_string())?;
+    let mut summaries: Vec<String> = geodatabase
+        .layers()
+        .iter()
+        .map(|layer| match geodatabase.table(layer) {
+            Ok(table) => filegdb_table_summary(&table),
+            Err(error) => format!("layer: {layer}\nerror: {error}\n"),
+        })
+        .collect();
+    summaries.extend(geodatabase.domains().iter().map(domain_summary));
+    summaries.extend(geodatabase.relationships().iter().map(relationship_summary));
+    Ok(summaries.join("\n"))
 }
 
 fn vrt_info(path: &Path) -> Result<String, String> {
@@ -174,7 +320,7 @@ fn vector_tile_info(path: &Path, format: VectorTileFormat) -> Result<String, Str
                 layer.ogr_geometry_type,
                 layer.features,
                 layer.extent,
-                Some(&Crs::web_mercator()),
+                Some(Crs::web_mercator().to_string()),
                 layer
                     .ogr_field_types
                     .iter()
@@ -202,7 +348,7 @@ fn postgis_info(connection: &str) -> Result<String, String> {
                         table.geometry_type,
                         source.features_count()?,
                         source.extent(),
-                        Some(source.crs()),
+                        Some(source.crs().to_string()),
                         source.ogr_field_types(),
                     ))
                 })
@@ -308,14 +454,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             let (collection, crs) = read_shapefile(path, None).map_err(|e| e.to_string())?;
             Ok(layer_summary(stem()?, &collection, Some(&crs)))
         }
-        (Some("gdb"), None) => {
-            let summaries: Vec<String> = filegdb_layers(path)
-                .map_err(|e| e.to_string())?
-                .iter()
-                .map(|layer| ogr_layer_summary(layer, read_filegdb_layer(path, layer)))
-                .collect();
-            Ok(summaries.join("\n"))
-        }
+        (Some("gdb"), None) => geodatabase_info(path),
         (Some("gpx"), None) => {
             let summaries: Vec<String> = GPX_LAYERS
                 .iter()
@@ -357,7 +496,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                         "Geometry",
                         layer.features.features.len() as u64,
                         geometries_extent(geometries),
-                        Some(&Crs::wgs84()),
+                        Some(Crs::wgs84().to_string()),
                         fields,
                     )
                 })
@@ -374,7 +513,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                         layer.ogr_geometry_type(),
                         file.layer(layer).features.len() as u64,
                         file.extent,
-                        Some(&Crs::wgs84()),
+                        Some(Crs::wgs84().to_string()),
                         layer.ogr_field_types(),
                     )
                 })
@@ -389,7 +528,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 source.ogr_geometry_type(),
                 source.features_count(),
                 source.extent(),
-                Some(source.crs()),
+                Some(source.crs().to_string()),
                 fields,
             ))
         }
@@ -422,7 +561,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 source.ogr_geometry_type(),
                 source.features_count(),
                 source.extent(),
-                Some(source.crs()),
+                Some(source.crs().to_string()),
                 fields,
             ))
         }

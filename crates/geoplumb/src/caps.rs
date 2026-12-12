@@ -52,6 +52,29 @@ fn is_proj_string(text: &str) -> bool {
     text.starts_with('+') || text.starts_with("proj=")
 }
 
+pub(crate) fn esri_wkt_match(
+    wkt: &str,
+    minimum_confidence: u8,
+) -> crate::error::Result<iso19111::Crs> {
+    let projicio_error = |e: projicio_core::Error| Error::Crs(e.to_string());
+    let parsed = iso19111::Crs::from_wkt(wkt).map_err(projicio_error)?;
+    if epsg_identifier(&parsed).is_some() {
+        return Ok(parsed);
+    }
+    let identified = parsed
+        .identify_in(projicio_core::operation_factory::OperationAuthority::Epsg)
+        .map_err(projicio_error)?;
+    // gdal's FindBestMatch takes the only match at the minimum confidence or more
+    let confident: Vec<_> = identified
+        .into_iter()
+        .filter(|matched| matched.confidence >= minimum_confidence)
+        .collect();
+    match <[_; 1]>::try_from(confident) {
+        Ok([only]) if epsg_identifier(&only.crs).is_some() => Ok(only.crs),
+        _ => Ok(parsed),
+    }
+}
+
 impl Crs {
     pub fn wgs84() -> Crs {
         Crs::from_epsg(4326).expect("projicio's registry holds EPSG:4326")
@@ -106,23 +129,14 @@ impl Crs {
     }
 
     pub(crate) fn from_esri_wkt(wkt: &str) -> crate::error::Result<Crs> {
-        let projicio_error = |e: projicio_core::Error| Error::Crs(e.to_string());
-        let parsed = iso19111::Crs::from_wkt(wkt).map_err(projicio_error)?;
-        if let Some(code) = epsg_identifier(&parsed) {
-            return Crs::from_epsg(code);
-        }
-        let identified = parsed
-            .identify_in(projicio_core::operation_factory::OperationAuthority::Epsg)
-            .map_err(projicio_error)?;
-        // gdal's FindBestMatch takes the only match at confidence 90 or more
-        let confident: Vec<_> = identified.iter().filter(|m| m.confidence >= 90).collect();
-        let code = match confident.as_slice() {
-            [only] => epsg_identifier(&only.crs),
-            _ => None,
-        };
-        match code {
+        // gdal's FindBestMatch takes confidence 90 when not told otherwise
+        Crs::from_identified(&esri_wkt_match(wkt, 90)?)
+    }
+
+    pub(crate) fn from_identified(crs: &iso19111::Crs) -> crate::error::Result<Crs> {
+        match epsg_identifier(crs) {
             Some(code) => Crs::from_epsg(code),
-            None => Crs::without_epsg(&parsed),
+            None => Crs::without_epsg(crs),
         }
     }
 

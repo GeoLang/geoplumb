@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use geoplumb::elements::{GpkgSrc, write_geopackage};
+use geoplumb::elements::{GpkgSrc, feature_tables, write_geopackage};
 use geoplumb::{Bbox, Crs, Source, VectorFeature, WindowReq};
 use geoplumb_server::ExportQuery;
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
@@ -1391,4 +1391,78 @@ async fn chips_refuse_a_directory_that_holds_files() {
         .err()
         .unwrap();
     assert!(message.contains("not empty"), "{message}");
+}
+
+#[test]
+fn geoplumb_info_prints_geodatabase_domains_relationships_and_measured_layers() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/filegdb_fixture");
+    let items = geoplumb(&["info", fixtures.join("items.gdb").to_str().unwrap()]);
+    assert!(items.status.success(), "{}", stderr(&items));
+    let items = String::from_utf8_lossy(&items.stdout);
+    for block in [
+        "- small: Integer(Int16)\n  domain: small_codes\n",
+        "domain: small_codes\n\
+         description: small integers\n\
+         type: coded\n\
+         field type: Integer(Int16)\n\
+         split policy: default value\n\
+         merge policy: default value\n\
+         values:\n\
+         - -1: Unknown\n\
+         - 0: None\n",
+        "domain: height_range\n\
+         description: height in metres\n\
+         type: range\n\
+         field type: Integer\n\
+         split policy: default value\n\
+         merge policy: default value\n\
+         minimum: 0\n\
+         maximum: 500\n",
+        "relationship: parcel_surveys\n\
+         type: association\n\
+         related table type: features\n\
+         cardinality: many to many\n\
+         left table: parcels\n\
+         right table: surveys\n\
+         left fields: OBJECTID\n\
+         right fields: OBJECTID\n\
+         mapping table: parcel_surveys\n\
+         left mapping fields: origin_fk\n\
+         right mapping fields: destination_fk\n\
+         backward label: surveyed parcels\n",
+    ] {
+        assert!(items.contains(block), "{block}\nnot in\n{items}");
+    }
+
+    let curves = geoplumb(&["info", fixtures.join("curves.gdb").to_str().unwrap()]);
+    assert!(curves.status.success(), "{}", stderr(&curves));
+    let curves = String::from_utf8_lossy(&curves.stdout);
+    let measured = "layer: arcs_zm\n\
+                    geometry: MultiLineStringZM\n\
+                    features: 1\n";
+    assert!(curves.contains(measured), "{curves}");
+    assert!(
+        curves.contains("coordinate resolution: xy 0.0001, z 0.0001, m 0.0001\n"),
+        "{curves}"
+    );
+}
+
+#[test]
+fn geoplumb_convert_copies_each_geodatabase_layer_into_a_geopackage() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/filegdb_fixture/fixture.gdb");
+    let output = dir.path().join("fixture.gpkg");
+    let converted = geoplumb(&[
+        "convert",
+        fixture.to_str().unwrap(),
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    assert!(converted.status.success(), "{}", stderr(&converted));
+    assert_eq!(
+        String::from_utf8_lossy(&converted.stdout),
+        "parcels: 3 features\nroads: 1 features\n"
+    );
+    assert_eq!(feature_tables(&output).unwrap(), ["parcels", "roads"]);
 }

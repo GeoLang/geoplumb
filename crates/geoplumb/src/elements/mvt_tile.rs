@@ -7,6 +7,7 @@ use topoi_core::{
     clip_linestring_rect, intersection,
 };
 
+use super::ogr_text::printf_g;
 use super::vector::OgrFieldType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,7 +634,8 @@ fn field_value(kind: OgrFieldType, value: &TileValue) -> Value {
         OgrFieldType::String => Value::String(match value {
             TileValue::String(text) => text.clone(),
             TileValue::Integer(integer) => integer.to_string(),
-            TileValue::Float32(real) | TileValue::Float64(real) => printf_g16(*real),
+            // gdal's SetField writes a real into a string field with printf %.16g
+            TileValue::Float32(real) | TileValue::Float64(real) => printf_g(*real, 16),
             TileValue::Boolean(flag) => i32::from(*flag).to_string(),
         }),
         OgrFieldType::Integer => Value::from(clamp_32(integer(value))),
@@ -700,48 +702,9 @@ fn boolean_text(text: &str) -> bool {
     }
 }
 
-fn printf_g16(value: f64) -> String {
-    // gdal's SetField writes a real into a string field with printf %.16g
-    if value == 0.0 || !value.is_finite() {
-        return match value {
-            v if v.is_nan() => "nan".into(),
-            v if v == f64::INFINITY => "inf".into(),
-            v if v == f64::NEG_INFINITY => "-inf".into(),
-            v if v.is_sign_negative() => "-0".into(),
-            _ => "0".into(),
-        };
-    }
-    let scientific = format!("{value:.15e}");
-    let (mantissa, exponent) = scientific.split_once('e').expect("rust writes an exponent");
-    let exponent: i32 = exponent.parse().expect("rust writes an integer exponent");
-    let trim = |digits: String| match digits.contains('.') {
-        true => digits
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string(),
-        false => digits,
-    };
-    if !(-4..16).contains(&exponent) {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        return format!("{}e{sign}{:02}", trim(mantissa.to_string()), exponent.abs());
-    }
-    let decimals = usize::try_from(15 - exponent).expect("the exponent is below 16");
-    trim(format!("{value:.decimals$}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_printf_g16_matches_c() {
-        assert_eq!(printf_g16(0.1), "0.1");
-        assert_eq!(printf_g16(1.0 / 3.0), "0.3333333333333333");
-        assert_eq!(printf_g16(1e16), "1e+16");
-        assert_eq!(printf_g16(123456789.5), "123456789.5");
-        assert_eq!(printf_g16(0.00001234), "1.234e-05");
-        assert_eq!(printf_g16(-2.5), "-2.5");
-    }
 
     #[test]
     fn test_ring_winding_splits_polygons_and_holes() {

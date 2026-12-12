@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
-use projicio_core::iso19111::{WktDialect, WktLayout};
+use projicio_core::iso19111::{self, WktDialect, WktLayout};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 
 use super::file_stamp;
+use super::filegdb::{CoordinateResolution, Geometry, Shape, ogc_camel_name};
+use super::ogr_text::printf_g;
 use super::vector::{geometry_envelope, window_fragments};
 use crate::caps::{
     CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern, epsg_identifier,
@@ -261,18 +263,29 @@ fn quote_identifier(identifier: &str) -> std::result::Result<String, String> {
 }
 
 fn srs_crs(connection: &Connection, srs_id: i64) -> std::result::Result<Crs, String> {
-    let row: Option<(String, i64, String)> = connection
+    // gdal's GetSpatialRef reads definition_12_063 where the table has it and it is not undefined
+    let wkt2 = if has_wkt2_column(connection)? {
+        "definition_12_063"
+    } else {
+        "NULL"
+    };
+    let row: Option<(String, i64, String, Option<String>)> = connection
         .query_row(
-            "SELECT organization, organization_coordsys_id, definition FROM gpkg_spatial_ref_sys \
-             WHERE srs_id = ?1",
+            &format!(
+                "SELECT organization, organization_coordsys_id, definition, {wkt2} \
+                 FROM gpkg_spatial_ref_sys WHERE srs_id = ?1"
+            ),
             [srs_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((organization, code, definition)) = row else {
+    let Some((organization, code, definition, wkt2_definition)) = row else {
         return Err("gpkg_spatial_ref_sys has no row for it".into());
     };
+    let definition = wkt2_definition
+        .filter(|wkt2| !wkt2.eq_ignore_ascii_case("undefined"))
+        .unwrap_or(definition);
     authority_or_definition_crs(Some(&organization), Some(code), srs_id, &definition)
 }
 
@@ -585,7 +598,12 @@ fn geometry_type_name(geometry: &FeatureGeometry) -> &'static str {
     }
 }
 
-fn rtree_triggers(table: &str, rtree: &str) -> std::result::Result<String, String> {
+fn rtree_triggers(
+    table: &str,
+    rtree: &str,
+    key_column: &str,
+    geometry_column: &str,
+) -> std::result::Result<String, String> {
     let trigger = |suffix: &str| quote_identifier(&format!("{rtree}_{suffix}"));
     let (insert, update6, update7, update2, update5, update4, delete) = (
         trigger("insert")?,
@@ -598,8 +616,8 @@ fn rtree_triggers(table: &str, rtree: &str) -> std::result::Result<String, Strin
     );
     let quoted_table = quote_identifier(table)?;
     let quoted_rtree = quote_identifier(rtree)?;
-    let geometry = format!("\"{GEOMETRY_COLUMN}\"");
-    let key = format!("\"{PRIMARY_KEY}\"");
+    let geometry = quote_identifier(geometry_column)?;
+    let key = quote_identifier(key_column)?;
     let bounds = format!(
         "ST_MinX(NEW.{geometry}), ST_MaxX(NEW.{geometry}), ST_MinY(NEW.{geometry}), ST_MaxY(NEW.{geometry})"
     );
@@ -632,13 +650,11 @@ fn rtree_triggers(table: &str, rtree: &str) -> std::result::Result<String, Strin
     ))
 }
 
-fn register_epsg_srs(
+fn registered_epsg_srs(
     connection: &Connection,
-    crs: &Crs,
     srs_id: i32,
-    srs_name: &str,
-    definition: &str,
-) -> std::result::Result<(), String> {
+    name: &str,
+) -> std::result::Result<bool, String> {
     let registered: Option<(String, i64)> = connection
         .query_row(
             "SELECT organization, organization_coordsys_id FROM gpkg_spatial_ref_sys \
@@ -649,21 +665,14 @@ fn register_epsg_srs(
         .optional()
         .map_err(|e| e.to_string())?;
     match registered {
-        None => connection
-            .execute(
-                "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
-                 organization_coordsys_id, definition) VALUES (?1, ?2, 'EPSG', ?2, ?3)",
-                rusqlite::params![srs_name, srs_id, definition],
-            )
-            .map(drop)
-            .map_err(|e| e.to_string()),
+        None => Ok(false),
         Some((organization, code))
             if organization.eq_ignore_ascii_case("EPSG") && code == i64::from(srs_id) =>
         {
-            Ok(())
+            Ok(true)
         }
         Some((organization, code)) => Err(format!(
-            "gpkg_spatial_ref_sys gives srs_id {srs_id} to {organization} {code}, not to {crs}"
+            "gpkg_spatial_ref_sys gives srs_id {srs_id} to {organization} {code}, not to {name}"
         )),
     }
 }
@@ -671,44 +680,19 @@ fn register_epsg_srs(
 // gdal's GetSrsId numbers a crs with no authority code from here up
 const FIRST_CUSTOM_SRS_ID: i32 = 100000;
 
-fn register_custom_srs(
-    connection: &Connection,
-    srs_name: &str,
-    definition: &str,
-) -> std::result::Result<i32, String> {
-    let sql_error = |e: rusqlite::Error| e.to_string();
-    // gdal's GetSrsId reuses a row with the same definition before it adds one
-    let registered: Option<i32> = connection
-        .query_row(
-            "SELECT srs_id FROM gpkg_spatial_ref_sys WHERE definition = ?1",
-            [definition],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql_error)?;
-    if let Some(srs_id) = registered {
-        return Ok(srs_id);
-    }
+fn next_custom_srs_id(connection: &Connection) -> std::result::Result<i32, String> {
     let highest: Option<i32> = connection
         .query_row("SELECT MAX(srs_id) FROM gpkg_spatial_ref_sys", [], |row| {
             row.get(0)
         })
-        .map_err(sql_error)?;
-    let srs_id = match highest {
-        None => FIRST_CUSTOM_SRS_ID,
-        Some(highest) => highest
+        .map_err(|e| e.to_string())?;
+    match highest {
+        None => Ok(FIRST_CUSTOM_SRS_ID),
+        Some(highest) => Ok(highest
             .checked_add(1)
             .ok_or_else(|| format!("gpkg_spatial_ref_sys already uses srs_id {highest}"))?
-            .max(FIRST_CUSTOM_SRS_ID),
-    };
-    connection
-        .execute(
-            "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
-             organization_coordsys_id, definition) VALUES (?1, ?2, 'NONE', ?2, ?3)",
-            rusqlite::params![srs_name, srs_id, definition],
-        )
-        .map_err(sql_error)?;
-    Ok(srs_id)
+            .max(FIRST_CUSTOM_SRS_ID)),
+    }
 }
 
 fn table_exists(connection: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -734,6 +718,11 @@ fn require_geopackage_tables(connection: &Connection) -> std::result::Result<(),
     Ok(())
 }
 
+fn has_metadata_tables(connection: &Connection) -> rusqlite::Result<bool> {
+    Ok(table_exists(connection, "gpkg_metadata")?
+        && table_exists(connection, "gpkg_metadata_reference")?)
+}
+
 fn drop_feature_layer(connection: &Connection, table: &str) -> std::result::Result<(), String> {
     let sql_error = |e: rusqlite::Error| e.to_string();
     // sqlite matches table names ignoring ascii case
@@ -748,7 +737,7 @@ fn drop_feature_layer(connection: &Connection, table: &str) -> std::result::Resu
     let Some((layer, data_type)) = layer else {
         return Ok(());
     };
-    if data_type != "features" {
+    if data_type != "features" && data_type != "attributes" {
         return Err(format!(
             "{layer} is a {data_type} table, which a feature layer cannot replace"
         ));
@@ -778,6 +767,36 @@ fn drop_feature_layer(connection: &Connection, table: &str) -> std::result::Resu
                 .map_err(sql_error)?;
         }
     }
+    if has_metadata_tables(connection).map_err(sql_error)? {
+        // gdal's DeleteLayer keeps the metadata rows that another table also references
+        let unshared: Vec<i64> = connection
+            .prepare(
+                "SELECT id FROM gpkg_metadata WHERE id IN (SELECT DISTINCT md_file_id FROM \
+                 gpkg_metadata_reference WHERE lower(table_name) = lower(?1) AND md_parent_id \
+                 IS NULL) AND id NOT IN (SELECT DISTINCT md_file_id FROM gpkg_metadata_reference \
+                 WHERE md_file_id IN (SELECT DISTINCT md_file_id FROM gpkg_metadata_reference \
+                 WHERE lower(table_name) = lower(?1) AND md_parent_id IS NULL) AND \
+                 lower(table_name) <> lower(?1))",
+            )
+            .and_then(|mut select| {
+                select
+                    .query_map([&layer], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .map_err(sql_error)?;
+        // rusqlite's bundled sqlite enforces the foreign key from gpkg_metadata_reference to gpkg_metadata
+        connection
+            .execute(
+                "DELETE FROM gpkg_metadata_reference WHERE lower(table_name) = lower(?1)",
+                [&layer],
+            )
+            .map_err(sql_error)?;
+        for id in unshared {
+            connection
+                .execute("DELETE FROM gpkg_metadata WHERE id = ?1", [id])
+                .map_err(sql_error)?;
+        }
+    }
     // sqlite drops a table's triggers along with it
     connection
         .execute_batch(&format!("DROP TABLE {};", quote_identifier(&layer)?))
@@ -791,93 +810,546 @@ fn drop_feature_layer(connection: &Connection, table: &str) -> std::result::Resu
     Ok(())
 }
 
-pub fn write_geopackage(
-    path: &Path,
-    table: &str,
-    features: &[VectorFeature],
-    crs: &Crs,
-) -> Result<()> {
-    let write_error = |message: String| Error::Write(format!("{}: {message}", path.display()));
-    let sql_error = |e: rusqlite::Error| write_error(e.to_string());
-    let columns = property_columns(features).map_err(write_error)?;
-    let missing_definition = |e: projicio_core::Error| {
-        write_error(format!(
-            "no well-known text for {crs}, which gpkg_spatial_ref_sys needs: {e}"
-        ))
+pub(crate) struct GeometryColumn<'a> {
+    pub name: &'a str,
+    pub type_name: &'a str,
+    pub has_z: bool,
+    pub has_m: bool,
+    pub not_null: bool,
+    pub crs: Option<&'a iso19111::Crs>,
+    pub resolution: CoordinateResolution,
+}
+
+pub(crate) struct Column {
+    pub name: String,
+    pub sql_type: String,
+    pub not_null: bool,
+}
+
+pub(crate) struct TableDefinition<'a> {
+    pub name: &'a str,
+    pub fid_column: &'a str,
+    pub geometry: Option<GeometryColumn<'a>>,
+    pub columns: Vec<Column>,
+}
+
+pub(crate) enum GeometryValue<'a> {
+    Feature(&'a FeatureGeometry),
+    Shape(Shape),
+}
+
+pub(crate) fn ogc_type_name(ogr_name: &str) -> String {
+    ogc_camel_name(ogr_name).to_ascii_uppercase()
+}
+
+fn shape_type_names(geometry: &Geometry, names: &mut Vec<String>) {
+    names.push(ogc_type_name(geometry.ogr_name()));
+    // gdal's CreateGeometryExtensionIfNecessary descends into geometry collections only
+    if let Geometry::MultiCurve(members)
+    | Geometry::MultiSurface(members)
+    | Geometry::GeometryCollection(members) = geometry
+    {
+        for member in members {
+            shape_type_names(member, names);
+        }
+    }
+}
+
+fn shape_blob(shape: &Shape, srs_id: i32) -> Vec<u8> {
+    // gdal's GPkgGeometryFromOGR: little endian header, no envelope on a point, x y z envelope when the shape has z
+    let envelope = shape.envelope();
+    let point = matches!(shape.geometry, Geometry::Point(_));
+    let envelope_kind: u8 = match (&envelope, point, shape.has_z) {
+        (None, _, _) | (_, true, _) => 0,
+        (Some(_), false, true) => 2,
+        (Some(_), false, false) => 1,
     };
+    let empty_flag: u8 = if envelope.is_none() { 1 << 4 } else { 0 };
+    let mut blob = vec![0x47, 0x50, 0, empty_flag | (envelope_kind << 1) | 1];
+    blob.extend(srs_id.to_le_bytes());
+    if let (Some(envelope), 1 | 2) = (envelope, envelope_kind) {
+        for bound in [
+            envelope.min_x,
+            envelope.max_x,
+            envelope.min_y,
+            envelope.max_y,
+        ] {
+            blob.extend(bound.to_le_bytes());
+        }
+        if envelope_kind == 2 {
+            blob.extend(envelope.min_z.to_le_bytes());
+            blob.extend(envelope.max_z.to_le_bytes());
+        }
+    }
+    blob.extend(shape.to_iso_wkb());
+    blob
+}
+
+impl GeometryValue<'_> {
+    fn blob(&self, srs_id: i32) -> Vec<u8> {
+        match self {
+            GeometryValue::Feature(geometry) => {
+                topoi_core::write_geopackage_geometry(geometry, srs_id)
+            }
+            GeometryValue::Shape(shape) => shape_blob(shape, srs_id),
+        }
+    }
+
+    fn envelope(&self) -> Option<Bbox> {
+        match self {
+            GeometryValue::Feature(geometry) => {
+                let envelope = geometry_envelope(geometry);
+                // geometry_envelope gives an empty geometry an infinite envelope
+                envelope.min_x.is_finite().then_some(Bbox {
+                    min_x: envelope.min_x,
+                    min_y: envelope.min_y,
+                    max_x: envelope.max_x,
+                    max_y: envelope.max_y,
+                })
+            }
+            GeometryValue::Shape(shape) => shape.envelope().map(|envelope| Bbox {
+                min_x: envelope.min_x,
+                min_y: envelope.min_y,
+                max_x: envelope.max_x,
+                max_y: envelope.max_y,
+            }),
+        }
+    }
+
+    fn type_names(&self) -> Vec<String> {
+        match self {
+            GeometryValue::Feature(geometry) => vec![geometry_type_name(geometry).to_string()],
+            GeometryValue::Shape(shape) => {
+                let mut names = Vec::new();
+                shape_type_names(&shape.geometry, &mut names);
+                names
+            }
+        }
+    }
+}
+
+pub(crate) struct TableRow<'a> {
+    pub fid: Option<i64>,
+    pub geometry: Option<GeometryValue<'a>>,
+    pub values: Vec<rusqlite::types::Value>,
+}
+
+struct SrsRegistration {
+    epsg_srs_id: Option<i32>,
+    reference: iso19111::Crs,
+    wkt1: Option<String>,
+}
+
+fn srs_registration(crs: &iso19111::Crs) -> std::result::Result<SrsRegistration, String> {
+    let missing_definition =
+        |e: projicio_core::Error| format!("no definition for {}: {e}", crs.name());
     // gdal's GetSrsId runs AutoIdentifyEPSG on a crs without an authority, and imports a code it finds from EPSG
-    let from_epsg = |code: u32| {
-        create_coordinate_reference_system(code)
-            .map(|reference_system| (Some(code), reference_system))
-            .map_err(missing_definition)
-    };
-    let (srs_code, reference_system) = match crs.epsg() {
-        Some(code) => from_epsg(code)?,
+    let code = match epsg_identifier(crs) {
+        Some(code) => code,
         None => {
-            let identified = crs
-                .projicio()?
-                .auto_identify_epsg()
-                .map_err(missing_definition)?;
+            let identified = crs.auto_identify_epsg().map_err(missing_definition)?;
             match epsg_identifier(&identified) {
-                Some(code) => from_epsg(code)?,
-                None => (None, identified),
+                Some(code) => code,
+                None => {
+                    return Ok(SrsRegistration {
+                        epsg_srs_id: None,
+                        wkt1: wkt1_definition(&identified)?,
+                        reference: identified,
+                    });
+                }
             }
         }
     };
-    let epsg_srs_id = srs_code
-        .map(|code| {
+    let reference = create_coordinate_reference_system(code).map_err(missing_definition)?;
+    Ok(SrsRegistration {
+        epsg_srs_id: Some(
             i32::try_from(code)
-                .map_err(|_| write_error(format!("{crs} does not fit a geopackage srs_id")))
-        })
-        .transpose()?;
-    let definition = reference_system
+                .map_err(|_| format!("EPSG:{code} does not fit a geopackage srs_id"))?,
+        ),
+        wkt1: wkt1_definition(&reference)?,
+        reference,
+    })
+}
+
+fn wkt1_definition(reference: &iso19111::Crs) -> std::result::Result<Option<String>, String> {
+    // gdal's GetSrsId writes no WKT1 for a geographic crs with three axes, which a compound crs over a geographic one is, nor for a derived geographic crs
+    let geographic_with_three_axes = match reference {
+        iso19111::Crs::Compound(compound) => {
+            matches!(
+                compound.components.first(),
+                Some(iso19111::Crs::Geographic(_))
+            )
+        }
+        iso19111::Crs::Geographic(geographic) => geographic.coordinate_system.axes.len() == 3,
+        _ => false,
+    };
+    if geographic_with_three_axes || matches!(reference, iso19111::Crs::DerivedGeographic(_)) {
+        return Ok(None);
+    }
+    reference
         .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
-        .map_err(missing_definition)?;
+        .map(Some)
+        .map_err(|e| format!("no WKT1 for {}: {e}", reference.name()))
+}
+
+fn wkt2_definition(
+    reference: &iso19111::Crs,
+    dialect: WktDialect,
+) -> std::result::Result<String, String> {
+    reference
+        .to_wkt_with_axes(dialect, WktLayout::SingleLine)
+        .map_err(|e| format!("no WKT2 for {}: {e}", reference.name()))
+}
+
+fn has_wkt2_column(connection: &Connection) -> std::result::Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('gpkg_spatial_ref_sys') \
+             WHERE name = 'definition_12_063')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+}
+
+fn add_wkt2_column(connection: &Connection) -> std::result::Result<(), String> {
+    // gdal's ConvertGpkgSpatialRefSysToExtensionWkt2 rebuilds the table, giving each epsg row the WKT2 2015 of its definition and every other row undefined
+    let sql_error = |e: rusqlite::Error| e.to_string();
+    let rows: Vec<(String, i64, String, i64, String, Option<String>)> = connection
+        .prepare(
+            "SELECT srs_name, srs_id, organization, organization_coordsys_id, definition, \
+             description FROM gpkg_spatial_ref_sys",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                })?
+                .collect()
+        })
+        .map_err(sql_error)?;
+    connection
+        .execute_batch(
+            "CREATE TABLE gpkg_spatial_ref_sys_temp (srs_name TEXT NOT NULL, \
+             srs_id INTEGER NOT NULL PRIMARY KEY, organization TEXT NOT NULL, \
+             organization_coordsys_id INTEGER NOT NULL, definition TEXT NOT NULL, \
+             description TEXT, definition_12_063 TEXT NOT NULL, epoch DOUBLE);",
+        )
+        .map_err(sql_error)?;
+    for (name, srs_id, organization, code, definition, description) in rows {
+        let reference = match u32::try_from(code) {
+            Ok(code) if organization.eq_ignore_ascii_case("EPSG") => match definition.as_str() {
+                "undefined" => create_coordinate_reference_system(code).ok(),
+                wkt => iso19111::Crs::from_wkt(wkt).ok(),
+            },
+            _ => None,
+        };
+        let wkt2 = match reference {
+            Some(reference) => wkt2_definition(&reference, WktDialect::Wkt2_2015)?,
+            None => "undefined".to_string(),
+        };
+        connection
+            .execute(
+                "INSERT INTO gpkg_spatial_ref_sys_temp (srs_name, srs_id, organization, \
+                 organization_coordsys_id, definition, description, definition_12_063) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    name,
+                    srs_id,
+                    organization,
+                    code,
+                    definition,
+                    description,
+                    wkt2
+                ],
+            )
+            .map_err(sql_error)?;
+    }
+    connection
+        .execute_batch(
+            "DROP TABLE gpkg_spatial_ref_sys;
+             ALTER TABLE gpkg_spatial_ref_sys_temp RENAME TO gpkg_spatial_ref_sys;
+             INSERT INTO gpkg_extensions (table_name, column_name, extension_name, definition, \
+             scope) VALUES ('gpkg_spatial_ref_sys', 'definition_12_063', 'gpkg_crs_wkt_1_1', \
+             'http://www.geopackage.org/spec120/#extension_crs_wkt', 'read-write'), \
+             ('gpkg_spatial_ref_sys', 'epoch', 'gpkg_crs_wkt_1_1', \
+             'http://www.geopackage.org/spec/#extension_crs_wkt', 'read-write');",
+        )
+        .map_err(sql_error)
+}
+
+fn register_srs(
+    connection: &Connection,
+    registration: SrsRegistration,
+) -> std::result::Result<i32, String> {
+    let SrsRegistration {
+        epsg_srs_id,
+        reference,
+        wkt1,
+    } = registration;
+    let name = reference.name();
+    if let Some(srs_id) = epsg_srs_id
+        && registered_epsg_srs(connection, srs_id, name)?
+    {
+        return Ok(srs_id);
+    }
+    let mut has_wkt2 = has_wkt2_column(connection)?;
+    let wkt2_2015 = wkt2_definition(&reference, WktDialect::Wkt2_2015)?;
+    if epsg_srs_id.is_none() {
+        // gdal's GetSrsId reuses a row with the same definition before it adds one
+        let registered: Option<i32> = if has_wkt2 {
+            let wkt2_2019 = wkt2_definition(&reference, WktDialect::Wkt2_2019)?;
+            connection
+                .query_row(
+                    "SELECT srs_id FROM gpkg_spatial_ref_sys WHERE definition = ?1 \
+                     OR definition_12_063 IN (?2, ?3)",
+                    rusqlite::params![wkt1, wkt2_2015, wkt2_2019],
+                    |row| row.get(0),
+                )
+                .optional()
+        } else {
+            connection
+                .query_row(
+                    "SELECT srs_id FROM gpkg_spatial_ref_sys WHERE definition = ?1",
+                    [&wkt1],
+                    |row| row.get(0),
+                )
+                .optional()
+        }
+        .map_err(|e| e.to_string())?;
+        if let Some(srs_id) = registered {
+            return Ok(srs_id);
+        }
+    }
+    if !has_wkt2 && wkt1.is_none() {
+        add_wkt2_column(connection)?;
+        has_wkt2 = true;
+    }
+    let (srs_id, organization) = match epsg_srs_id {
+        Some(srs_id) => (srs_id, "EPSG"),
+        None => (next_custom_srs_id(connection)?, "NONE"),
+    };
+    let definition = wkt1.unwrap_or_else(|| "undefined".to_string());
+    let inserted = if has_wkt2 {
+        connection.execute(
+            "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
+             organization_coordsys_id, definition, definition_12_063) \
+             VALUES (?1, ?2, ?3, ?2, ?4, ?5)",
+            rusqlite::params![name, srs_id, organization, definition, wkt2_2015],
+        )
+    } else {
+        connection.execute(
+            "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
+             organization_coordsys_id, definition) VALUES (?1, ?2, ?3, ?2, ?4)",
+            rusqlite::params![name, srs_id, organization, definition],
+        )
+    };
+    inserted.map_err(|e| e.to_string())?;
+    Ok(srs_id)
+}
+
+// gdal's GetSrsId gives a layer without a crs this row, one below its first custom srs_id
+const UNDEFINED_SRS_ID: i32 = FIRST_CUSTOM_SRS_ID - 1;
+
+fn register_undefined_srs(connection: &Connection) -> std::result::Result<i32, String> {
+    let registered: Option<i32> = connection
+        .query_row(
+            "SELECT srs_id FROM gpkg_spatial_ref_sys WHERE srs_name = 'Undefined SRS' \
+             AND organization = 'GDAL'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(srs_id) = registered {
+        return Ok(srs_id);
+    }
+    let wkt1 = "LOCAL_CS[\"Undefined SRS\",LOCAL_DATUM[\"unknown\",32767],UNIT[\"unknown\",0],\
+                AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]";
+    let inserted = if has_wkt2_column(connection)? {
+        connection.execute(
+            "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
+             organization_coordsys_id, definition, definition_12_063, description) VALUES \
+             ('Undefined SRS', ?1, 'GDAL', ?1, ?2, 'ENGCRS[\"Undefined SRS\",EDATUM[\"unknown\"],\
+             CS[Cartesian,2],AXIS[\"easting\",east,ORDER[1],LENGTHUNIT[\"unknown\",0]],\
+             AXIS[\"northing\",north,ORDER[2],LENGTHUNIT[\"unknown\",0]]]', \
+             'Custom undefined coordinate reference system')",
+            rusqlite::params![UNDEFINED_SRS_ID, wkt1],
+        )
+    } else {
+        connection.execute(
+            "INSERT INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, \
+             organization_coordsys_id, definition, description) VALUES ('Undefined SRS', ?1, \
+             'GDAL', ?1, ?2, 'Custom undefined coordinate reference system')",
+            rusqlite::params![UNDEFINED_SRS_ID, wkt1],
+        )
+    };
+    inserted.map_err(|e| e.to_string())?;
+    Ok(UNDEFINED_SRS_ID)
+}
+
+// the geometry types of the geopackage core, which need no gpkg_extensions row
+const CORE_GEOMETRY_TYPE_NAMES: [&str; 8] = [
+    "GEOMETRY",
+    "POINT",
+    "LINESTRING",
+    "POLYGON",
+    "MULTIPOINT",
+    "MULTILINESTRING",
+    "MULTIPOLYGON",
+    "GEOMETRYCOLLECTION",
+];
+
+fn register_geometry_type_extension(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    type_name: &str,
+) -> rusqlite::Result<()> {
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO gpkg_extensions (table_name, column_name, extension_name, \
+             definition, scope) VALUES (?1, ?2, 'gpkg_geom_' || ?3, \
+             'http://www.geopackage.org/spec120/#extension_geometry_types', 'read-write')",
+            rusqlite::params![table, column, type_name],
+        )
+        .map(drop)
+}
+
+// gdal's CreateMetadataTables, which adds the spec's triggers only under CREATE_TRIGGERS=YES
+const METADATA_TABLES_WITH_EXTENSIONS: &str = "
+    CREATE TABLE gpkg_metadata (
+        id INTEGER CONSTRAINT m_pk PRIMARY KEY ASC NOT NULL,
+        md_scope TEXT NOT NULL DEFAULT 'dataset',
+        md_standard_uri TEXT NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT 'text/xml',
+        metadata TEXT NOT NULL DEFAULT '');
+    CREATE TABLE gpkg_metadata_reference (
+        reference_scope TEXT NOT NULL,
+        table_name TEXT,
+        column_name TEXT,
+        row_id_value INTEGER,
+        timestamp DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        md_file_id INTEGER NOT NULL,
+        md_parent_id INTEGER,
+        CONSTRAINT crmr_mfi_fk FOREIGN KEY (md_file_id) REFERENCES gpkg_metadata(id),
+        CONSTRAINT crmr_mpi_fk FOREIGN KEY (md_parent_id) REFERENCES gpkg_metadata(id));
+    INSERT INTO gpkg_extensions (table_name, column_name, extension_name, definition, scope)
+        VALUES ('gpkg_metadata', NULL, 'gpkg_metadata',
+            'http://www.geopackage.org/spec120/#extension_metadata', 'read-write');
+    INSERT INTO gpkg_extensions (table_name, column_name, extension_name, definition, scope)
+        VALUES ('gpkg_metadata_reference', NULL, 'gpkg_metadata',
+            'http://www.geopackage.org/spec120/#extension_metadata', 'read-write');";
+
+fn register_coordinate_resolution(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    resolution: CoordinateResolution,
+) -> rusqlite::Result<()> {
+    let attributes: String = [
+        ("xy_resolution", resolution.xy),
+        ("z_resolution", resolution.z),
+        ("m_resolution", resolution.m),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some(format!(" {name}=\"{}\"", printf_g(value?, 6))))
+    .collect();
+    if attributes.is_empty() {
+        return Ok(());
+    }
+    if !has_metadata_tables(connection)? {
+        connection.execute_batch(METADATA_TABLES_WITH_EXTENSIONS)?;
+    }
+    // gdal's SetCreationParameters writes this element, with two spaces after its name
+    let metadata = format!(
+        "<CoordinatePrecision {attributes} discard_coord_lsb=\"false\" \
+         undo_discard_coord_lsb_on_reading=\"false\" />"
+    );
+    connection.execute(
+        "INSERT INTO gpkg_metadata (md_scope, md_standard_uri, mime_type, metadata) \
+         VALUES ('dataset', 'http://gdal.org', 'text/xml', ?1)",
+        [metadata],
+    )?;
+    connection.execute(
+        "INSERT INTO gpkg_metadata_reference (reference_scope, table_name, column_name, \
+         timestamp, md_file_id) VALUES ('column', ?1, ?2, \
+         strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?3)",
+        rusqlite::params![table, column, connection.last_insert_rowid()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_table<'a>(
+    path: &Path,
+    table: &TableDefinition,
+    rows: impl Iterator<Item = Result<TableRow<'a>>>,
+) -> Result<u64> {
+    let write_error = |message: String| Error::Write(format!("{}: {message}", path.display()));
+    let sql_error = |e: rusqlite::Error| write_error(e.to_string());
+    let registration = table
+        .geometry
+        .as_ref()
+        .and_then(|geometry| geometry.crs)
+        .map(srs_registration)
+        .transpose()
+        .map_err(write_error)?;
     let wgs84_definition = create_coordinate_reference_system(4326)
         .and_then(|wgs84| wgs84.to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine))
         .map_err(|e| write_error(format!("no well-known text for EPSG:4326: {e}")))?;
-    let mut kinds = features.iter().map(|f| geometry_type_name(&f.geometry));
-    let geometry_type = match kinds.next() {
-        Some(first) if kinds.all(|kind| kind == first) => first,
-        _ => "GEOMETRY",
-    };
-    let envelopes: Vec<_> = features
-        .iter()
-        .map(|f| geometry_envelope(&f.geometry))
-        .collect();
-    // geometry_envelope gives an empty geometry an infinite envelope
-    let extent = envelopes
-        .iter()
-        .filter(|e| e.min_x.is_finite())
-        .copied()
-        .reduce(|a, b| a.union(&b));
 
-    let rtree = format!("rtree_{table}_{GEOMETRY_COLUMN}");
-    let quoted_table = quote_identifier(table).map_err(write_error)?;
-    let quoted_rtree = quote_identifier(&rtree).map_err(write_error)?;
-    let column_names: Vec<String> = columns
-        .iter()
-        .map(|(name, _)| quote_identifier(name))
-        .collect::<std::result::Result<_, _>>()
-        .map_err(write_error)?;
-    let column_definitions: String = column_names
-        .iter()
-        .zip(&columns)
-        .map(|(name, (_, kind))| format!(", {name} {}", kind.sql_name()))
-        .collect();
-    let insert_feature = format!(
-        "INSERT INTO {quoted_table} (\"{GEOMETRY_COLUMN}\"{}) VALUES (?1{})",
-        column_names
-            .iter()
-            .map(|name| format!(", {name}"))
-            .collect::<String>(),
-        (0..columns.len())
-            .map(|i| format!(", ?{}", i + 2))
-            .collect::<String>(),
+    let quoted_table = quote_identifier(table.name).map_err(write_error)?;
+    let quoted_fid = quote_identifier(table.fid_column).map_err(write_error)?;
+    let mut inserted_columns = vec![quoted_fid.clone()];
+    let mut column_definitions = vec![format!(
+        "{quoted_fid} INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL"
+    )];
+    if let Some(geometry) = &table.geometry {
+        let quoted = quote_identifier(geometry.name).map_err(write_error)?;
+        let not_null = if geometry.not_null { " NOT NULL" } else { "" };
+        column_definitions.push(format!("{quoted} {}{not_null}", geometry.type_name));
+        inserted_columns.push(quoted);
+    }
+    for column in &table.columns {
+        let quoted = quote_identifier(&column.name).map_err(write_error)?;
+        let not_null = if column.not_null { " NOT NULL" } else { "" };
+        column_definitions.push(format!("{quoted} {}{not_null}", column.sql_type));
+        inserted_columns.push(quoted);
+    }
+    let insert_row = format!(
+        "INSERT INTO {quoted_table} ({}) VALUES ({})",
+        inserted_columns.join(", "),
+        (1..=inserted_columns.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", "),
     );
-    let triggers = rtree_triggers(table, &rtree).map_err(write_error)?;
+    let rtree = table
+        .geometry
+        .as_ref()
+        .map(|geometry| {
+            let name = format!("rtree_{}_{}", table.name, geometry.name);
+            let quoted = quote_identifier(&name)?;
+            let triggers = rtree_triggers(table.name, &name, table.fid_column, geometry.name)?;
+            Ok((quoted, triggers))
+        })
+        .transpose()
+        .map_err(write_error)?;
 
     let mut connection = Connection::open(path).map_err(sql_error)?;
+    if let Some(SrsRegistration { wkt1: None, .. }) = registration {
+        // sqlite counts a foreign key violation when add_wkt2_column drops gpkg_spatial_ref_sys, and takes this pragma only outside a transaction
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .map_err(sql_error)?;
+    }
     let schema_error = |e: rusqlite::Error| match e.sqlite_error_code() {
         Some(ErrorCode::NotADatabase) => {
             write_error("is not a geopackage, nor any sqlite database".into())
@@ -910,92 +1382,215 @@ pub fn write_geopackage(
             .map_err(sql_error)?;
     } else {
         require_geopackage_tables(&transaction).map_err(write_error)?;
-        drop_feature_layer(&transaction, table).map_err(write_error)?;
+        drop_feature_layer(&transaction, table.name).map_err(write_error)?;
     }
     transaction
         .execute_batch(EXTENSIONS_TABLE)
         .map_err(sql_error)?;
-    let srs_id = match epsg_srs_id {
-        Some(srs_id) => register_epsg_srs(
-            &transaction,
-            crs,
-            srs_id,
-            reference_system.name(),
-            &definition,
-        )
-        .map(|()| srs_id),
-        None => register_custom_srs(&transaction, reference_system.name(), &definition),
+    let srs_id = match &table.geometry {
+        // gdal's CreateLayer leaves an attributes table at srs_id 0
+        None => Ok(0),
+        Some(_) => match registration {
+            Some(registration) => register_srs(&transaction, registration),
+            None => register_undefined_srs(&transaction),
+        },
     }
     .map_err(write_error)?;
     transaction
         .execute_batch(&format!(
-            "CREATE TABLE {quoted_table} (\"{PRIMARY_KEY}\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \
-             \"{GEOMETRY_COLUMN}\" {geometry_type}{column_definitions});
-             CREATE VIRTUAL TABLE {quoted_rtree} USING rtree(id, minx, maxx, miny, maxy);"
+            "CREATE TABLE {quoted_table} ( {});",
+            column_definitions.join(", ")
         ))
         .map_err(sql_error)?;
+    let data_type = if table.geometry.is_some() {
+        "features"
+    } else {
+        "attributes"
+    };
     transaction
         .execute(
-            "INSERT INTO gpkg_contents (table_name, data_type, identifier, min_x, min_y, \
-             max_x, max_y, srs_id) VALUES (?1, 'features', ?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                table,
-                extent.map(|e| e.min_x),
-                extent.map(|e| e.min_y),
-                extent.map(|e| e.max_x),
-                extent.map(|e| e.max_y),
-                srs_id
-            ],
+            "INSERT INTO gpkg_contents (table_name, data_type, identifier, srs_id) \
+             VALUES (?1, ?2, ?1, ?3)",
+            rusqlite::params![table.name, data_type, srs_id],
         )
         .map_err(sql_error)?;
-    transaction
-        .execute(
-            "INSERT INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, \
-             srs_id, z, m) VALUES (?1, ?2, ?3, ?4, 0, 0)",
-            rusqlite::params![table, GEOMETRY_COLUMN, geometry_type, srs_id],
-        )
-        .map_err(sql_error)?;
-    transaction
-        .execute(
-            "INSERT INTO gpkg_extensions (table_name, column_name, extension_name, definition, \
-             scope) VALUES (?1, ?2, 'gpkg_rtree_index', \
-             'http://www.geopackage.org/spec120/#extension_rtree', 'write-only')",
-            rusqlite::params![table, GEOMETRY_COLUMN],
-        )
-        .map_err(sql_error)?;
-    {
-        let mut insert = transaction.prepare(&insert_feature).map_err(sql_error)?;
-        let mut index = transaction
-            .prepare(&format!(
-                "INSERT INTO {quoted_rtree} VALUES (?1, ?2, ?3, ?4, ?5)"
+    if let (Some(geometry), Some((quoted_rtree, _))) = (&table.geometry, &rtree) {
+        transaction
+            .execute_batch(&format!(
+                "CREATE VIRTUAL TABLE {quoted_rtree} USING rtree(id, minx, maxx, miny, maxy);"
             ))
             .map_err(sql_error)?;
-        for (feature, envelope) in features.iter().zip(&envelopes) {
-            let mut values = vec![rusqlite::types::Value::Blob(
-                topoi_core::write_geopackage_geometry(&feature.geometry, srs_id),
-            )];
-            values.extend(
-                columns
-                    .iter()
-                    .map(|(name, kind)| kind.sql_value(feature.properties.get(name))),
-            );
-            insert
-                .execute(rusqlite::params_from_iter(values))
-                .map_err(sql_error)?;
-            if envelope.min_x.is_finite() {
-                index
-                    .execute(rusqlite::params![
-                        transaction.last_insert_rowid(),
-                        envelope.min_x,
-                        envelope.max_x,
-                        envelope.min_y,
-                        envelope.max_y
-                    ])
-                    .map_err(sql_error)?;
+        transaction
+            .execute(
+                "INSERT INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, \
+                 srs_id, z, m) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    table.name,
+                    geometry.name,
+                    geometry.type_name,
+                    srs_id,
+                    geometry.has_z,
+                    geometry.has_m
+                ],
+            )
+            .map_err(sql_error)?;
+        if !CORE_GEOMETRY_TYPE_NAMES.contains(&geometry.type_name) {
+            register_geometry_type_extension(
+                &transaction,
+                table.name,
+                geometry.name,
+                geometry.type_name,
+            )
+            .map_err(sql_error)?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO gpkg_extensions (table_name, column_name, extension_name, definition, \
+                 scope) VALUES (?1, ?2, 'gpkg_rtree_index', \
+                 'http://www.geopackage.org/spec120/#extension_rtree', 'write-only')",
+                rusqlite::params![table.name, geometry.name],
+            )
+            .map_err(sql_error)?;
+        register_coordinate_resolution(
+            &transaction,
+            table.name,
+            geometry.name,
+            geometry.resolution,
+        )
+        .map_err(sql_error)?;
+    }
+    let mut extent: Option<Bbox> = None;
+    let mut written = 0u64;
+    {
+        let mut insert = transaction.prepare(&insert_row).map_err(sql_error)?;
+        let mut index = rtree
+            .as_ref()
+            .map(|(quoted_rtree, _)| {
+                transaction.prepare(&format!(
+                    "INSERT INTO {quoted_rtree} VALUES (?1, ?2, ?3, ?4, ?5)"
+                ))
+            })
+            .transpose()
+            .map_err(sql_error)?;
+        for row in rows {
+            let row = row?;
+            let mut values = vec![row.fid.map_or(rusqlite::types::Value::Null, Into::into)];
+            if table.geometry.is_some() {
+                values.push(match &row.geometry {
+                    Some(geometry) => rusqlite::types::Value::Blob(geometry.blob(srs_id)),
+                    None => rusqlite::types::Value::Null,
+                });
             }
+            values.extend(row.values);
+            let row_id = insert
+                .insert(rusqlite::params_from_iter(values))
+                .map_err(sql_error)?;
+            written += 1;
+            let (Some(geometry), Some(index), Some(geometry_column)) =
+                (&row.geometry, &mut index, &table.geometry)
+            else {
+                continue;
+            };
+            let extension_type_names = geometry
+                .type_names()
+                .into_iter()
+                .filter(|name| !CORE_GEOMETRY_TYPE_NAMES.contains(&name.as_str()));
+            for type_name in extension_type_names {
+                register_geometry_type_extension(
+                    &transaction,
+                    table.name,
+                    geometry_column.name,
+                    &type_name,
+                )
+                .map_err(sql_error)?;
+            }
+            let Some(envelope) = geometry.envelope() else {
+                continue;
+            };
+            index
+                .execute(rusqlite::params![
+                    row_id,
+                    envelope.min_x,
+                    envelope.max_x,
+                    envelope.min_y,
+                    envelope.max_y
+                ])
+                .map_err(sql_error)?;
+            extent = Some(match extent {
+                Some(extent) => extent.union(&envelope),
+                None => envelope,
+            });
         }
     }
-    transaction.execute_batch(&triggers).map_err(sql_error)?;
+    if let Some(extent) = extent {
+        // gdal's SaveExtent formats the extent with sqlite3_mprintf %.17g, which keeps 16 significant digits
+        transaction
+            .execute(
+                "UPDATE gpkg_contents SET min_x = CAST(printf('%.17g', ?2) AS REAL), \
+                 min_y = CAST(printf('%.17g', ?3) AS REAL), max_x = CAST(printf('%.17g', ?4) AS REAL), \
+                 max_y = CAST(printf('%.17g', ?5) AS REAL) WHERE table_name = ?1",
+                rusqlite::params![
+                    table.name,
+                    extent.min_x,
+                    extent.min_y,
+                    extent.max_x,
+                    extent.max_y
+                ],
+            )
+            .map_err(sql_error)?;
+    }
+    if let Some((_, triggers)) = &rtree {
+        transaction.execute_batch(triggers).map_err(sql_error)?;
+    }
     transaction.commit().map_err(sql_error)?;
-    connection.close().map_err(|(_, e)| sql_error(e))
+    connection.close().map_err(|(_, e)| sql_error(e))?;
+    Ok(written)
+}
+
+pub fn write_geopackage(
+    path: &Path,
+    table: &str,
+    features: &[VectorFeature],
+    crs: &Crs,
+) -> Result<()> {
+    let columns = property_columns(features)
+        .map_err(|message| Error::Write(format!("{}: {message}", path.display())))?;
+    let mut kinds = features.iter().map(|f| geometry_type_name(&f.geometry));
+    let geometry_type = match kinds.next() {
+        Some(first) if kinds.all(|kind| kind == first) => first,
+        _ => "GEOMETRY",
+    };
+    let reference = crs.projicio()?;
+    let definition = TableDefinition {
+        name: table,
+        fid_column: PRIMARY_KEY,
+        geometry: Some(GeometryColumn {
+            name: GEOMETRY_COLUMN,
+            type_name: geometry_type,
+            has_z: false,
+            has_m: false,
+            not_null: false,
+            crs: Some(&reference),
+            resolution: CoordinateResolution::default(),
+        }),
+        columns: columns
+            .iter()
+            .map(|(name, kind)| Column {
+                name: name.clone(),
+                sql_type: kind.sql_name().to_string(),
+                not_null: false,
+            })
+            .collect(),
+    };
+    let rows = features.iter().map(|feature| {
+        Ok(TableRow {
+            fid: None,
+            geometry: Some(GeometryValue::Feature(&feature.geometry)),
+            values: columns
+                .iter()
+                .map(|(name, kind)| kind.sql_value(feature.properties.get(name)))
+                .collect(),
+        })
+    });
+    write_table(path, &definition, rows).map(drop)
 }

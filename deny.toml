@@ -3,7 +3,7 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes through gdal, las, arrow and object_store" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, and comes through las, arrow and object_store" },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, and comes only through zarrs" },
     { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, and comes only through object_store" },
 ]
@@ -53,7 +53,6 @@ allow-git = [
     "https://github.com/GeoLang/projicio.git",
     "https://github.com/GeoLang/geotiff-reader",
     "https://github.com/GeoLang/copc-rust.git",
-    "https://github.com/georust/gdal",
     "https://github.com/GrokImageCompression/grok.git",
 ]
 

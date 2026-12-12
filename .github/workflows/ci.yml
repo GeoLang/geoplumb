@@ -20,7 +20,7 @@ jobs:
     strategy:
       matrix:
         include:
-          # only the ubuntu leg installs libgdal, lavapipe, onnxruntime and grok, so only it builds the gdal, wgpu, onnx and jp2 features
+          # only the ubuntu leg installs lavapipe, onnxruntime and grok, so only it builds the wgpu, onnx and jp2 features
           - os: ubuntu-latest
             features: --all-features
             require_gpu: "1"
@@ -40,9 +40,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: Install GDAL and lavapipe
+      - name: Install lavapipe
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libgdal-dev mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - uses: actions/cache@v4
         if: matrix.os == 'ubuntu-latest'
         with:
@@ -104,8 +104,8 @@ jobs:
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
-      - name: Install GDAL and lavapipe
-        run: sudo apt-get update && sudo apt-get install -y libgdal-dev mesa-vulkan-drivers
+      - name: Install lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Install onnxruntime
         run: |
           curl -sSfL -o "$RUNNER_TEMP/onnxruntime.whl" "$ONNXRUNTIME_WHEEL_URL"
