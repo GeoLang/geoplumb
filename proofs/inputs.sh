@@ -6,6 +6,9 @@ provinces=$GEOPLUMB_PROOF_DATA/ne_10m_admin_1_states_provinces.geojson
 oisst_days=("$GEOPLUMB_PROOF_DATA"/oisst-avhrr-v02r01.2024010{1,2,3}.nc)
 era5=$GEOPLUMB_PROOF_DATA/era5_t2m.nc
 liechtenstein=$GEOPLUMB_PROOF_DATA/liechtenstein-261209.osm.pbf
+# grib2 fields of the 2026-12-10 00z runs: hrrr conus and alaska, gfs 0.25 degree and its gaussian surface flux grid,
+# ecmwf ifs open data and one mrms reflectivity composite
+grib_files=("$GEOPLUMB_PROOF_DATA"/grib-{hrrr,hrrr-alaska,gfs,gfs-gaussian,ecmwf,mrms}-20261210.grib2)
 gdal_gml_samples=(archsites bom choicepolygonmultipolygon datetime expected_gml_gml32 expected_gml_gml3 expected_gml_gml3degree feature_with_gml_description first_feature_without_geometry global_geometry gmlattributes gnis_pop_100 gnis_pop_110 multiple_geometry_fields_srs_detection same_nested_property_name testfmegml testlistfields ticket_2349_test_1 utf8 wfs10 wfs11 wfs20 wfs_200_multiplelayers)
 gpx_files=("$GEOPLUMB_PROOF_DATA"/fells_loop.gpx "$GEOPLUMB_PROOF_DATA"/osm-trace-8800000.gpx "$GEOPLUMB_PROOF_DATA"/gdal-test.gpx)
 gml_files=("${gdal_gml_samples[@]/#/$GEOPLUMB_PROOF_DATA/gdal-}")

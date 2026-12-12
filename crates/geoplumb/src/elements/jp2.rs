@@ -10,7 +10,8 @@ use futures::stream::BoxStream;
 use grokj2k_sys::{
     _GRK_COLOR_SPACE_GRK_CLRSPC_CMYK, _GRK_COLOR_SPACE_GRK_CLRSPC_CUSTOM_CIE,
     _GRK_COLOR_SPACE_GRK_CLRSPC_DEFAULT_CIE, _GRK_COLOR_SPACE_GRK_CLRSPC_EYCC,
-    _GRK_COLOR_SPACE_GRK_CLRSPC_SYCC, GRK_COLOR_SPACE, GRK_TILE_CACHE_NONE, grk_decompress,
+    _GRK_COLOR_SPACE_GRK_CLRSPC_SYCC, _grk_data_type_GRK_INT_16 as GRK_INT_16,
+    _grk_data_type_GRK_INT_32 as GRK_INT_32, GRK_COLOR_SPACE, GRK_TILE_CACHE_NONE, grk_decompress,
     grk_decompress_get_image, grk_decompress_init, grk_decompress_parameters,
     grk_decompress_read_header, grk_decompress_schedule_swath_copy, grk_decompress_update,
     grk_decompress_wait, grk_decompress_wait_swath_copy, grk_header_info, grk_image,
@@ -110,7 +111,6 @@ impl Drop for Codec {
 }
 
 fn open_codec(path: &Path, header: &mut grk_header_info) -> std::result::Result<Codec, String> {
-    initialize_grok();
     let path_text = path.to_str().ok_or("the path is not UTF-8")?;
     let mut stream: grk_stream_params = unsafe { std::mem::zeroed() };
     if path_text.len() >= stream.file.len() {
@@ -122,16 +122,71 @@ fn open_codec(path: &Path, header: &mut grk_header_info) -> std::result::Result<
     for (slot, byte) in stream.file.iter_mut().zip(path_text.bytes()) {
         *slot = byte as c_char;
     }
+    open_stream(stream, header)
+}
+
+fn open_stream(
+    mut stream: grk_stream_params,
+    header: &mut grk_header_info,
+) -> std::result::Result<Codec, String> {
+    initialize_grok();
     let mut parameters: grk_decompress_parameters = unsafe { std::mem::zeroed() };
     let codec = unsafe { grk_decompress_init(&mut stream, &mut parameters) };
     if codec.is_null() {
-        return Err(grok_failure("Grok cannot open the file"));
+        return Err(grok_failure("Grok cannot open the stream"));
     }
     let codec = Codec(codec);
     if !unsafe { grk_decompress_read_header(codec.0, header) } {
         return Err(grok_failure("Grok cannot read the JPEG 2000 header"));
     }
     Ok(codec)
+}
+
+pub(crate) fn decoded_codestream(codestream: &[u8]) -> std::result::Result<Vec<i32>, String> {
+    let mut stream: grk_stream_params = unsafe { std::mem::zeroed() };
+    // grok only reads a decompression buffer
+    stream.buf = codestream.as_ptr().cast_mut();
+    stream.buf_len = codestream.len();
+    let mut header: grk_header_info = unsafe { std::mem::zeroed() };
+    let codec = open_stream(stream, &mut header)?;
+    if !unsafe { grk_decompress(codec.0, ptr::null_mut()) } {
+        return Err(grok_failure("Grok cannot decode the codestream"));
+    }
+    let image = codec_image(&codec)?;
+    let [component] = image_components(image)? else {
+        return Err(format!(
+            "the codestream holds {} components",
+            image.numcomps
+        ));
+    };
+    if component.data.is_null() {
+        return Err("Grok returned no samples".into());
+    }
+    let (columns, rows, stride) = (
+        component.w as usize,
+        component.h as usize,
+        component.stride as usize,
+    );
+    let samples: Vec<i32> = match component.data_type {
+        GRK_INT_32 => {
+            let data =
+                unsafe { std::slice::from_raw_parts(component.data.cast::<i32>(), stride * rows) };
+            data.chunks(stride)
+                .flat_map(|row| &row[..columns])
+                .copied()
+                .collect()
+        }
+        GRK_INT_16 => {
+            let data =
+                unsafe { std::slice::from_raw_parts(component.data.cast::<i16>(), stride * rows) };
+            data.chunks(stride)
+                .flat_map(|row| &row[..columns])
+                .map(|&sample| i32::from(sample))
+                .collect()
+        }
+        other => return Err(format!("Grok returned samples of data type {other}")),
+    };
+    Ok(samples)
 }
 
 fn codec_image(codec: &Codec) -> std::result::Result<&grk_image, String> {

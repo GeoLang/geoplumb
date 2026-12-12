@@ -69,6 +69,37 @@ fn grid_section(grid: &Grid) -> Vec<u8> {
     section(3, &body)
 }
 
+struct ProjectedGrid {
+    template: u16,
+    first_lat: i32,
+    first_lon: u32,
+    standard_lat: i32,
+    orientation_lon: u32,
+}
+
+fn projected_grid_section(grid: &ProjectedGrid) -> Vec<u8> {
+    // wmo templates 3.20 and 3.30 share octets up to the scanning mode, 3.30 adds four more fields
+    let mut body = vec![0u8; 76];
+    body[1..5].copy_from_slice(&(POINTS as u32).to_be_bytes());
+    body[7..9].copy_from_slice(&grid.template.to_be_bytes());
+    body[9] = 6;
+    body[25..29].copy_from_slice(&(COLUMNS as u32).to_be_bytes());
+    body[29..33].copy_from_slice(&(ROWS as u32).to_be_bytes());
+    body[33..37].copy_from_slice(&sign_magnitude_32(grid.first_lat));
+    body[37..41].copy_from_slice(&grid.first_lon.to_be_bytes());
+    body[42..46].copy_from_slice(&sign_magnitude_32(grid.standard_lat));
+    body[46..50].copy_from_slice(&grid.orientation_lon.to_be_bytes());
+    body[50..54].copy_from_slice(&3_000_000u32.to_be_bytes());
+    body[54..58].copy_from_slice(&3_000_000u32.to_be_bytes());
+    body[59] = 0x40;
+    body[60..64].copy_from_slice(&sign_magnitude_32(grid.standard_lat));
+    body[64..68].copy_from_slice(&sign_magnitude_32(grid.standard_lat));
+    if grid.template == 20 {
+        body.truncate(60);
+    }
+    section(3, &body)
+}
+
 fn packing_section(packing: &Packing) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend((packing.packed_count as u32).to_be_bytes());
@@ -108,6 +139,10 @@ fn message(sections: &[Vec<u8>]) -> Vec<u8> {
 }
 
 const MISSING_POINTS: [usize; 2] = [5, 10];
+
+fn ieee_value(present_index: usize) -> f32 {
+    present_index as f32 * 1.25 - 3.0
+}
 
 fn field_one_packed(point: usize) -> u64 {
     point as u64 * 3
@@ -185,21 +220,65 @@ fn fixture() -> Vec<u8> {
         grid_section(&regular),
         four.clone(),
         packing_section(&Packing {
-            template: 3,
+            template: 1,
             ..simple(0.0, 0, 0, 8)
         }),
         section(6, &[255]),
         section(7, &[0u8; 12]),
         grid_section(&Grid {
-            template: 30,
+            template: 1,
             ..regular
         }),
-        four,
+        four.clone(),
         packing_section(&simple(0.0, 0, 0, 8)),
         section(6, &[255]),
         section(7, &[0u8; 12]),
     ]);
-    [first, second].concat()
+    // wmo template 5.4: the encoded value count, the template number and the precision, 1 for f32
+    let mut ieee_packing = (present.len() as u32).to_be_bytes().to_vec();
+    ieee_packing.extend(4u16.to_be_bytes());
+    ieee_packing.push(1);
+    let constant = simple(0.0, 0, 0, 0);
+    let unmasked = Packing {
+        packed_count: POINTS,
+        ..constant
+    };
+    // the grid parameters of hrrr's conus and alaska grids, 2026-12-10 00z
+    let third = message(&[
+        grid_section(&regular),
+        four.clone(),
+        section(5, &ieee_packing),
+        section(6, &bitmap),
+        section(
+            7,
+            &(0..present.len())
+                .flat_map(|index| ieee_value(index).to_be_bytes())
+                .collect::<Vec<_>>(),
+        ),
+        projected_grid_section(&ProjectedGrid {
+            template: 30,
+            first_lat: 21_138_123,
+            first_lon: 237_280_472,
+            standard_lat: 38_500_000,
+            orientation_lon: 262_500_000,
+        }),
+        four.clone(),
+        packing_section(&unmasked),
+        section(6, &[255]),
+        section(7, &[]),
+        projected_grid_section(&ProjectedGrid {
+            template: 20,
+            first_lat: 41_612_949,
+            first_lon: 185_117_126,
+            standard_lat: 60_000_000,
+            orientation_lon: 225_000_000,
+        }),
+        four,
+        packing_section(&unmasked),
+        section(6, &[255]),
+        section(7, &[]),
+    ]);
+    [first, second, third].concat()
 }
 
 fn fixture_path(dir: &tempfile::TempDir) -> PathBuf {
@@ -250,7 +329,8 @@ async fn northward_rows_flip_and_bitmap_holes_are_nan() {
         .flat_map(|row| (0..COLUMNS).map(move |column| (ROWS - 1 - row) * COLUMNS + column))
         .map(|point| match MISSING_POINTS.contains(&point) {
             true => f64::NAN,
-            false => (10.0 + field_one_packed(point) as f64 * 0.5) * 0.1,
+            // grib-rs and gdal unpack in f32
+            false => f64::from((10.0 + field_one_packed(point) as f32 * 0.5) * 0.1),
         })
         .collect();
     assert_values(&read_all(&src).await, &expected);
@@ -289,12 +369,52 @@ fn unsupported_fields_fail_naming_what_they_use() {
             .expect("the field is refused")
             .to_string()
     };
-    let complex = failure(3);
-    assert!(complex.contains("5.3"), "{complex}");
-    let lambert = failure(4);
-    assert!(lambert.contains("3.30"), "{lambert}");
-    let past_end = failure(5);
-    assert!(past_end.contains("holds 4 messages"), "{past_end}");
+    let matrix = failure(3);
+    assert!(matrix.contains("template 5.1 is not read"), "{matrix}");
+    let rotated = failure(4);
+    assert!(rotated.contains("template 3.1 is not read"), "{rotated}");
+    let past_end = failure(8);
+    assert!(past_end.contains("holds 7 messages"), "{past_end}");
     let zero = failure(0);
     assert!(zero.contains("count from 1"), "{zero}");
+}
+
+#[tokio::test]
+async fn ieee_values_spread_over_the_bitmap() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = RasterSrc::from_grib(fixture_path(&dir), 5, ValueKind::Continuous).unwrap();
+    let mut present_index = 0;
+    let expected: Vec<f64> = (0..POINTS)
+        .map(|point| {
+            if MISSING_POINTS.contains(&point) {
+                return f64::NAN;
+            }
+            present_index += 1;
+            f64::from(ieee_value(present_index - 1))
+        })
+        .collect();
+    assert_values(&read_all(&src).await, &expected);
+}
+
+#[test]
+fn projected_grids_sit_where_gdal_places_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    // gdal 3.13.3 origins of the full grids, moved up to a three row grid's top edge
+    let cases = [
+        (6, -2_699_020.142_521_929, -1_587_306.152_556_665),
+        (7, -3_426_551.029_470_734, -4_098_804.103_145_909),
+    ];
+    for (message, origin_x, first_row_y) in cases {
+        let src = RasterSrc::from_grib(&path, message, ValueKind::Continuous).unwrap();
+        let grid = src.grid();
+        let origin_y = first_row_y + 2.0 * 3000.0 + 1500.0;
+        assert!(
+            (grid.origin_x - origin_x).abs() < 1e-3 && (grid.origin_y - origin_y).abs() < 1e-3,
+            "message {message}: origin {} {}, gdal {origin_x} {origin_y}",
+            grid.origin_x,
+            grid.origin_y
+        );
+        assert_eq!(grid.base_resolution, 3000.0);
+    }
 }

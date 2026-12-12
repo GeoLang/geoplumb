@@ -12,6 +12,21 @@ fetch() {
   echo "$sha256  $file" | sha256sum -c --quiet || { echo "$file is not the file the parity results were measured on"; exit 1; }
 }
 
+# fetch_ranges <url> <file> <sha256> <byte range>... joins the ranges, whole grib messages found through the .idx or
+# .index file beside each forecast file
+fetch_ranges() {
+  local url=$1 file=$2 sha256=$3 range
+  shift 3
+  if [ ! -s "$file" ]; then
+    : >"$file.part"
+    for range in "$@"; do
+      curl -sSf --retry 3 -r "$range" "$url" >>"$file.part"
+    done
+    mv "$file.part" "$file"
+  fi
+  echo "$sha256  $file" | sha256sum -c --quiet || { echo "$file is not the file the parity results were measured on"; exit 1; }
+}
+
 mkdir -p "$GEOPLUMB_PROOF_DATA"
 # copernicus glo-30 public, aws open data bucket copernicus-dem-30m
 fetch https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N46_00_E007_00_DEM/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif \
@@ -98,4 +113,25 @@ for entry in "${wfs_responses[@]}"; do
   IFS='|' read -r file sha256 url <<<"$entry"
   fetch "$url" "$file" "$sha256"
 done
+# grib2 from the noaa and ecmwf open data buckets on aws: hrrr 2 m temperature and composite reflectivity, hrrr alaska
+# 2 m temperature, gfs and gfs surface flux soil moisture and 2 m temperature, ecmwf 2 m temperature and snow depth
+hrrr=https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261210
+fetch_ranges "$hrrr/conus/hrrr.t00z.wrfsfcf00.grib2" "${grib_files[0]}" \
+  491c219b4301a42e6d785cff24e515393360f40f4e6cb428573ff713db4ba410 0-429964 37662607-38829848
+fetch_ranges "$hrrr/alaska/hrrr.t00z.wrfsfcf00.ak.grib2" "${grib_files[1]}" \
+  2ccf382c64c74146b91c2db8684dc288db6e129ceb210348c6120a2ca3e1bfdb 27001693-27670795
+gfs=https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261210/00/atmos
+fetch_ranges "$gfs/gfs.t00z.pgrb2.0p25.f000" "${grib_files[2]}" \
+  398c22ca060352ec6e1123bfb0a7a42f1b837a9f258088db1d59a74b090b545d 396192188-396556817 402360128-403230983
+fetch_ranges "$gfs/gfs.t00z.sfluxgrbf000.grib2" "${grib_files[3]}" \
+  bddafb6ca03a2cd6592f8da853fedc5d1cc4526bfaec9376e436598d86c2042b 27397786-29037028 61061855-64475943
+fetch_ranges https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/20261210/00z/ifs/0p25/oper/20261210000000-0h-oper-fc.grib2 \
+  "${grib_files[4]}" ee9ee774471d158a1edd517642be505b2796b314ae6bbc829fe549088d859f44 3935324-4251097 20506060-20603408
+if [ ! -s "${grib_files[5]}" ]; then
+  curl -sSf --retry 3 https://noaa-mrms-pds.s3.amazonaws.com/CONUS/MergedReflectivityQCComposite_00.50/20261210/MRMS_MergedReflectivityQCComposite_00.50_20261210-000041.grib2.gz \
+    | gunzip >"${grib_files[5]}.part"
+  mv "${grib_files[5]}.part" "${grib_files[5]}"
+fi
+echo "f3addaf7ee442662a1c23b57c6e33bfe0b1134d302926353258ec01524254dcc  ${grib_files[5]}" | sha256sum -c --quiet \
+  || { echo "${grib_files[5]} is not the file the parity results were measured on"; exit 1; }
 echo "inputs in $GEOPLUMB_PROOF_DATA"

@@ -875,7 +875,15 @@ library behind a cargo feature. Drivers past 12.13 stay on `GdalSrc`.
       are compared with GDAL on HRRR, GFS and ECMWF messages, and the one
       that matches replaces terrano's parser. Packings 5.2, 5.3, 5.40, 5.41
       and 5.42, grids Lambert conformal, polar stereographic and Gaussian,
-      a Gaussian grid warped onto a regular one at open. Zarr blosc, pure
+      a Gaussian grid read with GDAL's evenly spaced rows.
+      Built for GRIB2: grib-rs 0.21 equals GDAL bit for bit on every message
+      it decodes, grib-reader 0.8 is within 2.2e-5 and terrano reads 5.0
+      only, so the `grib` source reads through grib-rs. geoplumb decodes 5.4
+      itself, and sends a JPEG 2000 codestream hayro-jpeg2000 refuses to
+      Grok behind `jp2` (LaurenzV/hayro#1972). A Gaussian grid's cells are
+      not square under GDAL's spacing, so it is refused until 13.7.
+      `proofs/grib.sh` passes 15 of 15: 13 fields equal to GDAL in every
+      cell and both Gaussian fields refused. Zarr blosc, pure
       Rust only if a crate reads the Blosc1 chunks zarr-python writes. HDF5
       and NetCDF-4 zstd and bzip2 chunks. CF `noleap`, `360_day` and
       `julian` calendars.
