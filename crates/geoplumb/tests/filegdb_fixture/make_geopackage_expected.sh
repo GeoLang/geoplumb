@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+# gdal writes the area and scope of its proj.db into a compound crs row, which match geoplumb's only on the EPSG v13.102 data projicio holds
+: "${PROJ_DATA:?set PROJ_DATA to the share/proj directory of PROJ 9.9.0, which holds EPSG v13.102}"
+fixtures=(fixture curves items multipatch compound)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-for name in fixture curves items multipatch; do
+for name in "${fixtures[@]}"; do
     ogr2ogr -f GPKG "$scratch/$name.gpkg" "$name.gdb" 2>/dev/null
 done
 
-python3 -I - "$scratch" <<'PY'
+python3 -I - "$scratch" "${fixtures[@]}" <<'PY'
 import json
 import sqlite3
 import sys
 
 scratch = sys.argv[1]
+fixtures = sys.argv[2:]
 
 
 def dump_table(connection, table):
@@ -24,8 +28,7 @@ def dump_table(connection, table):
         "SELECT column_name, geometry_type_name, srs_id, z, m FROM gpkg_geometry_columns "
         "WHERE table_name = ?", (table,)).fetchone()
     srs = connection.execute(
-        "SELECT srs_name, organization, organization_coordsys_id FROM gpkg_spatial_ref_sys "
-        "WHERE srs_id = ?", (contents[6],)).fetchone()
+        "SELECT * FROM gpkg_spatial_ref_sys WHERE srs_id = ?", (contents[6],)).fetchone()
     extensions = connection.execute(
         "SELECT column_name, extension_name, definition, scope FROM gpkg_extensions "
         "WHERE table_name = ? AND (extension_name LIKE 'gpkg_geom_%' "
@@ -50,7 +53,7 @@ def dump_table(connection, table):
 
 
 expected = {}
-for name in ["fixture", "curves", "items", "multipatch"]:
+for name in fixtures:
     connection = sqlite3.connect(f"{scratch}/{name}.gpkg")
     tables = [row[0] for row in connection.execute(
         "SELECT table_name FROM gpkg_contents ORDER BY table_name")]

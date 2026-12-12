@@ -52,8 +52,7 @@ fn dump_table(connection: &Connection, table: &str) -> Value {
     .unwrap();
     let srs = query_rows(
         connection,
-        "SELECT srs_name, organization, organization_coordsys_id FROM gpkg_spatial_ref_sys \
-         WHERE srs_id = ?1",
+        "SELECT * FROM gpkg_spatial_ref_sys WHERE srs_id = ?1",
         [contents[6].as_i64().unwrap()],
     )
     .into_iter()
@@ -132,7 +131,7 @@ fn writes_geodatabase_tables_as_ogr2ogr_does() {
             compared += 1;
         }
     }
-    assert_eq!(compared, 19);
+    assert_eq!(compared, 21);
 }
 
 #[test]

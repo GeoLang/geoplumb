@@ -1,4 +1,126 @@
 {
+ "compound": {
+  "benchmarks": {
+   "contents": [
+    "features",
+    "benchmarks",
+    600000.0,
+    5100000.0,
+    610000.0,
+    5110000.0,
+    100001
+   ],
+   "extensions": [
+    [
+     "SHAPE",
+     "gpkg_rtree_index",
+     "http://www.geopackage.org/spec120/#extension_rtree",
+     "write-only"
+    ]
+   ],
+   "geometry_column": [
+    "SHAPE",
+    "POINT",
+    100001,
+    1,
+    0
+   ],
+   "metadata": [
+    [
+     2,
+     "dataset",
+     "http://gdal.org",
+     "text/xml",
+     "<CoordinatePrecision  xy_resolution=\"0.0001\" z_resolution=\"0.0001\" m_resolution=\"0.0001\" discard_coord_lsb=\"false\" undo_discard_coord_lsb_on_reading=\"false\" />",
+     "column",
+     "SHAPE",
+     null,
+     null
+    ]
+   ],
+   "rows": [
+    [
+     1,
+     "47500001a186010001e903000000000000804f224100000000787453410000000000e87a40"
+    ],
+    [
+     2,
+     "47500001a186010001e903000000000000a09d2241000000003c7e53410000000000068040"
+    ]
+   ],
+   "sql": "CREATE TABLE \"benchmarks\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" POINT)",
+   "srs": [
+    "WGS 84 / UTM zone 32N + EGM96 height",
+    100001,
+    "NONE",
+    100001,
+    "COMPD_CS[\"WGS 84 / UTM zone 32N + EGM96 height\",PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]],VERT_CS[\"EGM96 height\",VERT_DATUM[\"EGM96 geoid\",2005,AUTHORITY[\"EPSG\",\"5171\"]],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Gravity-related height\",UP],AUTHORITY[\"EPSG\",\"5773\"]]]",
+    null,
+    "COMPOUNDCRS[\"WGS 84 / UTM zone 32N + EGM96 height\",PROJCRS[\"WGS 84 / UTM zone 32N\",BASEGEODCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",ELLIPSOID[\"WGS 84\",6378137,298.257223563,LENGTHUNIT[\"metre\",1]]],PRIMEM[\"Greenwich\",0,ANGLEUNIT[\"degree\",0.0174532925199433]]],CONVERSION[\"UTM zone 32N\",METHOD[\"Transverse Mercator\",ID[\"EPSG\",9807]],PARAMETER[\"Latitude of natural origin\",0,ANGLEUNIT[\"degree\",0.0174532925199433],ID[\"EPSG\",8801]],PARAMETER[\"Longitude of natural origin\",9,ANGLEUNIT[\"degree\",0.0174532925199433],ID[\"EPSG\",8802]],PARAMETER[\"Scale factor at natural origin\",0.9996,SCALEUNIT[\"unity\",1],ID[\"EPSG\",8805]],PARAMETER[\"False easting\",500000,LENGTHUNIT[\"metre\",1],ID[\"EPSG\",8806]],PARAMETER[\"False northing\",0,LENGTHUNIT[\"metre\",1],ID[\"EPSG\",8807]]],CS[Cartesian,2],AXIS[\"(E)\",east,ORDER[1],LENGTHUNIT[\"metre\",1]],AXIS[\"(N)\",north,ORDER[2],LENGTHUNIT[\"metre\",1]],SCOPE[\"Navigation and medium accuracy spatial referencing.\"],AREA[\"Between 6\u00b0E and 12\u00b0E, northern hemisphere between equator and 84\u00b0N, onshore and offshore. Algeria. Austria. Cameroon. Denmark. Equatorial Guinea. France. Gabon. Germany. Italy. Libya. Liechtenstein. Monaco. Netherlands. Niger. Nigeria. Norway. Sao Tome and Principe. Svalbard. Sweden. Switzerland. Tunisia. Vatican City State.\"],BBOX[0,6,84,12],ID[\"EPSG\",32632]],VERTCRS[\"EGM96 height\",VDATUM[\"EGM96 geoid\"],CS[vertical,1],AXIS[\"gravity-related height (H)\",up,LENGTHUNIT[\"metre\",1]],SCOPE[\"Geodesy.\"],AREA[\"World.\"],BBOX[-90,-180,90,180],ID[\"EPSG\",5773]]]",
+    null
+   ]
+  },
+  "gauges": {
+   "contents": [
+    "features",
+    "gauges",
+    -70.25,
+    44.5,
+    -69.5,
+    46.0,
+    100000
+   ],
+   "extensions": [
+    [
+     "SHAPE",
+     "gpkg_rtree_index",
+     "http://www.geopackage.org/spec120/#extension_rtree",
+     "write-only"
+    ]
+   ],
+   "geometry_column": [
+    "SHAPE",
+    "POINT",
+    100000,
+    1,
+    0
+   ],
+   "metadata": [
+    [
+     1,
+     "dataset",
+     "http://gdal.org",
+     "text/xml",
+     "<CoordinatePrecision  xy_resolution=\"1e-09\" z_resolution=\"0.0001\" m_resolution=\"0.0001\" discard_coord_lsb=\"false\" undo_discard_coord_lsb_on_reading=\"false\" />",
+     "column",
+     "SHAPE",
+     null,
+     null
+    ]
+   ],
+   "rows": [
+    [
+     1,
+     "47500001a086010001e903000000000000006051c00000000000004740000000000000f43f"
+    ],
+    [
+     2,
+     "47500001a086010001e903000000000000009051c000000000004046400000000000002940"
+    ]
+   ],
+   "sql": "CREATE TABLE \"gauges\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" POINT)",
+   "srs": [
+    "NAD83 + NAVD88 height",
+    100000,
+    "NONE",
+    100000,
+    "undefined",
+    null,
+    "COMPOUNDCRS[\"NAD83 + NAVD88 height\",GEODCRS[\"NAD83\",DATUM[\"North American Datum 1983\",ELLIPSOID[\"GRS 1980\",6378137,298.257222101,LENGTHUNIT[\"metre\",1]]],PRIMEM[\"Greenwich\",0,ANGLEUNIT[\"degree\",0.0174532925199433]],CS[ellipsoidal,2],AXIS[\"geodetic latitude (Lat)\",north,ORDER[1],ANGLEUNIT[\"degree\",0.0174532925199433]],AXIS[\"geodetic longitude (Lon)\",east,ORDER[2],ANGLEUNIT[\"degree\",0.0174532925199433]],SCOPE[\"Geodesy.\"],AREA[\"North America - onshore and offshore: Canada. Puerto Rico. United States (USA). US Virgin Islands. British Virgin Islands.\"],BBOX[14.92,167.65,86.46,-40.73],ID[\"EPSG\",4269],REMARK[\"Longitude is POSITIVE EAST. The adjustment included connections to Greenland and Mexico but the system was not adopted there. For applications with an accuracy of better than 1m replaced by NAD83(HARN) in the US and PRVI and by NAD83(CSRS) in Canada.\"]],VERTCRS[\"NAVD88 height\",VDATUM[\"North American Vertical Datum 1988\"],CS[vertical,1],AXIS[\"gravity-related height (H)\",up,LENGTHUNIT[\"metre\",1]],SCOPE[\"Geodesy, engineering survey, topographic mapping.\"],AREA[\"Mexico - onshore. United States (USA) - onshore - United States (USA) - Alaska, conterminous (contiguous) lower 48 states (CONUS).\"],BBOX[14.51,172.42,71.4,-66.91],ID[\"EPSG\",5703]]]",
+    null
+   ]
+  }
+ },
  "curves": {
   "arcs": {
    "contents": [
@@ -75,8 +197,11 @@
    "sql": "CREATE TABLE \"arcs\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTILINESTRING)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "arcs_m": {
@@ -142,8 +267,11 @@
    "sql": "CREATE TABLE \"arcs_m\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTILINESTRING)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "arcs_z": {
@@ -213,8 +341,11 @@
    "sql": "CREATE TABLE \"arcs_z\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTILINESTRING)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "arcs_zm": {
@@ -276,8 +407,11 @@
    "sql": "CREATE TABLE \"arcs_zm\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTILINESTRING)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "surfaces": {
@@ -359,8 +493,11 @@
    "sql": "CREATE TABLE \"surfaces\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTIPOLYGON)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "surfaces_z": {
@@ -422,8 +559,11 @@
    "sql": "CREATE TABLE \"surfaces_z\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTIPOLYGON)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "surfaces_zm": {
@@ -485,8 +625,11 @@
    "sql": "CREATE TABLE \"surfaces_zm\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTIPOLYGON)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   }
  },
@@ -558,8 +701,11 @@
    "sql": "CREATE TABLE \"parcels\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTIPOLYGON, \"name\" TEXT, \"code\" SMALLINT, \"area\" REAL, \"surveyed\" DATETIME)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "roads": {
@@ -610,8 +756,11 @@
    "sql": "CREATE TABLE \"roads\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" MULTILINESTRING, \"lanes\" MEDIUMINT)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   }
  },
@@ -633,8 +782,11 @@
    "sql": "CREATE TABLE \"deeds\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"parcel_id\" MEDIUMINT)",
    "srs": [
     "Undefined geographic SRS",
+    0,
     "NONE",
-    0
+    0,
+    "undefined",
+    "undefined geographic coordinate reference system"
    ]
   },
   "owners": {
@@ -654,8 +806,11 @@
    "sql": "CREATE TABLE \"owners\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"parcel_id\" MEDIUMINT)",
    "srs": [
     "Undefined geographic SRS",
+    0,
     "NONE",
-    0
+    0,
+    "undefined",
+    "undefined geographic coordinate reference system"
    ]
   },
   "parcel_surveys": {
@@ -675,8 +830,11 @@
    "sql": "CREATE TABLE \"parcel_surveys\" ( \"RID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"origin_fk\" TEXT, \"destination_fk\" TEXT)",
    "srs": [
     "Undefined geographic SRS",
+    0,
     "NONE",
-    0
+    0,
+    "undefined",
+    "undefined geographic coordinate reference system"
    ]
   },
   "parcels": {
@@ -721,8 +879,11 @@
    "sql": "CREATE TABLE \"parcels\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" POINT, \"class\" MEDIUMINT, \"zone\" TEXT, \"small\" SMALLINT, \"height\" MEDIUMINT, \"ratio\" REAL, \"surveyed\" DATETIME, \"note\" TEXT)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "parcels__ATTACH": {
@@ -742,8 +903,11 @@
    "sql": "CREATE TABLE \"parcels__ATTACH\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"REL_OBJECTID\" MEDIUMINT, \"DATA\" BLOB)",
    "srs": [
     "Undefined geographic SRS",
+    0,
     "NONE",
-    0
+    0,
+    "undefined",
+    "undefined geographic coordinate reference system"
    ]
   },
   "surveys": {
@@ -763,8 +927,11 @@
    "sql": "CREATE TABLE \"surveys\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)",
    "srs": [
     "Undefined geographic SRS",
+    0,
     "NONE",
-    0
+    0,
+    "undefined",
+    "undefined geographic coordinate reference system"
    ]
   }
  },
@@ -828,8 +995,11 @@
    "sql": "CREATE TABLE \"mixed\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" GEOMETRY, \"label\" TEXT)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "single": {
@@ -886,8 +1056,11 @@
    "sql": "CREATE TABLE \"single\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" GEOMETRY, \"label\" TEXT)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "solids": {
@@ -948,8 +1121,11 @@
    "sql": "CREATE TABLE \"solids\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" GEOMETRY, \"label\" TEXT)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   },
   "tins": {
@@ -1011,8 +1187,11 @@
    "sql": "CREATE TABLE \"tins\" ( \"OBJECTID\" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \"SHAPE\" TIN, \"label\" TEXT)",
    "srs": [
     "WGS 84 / UTM zone 32N",
+    32632,
     "EPSG",
-    32632
+    32632,
+    "PROJCS[\"WGS 84 / UTM zone 32N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",9],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32632\"]]",
+    null
    ]
   }
  }
