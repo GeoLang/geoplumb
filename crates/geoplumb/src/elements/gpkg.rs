@@ -954,7 +954,7 @@ fn srs_registration(crs: &iso19111::Crs) -> std::result::Result<SrsRegistration,
                 None => {
                     return Ok(SrsRegistration {
                         epsg_srs_id: None,
-                        wkt1: wkt1_definition(&identified)?,
+                        wkt1: wkt1_definition(&identified),
                         reference: identified,
                     });
                 }
@@ -967,12 +967,12 @@ fn srs_registration(crs: &iso19111::Crs) -> std::result::Result<SrsRegistration,
             i32::try_from(code)
                 .map_err(|_| format!("EPSG:{code} does not fit a geopackage srs_id"))?,
         ),
-        wkt1: wkt1_definition(&reference)?,
+        wkt1: wkt1_definition(&reference),
         reference,
     })
 }
 
-fn wkt1_definition(reference: &iso19111::Crs) -> std::result::Result<Option<String>, String> {
+fn wkt1_definition(reference: &iso19111::Crs) -> Option<String> {
     // gdal's GetSrsId writes no WKT1 for a geographic crs with three axes, which a compound crs over a geographic one is, nor for a derived geographic crs
     let geographic_with_three_axes = match reference {
         iso19111::Crs::Compound(compound) => {
@@ -985,12 +985,12 @@ fn wkt1_definition(reference: &iso19111::Crs) -> std::result::Result<Option<Stri
         _ => false,
     };
     if geographic_with_three_axes || matches!(reference, iso19111::Crs::DerivedGeographic(_)) {
-        return Ok(None);
+        return None;
     }
+    // gdal's GetSrsId writes no WKT1 when the export fails, as it does for Equal Earth, which PROJ has no WKT1 name for
     reference
         .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
-        .map(Some)
-        .map_err(|e| format!("no WKT1 for {}: {e}", reference.name()))
+        .ok()
 }
 
 fn wkt2_definition(

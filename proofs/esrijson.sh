@@ -5,9 +5,9 @@
 # writes them; 1:10m province outlines as paths with z, with m and with z and m; country centroids as points with z
 # and as multipoints; points with no declared geometry type, some with z; a fieldAliases response; a response with
 # neither fields nor fieldAliases, whose attributes of every json kind come in an order that changes from feature to
-# feature; points with deprecated wkids that proj.db replaces, EPSG:3785, ESRI:102006 and ESRI:65163; and countries near
-# the alps in utm 32n with an esri wkt. it also reads two saved arcgis server responses, pages through the block
-# groups behind a local server that answers at most 300 features a page, and through the live sample server.
+# feature; points with deprecated wkids that proj.db replaces, EPSG:3785, ESRI:102006, ESRI:65163 and ESRI:54035; and
+# countries near the alps in utm 32n with an esri wkt. it also reads two saved arcgis server responses, pages through
+# the block groups behind a local server that answers at most 300 features a page, and through the live sample server.
 # thresholds, fixed before the first run:
 # read: geoplumb run of each file to a .gpkg holds every feature OGR's ESRIJSON driver reads, matched by OBJECTID,
 # every field equal, datetimes as utc text, polygons with the same parts and holes and a symmetric difference under
@@ -213,9 +213,9 @@ write("guessed", {
                  for oid, name, x, y in centroids],
 })
 
-# deprecated wkids that proj.db's deprecation table gives one replacement: EPSG:3857 for EPSG:3785, and EPSG:3338 and
-# EPSG:3088 for ESRI:102006 and ESRI:65163
-for wkid in (3785, 102006, 65163):
+# deprecated wkids that proj.db's deprecation table gives one replacement: EPSG:3857 for EPSG:3785, and EPSG:3338,
+# EPSG:3088 and EPSG:8857 for ESRI:102006, ESRI:65163 and ESRI:54035
+for wkid in (3785, 102006, 65163, 54035):
     write(f"deprecated_{wkid}", {
         "geometryType": "esriGeometryPoint", "spatialReference": {"wkid": wkid},
         "fields": [{"name": "OBJECTID", "type": "esriFieldTypeOID"}],
@@ -308,7 +308,7 @@ cp "$states" "$work/states.json"
 cp "$block_groups" "$work/block_groups.json"
 
 files=(countries touching lines_z lines_m lines_zm points multipoints undeclared aliases guessed deprecated_3785
-  deprecated_102006 deprecated_65163 alps_utm states block_groups)
+  deprecated_102006 deprecated_65163 deprecated_54035 alps_utm states block_groups)
 {
   for name in "${files[@]}"; do
     printf '[[layer]]\nname = "%s"\nsource = { kind = "esrijson", path = "%s" }\n\n' "$name" "$work/$name.json"
@@ -345,7 +345,7 @@ ogr2ogr -q -f GPKG "$work/paged.ogr.gpkg" "$paged_url" || { echo "FAIL: ogr2ogr 
 cp "$work/requests.log" "$work/gdal.pages"
 run touching --bbox=-10,-10,200,120 --crs EPSG:3857 --resolution 1
 run alps_utm "--bbox=$utm_bbox" --crs EPSG:32632 --resolution 1
-for deprecated in 3785:3857 102006:3338 65163:3088; do
+for deprecated in 3785:3857 102006:3338 65163:3088 54035:8857; do
   run "deprecated_${deprecated%%:*}" --bbox=-1000,-30000,62000,1000 --crs "EPSG:${deprecated##*:}" --resolution 1
 done
 for name in "${files[@]}"; do

@@ -641,6 +641,36 @@ async fn a_geopackage_written_in_a_crs_without_a_code_reads_back_in_that_crs() {
     assert_eq!(table_srs_ids, [100000, 100000]);
 }
 
+#[tokio::test]
+async fn a_geopackage_written_in_a_crs_without_a_wkt1_keeps_only_its_wkt2() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sites.gpkg");
+    let equal_earth = Crs::from_epsg(8857).unwrap();
+    write_geopackage(&path, "sites", &written_features(), &equal_earth).unwrap();
+
+    let chunk = every_feature(&GpkgSrc::open(&path, None, None).unwrap()).await;
+    assert_eq!(chunk.features.len(), 3);
+    assert_eq!(chunk.crs, equal_earth);
+
+    let connection = Connection::open(&path).unwrap();
+    let (definition, wkt2): (String, String) = connection
+        .query_row(
+            "SELECT definition, definition_12_063 FROM gpkg_spatial_ref_sys WHERE srs_id = 8857",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(definition, "undefined");
+    assert_eq!(
+        wkt2,
+        equal_earth
+            .projicio()
+            .unwrap()
+            .to_wkt_with_axes(WktDialect::Wkt2_2015, WktLayout::SingleLine)
+            .unwrap()
+    );
+}
+
 #[test]
 fn a_geopackage_written_in_wgs84_utm_without_a_code_gets_the_epsg_row_as_gdal_writes_it() {
     let dir = tempfile::tempdir().unwrap();
