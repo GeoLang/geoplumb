@@ -71,7 +71,6 @@ impl GroundMetres {
         let definition = crs.projicio()?;
         let horizontal = match &definition {
             iso19111::Crs::Bound(bound) => &*bound.source_crs,
-            iso19111::Crs::Compound(compound) => &compound.components[0],
             other => other,
         };
         match horizontal {

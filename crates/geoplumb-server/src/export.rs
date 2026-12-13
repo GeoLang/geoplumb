@@ -11,6 +11,7 @@ use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::Resampling;
 use geoplumb::{Bbox, Caps, Crs, Engine, NodeId, TimeInterval};
 use projicio_core::Transform;
+use projicio_core::iso19111;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -233,6 +234,7 @@ fn plan(layer: &Layer, query: &ExportQuery) -> Result<Plan, String> {
             layer.info.name
         ));
     };
+    refuse_vertical_part(&query.crs)?;
     let plan = Plan::from_query(query, &layer.chain_crs)?;
     let geo_keys = plan
         .crs
@@ -277,6 +279,17 @@ pub(crate) fn parse_bbox(text: &str) -> Result<Bbox, String> {
         ));
     }
     Ok(Bbox::new(min_x, min_y, max_x, max_y))
+}
+
+pub(crate) fn refuse_vertical_part(text: &str) -> Result<(), String> {
+    let written = Crs::parse_projicio(text).map_err(|error| error.to_string())?;
+    if matches!(written, iso19111::Crs::Compound(_)) {
+        return Err(format!(
+            "crs {text:?} has a vertical part, and geoplumb shifts no raster values to a vertical datum, \
+             so a raster output takes the horizontal crs alone"
+        ));
+    }
+    Ok(())
 }
 
 fn parse_crs(text: &str, layer_crs: &Crs) -> Result<Crs, String> {

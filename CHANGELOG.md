@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-13
+
+- An EPSG code of a compound CRS, such as EPSG:5498 in a layer `crs`, `--crs`, a GeoPackage or PostGIS srs or a FlatGeobuf header, reads as its horizontal part, EPSG:4269, as a compound CRS from WKT, geokeys or a file geodatabase already did. It kept the compound CRS, whose GeoTIFF geokeys failed. `EPSG:<horizontal>+<vertical>` parses as GDAL reads it, where it failed. A raster output to a compound CRS, through `geoplumb run`, `GET /export` or `geoplumb chips`, fails naming the vertical part, since geoplumb shifts no heights. A vector output takes the horizontal part, where ogr2ogr writes the compound CRS. `proofs/compound-crs.sh` compares 2 infos and 3 runs with GDAL 3.13.3. In the crate, `Crs::parse_projicio` is new
+
 ## 2026-12-12
 
 - No GeoLang crate links GDAL. The `gdal` layer source, `GdalSrc`, the `gdal` cargo feature of `geoplumb` and `geoplumb-server` and the `gdal` dependency are gone, and the Dockerfile and CI install no libgdal. A layer file naming a `gdal` source fails to parse. The formats only it read, such as Sentinel-2 SAFE, HDF4, DTED and NITF, are not read

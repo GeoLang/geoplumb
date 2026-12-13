@@ -659,7 +659,6 @@ const LONGITUDE_OF_NATURAL_ORIGIN_PARAMETER: i32 = 8802;
 fn is_greenwich_mercator_1sp(crs: &iso19111::Crs) -> bool {
     let horizontal = match crs {
         iso19111::Crs::Bound(bound) => &*bound.source_crs,
-        iso19111::Crs::Compound(compound) => &compound.components[0],
         other => other,
     };
     let iso19111::Crs::Projected(projected) = horizontal else {

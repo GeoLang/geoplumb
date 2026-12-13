@@ -323,7 +323,14 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
         ),
         (
             format!("/export/dem?bbox={bbox}&crs=EPSG:5498&resolution=100"),
-            "neither geographic nor projected",
+            "has a vertical part",
+        ),
+        (
+            format!(
+                "/export/dem?bbox={bbox}&crs={}&resolution=100",
+                query_text("EPSG:32632+5773")
+            ),
+            "has a vertical part",
         ),
         (
             format!(
@@ -975,7 +982,7 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
     let utm_bbox = format!("{min_x},{min_y},{max_x},{max_y}");
     let lon_lat_bbox = "7.2,46.7,7.4,46.9";
     let missing = dir.path().join("missing.toml").display().to_string();
-    let cases: [(&str, &str, &str, &str, &str, &str); 9] = [
+    let cases: [(&str, &str, &str, &str, &str, &str); 10] = [
         (
             &layers,
             "dem",
@@ -983,6 +990,14 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
             "EPSG:32632",
             "dem.gpkg",
             "raster layer, its output is a .tif",
+        ),
+        (
+            &layers,
+            "dem",
+            &utm_bbox,
+            "EPSG:32632+5773",
+            "dem.tif",
+            "has a vertical part",
         ),
         (
             &layers,

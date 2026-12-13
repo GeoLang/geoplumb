@@ -17,7 +17,7 @@ use terrano_core::{Compression, Georeferencing, Predictor};
 use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
 
 use crate::config::{Config, LayerConfig};
-use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox};
+use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox, refuse_vertical_part};
 use crate::translate::{
     SourceImage, TranslateQuery, layer_translate, output_size, parse_outsize, parse_source_window,
     projected_window, source_grid,
@@ -336,6 +336,9 @@ pub async fn write_layer(
             ));
         }
     };
+    if let (LayerKind::Raster, Some(crs)) = (layer_kind, &query.crs) {
+        refuse_vertical_part(crs)?;
+    }
     let directory = output
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

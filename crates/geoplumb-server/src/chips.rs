@@ -13,7 +13,7 @@ use terrano_core::Raster;
 
 use crate::DEFAULT_CACHE_BYTES;
 use crate::cli::{read_layer_file, replace_aux_xml};
-use crate::export::{ExportQuery, Plan, engine_onto_grid};
+use crate::export::{ExportQuery, Plan, engine_onto_grid, refuse_vertical_part};
 use crate::{DEFAULT_GPU_CACHE_BYTES, build_layer_graph, open_cuda_graphs};
 
 #[derive(Debug, Clone, Copy)]
@@ -179,6 +179,7 @@ fn layer_engine(
     let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
     let layer_graph = build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
         .map_err(|e| format!("layer {name}: {e}"))?;
+    refuse_vertical_part(&window.crs)?;
     let plan = Plan::from_query(window, &layer_graph.chain_crs)?;
     let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
     let Caps::Raster(caps) = engine.caps(node).clone() else {

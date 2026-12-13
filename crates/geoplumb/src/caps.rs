@@ -85,18 +85,22 @@ impl Crs {
     }
 
     pub fn from_epsg(code: u32) -> crate::error::Result<Crs> {
-        let mut definitions = EPSG_DEFINITIONS.lock().unwrap();
-        if let Some(definition) = definitions.get(&code) {
+        if let Some(definition) = EPSG_DEFINITIONS.lock().unwrap().get(&code) {
             return Ok(Crs {
                 definition: Arc::clone(definition),
                 epsg: Some(code),
             });
         }
-        let definition: Arc<str> = create_coordinate_reference_system(code)
-            .map_err(|e| Error::Crs(format!("EPSG:{code}: {e}")))?
-            .to_projjson()
-            .into();
-        definitions.insert(code, Arc::clone(&definition));
+        let crs = create_coordinate_reference_system(code)
+            .map_err(|e| Error::Crs(format!("EPSG:{code}: {e}")))?;
+        if matches!(crs, iso19111::Crs::Compound(_)) {
+            return Crs::from_projicio(&crs);
+        }
+        let definition: Arc<str> = crs.to_projjson().into();
+        EPSG_DEFINITIONS
+            .lock()
+            .unwrap()
+            .insert(code, Arc::clone(&definition));
         Ok(Crs {
             definition,
             epsg: Some(code),
@@ -107,11 +111,23 @@ impl Crs {
         let text = text.trim();
         if let Some((authority, code)) = text.split_once(':')
             && authority.eq_ignore_ascii_case("EPSG")
+            && !code.contains('+')
         {
             let code = code
                 .parse::<u32>()
                 .map_err(|_| Error::Crs(format!("crs {text:?} is not EPSG:<code>")))?;
             return Crs::from_epsg(code);
+        }
+        Crs::from_projicio(&Crs::parse_projicio(text)?)
+    }
+
+    pub fn parse_projicio(text: &str) -> crate::error::Result<iso19111::Crs> {
+        let text = text.trim();
+        if let Some((authority, _)) = text.split_once(':')
+            && authority.eq_ignore_ascii_case("EPSG")
+        {
+            return iso19111::Crs::from_user_input(text)
+                .map_err(|e| Error::Crs(format!("crs {text:?}: {e}")));
         }
         let parsed = if text.starts_with('{') {
             iso19111::Crs::from_projjson(text)
@@ -120,12 +136,11 @@ impl Crs {
         } else {
             iso19111::Crs::from_wkt(text)
         };
-        let parsed = parsed.map_err(|e| {
+        parsed.map_err(|e| {
             Error::Crs(format!(
                 "crs {text:?} is not EPSG:<code>, WKT, PROJJSON or a PROJ string: {e}"
             ))
-        })?;
-        Crs::from_projicio(&parsed)
+        })
     }
 
     pub(crate) fn from_esri_wkt(wkt: &str) -> crate::error::Result<Crs> {
@@ -228,7 +243,7 @@ impl Crs {
 
     pub(crate) fn lists_northing_first(&self) -> crate::error::Result<bool> {
         let crs = self.projicio()?;
-        let axes = match horizontal_part(&crs) {
+        let axes = match &crs {
             iso19111::Crs::Geographic(geographic) => &geographic.coordinate_system.axes,
             iso19111::Crs::Projected(projected) => &projected.coordinate_system.axes,
             _ => return Ok(false),
@@ -243,25 +258,6 @@ impl Crs {
                 named(0, "northing") && named(1, "easting")
             }
             _ => false,
-        })
-    }
-
-    pub(crate) fn axis_count(&self) -> crate::error::Result<usize> {
-        fn count(crs: &iso19111::Crs) -> Option<usize> {
-            match crs {
-                iso19111::Crs::Geographic(geographic) => {
-                    Some(geographic.coordinate_system.axes.len())
-                }
-                iso19111::Crs::Projected(projected) => Some(projected.coordinate_system.axes.len()),
-                iso19111::Crs::Vertical(vertical) => Some(vertical.coordinate_system.axes.len()),
-                iso19111::Crs::Compound(compound) => compound.components.iter().map(count).sum(),
-                _ => None,
-            }
-        }
-        count(&self.projicio()?).ok_or_else(|| {
-            Error::Crs(format!(
-                "{self} has a coordinate system whose axes are not counted"
-            ))
         })
     }
 
@@ -1478,7 +1474,7 @@ mod tests {
             Crs::from_epsg(4087).unwrap().geo_keys().unwrap().unwrap(),
             GeoKeyDirectory::projected(4087)
         );
-        assert!(Crs::from_epsg(5498).unwrap().geo_keys().is_err());
+        assert!(Crs::from_epsg(4978).unwrap().geo_keys().is_err());
     }
 
     #[test]
@@ -1574,6 +1570,15 @@ mod tests {
             crs.projicio().unwrap(),
             iso19111::Crs::Geographic(_)
         ));
+    }
+
+    #[test]
+    fn a_compound_epsg_code_keeps_its_horizontal_code() {
+        let nad83 = Crs::from_epsg(4269).unwrap();
+        assert_eq!(Crs::from_epsg(5498).unwrap().epsg(), Some(4269));
+        assert_eq!(Crs::parse("EPSG:5498").unwrap(), nad83);
+        assert_eq!(Crs::parse("EPSG:4269+5703").unwrap(), nad83);
+        assert!(Crs::parse("EPSG:4269+4326").is_err());
     }
 
     #[test]

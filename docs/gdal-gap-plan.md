@@ -436,9 +436,9 @@ that opens the user's file and writes it back in its own dtype.
       or are refused as above, comparing both files' per-dataset masks.
       Equal Earth and Mollweide outputs of `gdalwarp -t_srs` are written
       as GDAL writes them, Equal Earth with its CRS in an `.aux.xml`.
-      Left, all with creation options:
-      12 bit JPEG and
-      compound CRSs, read as their horizontal part. A CRS given as
+      A compound CRS in the geokeys reads as its horizontal part,
+      compared with GDAL's CRS stripped of its vertical part.
+      Left, with creation options: 12 bit JPEG. A CRS given as
       WKT or PROJ JSON is 8.10. Vector: the `shapefile` and `csv` layer
       sources are built, read by geoplumb itself, dBase text in the
       encoding GDAL picks. Proof: the 9.1 `.gpkg` inputs, read as
@@ -830,7 +830,23 @@ library behind a cargo feature. Drivers past 12.13 are not read.
       Rust only if a crate reads the Blosc1 chunks zarr-python writes. HDF5
       and NetCDF-4 zstd and bzip2 chunks. CF `noleap`, `360_day` and
       `julian` calendars.
-- [ ] 13.3 Compound CRSs read as their horizontal part, left from 9.2.
+- [x] 13.3 Compound EPSG codes. GeoTIFF geokeys, FileGDB WKIDs, GML
+      srsNames and a WKT, PROJJSON or PROJ string give a compound CRS's
+      horizontal part, as `DESIGN.md` says. `Crs::from_epsg` keeps a
+      compound code whole, so `EPSG:5498` in a layer `crs`, `--crs`, a
+      GeoPackage or PostGIS srs or a FlatGeobuf header is a compound `Crs`
+      whose `geo_keys` fails. `Crs::parse` refuses GDAL's
+      `EPSG:4269+5703` form. `from_epsg` takes the horizontal component
+      and its code, and `parse` reads `EPSG:<horizontal>+<vertical>`.
+      A raster output to a compound `--crs` is refused, since geoplumb
+      shifts no heights (13.9). A vector output takes the horizontal part,
+      where ogr2ogr writes the compound CRS. Proof: a GeoPackage and a
+      FlatGeobuf in EPSG:5498 and a layer `crs` of `EPSG:4326+5773`, read
+      and written in a compound `--crs` against ogr2ogr with the vertical
+      part stripped, and the raster refusal. Days.
+      Built: `proofs/compound-crs.sh`, 2 infos and 3 runs equal to GDAL
+      3.13.3 with a largest geometry difference of 1.74e-15, and the raster
+      run refused.
 - [ ] 13.4 The section 12 readers, 12.7 to 12.13.
 - [ ] 13.5 Writers. Shapefile, GeoJSON in any CRS, NetCDF classic (CDF-2
       and CDF-5) with CF georeferencing, Zarr v3 through zarrs, MBTiles and
@@ -846,6 +862,14 @@ library behind a cargo feature. Drivers past 12.13 are not read.
       RPC with a DEM by demand.
 - [ ] 13.8 `ogr2ogr -sql` with `LEFT JOIN` between layers of one source on
       attribute keys, as OGR SQL joins. No spatial SQL.
+- [ ] 13.9 Vertical shifts. A raster carries the vertical CRS of its
+      source, a layer marks which bands hold heights, and a raster output
+      to a compound `--crs` shifts those bands through projicio's geoid
+      grids. A height band whose source has no vertical CRS is refused,
+      where gdalwarp takes it as heights above the ellipsoid: on Copernicus
+      GLO-30 N46E007, whose heights are above EGM2008 and whose file names
+      only EPSG:4326, `gdalwarp -t_srs EPSG:4326+5773` shifts them by up to
+      50 m. By demand.
 
 ## Order
 

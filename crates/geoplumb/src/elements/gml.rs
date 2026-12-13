@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use projicio_core::iso19111;
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
 use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection};
 
@@ -646,6 +648,16 @@ fn named_crs(name: &str) -> Option<NamedCrs> {
     }
 }
 
+fn axis_count(crs: &iso19111::Crs) -> Option<usize> {
+    match crs {
+        iso19111::Crs::Geographic(geographic) => Some(geographic.coordinate_system.axes.len()),
+        iso19111::Crs::Projected(projected) => Some(projected.coordinate_system.axes.len()),
+        iso19111::Crs::Vertical(vertical) => Some(vertical.coordinate_system.axes.len()),
+        iso19111::Crs::Compound(compound) => compound.components.iter().map(axis_count).sum(),
+        _ => None,
+    }
+}
+
 fn resolve_srs_name(name: &str) -> std::result::Result<Option<SrsName>, String> {
     // gdal gives no crs and swaps no axes for an srsName its SetFromUserInput does not read
     let Some(named) = named_crs(name) else {
@@ -658,14 +670,14 @@ fn resolve_srs_name(name: &str) -> std::result::Result<Option<SrsName>, String> 
             axis_count: 2,
         }));
     };
-    let full = Crs::from_epsg(code).map_err(|e| e.to_string())?;
-    let crs = Crs::from_projicio(&full.projicio().map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let full = create_coordinate_reference_system(code).map_err(|e| format!("EPSG:{code}: {e}"))?;
+    let crs = Crs::from_projicio(&full).map_err(|e| e.to_string())?;
     // gdal swaps the axes of every srsName but the EPSG:<code> form whose crs lists latitude or northing first
     let swapped_axes =
-        !name.starts_with("EPSG:") && full.lists_northing_first().map_err(|e| e.to_string())?;
-    let axis_count =
-        full.axis_count().map_err(|e| e.to_string())? + usize::from(vertical.is_some());
+        !name.starts_with("EPSG:") && crs.lists_northing_first().map_err(|e| e.to_string())?;
+    let axis_count = axis_count(&full)
+        .ok_or_else(|| format!("EPSG:{code} has a coordinate system whose axes are not counted"))?
+        + usize::from(vertical.is_some());
     Ok(Some(SrsName {
         crs,
         swapped_axes,
