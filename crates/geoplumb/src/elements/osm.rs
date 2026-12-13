@@ -6,6 +6,7 @@ use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 use topoi_core::{Coord, LineString, MultiLineString, MultiPolygon, Point, Polygon, Ring};
 
+use super::organize_polygons::polygons_from_rings;
 use super::vector::VecSrc;
 use crate::caps::Crs;
 use crate::error::{Error, Result};
@@ -522,7 +523,7 @@ fn relation_feature(
                 .into_iter()
                 .map(|ring| ring.into_iter().map(LonLat::coord).collect())
                 .collect();
-            let polygons = organize_polygons(rings);
+            let polygons = polygons_from_rings(rings);
             // gdal takes the tags of a multipolygon tagged only with its type from its first tagged outer way
             let tags = match has_tags_besides_type {
                 true => relation.tags.clone(),
@@ -720,159 +721,4 @@ fn assemble_rings(mut edges: Vec<Vec<LonLat>>) -> Vec<Vec<LonLat>> {
         }
     }
     rings
-}
-
-struct Envelope {
-    min_x: f64,
-    min_y: f64,
-    max_x: f64,
-    max_y: f64,
-}
-
-impl Envelope {
-    fn of(ring: &[Coord]) -> Envelope {
-        ring.iter().fold(
-            Envelope {
-                min_x: f64::INFINITY,
-                min_y: f64::INFINITY,
-                max_x: f64::NEG_INFINITY,
-                max_y: f64::NEG_INFINITY,
-            },
-            |envelope, coord| Envelope {
-                min_x: envelope.min_x.min(coord.x),
-                min_y: envelope.min_y.min(coord.y),
-                max_x: envelope.max_x.max(coord.x),
-                max_y: envelope.max_y.max(coord.y),
-            },
-        )
-    }
-
-    fn contains(&self, other: &Envelope) -> bool {
-        self.min_x <= other.min_x
-            && self.min_y <= other.min_y
-            && self.max_x >= other.max_x
-            && self.max_y >= other.max_y
-    }
-}
-
-fn organize_polygons(rings: Vec<Vec<Coord>>) -> Vec<Polygon> {
-    // gdal's organizePolygons with METHOD=DEFAULT, the fast version without geos
-    let ring_count = rings.len();
-    // organizePolygons returns every ring as its own polygon when one has fewer than four points
-    if ring_count == 1 || rings.iter().any(|ring| ring.len() < 4) {
-        return rings
-            .into_iter()
-            .map(|ring| Polygon::new(Ring::new(ring), vec![]))
-            .collect();
-    }
-    let areas: Vec<f64> = rings.iter().map(|ring| linear_area(ring)).collect();
-    let envelopes: Vec<Envelope> = rings.iter().map(|ring| Envelope::of(ring)).collect();
-    let mut by_area: Vec<usize> = (0..ring_count).collect();
-    by_area.sort_by(|a, b| areas[*b].total_cmp(&areas[*a]));
-    let mut top_level = vec![false; ring_count];
-    let mut enclosing: Vec<Option<usize>> = vec![None; ring_count];
-    top_level[by_area[0]] = true;
-    for &ring in &by_area[1..] {
-        let mut candidates: Vec<usize> = (0..ring_count)
-            .filter(|&other| {
-                other != ring
-                    && areas[other] >= areas[ring]
-                    && envelopes[other].contains(&envelopes[ring])
-            })
-            .collect();
-        candidates.sort_by(|a, b| areas[*a].total_cmp(&areas[*b]));
-        let container = candidates
-            .into_iter()
-            .find(|&other| ring_inside(&rings[ring], &rings[other]));
-        match container {
-            Some(other) if top_level[other] => enclosing[ring] = Some(other),
-            _ => top_level[ring] = true,
-        }
-    }
-    let mut holes: Vec<Vec<Ring>> = vec![vec![]; ring_count];
-    let mut exteriors: Vec<Option<Ring>> = vec![None; ring_count];
-    for (index, ring) in rings.into_iter().enumerate() {
-        match enclosing[index] {
-            Some(other) => holes[other].push(Ring::new(ring)),
-            None => exteriors[index] = Some(Ring::new(ring)),
-        }
-    }
-    exteriors
-        .into_iter()
-        .zip(holes)
-        .filter_map(|(exterior, holes)| exterior.map(|exterior| Polygon::new(exterior, holes)))
-        .collect()
-}
-
-fn linear_area(ring: &[Coord]) -> f64 {
-    // gdal's OGRSimpleCurve::get_LinearArea
-    let count = ring.len();
-    let mut sum = ring[0].x * (ring[1].y - ring[count - 1].y);
-    for index in 1..count - 1 {
-        sum += ring[index].x * (ring[index + 1].y - ring[index - 1].y);
-    }
-    sum += ring[count - 1].x * (ring[0].y - ring[count - 2].y);
-    0.5 * sum.abs()
-}
-
-fn ring_inside(ring: &[Coord], other: &[Coord]) -> bool {
-    // gdal's organizePolygons walks the ring's vertices, then its segment midpoints, past those on the other's boundary
-    let start = ring[0];
-    if !point_on_ring_boundary(other, start) {
-        return point_in_ring(other, start);
-    }
-    let mut vertices = ring.to_vec();
-    vertices.dedup();
-    let midpoints = vertices
-        .windows(2)
-        .map(|pair| Coord::new((pair[1].x + pair[0].x) / 2.0, (pair[1].y + pair[0].y) / 2.0));
-    vertices[1..]
-        .iter()
-        .copied()
-        .chain(midpoints)
-        .find(|point| !point_on_ring_boundary(other, *point))
-        .is_some_and(|point| point_in_ring(other, point))
-}
-
-fn point_in_ring(ring: &[Coord], point: Coord) -> bool {
-    // gdal's OGRLinearRing::isPointInRing
-    if ring.len() < 4 {
-        return false;
-    }
-    let mut crossings = 0;
-    let (mut previous_x, mut previous_y) = (ring[0].x - point.x, ring[0].y - point.y);
-    for vertex in &ring[1..] {
-        let (x1, y1) = (vertex.x - point.x, vertex.y - point.y);
-        let (x2, y2) = (previous_x, previous_y);
-        if (y1 > 0.0 && y2 <= 0.0) || (y2 > 0.0 && y1 <= 0.0) {
-            let intersection = (x1 * y2 - x2 * y1) / (y2 - y1);
-            if 0.0 < intersection {
-                crossings += 1;
-            }
-        }
-        (previous_x, previous_y) = (x1, y1);
-    }
-    crossings % 2 == 1
-}
-
-fn point_on_ring_boundary(ring: &[Coord], point: Coord) -> bool {
-    // gdal's OGRLinearRing::isPointOnRingBoundary
-    if ring.len() < 4 {
-        return false;
-    }
-    let (mut previous_x, mut previous_y) = (point.x - ring[0].x, point.y - ring[0].y);
-    for index in 1..ring.len() {
-        let (dx1, dy1) = (point.x - ring[index].x, point.y - ring[index].y);
-        let (dx2, dy2) = (previous_x, previous_y);
-        if dx1 * dy2 - dx2 * dy1 == 0.0 && !(dx1 == dx2 && dy1 == dy2) {
-            let segment_x = ring[index].x - ring[index - 1].x;
-            let segment_y = ring[index].y - ring[index - 1].y;
-            let projection = dx2 * segment_x + dy2 * segment_y;
-            if projection >= 0.0 && projection <= segment_x * segment_x + segment_y * segment_y {
-                return true;
-            }
-        }
-        (previous_x, previous_y) = (dx1, dy1);
-    }
-    false
 }

@@ -25,6 +25,11 @@ wfs_responses=(
   "$GEOPLUMB_PROOF_DATA/wfs-nrw-wfs20.gml|e0c74a8ee5768f2544c4fb97064685b6df21680b731459ef427812f4985db425|https://www.wfs.nrw.de/geobasis/wfs_nw_dvg?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=dvg:nw_dvg1_rbz&COUNT=5"
 )
 gml_files+=("${wfs_responses[@]%%|*}")
+# arcgis server query responses, us states and the first 1000 massachusetts census block groups the server sends
+esrijson_responses=(
+  "$GEOPLUMB_PROOF_DATA/esrijson-usa-states.json|84c0e8e37e64090d220e09211079b6956e6d169383bf7fa23ae2a1ea614b33df|https://sampleserver6.arcgisonline.com/arcgis/rest/services/USA/MapServer/2/query?where=1%3D1&outFields=*&f=json"
+  "$GEOPLUMB_PROOF_DATA/esrijson-ma-block-groups.json|f1904d6df5566e30784b5525057107e0c84cae629e131235f0c68fc592efecef|https://sampleserver6.arcgisonline.com/arcgis/rest/services/Census/MapServer/1/query?where=STATE_FIPS%3D%2725%27&outFields=*&f=json"
+)
 
 require_inputs() {
   local input

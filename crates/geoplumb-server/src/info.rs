@@ -9,10 +9,12 @@ use geoplumb::elements::filegdb::GeometryDefinition;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
-    DomainKind, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc, GPX_LAYERS, Geodatabase,
-    GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound, RasterFile,
-    RasterFileFormat, Relationship, VectorTileFormat, VrtDataset, feature_tables, geometry_tables,
-    read_csv, read_gml, read_gpx_layer, read_kml, read_osm, read_shapefile, vector_tile_layers,
+    DomainKind, ESRIJSON_URL_LAYER, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc,
+    GPX_LAYERS, Geodatabase, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound,
+    RasterFile, RasterFileFormat, Relationship, VectorTileFormat, VrtDataset, feature_tables,
+    geometry_tables, is_esrijson, is_likely_esrijson_url, read_csv, read_esrijson,
+    read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_osm, read_shapefile,
+    vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -415,6 +417,18 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         }
         return postgis_info(connection);
     }
+    if let Some(url) = path
+        .to_str()
+        .filter(|text| text.starts_with("http://") || text.starts_with("https://"))
+    {
+        if !is_likely_esrijson_url(url) {
+            return Err(format!(
+                "{url}: info reads a url only as an ArcGIS query, one with f=json, f=pjson or resultRecordCount="
+            ));
+        }
+        let read = read_esrijson_url(url).map_err(|e| e.to_string())?;
+        return Ok(ogr_layer_summary(ESRIJSON_URL_LAYER, Ok(read)));
+    }
     let in_file = |message: String| format!("{}: {message}", path.display());
     let stem = || {
         path.file_stem()
@@ -447,6 +461,10 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         )),
         (Some("geojson" | "json"), None) => {
             let text = std::fs::read_to_string(path).map_err(|e| in_file(e.to_string()))?;
+            if is_esrijson(text.as_bytes()) {
+                let read = read_esrijson(path).map_err(|e| e.to_string())?;
+                return Ok(ogr_layer_summary(stem()?, Ok(read)));
+            }
             let collection = read_geojson(&text).map_err(|e| in_file(e.to_string()))?;
             Ok(layer_summary(stem()?, &collection, Some(&Crs::wgs84())))
         }

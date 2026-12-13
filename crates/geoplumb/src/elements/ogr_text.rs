@@ -414,6 +414,26 @@ pub(crate) enum DateKind {
 }
 
 impl OgrDateTime {
+    pub(crate) fn utc(
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: f32,
+    ) -> OgrDateTime {
+        OgrDateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            // ogr's time zone flag 100 is utc
+            time_zone: 100,
+        }
+    }
+
     pub(crate) fn iso_text(&self, kind: DateKind) -> String {
         let milliseconds = (f64::from(self.second) * 1000.0).round() as u32;
         let mut clock = format!(

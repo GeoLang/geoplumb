@@ -52,7 +52,7 @@ use geoplumb::elements::{
     RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
     TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
     VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer,
-    ZarrSrc, ZarrStore, file_stamp,
+    ZarrSrc, ZarrStore, file_stamp, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -162,7 +162,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `kml`, `osm`, `gpx`, `gml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
+    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -988,6 +988,26 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "flatgeobuf",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Esrijson { path, url, crs } => {
+            let (read, source) = match (path, url) {
+                (Some(path), None) => (read_esrijson(path), path.display().to_string()),
+                (None, Some(url)) => (read_esrijson_url(url), url.clone()),
+                _ => return Err(config::ESRIJSON_NEEDS_ONE_LOCATION.into()),
+            };
+            let read = read.map_err(|e| e.to_string())?;
+            let crs = crs.as_ref().map(|crs| crs.0.clone());
+            let src = VecSrc::from_esrijson(read, crs, &source).map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "esrijson",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,

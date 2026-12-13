@@ -10,6 +10,7 @@ mod csv_reader;
 pub mod cuda;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
+mod esrijson;
 pub mod fgb;
 pub mod filegdb;
 pub mod fill_nodata;
@@ -31,6 +32,7 @@ pub mod netcdf;
 mod ogr_text;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+mod organize_polygons;
 pub mod osm;
 pub mod pam;
 pub mod points;
@@ -80,6 +82,9 @@ pub use cog::CogSrc;
 pub use color_relief::ColorRelief;
 pub use copc::{CopcRemoteRange, CopcSrc};
 pub use csv_reader::read_csv;
+pub use esrijson::{
+    ESRIJSON_URL_LAYER, is_esrijson, is_likely_esrijson_url, read_esrijson, read_esrijson_url,
+};
 pub use fgb::{FlatgeobufSrc, write_flatgeobuf};
 pub use filegdb::{
     Cardinality, CodedValue, CoordinateResolution, DomainFieldType, DomainKind, FieldDomain,

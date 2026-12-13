@@ -780,6 +780,14 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
 - [ ] 12.8 MapInfo TAB and MIF read.
 - [ ] 12.9 SQLite/SpatiaLite and ESRIJSON read, the latter being an ArcGIS
       FeatureServer's response.
+      Built for ESRIJSON: the `esrijson` source from a file or a query url
+      paged as GDAL pages it, and `geoplumb info` on both, rings nested by
+      one port of GDAL 3.13's organizePolygons that the `osm` and `filegdb`
+      sources share, self-touching rings split as GEOS splits them.
+      `proofs/esrijson.sh` passes 14 reads, 13 infos and the paging. Left: a
+      response with neither `fields` nor `fieldAliases`, whose fields GDAL
+      guesses from the values, deprecated EPSG codes GDAL swaps for their
+      replacement, and SQLite/SpatiaLite.
 - [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
 - [ ] 12.11 HDF4, for older MODIS and other NASA products.
 - [ ] 12.12 MBTiles raster read and a WCS source.

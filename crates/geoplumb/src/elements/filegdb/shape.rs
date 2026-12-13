@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
-    Coord, Envelope, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
+    Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
 
+use super::super::organize_polygons::{RingVertex, organize_polygons};
 use super::curves::{curve_geometry, widen_for_arcs};
 use super::table::{ByteCursor, GeometryField};
 
@@ -19,6 +20,12 @@ pub struct Position {
 impl Position {
     pub(super) fn xy(self) -> Coord {
         Coord::new(self.x, self.y)
+    }
+}
+
+impl RingVertex for Position {
+    fn xy(&self) -> Coord {
+        Position::xy(*self)
     }
 }
 
@@ -886,145 +893,6 @@ pub(super) fn feature_geometry(shape: Shape) -> Result<Option<FeatureGeometry>, 
             ));
         }
     }))
-}
-
-fn point_in_ring(ring: &[Coord], point: Coord) -> bool {
-    // gdal's OGRLinearRing::isPointInRing, a crossing count that leaves points on the boundary undecided
-    if ring.len() < 4 {
-        return false;
-    }
-    let mut crossings = 0;
-    for pair in ring.windows(2) {
-        let (x1, y1) = (pair[1].x - point.x, pair[1].y - point.y);
-        let (x2, y2) = (pair[0].x - point.x, pair[0].y - point.y);
-        if ((y1 > 0.0) && (y2 <= 0.0)) || ((y2 > 0.0) && (y1 <= 0.0)) {
-            let intersection = (x1 * y2 - x2 * y1) / (y2 - y1);
-            if intersection > 0.0 {
-                crossings += 1;
-            }
-        }
-    }
-    crossings % 2 == 1
-}
-
-fn point_on_ring_boundary(ring: &[Coord], point: Coord) -> bool {
-    // gdal's OGRLinearRing::isPointOnRingBoundary, an exact collinearity test
-    if ring.len() < 4 {
-        return false;
-    }
-    ring.windows(2).any(|pair| {
-        let (dx1, dy1) = (point.x - pair[1].x, point.y - pair[1].y);
-        let (dx2, dy2) = (point.x - pair[0].x, point.y - pair[0].y);
-        if dx1 * dy2 - dx2 * dy1 != 0.0 || (dx1 == dx2 && dy1 == dy2) {
-            return false;
-        }
-        let (dx_segment, dy_segment) = (pair[1].x - pair[0].x, pair[1].y - pair[0].y);
-        let along = dx2 * dx_segment + dy2 * dy_segment;
-        along >= 0.0 && along <= dx_segment * dx_segment + dy_segment * dy_segment
-    })
-}
-
-fn inside_at_first_probe_off_boundary(
-    outer: &[Coord],
-    mut probes: impl Iterator<Item = Coord>,
-) -> Option<bool> {
-    probes
-        .find(|&probe| !point_on_ring_boundary(outer, probe))
-        .map(|probe| point_in_ring(outer, probe))
-}
-
-fn ring_inside(inner: &[Coord], outer: &[Coord]) -> bool {
-    // gdal's organizePolygons tries the next vertex, then segment middles, while a probe lies on the outer ring
-    if !point_on_ring_boundary(outer, inner[0]) {
-        return point_in_ring(outer, inner[0]);
-    }
-    let vertices = inner
-        .windows(2)
-        .filter(|pair| pair[0] != pair[1])
-        .map(|pair| pair[1]);
-    if let Some(inside) = inside_at_first_probe_off_boundary(outer, vertices) {
-        return inside;
-    }
-    let middles = inner
-        .windows(2)
-        .filter(|pair| pair[0] != pair[1])
-        .map(|pair| Coord::new((pair[0].x + pair[1].x) / 2.0, (pair[0].y + pair[1].y) / 2.0));
-    // gdal's organizePolygons leaves a ring whose every probe lies on the other ring outside it
-    inner.len() > 2 && inside_at_first_probe_off_boundary(outer, middles) == Some(true)
-}
-
-fn envelope_contains(outer: &Envelope, inner: &Envelope) -> bool {
-    outer.min_x <= inner.min_x
-        && outer.min_y <= inner.min_y
-        && outer.max_x >= inner.max_x
-        && outer.max_y >= inner.max_y
-}
-
-pub(super) struct NestingRing {
-    pub(super) coords: Vec<Coord>,
-    pub(super) envelope: Envelope,
-    pub(super) area: f64,
-}
-
-pub(super) fn polygon_nesting(rings: &[NestingRing]) -> Vec<(usize, Vec<usize>)> {
-    // gdal's organizePolygons nests rings by containment, since some files wind exterior rings counterclockwise
-    let mut by_area: Vec<usize> = (0..rings.len()).collect();
-    by_area.sort_by(|&a, &b| rings[b].area.total_cmp(&rings[a].area));
-    // gdal's organizePolygons tries the rings at least as large from the smallest up, equal areas in the first order
-    let mut ascending = by_area.clone();
-    ascending.sort_by(|&a, &b| rings[a].area.total_cmp(&rings[b].area));
-    let mut enclosing: Vec<Option<usize>> = vec![None; rings.len()];
-    let mut top_level = vec![true; rings.len()];
-    for &ring in by_area.iter().skip(1) {
-        let start = ascending.partition_point(|&other| rings[other].area < rings[ring].area);
-        let container = ascending[start..].iter().copied().find(|&larger| {
-            larger != ring
-                && envelope_contains(&rings[larger].envelope, &rings[ring].envelope)
-                && ring_inside(&rings[ring].coords, &rings[larger].coords)
-        });
-        // gdal's organizePolygons makes a ring inside a hole an island of its own
-        if let Some(larger) = container.filter(|&larger| top_level[larger]) {
-            top_level[ring] = false;
-            enclosing[ring] = Some(larger);
-        }
-    }
-    let mut holes: Vec<Vec<usize>> = vec![Vec::new(); rings.len()];
-    let mut exteriors = Vec::new();
-    for (ring, outer) in enclosing.into_iter().enumerate() {
-        match outer {
-            Some(outer) => holes[outer].push(ring),
-            None => exteriors.push(ring),
-        }
-    }
-    exteriors
-        .into_iter()
-        .map(|ring| (ring, std::mem::take(&mut holes[ring])))
-        .collect()
-}
-
-fn organize_polygons(rings: Vec<Vec<Position>>) -> Vec<Vec<Vec<Position>>> {
-    let nesting_rings: Vec<NestingRing> = rings
-        .iter()
-        .map(|ring| {
-            let coords: Vec<Coord> = ring.iter().map(|p| p.xy()).collect();
-            NestingRing {
-                envelope: Envelope::from_coords(&coords).expect("shape parts hold points"),
-                area: Ring::new(coords.clone()).area(),
-                coords,
-            }
-        })
-        .collect();
-    let nesting = polygon_nesting(&nesting_rings);
-    let mut rings: Vec<Option<Vec<Position>>> = rings.into_iter().map(Some).collect();
-    let mut take = |ring: usize| rings[ring].take().expect("each ring is placed once");
-    nesting
-        .into_iter()
-        .map(|(exterior, holes)| {
-            std::iter::once(take(exterior))
-                .chain(holes.into_iter().map(&mut take))
-                .collect()
-        })
-        .collect()
 }
 
 #[cfg(test)]

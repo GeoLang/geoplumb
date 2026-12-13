@@ -109,7 +109,7 @@ fetch "$gdal_data/gml/wfs20.xml" "$GEOPLUMB_PROOF_DATA/gdal-wfs20.gml" \
   379fb2e810dcd986bab038b09930b9c09f972fabb006bcbe7d6484054023dc7a
 fetch "$gdal_data/gml/wfs_200_multiplelayers.gml" "$GEOPLUMB_PROOF_DATA/gdal-wfs_200_multiplelayers.gml" \
   734cbbd5c174ad0b3d830002a4561973658fd698a28703eddf0cfd0bfbf4cac9
-for entry in "${wfs_responses[@]}"; do
+for entry in "${wfs_responses[@]}" "${esrijson_responses[@]}"; do
   IFS='|' read -r file sha256 url <<<"$entry"
   fetch "$url" "$file" "$sha256"
 done

@@ -195,6 +195,13 @@ pub enum SourceConfig {
         url: Option<String>,
         crs: Option<CrsConfig>,
     },
+    // an esri json feature set read whole at startup, from a local `path` or a query `url` paged
+    // through as gdal pages it. crs defaults to the response's spatialReference
+    Esrijson {
+        path: Option<PathBuf>,
+        url: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     Kml {
         path: PathBuf,
         layer: Option<String>,
@@ -982,6 +989,9 @@ pub(crate) const COPC_NEEDS_ONE_LOCATION: &str =
 pub(crate) const FLATGEOBUF_NEEDS_ONE_LOCATION: &str =
     "the flatgeobuf source names exactly one of path and url";
 
+pub(crate) const ESRIJSON_NEEDS_ONE_LOCATION: &str =
+    "the esrijson source names exactly one of path and url";
+
 pub(crate) const GEOPARQUET_NEEDS_ONE_LOCATION: &str =
     "the geoparquet source names exactly one of path and url";
 
@@ -1106,6 +1116,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Flatgeobuf { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(FLATGEOBUF_NEEDS_ONE_LOCATION.into());
+        }
+        SourceConfig::Esrijson { path, url, .. } if path.is_some() == url.is_some() => {
+            return Err(ESRIJSON_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Geoparquet { .. } if cfg!(not(feature = "geoparquet")) => {
             return Err(GEOPARQUET_NOT_BUILT.into());
@@ -1526,6 +1539,7 @@ impl SourceConfig {
             | SourceConfig::Shapefile { .. }
             | SourceConfig::Filegdb { .. }
             | SourceConfig::Flatgeobuf { .. }
+            | SourceConfig::Esrijson { .. }
             | SourceConfig::Kml { .. }
             | SourceConfig::Osm { .. }
             | SourceConfig::Gpx { .. }

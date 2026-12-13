@@ -3,9 +3,8 @@ use std::ops::Range;
 
 use topoi_core::{Coord, Envelope, Ring};
 
-use super::shape::{
-    Geometry, NestingRing, PathKind, Position, ShapeEnvelope, ShapeReader, polygon_nesting,
-};
+use super::super::organize_polygons::{NestingRing, polygon_nesting};
+use super::shape::{Geometry, PathKind, Position, ShapeEnvelope, ShapeReader};
 use super::table::ByteCursor;
 
 const SEGMENT_ARC: usize = 1;
@@ -405,6 +404,20 @@ impl PartCurve {
         }
     }
 
+    fn point_count(&self) -> usize {
+        // ogr's OGRCompoundCurve::getNumPoints counts each point two members share once
+        match self {
+            PartCurve::Line(points) => points.len(),
+            PartCurve::Compound(members) => {
+                members
+                    .iter()
+                    .map(|member| member.points.len())
+                    .sum::<usize>()
+                    - members.len().saturating_sub(1)
+            }
+        }
+    }
+
     fn stroked(&self) -> Vec<Coord> {
         match self {
             PartCurve::Line(points) => points.iter().map(|point| point.xy()).collect(),
@@ -721,6 +734,7 @@ fn part_curve(
 }
 
 fn curve_polygons(rings: Vec<PartCurve>) -> Geometry {
+    // TODO: gdal 3.13's organizePolygons also splits a self-touching line ring of a curve polygon
     // gdal's organizePolygons drops a ring whose stroked form is not closed
     let rings: Vec<PartCurve> = rings.into_iter().filter(PartCurve::closed).collect();
     if rings.is_empty() {
@@ -733,12 +747,13 @@ fn curve_polygons(rings: Vec<PartCurve>) -> Geometry {
             let envelope = ring.envelope().expect("closed rings hold points");
             NestingRing {
                 area: ring.area(&coords),
-                envelope: Envelope::new(
+                envelope: Some(Envelope::new(
                     envelope.min_x,
                     envelope.min_y,
                     envelope.max_x,
                     envelope.max_y,
-                ),
+                )),
+                point_count: ring.point_count(),
                 coords,
             }
         })
