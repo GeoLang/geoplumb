@@ -13,6 +13,7 @@ use projicio_core::epsg::{self, CrsKind};
 use projicio_core::iso19111;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
 use projicio_core::iso19111::coordinate_system::AxisDirection;
+use projicio_core::registry::{self, CrsCode};
 use terrano_core::{
     GT_RASTER_TYPE_KEY, GeoKey, GeoKeyDirectory, GeoKeyValue, RASTER_PIXEL_IS_AREA, SampleFormat,
     TypedBand,
@@ -107,6 +108,22 @@ impl Crs {
         })
     }
 
+    pub fn from_code_or_replacement(code: CrsCode<'_>) -> crate::error::Result<Crs> {
+        // gdal's importFromEPSGA takes a deprecated crs's replacement where proj.db lists exactly one
+        let code = match registry::non_deprecated_crs(code).as_slice() {
+            [replacement] => *replacement,
+            _ => code,
+        };
+        match code {
+            CrsCode::Epsg(code) => Crs::from_epsg(code),
+            other => {
+                let crs = iso19111::Crs::from_user_input(&other.to_string())
+                    .map_err(|e| Error::Crs(format!("{other}: {e}")))?;
+                Crs::without_epsg(&crs)
+            }
+        }
+    }
+
     pub fn parse(text: &str) -> crate::error::Result<Crs> {
         let text = text.trim();
         if let Some((authority, code)) = text.split_once(':')
@@ -116,7 +133,8 @@ impl Crs {
             let code = code
                 .parse::<u32>()
                 .map_err(|_| Error::Crs(format!("crs {text:?} is not EPSG:<code>")))?;
-            return Crs::from_epsg(code);
+            // gdal's SetFromUserInput reads EPSG:<code> through importFromEPSG
+            return Crs::from_code_or_replacement(CrsCode::Epsg(code));
         }
         Crs::from_projicio(&Crs::parse_projicio(text)?)
     }
@@ -189,7 +207,8 @@ impl Crs {
 
     pub fn from_geo_keys(keys: &GeoKeyDirectory) -> crate::error::Result<Crs> {
         if let Some(code) = keys.epsg() {
-            return Crs::from_epsg(u32::from(code));
+            // gdal's GTIFGetOGISDefnAsOSR reads the projected and geographic crs codes through importFromEPSG
+            return Crs::from_code_or_replacement(CrsCode::Epsg(u32::from(code)));
         }
         // gdal reads a geotiff without geokeys as it reads one whose keys give only the raster type, without a crs
         let raster_type_only = GeoKeyDirectory {
@@ -1485,6 +1504,14 @@ mod tests {
         assert_eq!(named, read);
         assert_eq!(hash_of(&named), hash_of(&read));
         assert_ne!(named, Crs::from_epsg(32633).unwrap());
+    }
+
+    #[test]
+    fn a_deprecated_code_reads_as_its_one_replacement_where_gdal_imports_it() {
+        // proj.db's deprecation table names EPSG:3857 the one replacement of EPSG:3785 and two for EPSG:4172
+        assert_eq!(Crs::parse("EPSG:3785").unwrap().epsg(), Some(3857));
+        assert_eq!(Crs::parse("EPSG:4172").unwrap().epsg(), Some(4172));
+        assert_eq!(Crs::from_epsg(3785).unwrap().epsg(), Some(3785));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
 use projicio_core::iso19111::{self, WktDialect, WktLayout};
+use projicio_core::registry::CrsCode;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
@@ -300,7 +301,7 @@ pub(crate) fn authority_or_definition_crs(
         && code == Some(srs_id)
         && let Ok(code) = u32::try_from(srs_id)
     {
-        return Crs::from_epsg(code).map_err(|e| e.to_string());
+        return Crs::from_code_or_replacement(CrsCode::Epsg(code)).map_err(|e| e.to_string());
     }
     let parsed = projicio_core::iso19111::Crs::from_wkt(definition)
         .map_err(|e| format!("projicio cannot read its definition {definition:?}: {e}"))?;

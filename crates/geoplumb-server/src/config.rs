@@ -14,6 +14,7 @@ use geoplumb::elements::{
     ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
+use projicio_core::registry::CrsCode;
 use serde::Deserialize;
 use serde_json::Value;
 use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
@@ -721,7 +722,7 @@ impl TryFrom<CrsText> for CrsConfig {
 
     fn try_from(named: CrsText) -> Result<CrsConfig, String> {
         let crs = match named {
-            CrsText::Code(code) => Crs::from_epsg(code),
+            CrsText::Code(code) => Crs::from_code_or_replacement(CrsCode::Epsg(code)),
             CrsText::Text(text) => Crs::parse(&text),
         };
         crs.map(CrsConfig).map_err(|e| e.to_string())

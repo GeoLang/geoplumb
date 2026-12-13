@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
 use projicio_core::iso19111;
+use projicio_core::registry::CrsCode;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
@@ -504,7 +505,7 @@ impl SqliteDatabase {
         let epsg = auth_name
             .filter(|name| name.eq_ignore_ascii_case("EPSG"))
             .and_then(|_| u32::try_from(auth_srid.as_deref().map_or(0, ogr_integer)).ok())
-            .and_then(|code| Crs::from_epsg(code).ok());
+            .and_then(|code| Crs::from_code_or_replacement(CrsCode::Epsg(code)).ok());
         Ok(epsg
             .or_else(|| wkt.and_then(|wkt| crs_from_wkt(&wkt)))
             .or_else(|| {

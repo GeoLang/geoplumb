@@ -10,6 +10,7 @@ use flatgeobuf::packed_r_tree::PackedRTree;
 use flatgeobuf::{ColumnType, FgbCrs, FgbWriter, FgbWriterOptions, GeometryType};
 use futures::future::BoxFuture;
 use projicio_core::iso19111::{WktDialect, WktLayout};
+use projicio_core::registry::CrsCode;
 use serde_json::Value;
 use terrano_core::RangeRead;
 use topoi_core::geojson::FeatureGeometry;
@@ -263,7 +264,7 @@ fn header_crs(crs: Option<flatgeobuf::Crs>) -> std::result::Result<Crs, String> 
         && let Ok(code) = u32::try_from(crs.code())
         && code != 0
     {
-        return Crs::from_epsg(code).map_err(|e| e.to_string());
+        return Crs::from_code_or_replacement(CrsCode::Epsg(code)).map_err(|e| e.to_string());
     }
     match crs.wkt() {
         Some(wkt) => Crs::parse(wkt).map_err(|e| e.to_string()),
