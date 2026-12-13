@@ -4,9 +4,10 @@
 # spatialite with plain and with compressed geometry, a deflated text column and a STRICT database, holding
 # 1:110m countries, 1:10m province outlines as multilines with z, country centroids, a layer of every field type
 # OGR's SQLite driver writes, countries near the alps in utm 32n and a spatialite view; and by hand with python's
-# sqlite3: values stored in another class than their column declares, spatialite blobs in a column declared wkb, wkb
-# in a column of no declared format, a blob that decodes as neither, two geometry columns in one table, and a plain
-# database with no geometry_columns, a view and a WITHOUT ROWID table.
+# sqlite3: values stored in another class than their column declares, json list columns holding json, ogr's
+# (count:items) text and neither, spatialite blobs in a column declared wkb, wkb in a column of no declared format, a
+# blob that decodes as neither, fgf geometry of every type, two geometry columns in one table, and a plain database
+# with no geometry_columns, a view, a WITHOUT ROWID table and a column declared BLOB_POINT_XY_4326.
 # thresholds, fixed before the first run:
 # read: geoplumb run of each geometry layer to a .gpkg holds every feature OGR's SQLite driver reads with a geometry,
 # matched by key, every field but binary ones equal, datetimes as iso 8601 text, polygons with a symmetric difference
@@ -91,7 +92,13 @@ field_types = [
     ("clock", ogr.OFTTime, ogr.OFSTNone),
     ("moment", ogr.OFTDateTime, ogr.OFSTNone),
     ("payload", ogr.OFTBinary, ogr.OFSTNone),
+    ("ints", ogr.OFTIntegerList, ogr.OFSTNone),
+    ("bigs", ogr.OFTInteger64List, ogr.OFSTNone),
+    ("reals", ogr.OFTRealList, ogr.OFSTNone),
+    ("names", ogr.OFTStringList, ogr.OFSTNone),
 ]
+list_setters = {"ints": "SetFieldIntegerList", "bigs": "SetFieldInteger64List", "reals": "SetFieldDoubleList",
+                "names": "SetFieldStringList"}
 
 
 def field_values(index):
@@ -111,6 +118,10 @@ def field_values(index):
         "moment": (2020, index % 12 + 1, index % 28 + 1, index % 24, index % 60, (index * 7) % 60 + 0.125,
                    [0, 100, 108, 92][index % 4]),
         "payload": bytes([index % 256, 0, 255]),
+        "ints": [index, -index, index % 5][: index % 4],
+        "bigs": [index * 10_000_000_019, -1],
+        "reals": [index / 3.0, 0.5],
+        "names": [f"n{index}", "été", ""][: 1 + index % 3],
     }
 
 
@@ -127,6 +138,8 @@ def add_layer(dataset, name, geometry_type, crs, fields, rows, options=()):
                 feature.SetField(field_name, *value)
             elif field_name == "payload":
                 feature.SetFieldBinaryFromHexString(field_name, value.hex())
+            elif field_name in list_setters:
+                getattr(feature, list_setters[field_name])(feature.GetFieldIndex(field_name), value)
             else:
                 feature.SetField(field_name, value)
         feature.SetGeometry(geometry)
@@ -184,6 +197,45 @@ def wkb_point(x, y):
     return struct.pack("<BIdd", 1, 1, x, y)
 
 
+def fgf_tuples(points, dimensions):
+    # fgf follows x and y with z where bit 0 of the dimension word is set and m where bit 1 is
+    extra = bin(dimensions).count("1")
+    return struct.pack("<i", len(points)) + b"".join(struct.pack(f"<{2 + extra}d", x, y, *[7.0] * extra)
+                                                     for x, y in points)
+
+
+def fgf_point(x, y, dimensions=0):
+    return struct.pack("<ii", 1, dimensions) + fgf_tuples([(x, y)], dimensions)[4:]
+
+
+def fgf_line(points, dimensions=0):
+    return struct.pack("<ii", 2, dimensions) + fgf_tuples(points, dimensions)
+
+
+def fgf_polygon(rings, dimensions=0):
+    return struct.pack("<iii", 3, dimensions, len(rings)) + b"".join(fgf_tuples(ring, dimensions) for ring in rings)
+
+
+def fgf_collection(kind, members):
+    return struct.pack("<ii", kind, len(members)) + b"".join(members)
+
+
+def square_ring(x, y, side):
+    return [(x, y), (x + side, y), (x + side, y + side), (x, y + side), (x, y)]
+
+
+def fgf_shape(index, x, y):
+    shapes = [
+        lambda: fgf_point(x, y, 1),
+        lambda: fgf_line([(x, y), (x + 1, y + 0.5), (x + 2, y - 0.25)]),
+        lambda: fgf_polygon([square_ring(x - 1, y - 1, 2), square_ring(x - 0.5, y - 0.5, 0.5)], 2),
+        lambda: fgf_collection(6, [fgf_polygon([square_ring(x, y, 1)], 3), fgf_polygon([square_ring(x + 2, y, 1)])]),
+        lambda: fgf_collection(7, [struct.pack("<i", 0), fgf_point(x, y), fgf_line([(x, y), (x + 1, y + 1)])]),
+        lambda: fgf_collection(4, [fgf_point(x, y), fgf_point(x + 0.5, y + 0.5, 3)]),
+    ]
+    return shapes[index % len(shapes)]()
+
+
 connection = sqlite3.connect(work / "handmade.sqlite")
 connection.executescript("""
     CREATE TABLE spatial_ref_sys (srid INTEGER UNIQUE, auth_name TEXT, auth_srid TEXT, srtext TEXT);
@@ -191,7 +243,8 @@ connection.executescript("""
         coord_dimension INTEGER, srid INTEGER, geometry_format VARCHAR);
     CREATE TABLE mixed (ogc_fid INTEGER PRIMARY KEY, key INTEGER, count INTEGER, big BIGINT, ratio REAL,
         label TEXT, flag BOOLEAN, small INTEGER_INT16, day DATE, moment DATETIME, clock TIME, undeclared,
-        GEOMETRY BLOB);
+        ints JSONINTEGERLIST, bigs JSONINTEGER64LIST, reals JSONREALLIST, names JSONSTRINGLIST, GEOMETRY BLOB);
+    CREATE TABLE fgf_shapes (ogc_fid INTEGER PRIMARY KEY, key INTEGER, GEOMETRY BLOB);
     CREATE TABLE sniffed (ogc_fid INTEGER PRIMARY KEY, key INTEGER, GEOMETRY BLOB);
     CREATE TABLE unformatted (ogc_fid INTEGER PRIMARY KEY, key INTEGER, GEOMETRY BLOB);
     CREATE TABLE twice (ogc_fid INTEGER PRIMARY KEY, key INTEGER, outline TEXT, centre TEXT);
@@ -200,6 +253,7 @@ connection.executescript("""
     INSERT INTO geometry_columns VALUES ('unformatted', 'geometry', 0, 2, 4326, NULL);
     INSERT INTO geometry_columns VALUES ('twice', 'outline', 3, 2, 4326, 'WKT');
     INSERT INTO geometry_columns VALUES ('twice', 'centre', 1, 2, 4326, 'WKT');
+    INSERT INTO geometry_columns VALUES ('fgf_shapes', 'geometry', 0, 2, 4326, 'FGF');
 """)
 connection.execute("INSERT INTO spatial_ref_sys VALUES (4326, 'EPSG', '4326', ?)", (wgs84.ExportToWkt(),))
 mixed_rows = [
@@ -214,6 +268,16 @@ for index, values in enumerate(mixed_rows):
     connection.execute("INSERT INTO mixed (key, count, big, ratio, label, flag, small, day, moment, clock, undeclared, "
                        "GEOMETRY) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        values + (wkb_point(index * 10.0, index * -5.0),))
+list_rows = [
+    (1, "[1,2,3]", "[5000000000,-1]", "[1.5,2]", '["a","b"]'),
+    (2, '[1, "2", null, 3.7, true]', "(2:4,5)", "(2:1.5,2.5)", '[1, null, "x", 2.5, true]'),
+    (3, "[]", "[]", "[]", "[]"),
+    (4, "(3:1,2)", "junk", "(1:7)", "(2:a,b)"),
+    (5, 7, 3.5, b"[1]", "plain text"),
+    (6, "(0:)", "(0:)", "(0:)", "(0:)"),
+]
+connection.executemany("UPDATE mixed SET ints = ?, bigs = ?, reals = ?, names = ? WHERE key = ?",
+                       [values[1:] + values[:1] for values in list_rows])
 connection.execute("INSERT INTO mixed (key, GEOMETRY) VALUES (7, x'00010203')")
 connection.execute("INSERT INTO mixed (key, GEOMETRY) VALUES (8, NULL)")
 connection.executemany("INSERT INTO sniffed (key, GEOMETRY) VALUES (?, ?)", spatialite_blobs)
@@ -224,6 +288,8 @@ for key, _, point in centroids:
               f"{point.GetX() + 1} {point.GetY() + 1}, {point.GetX() - 1} {point.GetY() + 1}, "
               f"{point.GetX() - 1} {point.GetY() - 1}))")
     connection.execute("INSERT INTO twice (key, outline, centre) VALUES (?, ?, ?)", (key, square, point.ExportToWkt()))
+connection.executemany("INSERT INTO fgf_shapes (key, GEOMETRY) VALUES (?, ?)",
+                       [(key, fgf_shape(key, point.GetX(), point.GetY())) for key, _, point in centroids])
 connection.commit()
 connection.close()
 
@@ -233,12 +299,15 @@ connection.executescript("""
         opened TIMESTAMP, flag INTEGER_BOOLEAN, ratio FLOAT_FLOAT32, notes CLOB, raw BLOB, loose);
     CREATE TABLE codes (code TEXT PRIMARY KEY, total BIGINT) WITHOUT ROWID;
     CREATE TABLE "Mixed Case" (value NUMERIC);
+    CREATE TABLE shapes (id INTEGER PRIMARY KEY, key INTEGER, shape BLOB_POINT_XY_4326);
     CREATE VIEW open_zones AS SELECT id, label, opened FROM zones WHERE flag;
     INSERT INTO zones VALUES (1, 4, 2.5, 'north', '2024-01-02 03:04:05', 1, 0.5, 'n', x'00', 4000000000);
     INSERT INTO zones VALUES (2, 9, 3, 'south', 2460000.5, 0, 1.25, NULL, NULL, 'x');
     INSERT INTO codes VALUES ('a', 9), ('b', 10);
     INSERT INTO "Mixed Case" VALUES (1.5);
 """)
+connection.executemany("INSERT INTO shapes (key, shape) VALUES (?, ?)",
+                       [(key, wkb_point(point.GetX(), point.GetY())) for key, _, point in centroids])
 connection.commit()
 connection.close()
 
@@ -249,18 +318,20 @@ with open(work / "runs.txt", "w") as runs:
         ("spatialite", ["countries", "lines_z", "centroids", "fields", "big_countries"]),
         ("spatialite_compressed", ["countries", "lines_z", "centroids"]),
         ("strict", ["fields"]),
-        ("handmade", ["mixed", "sniffed", "unformatted", "twice"]),
+        ("handmade", ["mixed", "sniffed", "unformatted", "twice", "fgf_shapes"]),
     ]:
         for layer in layers:
-            print(f"{database}|{layer}|EPSG:4326", file=runs)
-    print("spatialite|alps_utm|EPSG:32632", file=runs)
+            print(f"{database}|{database}.sqlite|{layer}|EPSG:4326|", file=runs)
+    print("spatialite|spatialite.sqlite|alps_utm|EPSG:32632|", file=runs)
+    # gdal gives a column declared BLOB_POINT_XY_4326 no crs, so the layer names one
+    print("plain|plain.db|shapes|EPSG:4326|4326", file=runs)
 EOF
 
 databases=(ogr_wkb ogr_wkt spatialite spatialite_compressed strict handmade)
 {
-  while IFS='|' read -r database layer _; do
-    printf '[[layer]]\nname = "%s-%s"\nsource = { kind = "sqlite", path = "%s", layer = "%s" }\n\n' \
-      "$database" "$layer" "$work/$database.sqlite" "$layer"
+  while IFS='|' read -r database file layer _ source_crs; do
+    printf '[[layer]]\nname = "%s-%s"\nsource = { kind = "sqlite", path = "%s", layer = "%s"%s }\n\n' \
+      "$database" "$layer" "$work/$file" "$layer" "${source_crs:+, crs = $source_crs}"
   done <"$work/runs.txt"
 } >"$work/layers.toml"
 
@@ -272,7 +343,7 @@ dataset = ogr.Open(sys.argv[1])
 west, east, south, north = dataset.GetLayerByName("alps_utm").GetExtent()
 print(f"{west - 1000!r},{south - 1000!r},{east + 1000!r},{north + 1000!r}")
 ' "$work/spatialite.sqlite")
-while IFS='|' read -r database layer crs; do
+while IFS='|' read -r database _ layer crs _; do
   case $crs in
     # compressed spatialite rings decode a float delta below -90 on antarctica's edge
     EPSG:4326) window=(--bbox=-181,-91,181,91 --resolution 0.00001) ;;
@@ -343,6 +414,12 @@ def ogr_value(feature, index):
         return feature.GetFieldAsISO8601DateTime(index)
     if kind == ogr.OFTDate:
         return feature.GetFieldAsString(index).replace("/", "-")
+    list_getters = {ogr.OFTStringList: feature.GetFieldAsStringList, ogr.OFTIntegerList: feature.GetFieldAsIntegerList,
+                    ogr.OFTInteger64List: feature.GetFieldAsInteger64List, ogr.OFTRealList: feature.GetFieldAsDoubleList}
+    if kind in list_getters:
+        # geoplumb writes a list to the geopackage as compact json text. gdal's python bindings give None for an
+        # empty string list, which ogrinfo prints as (0:)
+        return json.dumps(list_getters[kind](index) or [], separators=(",", ":"), ensure_ascii=False)
     return feature.GetField(index)
 
 
@@ -359,16 +436,19 @@ def key_of(feature):
     raise KeyError("no key field")
 
 
-def compare(name, ours_path, database, layer):
+def compare(name, ours_path, file, layer):
     before = len(failures)
     ours_dataset = ogr.Open(str(ours_path))
-    theirs_dataset = ogr.Open(str(work / f"{database}.sqlite"))
     ours = {key_of(feature): feature.Clone() for feature in ours_dataset.GetLayer(0)}
     theirs = {}
-    for feature in theirs_dataset.GetLayerByName(layer):
-        geometry = feature.GetGeometryRef()
-        if geometry is not None and not geometry.IsEmpty():
-            theirs[key_of(feature)] = feature.Clone()
+    # gdal looks up the srid of a column declared BLOB_POINT_XY_4326 in a database with no spatial_ref_sys, an error
+    # ogrinfo reports and reads on
+    with ogr.ExceptionMgr(useExceptions=False):
+        theirs_dataset = ogr.Open(str(work / file))
+        for feature in theirs_dataset.GetLayerByName(layer):
+            geometry = feature.GetGeometryRef()
+            if geometry is not None and not geometry.IsEmpty():
+                theirs[key_of(feature)] = feature.Clone()
     if sorted(ours) != sorted(theirs):
         failures.append(f"{name}: {len(ours)} features, ogr {len(theirs)}, "
                         f"missing {sorted(set(theirs) - set(ours))[:5]}, extra {sorted(set(ours) - set(theirs))[:5]}")
@@ -387,8 +467,8 @@ def compare(name, ours_path, database, layer):
 
 
 for line in (work / "runs.txt").read_text().splitlines():
-    database, layer, _ = line.split("|")
-    compare(f"{database} {layer}", work / f"{database}-{layer}.gpkg", database, layer)
+    database, file, layer, _, _ = line.split("|")
+    compare(f"{database} {layer}", work / f"{database}-{layer}.gpkg", file, layer)
 
 
 def geoplumb_layers(text):

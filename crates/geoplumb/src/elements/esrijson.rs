@@ -1,12 +1,14 @@
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Number, Value};
+use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 use topoi_core::{Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point};
 
-use super::ogr_text::{DateKind, OgrDateTime, gdal_atoll, ogr_parse_date};
+use super::json_c::Json;
+use super::ogr_text::{
+    DateKind, ListKind, OgrDateTime, gdal_atoll, json_real, ogr_list_from_text, ogr_parse_date,
+};
 use super::organize_polygons::polygons_from_rings;
 use super::stac::civil_from_days;
 use super::vector::{OgrFlatType, OgrLayer, OgrType, VecSrc, geometries_extent};
@@ -32,174 +34,6 @@ impl VecSrc {
             ))
         })?;
         VecSrc::new(read.collection, crs)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Json {
-    Null,
-    Bool(bool),
-    Number(Number),
-    String(String),
-    Array(Vec<Json>),
-    Object(Vec<(String, Json)>),
-}
-
-impl<'de> Deserialize<'de> for Json {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Json, D::Error> {
-        deserializer.deserialize_any(JsonVisitor)
-    }
-}
-
-struct JsonVisitor;
-
-impl<'de> Visitor<'de> for JsonVisitor {
-    type Value = Json;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a json value")
-    }
-
-    fn visit_unit<E>(self) -> std::result::Result<Json, E> {
-        Ok(Json::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> std::result::Result<Json, E> {
-        Ok(Json::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> std::result::Result<Json, E> {
-        Ok(Json::Number(value.into()))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> std::result::Result<Json, E> {
-        Ok(Json::Number(value.into()))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> std::result::Result<Json, E> {
-        Ok(Number::from_f64(value).map_or(Json::Null, Json::Number))
-    }
-
-    fn visit_str<E>(self, value: &str) -> std::result::Result<Json, E> {
-        Ok(Json::String(value.to_string()))
-    }
-
-    fn visit_string<E>(self, value: String) -> std::result::Result<Json, E> {
-        Ok(Json::String(value))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Json, A::Error> {
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element()? {
-            items.push(item);
-        }
-        Ok(Json::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Json, A::Error> {
-        let mut members: Vec<(String, Json)> = Vec::new();
-        while let Some((key, value)) = map.next_entry::<String, Json>()? {
-            // json-c keeps a repeated key at its first place with its last value
-            match members.iter_mut().find(|(existing, _)| *existing == key) {
-                Some(member) => member.1 = value,
-                None => members.push((key, value)),
-            }
-        }
-        Ok(Json::Object(members))
-    }
-}
-
-impl Json {
-    fn member(&self, name: &str) -> Option<&Json> {
-        // gdal's OGRGeoJSONFindMemberByName takes the first member whose name matches in any case
-        let Json::Object(members) = self else {
-            return None;
-        };
-        members
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value)
-    }
-
-    fn members(&self) -> &[(String, Json)] {
-        match self {
-            Json::Object(members) => members,
-            _ => &[],
-        }
-    }
-
-    fn items(&self) -> Option<&[Json]> {
-        match self {
-            Json::Array(items) => Some(items),
-            _ => None,
-        }
-    }
-
-    fn get_int64(&self) -> i64 {
-        // json-c's json_object_get_int64
-        match self {
-            Json::Bool(value) => i64::from(*value),
-            Json::Number(number) => match (number.as_i64(), number.as_u64()) {
-                (Some(value), _) => value,
-                (None, Some(_)) => i64::MAX,
-                (None, None) => {
-                    let value = number
-                        .as_f64()
-                        .expect("a json number is an integer or a double");
-                    value.clamp(i64::MIN as f64, i64::MAX as f64) as i64
-                }
-            },
-            Json::String(text) => gdal_atoll(text),
-            Json::Null | Json::Array(_) | Json::Object(_) => 0,
-        }
-    }
-
-    fn get_int(&self) -> i32 {
-        // json-c's json_object_get_int clamps to the 32 bit range
-        match self {
-            Json::Number(number) if number.is_f64() => {
-                let value = number
-                    .as_f64()
-                    .expect("a json number is an integer or a double");
-                value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
-            }
-            other => other
-                .get_int64()
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-        }
-    }
-
-    fn get_double(&self) -> f64 {
-        // json-c's json_object_get_double reads a string only when strtod takes all of it
-        match self {
-            Json::Bool(value) => f64::from(u8::from(*value)),
-            Json::Number(number) => number.as_f64().expect("a json number converts to a double"),
-            Json::String(text) => text.trim_start().parse().unwrap_or(0.0),
-            Json::Null | Json::Array(_) | Json::Object(_) => 0.0,
-        }
-    }
-
-    fn get_string(&self) -> String {
-        match self {
-            Json::String(text) => text.clone(),
-            other => serde_json::to_string(&other.to_value()).expect("a json value serialises"),
-        }
-    }
-
-    fn to_value(&self) -> Value {
-        match self {
-            Json::Null => Value::Null,
-            Json::Bool(value) => Value::Bool(*value),
-            Json::Number(number) => Value::Number(number.clone()),
-            Json::String(text) => Value::String(text.clone()),
-            Json::Array(items) => Value::Array(items.iter().map(Json::to_value).collect()),
-            Json::Object(members) => Value::Object(
-                members
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.to_value()))
-                    .collect(),
-            ),
-        }
     }
 }
 
@@ -271,14 +105,20 @@ enum FieldKind {
     DateTime,
     Date,
     Time,
+    IntegerList,
+    Integer64List,
+    RealList,
+    StringList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldSubtype {
     None,
+    Boolean,
     Int16,
     Float32,
     Uuid,
+    Json,
 }
 
 struct Field {
@@ -293,6 +133,9 @@ impl Field {
             (FieldKind::Integer, FieldSubtype::Int16) => "Integer(Int16)",
             (FieldKind::Real, FieldSubtype::Float32) => "Real(Float32)",
             (FieldKind::String, FieldSubtype::Uuid) => "String(UUID)",
+            (FieldKind::Integer, FieldSubtype::Boolean) => "Integer(Boolean)",
+            (FieldKind::IntegerList, FieldSubtype::Boolean) => "IntegerList(Boolean)",
+            (FieldKind::String, FieldSubtype::Json) => "String(JSON)",
             (FieldKind::String, _) => "String",
             (FieldKind::Integer, _) => "Integer",
             (FieldKind::Integer64, _) => "Integer64",
@@ -300,7 +143,32 @@ impl Field {
             (FieldKind::DateTime, _) => "DateTime",
             (FieldKind::Date, _) => "Date",
             (FieldKind::Time, _) => "Time",
+            (FieldKind::IntegerList, _) => "IntegerList",
+            (FieldKind::Integer64List, _) => "Integer64List",
+            (FieldKind::RealList, _) => "RealList",
+            (FieldKind::StringList, _) => "StringList",
         }
+    }
+
+    fn set_kind(&mut self, kind: FieldKind) {
+        // ogr's SetType drops a subtype the new type cannot carry
+        let compatible = match self.subtype {
+            FieldSubtype::None => true,
+            FieldSubtype::Boolean => matches!(kind, FieldKind::Integer | FieldKind::IntegerList),
+            FieldSubtype::Int16 => kind == FieldKind::Integer,
+            FieldSubtype::Float32 => kind == FieldKind::Real,
+            FieldSubtype::Uuid | FieldSubtype::Json => kind == FieldKind::String,
+        };
+        if !compatible {
+            self.subtype = FieldSubtype::None;
+        }
+        self.kind = kind;
+    }
+
+    fn retype(&mut self, kind: FieldKind, subtype: FieldSubtype) {
+        self.subtype = FieldSubtype::None;
+        self.set_kind(kind);
+        self.subtype = subtype;
     }
 }
 
@@ -327,13 +195,335 @@ fn esri_field(field: &Json) -> Option<Field> {
     })
 }
 
-fn layer_fields(response: &Json) -> std::result::Result<Vec<Field>, String> {
+fn property_type(value: &Json) -> (FieldKind, FieldSubtype) {
+    // gdal's GeoJSONPropertyToFieldType, json-c telling integers from doubles by their text
+    match value {
+        Json::Null | Json::String(_) => (FieldKind::String, FieldSubtype::None),
+        Json::Bool(_) => (FieldKind::Integer, FieldSubtype::Boolean),
+        Json::Number(number) if number.is_f64() => (FieldKind::Real, FieldSubtype::None),
+        Json::Number(_) => match i32::try_from(value.get_int64()) {
+            Ok(_) => (FieldKind::Integer, FieldSubtype::None),
+            Err(_) => (FieldKind::Integer64, FieldSubtype::None),
+        },
+        Json::Object(_) => (FieldKind::String, FieldSubtype::Json),
+        Json::Array(items) => array_type(items),
+    }
+}
+
+fn array_type(items: &[Json]) -> (FieldKind, FieldSubtype) {
+    // gdal's GeoJSONPropertyToFieldType on an array, any mix it cannot hold in one list type read as json text
+    let json = (FieldKind::String, FieldSubtype::Json);
+    if items.is_empty() {
+        return json;
+    }
+    let (mut kind, mut subtype) = (FieldKind::IntegerList, FieldSubtype::None);
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            Json::String(_) if index == 0 || kind == FieldKind::StringList => {
+                kind = FieldKind::StringList
+            }
+            Json::Number(number)
+                if number.is_f64()
+                    && subtype == FieldSubtype::None
+                    && (index == 0
+                        || matches!(
+                            kind,
+                            FieldKind::RealList | FieldKind::IntegerList | FieldKind::Integer64List
+                        )) =>
+            {
+                kind = FieldKind::RealList
+            }
+            Json::Number(number) if !number.is_f64() && subtype == FieldSubtype::None => match kind
+            {
+                FieldKind::IntegerList if i32::try_from(item.get_int64()).is_err() => {
+                    kind = FieldKind::Integer64List
+                }
+                FieldKind::IntegerList | FieldKind::Integer64List | FieldKind::RealList => {}
+                _ => return json,
+            },
+            Json::Bool(_)
+                if index == 0
+                    || (kind == FieldKind::IntegerList && subtype == FieldSubtype::Boolean) =>
+            {
+                subtype = FieldSubtype::Boolean
+            }
+            _ => return json,
+        }
+    }
+    (kind, subtype)
+}
+
+fn string_property_type(value: &Json) -> FieldKind {
+    // gdal's GeoJSONStringPropertyToFieldType
+    if *value == Json::Null {
+        return FieldKind::String;
+    }
+    let text = value.get_string();
+    if ogr_parse_date(&text).is_none() {
+        return FieldKind::String;
+    }
+    let has_date = text.contains(['/', '-']);
+    match (has_date, text.contains(':')) {
+        (true, true) => FieldKind::DateTime,
+        (true, false) => FieldKind::Date,
+        (false, _) => FieldKind::Time,
+    }
+}
+
+struct FieldGuess {
+    field: Field,
+    // gdal types a field first seen as null by its next value that is not
+    undetermined: bool,
+}
+
+fn update_guess(guess: &mut FieldGuess, value: &Json) {
+    // gdal's OGRGeoJSONReaderAddOrUpdateField on a field it has seen before
+    use FieldKind as Kind;
+    let (new_kind, new_subtype) = property_type(value);
+    let new_is_empty_array = value.items().is_some_and(<[Json]>::is_empty);
+    let field = &mut guess.field;
+    let as_json = (Kind::String, FieldSubtype::Json);
+    if guess.undetermined {
+        field.retype(new_kind, FieldSubtype::None);
+        if field.kind == Kind::String {
+            field.set_kind(string_property_type(value));
+        }
+        field.subtype = match field.kind {
+            Kind::String | Kind::Integer | Kind::IntegerList => new_subtype,
+            _ => FieldSubtype::None,
+        };
+        guess.undetermined = false;
+        return;
+    }
+    let drops_boolean =
+        field.subtype == FieldSubtype::Boolean && new_subtype != FieldSubtype::Boolean;
+    let retype = match (field.kind, new_kind) {
+        (Kind::Integer, Kind::Integer) if drops_boolean => {
+            Some((Kind::Integer, FieldSubtype::None))
+        }
+        (
+            Kind::Integer,
+            Kind::Integer64 | Kind::Real | Kind::Integer64List | Kind::RealList | Kind::StringList,
+        ) => Some((new_kind, FieldSubtype::None)),
+        (Kind::Integer, Kind::IntegerList) if drops_boolean => {
+            Some((Kind::IntegerList, FieldSubtype::None))
+        }
+        (Kind::Integer, Kind::IntegerList) => Some((Kind::IntegerList, field.subtype)),
+        (Kind::Integer, Kind::Integer) => None,
+        (Kind::Integer, _) => Some(as_json),
+        (Kind::Integer64, Kind::Real) => Some((Kind::Real, FieldSubtype::None)),
+        (Kind::Integer64, Kind::IntegerList | Kind::Integer64List) => {
+            Some((Kind::Integer64List, FieldSubtype::None))
+        }
+        (Kind::Integer64, Kind::RealList | Kind::StringList) => {
+            Some((new_kind, FieldSubtype::None))
+        }
+        (Kind::Integer64, Kind::Integer | Kind::Integer64) => None,
+        (Kind::Integer64, _) => Some(as_json),
+        (Kind::Real, Kind::IntegerList | Kind::Integer64List | Kind::RealList) => {
+            Some((Kind::RealList, FieldSubtype::None))
+        }
+        (Kind::Real, Kind::StringList) => Some((Kind::StringList, FieldSubtype::None)),
+        (Kind::Real, Kind::Integer | Kind::Integer64 | Kind::Real) => None,
+        (Kind::Real, _) => Some(as_json),
+        (Kind::String, Kind::StringList) if field.subtype == FieldSubtype::None => {
+            Some((Kind::StringList, FieldSubtype::None))
+        }
+        (Kind::String, Kind::String) => None,
+        (Kind::String, _) if field.subtype == FieldSubtype::None => Some(as_json),
+        (Kind::String, _) => None,
+        (Kind::IntegerList | Kind::Integer64List | Kind::RealList, Kind::String) => {
+            (!new_is_empty_array).then_some(as_json)
+        }
+        (Kind::IntegerList, Kind::Integer64List | Kind::RealList | Kind::StringList) => {
+            Some((new_kind, FieldSubtype::None))
+        }
+        (Kind::IntegerList, Kind::Integer64) => Some((Kind::Integer64List, FieldSubtype::None)),
+        (Kind::IntegerList, Kind::Real) => Some((Kind::RealList, FieldSubtype::None)),
+        (Kind::IntegerList, Kind::Integer | Kind::IntegerList) if drops_boolean => {
+            Some((Kind::IntegerList, FieldSubtype::None))
+        }
+        (Kind::IntegerList, Kind::Integer | Kind::IntegerList) => None,
+        (Kind::IntegerList, _) => Some(as_json),
+        (Kind::Integer64List, Kind::Integer64List | Kind::RealList | Kind::StringList) => {
+            Some((new_kind, FieldSubtype::None))
+        }
+        (Kind::Integer64List, Kind::Real) => Some((Kind::RealList, FieldSubtype::None)),
+        (Kind::Integer64List, Kind::Integer | Kind::Integer64 | Kind::IntegerList) => None,
+        (Kind::Integer64List, _) => Some(as_json),
+        (Kind::RealList, Kind::StringList) => Some((Kind::StringList, FieldSubtype::None)),
+        (
+            Kind::RealList,
+            Kind::Integer
+            | Kind::Integer64
+            | Kind::Real
+            | Kind::IntegerList
+            | Kind::Integer64List
+            | Kind::RealList,
+        ) => None,
+        (Kind::RealList, _) => Some(as_json),
+        (Kind::StringList, Kind::String)
+            if new_subtype == FieldSubtype::Json && !new_is_empty_array =>
+        {
+            Some(as_json)
+        }
+        (Kind::StringList, _) => None,
+        (Kind::Date | Kind::Time | Kind::DateTime, _) => {
+            let new_kind = match (new_kind, new_subtype) {
+                (Kind::String, FieldSubtype::None) => string_property_type(value),
+                _ => new_kind,
+            };
+            match (field.kind, new_kind) {
+                (old, new) if old == new => None,
+                (_, Kind::String) => Some((Kind::String, new_subtype)),
+                (Kind::Date, Kind::DateTime) => Some((Kind::DateTime, FieldSubtype::None)),
+                (Kind::DateTime, Kind::Date) => Some((Kind::DateTime, FieldSubtype::None)),
+                _ => Some(as_json),
+            }
+        }
+    };
+    if let Some((kind, subtype)) = retype {
+        field.retype(kind, subtype);
+    }
+}
+
+fn add_or_update_guess(
+    guesses: &mut Vec<FieldGuess>,
+    indices: &mut Vec<usize>,
+    key: &str,
+    value: &Json,
+) {
+    // gdal's OGRGeoJSONReaderAddOrUpdateField, which flattens an object into one field per member named <key>.<member>
+    if let Json::Object(members) = value {
+        for (member_key, member) in members {
+            add_or_update_guess(guesses, indices, &format!("{key}.{member_key}"), member);
+        }
+        return;
+    }
+    if let Some(index) = guesses.iter().position(|guess| guess.field.name == key) {
+        indices.push(index);
+        if *value != Json::Null {
+            update_guess(&mut guesses[index], value);
+        }
+        return;
+    }
+    let (kind, subtype) = property_type(value);
+    let mut field = Field {
+        name: key.to_string(),
+        kind,
+        subtype,
+    };
+    if kind == FieldKind::String {
+        field.set_kind(string_property_type(value));
+    }
+    indices.push(guesses.len());
+    guesses.push(FieldGuess {
+        field,
+        undetermined: *value == Json::Null,
+    });
+}
+
+#[derive(Default)]
+struct FieldOrder {
+    outgoing: BTreeMap<usize, BTreeSet<usize>>,
+    incoming: BTreeMap<usize, BTreeSet<usize>>,
+}
+
+impl FieldOrder {
+    fn has_path(&self, from: usize, to: usize) -> bool {
+        let mut seen = BTreeSet::from([from]);
+        let mut stack = vec![from];
+        while let Some(node) = stack.pop() {
+            if node == to {
+                return true;
+            }
+            for &next in self.outgoing.get(&node).into_iter().flatten() {
+                if seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    fn add_edge(&mut self, from: usize, to: usize) {
+        // gdal's DirectedAcyclicGraph::addEdge adds no edge that closes a cycle
+        if from == to || self.has_path(to, from) {
+            return;
+        }
+        self.outgoing.entry(from).or_default().insert(to);
+        self.incoming.entry(to).or_default().insert(from);
+    }
+
+    fn sorted(mut self, names: &[&str]) -> Vec<usize> {
+        // gdal's getTopologicalOrdering takes the ready field with the smallest name first
+        let mut ready: BTreeSet<(&str, usize)> = (0..names.len())
+            .filter(|node| !self.incoming.contains_key(node))
+            .map(|node| (names[node], node))
+            .collect();
+        let mut order = Vec::with_capacity(names.len());
+        while let Some((_, node)) = ready.pop_first() {
+            order.push(node);
+            for next in self.outgoing.remove(&node).unwrap_or_default() {
+                let incoming = self.incoming.get_mut(&next).expect("an edge has both ends");
+                incoming.remove(&node);
+                if incoming.is_empty() {
+                    self.incoming.remove(&next);
+                    ready.insert((names[next], next));
+                }
+            }
+        }
+        order
+    }
+}
+
+fn guessed_fields(response: &Json) -> Vec<Field> {
+    // gdal's OGRESRIJSONReader::GenerateLayerDefn orders the fields so each feature's attributes keep their order
+    let mut guesses = Vec::new();
+    let mut order = FieldOrder::default();
+    let features = response
+        .member("features")
+        .and_then(Json::items)
+        .unwrap_or_default();
+    for feature in features
+        .iter()
+        .filter(|feature| matches!(feature, Json::Object(_)))
+    {
+        let Some(attributes @ Json::Object(_)) = feature.member("attributes") else {
+            continue;
+        };
+        let mut previous = None;
+        for (key, value) in attributes.members() {
+            let mut indices = Vec::new();
+            add_or_update_guess(&mut guesses, &mut indices, key, value);
+            for index in indices {
+                if let Some(previous) = previous {
+                    order.add_edge(previous, index);
+                }
+                previous = Some(index);
+            }
+        }
+    }
+    let names: Vec<&str> = guesses
+        .iter()
+        .map(|guess| guess.field.name.as_str())
+        .collect();
+    let sorted = order.sorted(&names);
+    let mut fields: Vec<Option<Field>> =
+        guesses.into_iter().map(|guess| Some(guess.field)).collect();
+    sorted
+        .into_iter()
+        .map(|index| fields[index].take().expect("each field is sorted once"))
+        .collect()
+}
+
+fn layer_fields(response: &Json) -> Vec<Field> {
     if let Some(fields) = response.member("fields").and_then(Json::items) {
         // gdal's GenerateLayerDefn skips a field with no name or type and goes on
-        return Ok(fields.iter().filter_map(esri_field).collect());
+        return fields.iter().filter_map(esri_field).collect();
     }
     if let Some(aliases @ Json::Object(_)) = response.member("fieldAliases") {
-        return Ok(aliases
+        return aliases
             .members()
             .iter()
             .map(|(name, _)| Field {
@@ -341,17 +531,19 @@ fn layer_fields(response: &Json) -> std::result::Result<Vec<Field>, String> {
                 kind: FieldKind::String,
                 subtype: FieldSubtype::None,
             })
-            .collect());
+            .collect();
     }
-    // TODO: gdal guesses the fields of a response with neither from the attribute values, as its GeoJSON driver does
-    Err("names its fields in neither fields nor fieldAliases".to_string())
+    guessed_fields(response)
 }
 
 fn field_value(field: &Field, value: &Json) -> Value {
     // gdal's OGRESRIJSONReader::ReadFeature
     match field.kind {
+        FieldKind::Integer if field.subtype == FieldSubtype::Boolean => {
+            Value::Bool(value.get_int() != 0)
+        }
         FieldKind::Integer => Value::from(value.get_int()),
-        FieldKind::Real => Number::from_f64(value.get_double()).map_or(Value::Null, Value::Number),
+        FieldKind::Real => json_real(value.get_double()),
         FieldKind::DateTime => Value::String(esri_date_text(value.get_int64())),
         FieldKind::Integer64 => Value::from(gdal_atoll(&value.get_string())),
         FieldKind::Date | FieldKind::Time => {
@@ -363,6 +555,21 @@ fn field_value(field: &Field, value: &Json) -> Value {
                 .map_or(Value::Null, |date| Value::String(date.iso_text(kind)))
         }
         FieldKind::String => Value::String(value.get_string()),
+        FieldKind::IntegerList if field.subtype == FieldSubtype::Boolean => {
+            match ogr_list_from_text(ListKind::Integer, &value.get_string()) {
+                Value::Array(items) => Value::Array(
+                    items
+                        .into_iter()
+                        .map(|item| Value::Bool(item.as_i64() != Some(0)))
+                        .collect(),
+                ),
+                other => other,
+            }
+        }
+        FieldKind::IntegerList => ogr_list_from_text(ListKind::Integer, &value.get_string()),
+        FieldKind::Integer64List => ogr_list_from_text(ListKind::Integer64, &value.get_string()),
+        FieldKind::RealList => ogr_list_from_text(ListKind::Real, &value.get_string()),
+        FieldKind::StringList => ogr_list_from_text(ListKind::String, &value.get_string()),
     }
 }
 
@@ -700,7 +907,7 @@ fn layer_schema(response: &Json) -> std::result::Result<LayerSchema, String> {
         }
     }
     Ok(LayerSchema {
-        fields: layer_fields(response)?,
+        fields: layer_fields(response),
         declared,
         has_geometry,
         crs,

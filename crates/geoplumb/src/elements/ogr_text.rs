@@ -1,3 +1,7 @@
+use serde_json::{Number, Value};
+
+use super::json_c::Json;
+
 fn float_prefix_length(text: &str) -> usize {
     let bytes = text.as_bytes();
     let digits_from = |start: usize| {
@@ -491,6 +495,100 @@ pub(crate) fn printf_g(value: f64, precision: usize) -> String {
     let decimals =
         usize::try_from(precision - 1 - exponent).expect("the exponent is below the precision");
     trim(format!("{value:.decimals$}"))
+}
+
+pub(crate) fn json_real(value: f64) -> Value {
+    Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+fn json_list(text: &str) -> Option<Vec<Json>> {
+    // ogr's SetField reads text in brackets that json-c parses as a json list
+    if !(text.starts_with('[') && text.ends_with(']')) {
+        return None;
+    }
+    serde_json::from_str::<Json>(text)
+        .ok()?
+        .items()
+        .map(<[Json]>::to_vec)
+}
+
+fn counted_list(text: &str) -> Option<Vec<&str>> {
+    // ogr's (count:item,item) form, split on its punctuation with empty pieces dropped, kept where the count matches
+    let pieces: Vec<&str> = text
+        .split([',', ':', '(', ')'])
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    let (count, items) = pieces.split_first()?;
+    (usize::try_from(ogr_integer(count)).ok()? == items.len()).then(|| items.to_vec())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListKind {
+    Integer,
+    Integer64,
+    Real,
+    String,
+}
+
+pub(crate) fn ogr_list_from_text(kind: ListKind, text: &str) -> Value {
+    match kind {
+        ListKind::String => string_list(text),
+        _ => number_list(kind, text),
+    }
+}
+
+fn number_list(kind: ListKind, text: &str) -> Value {
+    // ogr's SetField from text on an integer, integer64 or real list field, which sets no empty list
+    let numbers: Vec<Value> = match json_list(text) {
+        Some(items) => items
+            .iter()
+            .map(|item| match kind {
+                ListKind::Integer => Value::from(item.get_int()),
+                ListKind::Integer64 => Value::from(item.get_int64()),
+                _ => json_real(item.get_double()),
+            })
+            .collect(),
+        None if text.starts_with('(') && text.contains(':') => counted_list(text)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| match kind {
+                ListKind::Integer => Value::from(ogr_integer(item)),
+                ListKind::Integer64 => Value::from(gdal_atoll(item)),
+                _ => json_real(gdal_atof(item)),
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    match numbers.is_empty() {
+        true => Value::Null,
+        false => Value::Array(numbers),
+    }
+}
+
+fn string_list(text: &str) -> Value {
+    // ogr's SetField from text on a string list field
+    if text.is_empty() {
+        return Value::Null;
+    }
+    let strings = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
+    if text.starts_with('(') && text.contains(':') && text.ends_with(')') {
+        return counted_list(text).map_or(Value::Null, |items| {
+            strings(items.into_iter().map(str::to_string).collect())
+        });
+    }
+    match json_list(text) {
+        // json-c holds a json null as no item, which ogr reads as empty text
+        Some(items) => strings(
+            items
+                .iter()
+                .map(|item| match item {
+                    Json::Null => String::new(),
+                    item => item.get_string(),
+                })
+                .collect(),
+        ),
+        None => strings(vec![text.to_string()]),
+    }
 }
 
 #[cfg(test)]

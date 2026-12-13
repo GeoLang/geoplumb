@@ -787,11 +787,11 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       `proofs/esrijson.sh` passes 14 reads, 13 infos and the paging.
       Built for SQLite/SpatiaLite: the `sqlite` source and `geoplumb info`
       on OGR-style, SpatiaLite and plain databases, with SpatiaLite blobs,
-      compressed ones included, WKB and WKT. `proofs/sqlite.sh` passes 22
-      reads and 26 infos. Left: a response with neither `fields` nor
-      `fieldAliases`, whose fields GDAL guesses from the values, deprecated
-      EPSG codes GDAL swaps for their replacement, and in SQLite FGF
-      geometry, JSON list columns and BLOB geometry declarations.
+      compressed ones included, WKB, WKT and FGF, and JSON list columns.
+      `proofs/sqlite.sh` passes 24 reads and 28 infos, `proofs/esrijson.sh`
+      15 reads and 14 infos with fields guessed for a response that names
+      none. Left: deprecated EPSG codes GDAL swaps for their replacement
+      from proj.db's `deprecation` table, which projicio's registry lacks.
 - [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
 - [ ] 12.11 HDF4, for older MODIS and other NASA products.
 - [ ] 12.12 MBTiles raster read and a WCS source.

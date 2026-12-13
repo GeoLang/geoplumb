@@ -24,6 +24,7 @@ mod grib;
 pub mod hydrology;
 #[cfg(feature = "jp2")]
 pub mod jp2;
+mod json_c;
 pub mod kml;
 pub mod live;
 pub mod mosaic;

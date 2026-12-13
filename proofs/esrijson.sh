@@ -3,8 +3,9 @@
 # writes esri json feature sets from natural earth: 1:110m countries with a field of every esri type, nulls and dates,
 # rings wound as esri winds them; squares whose holes touch the shell written as one self-touching ring, as esri
 # writes them; 1:10m province outlines as paths with z, with m and with z and m; country centroids as points with z
-# and as multipoints; points with no declared geometry type, some with z; a fieldAliases response; and countries
-# near the alps in utm 32n with an esri wkt. it also reads two saved arcgis server responses, pages through the block
+# and as multipoints; points with no declared geometry type, some with z; a fieldAliases response; a response with
+# neither fields nor fieldAliases, whose attributes of every json kind come in an order that changes from feature to
+# feature; and countries near the alps in utm 32n with an esri wkt. it also reads two saved arcgis server responses, pages through the block
 # groups behind a local server that answers at most 300 features a page, and through the live sample server.
 # thresholds, fixed before the first run:
 # read: geoplumb run of each file to a .gpkg holds every feature OGR's ESRIJSON driver reads, matched by OBJECTID,
@@ -12,7 +13,8 @@
 # 1e-9 of their area, lines with a length within 1e-9 of OGR's and every OGR vertex within 1e-9 of geoplumb's line,
 # points equal, z and m left out;
 # info: geoplumb info on every file and on the local server's url names the layer ogrinfo -so -al -json does, with
-# the same feature count, geometry type, epsg code, field names and types, and an extent within 1e-9 of ogrinfo's;
+# the same feature count, geometry type, epsg code, field names and types in order, and an extent within 1e-9 of
+# ogrinfo's;
 # paging: geoplumb run over the local server's url holds the features ogr2ogr reads from it, and both ask for the
 # same pages; over the live sample server both hold the same features, or the case is inconclusive when it fails
 set -uo pipefail
@@ -175,6 +177,41 @@ write("aliases", {
                   "geometry": {"x": x, "y": y}} for oid, name, x, y in centroids],
 })
 
+
+
+def guessed_attributes(oid, name, x):
+    # every kind of value gdal guesses a field from, in an order that changes from feature to feature
+    attributes = {
+        "OBJECTID": oid,
+        "NAME": name,
+        "POP": oid * 30_000_001,
+        "RATIO": oid if oid % 2 else oid / 4,
+        "FLAG": oid % 3 == 0,
+        "WHEN": f"2024-01-{oid % 28 + 1:02d} 0{oid % 10}:15:00",
+        "DAY": f"2023/{oid % 12 + 1:02d}/{oid % 28 + 1:02d}",
+        "CLOCK": f"{oid % 24:02d}:{oid % 60:02d}:07",
+        "TAGS": [name, f"tag/{oid}"][: 1 + oid % 2],
+        "NUMS": [oid, oid * 2][: oid % 3],
+        "BIGS": [oid, oid * 10_000_000_000] if oid % 5 == 0 else [oid],
+        "MIXED": [oid, name] if oid % 4 == 0 else [oid],
+        "INFO": {"lon": round(x, 3), "code": {"iso": name[:3]}},
+        "LATE": None if oid < 10 else oid,
+        "EMPTY": None,
+    }
+    keys = list(attributes)
+    if oid % 3 == 1:
+        keys.reverse()
+    elif oid % 3 == 2:
+        keys = keys[5:] + keys[:5]
+    return {key: attributes[key] for key in keys}
+
+
+write("guessed", {
+    "geometryType": "esriGeometryPoint", "spatialReference": {"wkid": 4326},
+    "features": [{"attributes": guessed_attributes(oid, name, x), "geometry": {"x": x, "y": y}}
+                 for oid, name, x, y in centroids],
+})
+
 utm = osr.SpatialReference()
 utm.ImportFromEPSG(32632)
 wgs84 = osr.SpatialReference()
@@ -259,7 +296,8 @@ live_url="https://sampleserver6.arcgisonline.com/arcgis/rest/services/Census/Map
 cp "$states" "$work/states.json"
 cp "$block_groups" "$work/block_groups.json"
 
-files=(countries touching lines_z lines_m lines_zm points multipoints undeclared aliases alps_utm states block_groups)
+files=(countries touching lines_z lines_m lines_zm points multipoints undeclared aliases guessed alps_utm states
+  block_groups)
 {
   for name in "${files[@]}"; do
     printf '[[layer]]\nname = "%s"\nsource = { kind = "esrijson", path = "%s" }\n\n' "$name" "$work/$name.json"
@@ -283,7 +321,7 @@ run() {
     || { cat "$work/$layer.log"; echo "FAIL: run $layer"; exit 1; }
 }
 world=(--bbox=-180,-90,180,90 --resolution 0.00001)
-for layer in countries lines_z lines_m lines_zm points multipoints undeclared aliases states; do
+for layer in countries lines_z lines_m lines_zm points multipoints undeclared aliases guessed states; do
   run "$layer" "${world[@]}" --crs EPSG:4326
 done
 massachusetts=(--bbox=-74,41,-69,43.5 --resolution 0.00001 --crs EPSG:4269)
@@ -372,6 +410,14 @@ def ogr_value(feature, index):
         return feature.GetFieldAsISO8601DateTime(index)
     if kind == ogr.OFTDate:
         return feature.GetFieldAsString(index).replace("/", "-")
+    list_getters = {ogr.OFTStringList: feature.GetFieldAsStringList, ogr.OFTIntegerList: feature.GetFieldAsIntegerList,
+                    ogr.OFTInteger64List: feature.GetFieldAsInteger64List, ogr.OFTRealList: feature.GetFieldAsDoubleList}
+    if kind in list_getters:
+        items = list_getters[kind](index) or []
+        if definition.GetSubType() == ogr.OFSTBoolean:
+            items = [bool(item) for item in items]
+        # geoplumb writes a list to the geopackage as compact json text
+        return json.dumps(items, separators=(",", ":"), ensure_ascii=False)
     return feature.GetField(index)
 
 
@@ -461,7 +507,7 @@ for name in files + ["paged"]:
         if worst_extent > 1e-9:
             failures.append(f"info {name}: extent {extent}, ogrinfo {geometry_fields[0]['extent']}")
     ogr_fields = {f["name"]: f"{f['type']}({f['subType']})" if f.get("subType") else f["type"] for f in ogrs["fields"]}
-    if mine["fields"] != ogr_fields:
+    if list(mine["fields"].items()) != list(ogr_fields.items()):
         failures.append(f"info {name}: fields {mine['fields']}, ogrinfo {ogr_fields}")
     print(f"RESULT info {name}: layer {mine['layer']}, {mine['features']} features, {mine['geometry']}, {mine['crs']}, "
           f"{len(mine['fields'])} fields, largest extent difference {worst_extent:.3g} "

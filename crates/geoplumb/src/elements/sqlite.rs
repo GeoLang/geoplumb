@@ -6,7 +6,7 @@ use flate2::read::ZlibDecoder;
 use projicio_core::iso19111;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde_json::{Number, Value};
+use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring, read_wkb,
@@ -14,7 +14,8 @@ use topoi_core::{
 };
 
 use super::ogr_text::{
-    DateKind, TextValueType, gdal_atof, gdal_atoll, gdal_value_type, ogr_integer, ogr_parse_date,
+    DateKind, ListKind, TextValueType, gdal_atof, gdal_atoll, gdal_value_type, json_real,
+    ogr_integer, ogr_list_from_text, ogr_parse_date,
 };
 use super::vector::{OgrFlatType, OgrLayer, OgrType, VecSrc, geometries_extent};
 use crate::caps::Crs;
@@ -394,7 +395,8 @@ impl SqliteDatabase {
                  geometry_columns WHERE lower(f_table_name) = lower(?1) AND \
                  lower(f_geometry_column) = lower(?2)"
             }
-            Layout::Plain => unreachable!("a plain sqlite table has no geometry column"),
+            // gdal's metadata query fails on a database with no geometry_columns
+            Layout::Plain => return Ok(UNKNOWN_METADATA),
         };
         let mut statement = self.connection.prepare(sql)?;
         let rows: Vec<[Option<String>; 4]> = statement
@@ -409,11 +411,7 @@ impl SqliteDatabase {
             .collect::<rusqlite::Result<_>>()?;
         // gdal's EstablishFeatureDefn leaves the geometry unknown unless exactly one row describes it
         let [[srid, Some(geometry_type), Some(coord_dimension), format]] = rows.as_slice() else {
-            return Ok(GeometryMetadata {
-                format: GeometryFormat::Unknown,
-                ogr_type: UNKNOWN_TYPE,
-                crs: None,
-            });
+            return Ok(UNKNOWN_METADATA);
         };
         let (ogr_type, format) = match self.layout {
             Layout::OgrStyle => {
@@ -594,17 +592,23 @@ impl SqliteDatabase {
             if skipped {
                 continue;
             }
+            let geometry = GeometryColumn {
+                name: name.clone(),
+                index,
+            };
             if query.geometry_columns.contains(&lower) {
                 // gdal reads every geometry column of a table, geoplumb the first
-                if schema.geometry.is_none() {
-                    schema.geometry = Some(GeometryColumn {
-                        name: name.clone(),
-                        index,
-                    });
-                }
+                schema.geometry.get_or_insert(geometry);
                 continue;
             }
-            let field = declared_field(name, index, first_row[index], declared_types.get(name))?;
+            let field =
+                match declared_column(name, index, first_row[index], declared_types.get(name)) {
+                    DeclaredColumn::Field(field) => field,
+                    DeclaredColumn::Geometry => {
+                        schema.geometry.get_or_insert(geometry);
+                        continue;
+                    }
+                };
             if name.eq_ignore_ascii_case("_rowid_") || name.eq_ignore_ascii_case("OGC_FID") {
                 continue;
             }
@@ -629,17 +633,10 @@ impl SqliteDatabase {
             (Some(rowid), true) => format!("SELECT {rowid}, * FROM {table}"),
             _ => format!("SELECT * FROM {table}"),
         };
-        let mut decoder = match &geometry {
-            Some(metadata) if metadata.format == GeometryFormat::Fgf => {
-                // TODO: gdal's SQLite driver reads FGF geometry
-                return Err("its geometry is in FGF, which geoplumb does not read".to_string());
-            }
-            Some(metadata) => Some(GeometryDecoder {
-                format: metadata.format,
-                tried_as_spatialite: false,
-            }),
-            None => None,
-        };
+        let mut decoder = geometry.as_ref().map(|metadata| GeometryDecoder {
+            format: metadata.format,
+            tried_as_spatialite: false,
+        });
         let mut statement = self.connection.prepare(&sql).map_err(sql_error)?;
         let mut rows = statement.query([]).map_err(sql_error)?;
         let mut features = Vec::new();
@@ -731,14 +728,11 @@ impl SqliteDatabase {
                 ValueRef::Text(_) => gdal_atoll(&text(value)?),
                 other => sqlite_integer(other),
             }),
-            FieldKind::Real => {
-                let real = match value {
-                    ValueRef::Integer(value) => value as f64,
-                    ValueRef::Real(value) => value,
-                    other => gdal_atof(&text(other)?),
-                };
-                Number::from_f64(real).map_or(Value::Null, Value::Number)
-            }
+            FieldKind::Real => json_real(match value {
+                ValueRef::Integer(value) => value as f64,
+                ValueRef::Real(value) => value,
+                other => gdal_atof(&text(other)?),
+            }),
             FieldKind::String if field.compressed => {
                 // gdal inflates a _deflate column and reads it as plain text where that fails
                 let bytes = match value {
@@ -764,6 +758,10 @@ impl SqliteDatabase {
                         Value::String(date.iso_text(field.kind.date_kind()))
                     })
             }
+            FieldKind::IntegerList => ogr_list_from_text(ListKind::Integer, &text(value)?),
+            FieldKind::Integer64List => ogr_list_from_text(ListKind::Integer64, &text(value)?),
+            FieldKind::RealList => ogr_list_from_text(ListKind::Real, &text(value)?),
+            FieldKind::StringList => ogr_list_from_text(ListKind::String, &text(value)?),
             FieldKind::Binary => unreachable!("binary fields are left out of the properties"),
         })
     }
@@ -828,6 +826,10 @@ enum FieldKind {
     Date,
     Time,
     DateTime,
+    IntegerList,
+    Integer64List,
+    RealList,
+    StringList,
 }
 
 impl FieldKind {
@@ -870,6 +872,10 @@ impl Field {
             (FieldKind::Date, _) => "Date",
             (FieldKind::Time, _) => "Time",
             (FieldKind::DateTime, _) => "DateTime",
+            (FieldKind::IntegerList, _) => "IntegerList",
+            (FieldKind::Integer64List, _) => "Integer64List",
+            (FieldKind::RealList, _) => "RealList",
+            (FieldKind::StringList, _) => "StringList",
         }
     }
 
@@ -877,8 +883,10 @@ impl Field {
         // ogr's SetType drops a subtype the new type cannot carry
         let compatible = match self.subtype {
             FieldSubtype::None => true,
-            FieldSubtype::Boolean | FieldSubtype::Int16 => kind == FieldKind::Integer,
-            FieldSubtype::Float32 => kind == FieldKind::Real,
+            FieldSubtype::Boolean | FieldSubtype::Int16 => {
+                matches!(kind, FieldKind::Integer | FieldKind::IntegerList)
+            }
+            FieldSubtype::Float32 => matches!(kind, FieldKind::Real | FieldKind::RealList),
         };
         if !compatible {
             self.subtype = FieldSubtype::None;
@@ -903,12 +911,17 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
-fn declared_field(
+enum DeclaredColumn {
+    Field(Field),
+    Geometry,
+}
+
+fn declared_column(
     name: &str,
     index: usize,
     storage: StorageClass,
     declared: Option<&String>,
-) -> std::result::Result<Field, String> {
+) -> DeclaredColumn {
     // gdal's BuildFeatureDefn types a field by its first row's storage class, then by its declared type
     let mut field = Field {
         name: name.to_string(),
@@ -924,7 +937,7 @@ fn declared_field(
         compressed: false,
     };
     let Some(declared) = declared else {
-        return Ok(field);
+        return DeclaredColumn::Field(field);
     };
     let declared = strip_domain_name(declared);
     let declared = declared.as_str();
@@ -942,19 +955,14 @@ fn declared_field(
         field.subtype = FieldSubtype::Int16;
     } else if is("INTEGER_OR_TEXT") {
         field.set_kind(FieldKind::String);
-    } else if [
-        "JSONINTEGERLIST",
-        "JSONINTEGER64LIST",
-        "JSONREALLIST",
-        "JSONSTRINGLIST",
-    ]
-    .iter()
-    .any(|list| is(list))
-    {
-        // TODO: gdal reads a JSON*LIST column as an ogr list field
-        return Err(format!(
-            "column {name} is declared {declared}, a list field geoplumb does not read"
-        ));
+    } else if is("JSONINTEGERLIST") {
+        field.set_kind(FieldKind::IntegerList);
+    } else if is("JSONINTEGER64LIST") {
+        field.set_kind(FieldKind::Integer64List);
+    } else if is("JSONREALLIST") {
+        field.set_kind(FieldKind::RealList);
+    } else if is("JSONSTRINGLIST") {
+        field.set_kind(FieldKind::StringList);
     } else if is("BIGINT") || is("INT8") || is("UNSIGNED BIG INT") {
         field.set_kind(FieldKind::Integer64);
     } else if starts("INTEGER")
@@ -979,7 +987,13 @@ fn declared_field(
     {
         field.set_kind(FieldKind::Real);
     } else if starts("BLOB") {
-        // TODO: gdal reads a BLOB_<type>_<dimension>_<srid> column as a geometry
+        // gdal reads a column declared BLOB_<type>_<dimension>... as a geometry, the type its OGRSQLiteExecuteSQL writes
+        let is_geometry = declared
+            .get(5..)
+            .is_some_and(|rest| declared.as_bytes()[4] == b'_' && rest.contains('_'));
+        if is_geometry {
+            return DeclaredColumn::Geometry;
+        }
         field.set_kind(FieldKind::Binary);
     } else if is("TEXT")
         || [
@@ -1003,7 +1017,7 @@ fn declared_field(
     } else if is("TIME") && date_storage {
         field.set_kind(FieldKind::Time);
     }
-    Ok(field)
+    DeclaredColumn::Field(field)
 }
 
 fn refine_from_create_table(fields: &mut [Field], create_table: &str) {
@@ -1128,6 +1142,12 @@ const UNKNOWN_TYPE: OgrType = OgrType {
     m: false,
 };
 
+const UNKNOWN_METADATA: GeometryMetadata = GeometryMetadata {
+    format: GeometryFormat::Unknown,
+    ogr_type: UNKNOWN_TYPE,
+    crs: None,
+};
+
 const FLAT_TYPES: [OgrFlatType; 8] = [
     OgrFlatType::Geometry,
     OgrFlatType::Point,
@@ -1215,6 +1235,7 @@ impl GeometryDecoder {
                 read_wkb(bytes).ok()
             }
             (GeometryFormat::Spatialite, ValueRef::Blob(bytes)) => read_spatialite(bytes).ok(),
+            (GeometryFormat::Fgf, ValueRef::Blob(bytes)) => read_fgf(bytes).ok().flatten(),
             (GeometryFormat::Unknown, ValueRef::Blob(bytes)) => {
                 if let Ok(geometry) = read_spatialite(bytes) {
                     self.format = GeometryFormat::Spatialite;
@@ -1237,8 +1258,8 @@ const SPATIALITE_END: u8 = 0xFE;
 const SPATIALITE_MEMBER_START: u8 = 0x69;
 // spatialite adds this to the class of a geometry whose lines and rings store float deltas
 const SPATIALITE_COMPRESSED: i32 = 1_000_000;
-// gdal's createFromSpatialiteInternal gives up past this many nested collections
-const SPATIALITE_MAXIMUM_DEPTH: usize = 32;
+// gdal's createFromSpatialiteInternal and createFromFgfInternal give up past this many nested collections
+const MAXIMUM_DEPTH: usize = 32;
 
 fn read_spatialite(bytes: &[u8]) -> std::result::Result<FeatureGeometry, String> {
     // gdal's QuickCheckForSpatialiteGeometryValidity and ImportSpatiaLiteGeometry
@@ -1250,21 +1271,79 @@ fn read_spatialite(bytes: &[u8]) -> std::result::Result<FeatureGeometry, String>
     if !valid {
         return Err("not a spatialite blob".to_string());
     }
-    let mut reader = SpatialiteReader {
+    let mut blob = BlobReader {
         bytes: &bytes[SPATIALITE_HEADER_LENGTH..],
         position: 0,
         little_endian: bytes[1] == 1,
     };
-    let geometry = reader.geometry(0)?;
+    let geometry = blob.spatialite_geometry(0)?;
     // gdal's OGR2SQLITE_ExportGeometry writes a curve's wkb after the end marker of its linear spatialite blob
-    let rest = &bytes[SPATIALITE_HEADER_LENGTH + reader.position..];
+    let rest = &bytes[SPATIALITE_HEADER_LENGTH + blob.position..];
     if rest.len() > 1 && rest[0] == SPATIALITE_END {
         return read_wkb(&rest[1..rest.len() - 1]).map_err(|e| e.to_string());
     }
     Ok(geometry)
 }
 
-struct SpatialiteReader<'a> {
+fn read_fgf(bytes: &[u8]) -> std::result::Result<Option<FeatureGeometry>, String> {
+    // gdal's createFromFgfInternal, fgf being little endian throughout
+    let mut blob = BlobReader {
+        bytes,
+        position: 0,
+        little_endian: true,
+    };
+    blob.fgf_geometry(0)
+}
+
+fn stored_polygon(mut rings: Vec<Ring>) -> FeatureGeometry {
+    if rings.is_empty() {
+        return FeatureGeometry::GeometryCollection(Vec::new());
+    }
+    // gdal's spatialite and fgf imports keep rings in their stored order, the first as the shell
+    let shell = rings.remove(0);
+    FeatureGeometry::Polygon(Polygon::new(shell, rings))
+}
+
+fn collection(
+    kind: i32,
+    members: Vec<FeatureGeometry>,
+) -> std::result::Result<FeatureGeometry, String> {
+    // ogr's addGeometryDirectly fails on a member of another type
+    let member_error = |collection: &str| format!("a {collection} holds another geometry");
+    Ok(match kind {
+        4 => FeatureGeometry::MultiPoint(MultiPoint::new(
+            members
+                .into_iter()
+                .map(|member| match member {
+                    FeatureGeometry::Point(point) => Ok(point),
+                    _ => Err(member_error("multipoint")),
+                })
+                .collect::<std::result::Result<_, _>>()?,
+        )),
+        5 => FeatureGeometry::MultiLineString(MultiLineString::new(
+            members
+                .into_iter()
+                .map(|member| match member {
+                    FeatureGeometry::LineString(line) => Ok(line),
+                    _ => Err(member_error("multilinestring")),
+                })
+                .collect::<std::result::Result<_, _>>()?,
+        )),
+        6 => FeatureGeometry::MultiPolygon(MultiPolygon::new(
+            members
+                .into_iter()
+                .filter_map(|member| match member {
+                    FeatureGeometry::Polygon(polygon) => Some(Ok(polygon)),
+                    FeatureGeometry::GeometryCollection(members) if members.is_empty() => None,
+                    _ => Some(Err(member_error("multipolygon"))),
+                })
+                .collect::<std::result::Result<_, _>>()?,
+        )),
+        _ => FeatureGeometry::GeometryCollection(members),
+    })
+}
+
+struct BlobReader<'a> {
     bytes: &'a [u8],
     position: usize,
     little_endian: bool,
@@ -1303,24 +1382,16 @@ impl SpatialiteClass {
         usize::from(self.z) + usize::from(self.m)
     }
 
-    fn full_point_bytes(self) -> usize {
-        8 * (2 + self.extra_ordinates())
-    }
-
-    fn compressed_point_bytes(self) -> usize {
-        // spatialite stores a compressed point's x, y and z as float deltas and its m as a double
-        4 * (2 + usize::from(self.z)) + 8 * usize::from(self.m)
-    }
-
     fn smallest_point_bytes(self) -> usize {
         match self.compressed {
-            true => self.compressed_point_bytes(),
-            false => self.full_point_bytes(),
+            // spatialite stores a compressed point's x, y and z as float deltas and its m as a double
+            true => 4 * (2 + usize::from(self.z)) + 8 * usize::from(self.m),
+            false => 8 * (2 + self.extra_ordinates()),
         }
     }
 }
 
-impl SpatialiteReader<'_> {
+impl BlobReader<'_> {
     fn take<const N: usize>(&mut self) -> std::result::Result<[u8; N], String> {
         let bytes = self
             .bytes
@@ -1364,21 +1435,24 @@ impl SpatialiteReader<'_> {
         }
     }
 
-    fn full_point(&mut self, class: SpatialiteClass) -> std::result::Result<Coord, String> {
+    fn point(&mut self, extra_ordinates: usize) -> std::result::Result<Coord, String> {
         let coord = Coord::new(self.double()?, self.double()?);
-        for _ in 0..class.extra_ordinates() {
+        for _ in 0..extra_ordinates {
             self.double()?;
         }
         Ok(coord)
     }
 
-    fn coords(&mut self, class: SpatialiteClass) -> std::result::Result<Vec<Coord>, String> {
+    fn spatialite_coords(
+        &mut self,
+        class: SpatialiteClass,
+    ) -> std::result::Result<Vec<Coord>, String> {
         let count = self.count(class.smallest_point_bytes())?;
         let mut coords = Vec::with_capacity(count);
         for index in 0..count {
             let is_end = index == 0 || index + 1 == count;
             if !class.compressed || is_end {
-                coords.push(self.full_point(class)?);
+                coords.push(self.point(class.extra_ordinates())?);
                 continue;
             }
             let previous = coords[index - 1];
@@ -1398,75 +1472,91 @@ impl SpatialiteReader<'_> {
         Ok(coords)
     }
 
-    fn polygon(&mut self, class: SpatialiteClass) -> std::result::Result<Option<Polygon>, String> {
-        let ring_count = self.count(4)?;
-        let mut rings = (0..ring_count)
-            .map(|_| self.coords(class).map(Ring::new))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        if rings.is_empty() {
-            return Ok(None);
-        }
-        // gdal's spatialite import keeps rings in their stored order, the first as the shell
-        let shell = rings.remove(0);
-        Ok(Some(Polygon::new(shell, rings)))
-    }
-
-    fn members(&mut self, depth: usize) -> std::result::Result<Vec<FeatureGeometry>, String> {
-        // each member is at least its start byte, its class and a count or two ordinates
-        let count = self.count(9)?;
-        (0..count)
-            .map(|_| {
-                if self.take::<1>()? != [SPATIALITE_MEMBER_START] {
-                    return Err("a collection member lacks its start byte".to_string());
-                }
-                self.geometry(depth + 1)
-            })
-            .collect()
-    }
-
-    fn geometry(&mut self, depth: usize) -> std::result::Result<FeatureGeometry, String> {
-        if depth == SPATIALITE_MAXIMUM_DEPTH {
+    fn spatialite_geometry(
+        &mut self,
+        depth: usize,
+    ) -> std::result::Result<FeatureGeometry, String> {
+        if depth == MAXIMUM_DEPTH {
             return Err("collections nest too deep".to_string());
         }
         let code = self.int()?;
         let class = SpatialiteClass::parse(code).ok_or(format!("unknown class {code}"))?;
-        let member_error = |collection: &str| format!("a {collection} holds another geometry");
-        Ok(match class.kind {
-            1 => FeatureGeometry::Point(Point(self.full_point(class)?)),
-            2 => FeatureGeometry::LineString(LineString::new(self.coords(class)?)),
-            3 => match self.polygon(class)? {
-                Some(polygon) => FeatureGeometry::Polygon(polygon),
-                None => FeatureGeometry::GeometryCollection(Vec::new()),
+        match class.kind {
+            1 => Ok(FeatureGeometry::Point(Point(
+                self.point(class.extra_ordinates())?,
+            ))),
+            2 => Ok(FeatureGeometry::LineString(LineString::new(
+                self.spatialite_coords(class)?,
+            ))),
+            3 => {
+                let ring_count = self.count(4)?;
+                let rings = (0..ring_count)
+                    .map(|_| self.spatialite_coords(class).map(Ring::new))
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(stored_polygon(rings))
+            }
+            kind => {
+                // each member is at least its start byte, its class and a count or two ordinates
+                let count = self.count(9)?;
+                let members = (0..count)
+                    .map(|_| {
+                        if self.take::<1>()? != [SPATIALITE_MEMBER_START] {
+                            return Err("a collection member lacks its start byte".to_string());
+                        }
+                        self.spatialite_geometry(depth + 1)
+                    })
+                    .collect::<std::result::Result<_, _>>()?;
+                collection(kind, members)
+            }
+        }
+    }
+
+    fn fgf_coords(&mut self, extra_ordinates: usize) -> std::result::Result<Vec<Coord>, String> {
+        let count = self.count(8 * (2 + extra_ordinates))?;
+        (0..count).map(|_| self.point(extra_ordinates)).collect()
+    }
+
+    fn fgf_geometry(
+        &mut self,
+        depth: usize,
+    ) -> std::result::Result<Option<FeatureGeometry>, String> {
+        if depth == MAXIMUM_DEPTH {
+            return Err("collections nest too deep".to_string());
+        }
+        let kind = self.int()?;
+        // fgf writes a dimension word after the type of a point, line or polygon, bit 0 for z and bit 1 for m
+        let extra_ordinates = match kind {
+            1..=3 => match self.int()? {
+                dimensions @ 0..=3 => {
+                    usize::from(dimensions & 1 != 0) + usize::from(dimensions & 2 != 0)
+                }
+                dimensions => return Err(format!("unknown fgf dimensions {dimensions}")),
             },
-            4 => FeatureGeometry::MultiPoint(MultiPoint::new(
-                self.members(depth)?
+            _ => 0,
+        };
+        Ok(Some(match kind {
+            0 => return Ok(None),
+            1 => FeatureGeometry::Point(Point(self.point(extra_ordinates)?)),
+            2 => FeatureGeometry::LineString(LineString::new(self.fgf_coords(extra_ordinates)?)),
+            3 => {
+                let ring_count = self.count(4)?;
+                let rings = (0..ring_count)
+                    .map(|_| self.fgf_coords(extra_ordinates).map(Ring::new))
+                    .collect::<std::result::Result<_, _>>()?;
+                stored_polygon(rings)
+            }
+            4..=7 => {
+                let count = self.count(4)?;
+                // gdal leaves out a member of fgf type 0, which has no geometry
+                let members = (0..count)
+                    .map(|_| self.fgf_geometry(depth + 1))
+                    .collect::<std::result::Result<Vec<_>, _>>()?
                     .into_iter()
-                    .map(|member| match member {
-                        FeatureGeometry::Point(point) => Ok(point),
-                        _ => Err(member_error("multipoint")),
-                    })
-                    .collect::<std::result::Result<_, _>>()?,
-            )),
-            5 => FeatureGeometry::MultiLineString(MultiLineString::new(
-                self.members(depth)?
-                    .into_iter()
-                    .map(|member| match member {
-                        FeatureGeometry::LineString(line) => Ok(line),
-                        _ => Err(member_error("multilinestring")),
-                    })
-                    .collect::<std::result::Result<_, _>>()?,
-            )),
-            6 => FeatureGeometry::MultiPolygon(MultiPolygon::new(
-                self.members(depth)?
-                    .into_iter()
-                    .filter_map(|member| match member {
-                        FeatureGeometry::Polygon(polygon) => Some(Ok(polygon)),
-                        FeatureGeometry::GeometryCollection(members) if members.is_empty() => None,
-                        _ => Some(Err(member_error("multipolygon"))),
-                    })
-                    .collect::<std::result::Result<_, _>>()?,
-            )),
-            _ => FeatureGeometry::GeometryCollection(self.members(depth)?),
-        })
+                    .flatten()
+                    .collect();
+                collection(kind, members)?
+            }
+            kind => return Err(format!("unknown fgf type {kind}")),
+        }))
     }
 }

@@ -233,3 +233,55 @@ fn a_plain_database_lists_every_table_and_view_by_name_without_geometry() {
     };
     assert_eq!(zone.properties["label"], Value::String("north".to_string()));
 }
+
+#[test]
+fn fgf_geometry_and_json_list_columns_read_as_gdal_reads_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fgf.sqlite");
+    let connection = create(
+        &path,
+        "CREATE TABLE geometry_columns (f_table_name VARCHAR, f_geometry_column VARCHAR, \
+         geometry_type INTEGER, coord_dimension INTEGER, srid INTEGER, geometry_format VARCHAR);
+         INSERT INTO geometry_columns VALUES ('lots', 'shape', 3, 2, 0, 'FGF');
+         CREATE TABLE lots (id INTEGER PRIMARY KEY, sizes JSONINTEGERLIST, names JSONSTRINGLIST, shape BLOB);",
+    );
+    // fgf is little endian: the type, a dimension word with bit 1 for m, the ring count, then each ring's points
+    let ring = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 0.0)];
+    let mut polygon = [3_i32, 2, 1, ring.len() as i32]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect::<Vec<u8>>();
+    for (x, y) in ring {
+        for ordinate in [x, y, 9.0] {
+            polygon.extend(f64::to_le_bytes(ordinate));
+        }
+    }
+    connection
+        .execute(
+            "INSERT INTO lots VALUES (1, '(2:4,5)', '[\"a\", 1, null]', ?1)",
+            [polygon],
+        )
+        .unwrap();
+
+    let layer = SqliteDatabase::open(&path)
+        .unwrap()
+        .read_layer("lots")
+        .unwrap();
+
+    assert_eq!(
+        layer.ogr_field_types,
+        [
+            ("sizes".to_string(), "IntegerList"),
+            ("names".to_string(), "StringList"),
+        ]
+    );
+    let [lot] = layer.collection.features.as_slice() else {
+        panic!("one lot");
+    };
+    assert_eq!(lot.properties["sizes"], json!([4, 5]));
+    assert_eq!(lot.properties["names"], json!(["a", "1", ""]));
+    let Some(FeatureGeometry::Polygon(polygon)) = &lot.geometry else {
+        panic!("a polygon, got {:?}", lot.geometry);
+    };
+    assert_eq!(polygon.exterior().coords(), coords(&ring));
+}

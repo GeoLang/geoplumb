@@ -70,6 +70,51 @@ fn a_feature_set_reads_typed_fields_and_nests_a_hole_wound_like_its_shell() {
     assert_eq!(polygon.interiors().len(), 1);
 }
 
+#[test]
+fn a_feature_set_without_fields_guesses_them_from_the_attributes_as_gdal_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("guessed.json");
+    // gdal adds no ordering edge that closes a cycle, so the second feature's c before b is dropped
+    let response = json!({
+        "geometryType": "esriGeometryPoint",
+        "spatialReference": { "wkid": 4326 },
+        "features": [
+            { "attributes": { "b": 1, "a": "x", "info": { "p": 1 }, "tags": ["s"], "late": null },
+              "geometry": { "x": 1, "y": 2 } },
+            { "attributes": { "a": "y", "c": true, "b": 3_000_000_000_i64, "tags": [1, "t"], "late": 2.5 },
+              "geometry": { "x": 3, "y": 4 } }
+        ]
+    });
+    std::fs::write(&path, response.to_string()).unwrap();
+
+    let layer = read_esrijson(&path).unwrap();
+
+    let types: Vec<(&str, &str)> = layer
+        .ogr_field_types
+        .iter()
+        .map(|(name, kind)| (name.as_str(), *kind))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            ("b", "Integer64"),
+            ("a", "String"),
+            ("c", "Integer(Boolean)"),
+            ("info.p", "Integer"),
+            ("tags", "String(JSON)"),
+            ("late", "Real"),
+        ]
+    );
+    let [first, second] = layer.collection.features.as_slice() else {
+        panic!("two features");
+    };
+    assert_eq!(second.properties["c"], json!(true));
+    assert_eq!(second.properties["b"], json!(3_000_000_000_i64));
+    // gdal keeps a json field's value as json-c writes it, and finds no top level attribute for a flattened field
+    assert_eq!(second.properties["tags"], json!("[ 1, \"t\" ]"));
+    assert_eq!(first.properties["info.p"], Value::Null);
+}
+
 const FEATURE_COUNT: usize = 5;
 const SERVER_PAGE_LIMIT: usize = 2;
 
