@@ -115,6 +115,24 @@ fn a_feature_set_without_fields_guesses_them_from_the_attributes_as_gdal_does() 
     assert_eq!(first.properties["info.p"], Value::Null);
 }
 
+#[test]
+fn a_deprecated_wkid_reads_as_its_one_replacement_as_gdal_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deprecated.json");
+    // proj.db's deprecation table names EPSG:3857 the one replacement of EPSG:3785
+    let response = json!({
+        "geometryType": "esriGeometryPoint",
+        "spatialReference": { "wkid": 3785 },
+        "fields": [{ "name": "OBJECTID", "type": "esriFieldTypeOID" }],
+        "features": [{ "attributes": { "OBJECTID": 1 }, "geometry": { "x": 1000, "y": 2000 } }]
+    });
+    std::fs::write(&path, response.to_string()).unwrap();
+
+    let layer = read_esrijson(&path).unwrap();
+
+    assert_eq!(layer.crs.unwrap().epsg(), Some(3857));
+}
+
 const FEATURE_COUNT: usize = 5;
 const SERVER_PAGE_LIMIT: usize = 2;
 

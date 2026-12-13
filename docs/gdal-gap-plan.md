@@ -778,20 +778,18 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       with GDAL 3.13.3.
 - [ ] 12.7 DXF read.
 - [ ] 12.8 MapInfo TAB and MIF read.
-- [ ] 12.9 SQLite/SpatiaLite and ESRIJSON read, the latter being an ArcGIS
+- [x] 12.9 SQLite/SpatiaLite and ESRIJSON read, the latter being an ArcGIS
       FeatureServer's response.
-      Built for ESRIJSON: the `esrijson` source from a file or a query url
-      paged as GDAL pages it, and `geoplumb info` on both, rings nested by
-      one port of GDAL 3.13's organizePolygons that the `osm` and `filegdb`
-      sources share, self-touching rings split as GEOS splits them.
-      `proofs/esrijson.sh` passes 14 reads, 13 infos and the paging.
-      Built for SQLite/SpatiaLite: the `sqlite` source and `geoplumb info`
-      on OGR-style, SpatiaLite and plain databases, with SpatiaLite blobs,
-      compressed ones included, WKB, WKT and FGF, and JSON list columns.
-      `proofs/sqlite.sh` passes 24 reads and 28 infos, `proofs/esrijson.sh`
-      15 reads and 14 infos with fields guessed for a response that names
-      none. Left: deprecated EPSG codes GDAL swaps for their replacement
-      from proj.db's `deprecation` table, which projicio's registry lacks.
+      Built: the `esrijson` source from a file or a query url paged as GDAL
+      pages it, fields guessed for a response that names none, deprecated
+      wkids read as their one replacement from proj.db's `deprecation`
+      table, and `geoplumb info` on both, rings nested by one port of GDAL
+      3.13's organizePolygons that the `osm` and `filegdb` sources share,
+      self-touching rings split as GEOS splits them. The `sqlite` source
+      and `geoplumb info` on OGR-style, SpatiaLite and plain databases, with
+      SpatiaLite blobs, compressed ones included, WKB, WKT and FGF, and JSON
+      list columns. `proofs/esrijson.sh` passes 18 reads, 17 infos and the
+      paging, `proofs/sqlite.sh` 24 reads and 28 infos.
 - [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
 - [ ] 12.11 HDF4, for older MODIS and other NASA products.
 - [ ] 12.12 MBTiles raster read and a WCS source.

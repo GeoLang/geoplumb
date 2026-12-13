@@ -13,6 +13,7 @@ use super::organize_polygons::polygons_from_rings;
 use super::stac::civil_from_days;
 use super::vector::{OgrFlatType, OgrLayer, OgrType, VecSrc, geometries_extent};
 use projicio_core::iso19111;
+use projicio_core::registry::{self, Authority, AuthorityCode, CrsCode};
 
 use crate::caps::{Crs, esri_wkt_match};
 use crate::error::{Error, Result};
@@ -738,16 +739,32 @@ enum DeclaredType {
     Flat(OgrFlatType),
 }
 
+fn crs_from_code(code: CrsCode<'_>) -> Option<Crs> {
+    match code {
+        CrsCode::Epsg(code) => Crs::from_epsg(code).ok(),
+        other => {
+            let crs = iso19111::Crs::from_user_input(&other.to_string()).ok()?;
+            Crs::without_epsg(&crs).ok()
+        }
+    }
+}
+
 fn crs_from_wkid(code: u32) -> Option<Crs> {
-    // TODO: gdal's importFromEPSGA swaps a deprecated code for its one replacement
-    if let Ok(crs) = Crs::from_epsg(code) {
-        return Some(crs);
+    let esri_code = code.to_string();
+    let esri = CrsCode::Authority(AuthorityCode {
+        authority: Authority::Esri,
+        code: &esri_code,
+    });
+    let found = match Crs::from_epsg(code) {
+        Ok(_) => CrsCode::Epsg(code),
+        Err(_) if code >= FIRST_NON_DEPRECATED_ESRI_CODE => esri,
+        Err(_) => return None,
+    };
+    // gdal's importFromEPSGA takes a deprecated crs's replacement where proj.db lists exactly one
+    match registry::non_deprecated_crs(found).as_slice() {
+        [replacement] => crs_from_code(*replacement),
+        _ => crs_from_code(found),
     }
-    if code < FIRST_NON_DEPRECATED_ESRI_CODE {
-        return None;
-    }
-    let esri = iso19111::Crs::from_user_input(&format!("ESRI:{code}")).ok()?;
-    Crs::without_epsg(&esri).ok()
 }
 
 fn spatial_reference(holder: &Json) -> Option<Crs> {

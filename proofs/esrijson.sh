@@ -5,7 +5,8 @@
 # writes them; 1:10m province outlines as paths with z, with m and with z and m; country centroids as points with z
 # and as multipoints; points with no declared geometry type, some with z; a fieldAliases response; a response with
 # neither fields nor fieldAliases, whose attributes of every json kind come in an order that changes from feature to
-# feature; and countries near the alps in utm 32n with an esri wkt. it also reads two saved arcgis server responses, pages through the block
+# feature; points with deprecated wkids that proj.db replaces, EPSG:3785, ESRI:102006 and ESRI:65163; and countries near
+# the alps in utm 32n with an esri wkt. it also reads two saved arcgis server responses, pages through the block
 # groups behind a local server that answers at most 300 features a page, and through the live sample server.
 # thresholds, fixed before the first run:
 # read: geoplumb run of each file to a .gpkg holds every feature OGR's ESRIJSON driver reads, matched by OBJECTID,
@@ -212,6 +213,16 @@ write("guessed", {
                  for oid, name, x, y in centroids],
 })
 
+# deprecated wkids that proj.db's deprecation table gives one replacement: EPSG:3857 for EPSG:3785, and EPSG:3338 and
+# EPSG:3088 for ESRI:102006 and ESRI:65163
+for wkid in (3785, 102006, 65163):
+    write(f"deprecated_{wkid}", {
+        "geometryType": "esriGeometryPoint", "spatialReference": {"wkid": wkid},
+        "fields": [{"name": "OBJECTID", "type": "esriFieldTypeOID"}],
+        "features": [{"attributes": {"OBJECTID": oid}, "geometry": {"x": oid * 1500.0, "y": oid * -700.0}}
+                     for oid in range(1, 41)],
+    })
+
 utm = osr.SpatialReference()
 utm.ImportFromEPSG(32632)
 wgs84 = osr.SpatialReference()
@@ -296,8 +307,8 @@ live_url="https://sampleserver6.arcgisonline.com/arcgis/rest/services/Census/Map
 cp "$states" "$work/states.json"
 cp "$block_groups" "$work/block_groups.json"
 
-files=(countries touching lines_z lines_m lines_zm points multipoints undeclared aliases guessed alps_utm states
-  block_groups)
+files=(countries touching lines_z lines_m lines_zm points multipoints undeclared aliases guessed deprecated_3785
+  deprecated_102006 deprecated_65163 alps_utm states block_groups)
 {
   for name in "${files[@]}"; do
     printf '[[layer]]\nname = "%s"\nsource = { kind = "esrijson", path = "%s" }\n\n' "$name" "$work/$name.json"
@@ -334,6 +345,9 @@ ogr2ogr -q -f GPKG "$work/paged.ogr.gpkg" "$paged_url" || { echo "FAIL: ogr2ogr 
 cp "$work/requests.log" "$work/gdal.pages"
 run touching --bbox=-10,-10,200,120 --crs EPSG:3857 --resolution 1
 run alps_utm "--bbox=$utm_bbox" --crs EPSG:32632 --resolution 1
+for deprecated in 3785:3857 102006:3338 65163:3088; do
+  run "deprecated_${deprecated%%:*}" --bbox=-1000,-30000,62000,1000 --crs "EPSG:${deprecated##*:}" --resolution 1
+done
 for name in "${files[@]}"; do
   "$geoplumb" info "$work/$name.json" >"$work/$name.info" 2>&1 || { cat "$work/$name.info"; echo "FAIL: info $name"; exit 1; }
   ogrinfo -so -al -json "$work/$name.json" >"$work/$name.ogrinfo" 2>/dev/null || { echo "FAIL: ogrinfo $name"; exit 1; }
