@@ -162,7 +162,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
+    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `sqlite`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1065,6 +1065,24 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "gml",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Sqlite { path, layer, crs } => {
+            let src = VecSrc::from_sqlite(
+                path,
+                layer.as_deref(),
+                crs.as_ref().map(|crs| crs.0.clone()),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "sqlite",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,

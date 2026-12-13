@@ -4563,7 +4563,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topoi-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/topoi.git?branch=master#39868174844fd49606bc28d2e6d6602487367da0"
+source = "git+https://github.com/GeoLang/topoi.git?branch=master#62b69276b899903495580901939652360f982103"
 dependencies = [
  "i_overlay",
  "serde",

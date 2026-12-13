@@ -11,9 +11,9 @@ use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
     DomainKind, ESRIJSON_URL_LAYER, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc,
     GPX_LAYERS, Geodatabase, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound,
-    RasterFile, RasterFileFormat, Relationship, VectorTileFormat, VrtDataset, feature_tables,
-    geometry_tables, is_esrijson, is_likely_esrijson_url, read_csv, read_esrijson,
-    read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_osm, read_shapefile,
+    RasterFile, RasterFileFormat, Relationship, SqliteDatabase, VectorTileFormat, VrtDataset,
+    feature_tables, geometry_tables, is_esrijson, is_likely_esrijson_url, is_sqlite, read_csv,
+    read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_osm, read_shapefile,
     vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
@@ -410,6 +410,23 @@ fn jp2_info(path: &Path) -> Result<String, String> {
     Ok(lines.join("\n") + "\n")
 }
 
+fn sqlite_info(path: &Path) -> Result<String, String> {
+    let mut head = [0; 100];
+    std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !is_sqlite(&head) {
+        return Err(format!("{}: is not a sqlite database", path.display()));
+    }
+    let database = SqliteDatabase::open(path).map_err(|e| e.to_string())?;
+    let summaries: Vec<String> = database
+        .layer_names()
+        .iter()
+        .map(|layer| ogr_layer_summary(layer, database.read_layer(layer)))
+        .collect();
+    Ok(summaries.join("\n"))
+}
+
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
     if let Some(connection) = path.to_str().and_then(|text| text.strip_prefix("PG:")) {
         if csv_coordinates.is_some() {
@@ -489,6 +506,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 .collect();
             Ok(summaries.join("\n"))
         }
+        (Some("sqlite" | "db" | "spatialite"), None) => sqlite_info(path),
         (Some("kml" | "kmz"), None) => {
             let file = read_kml(path).map_err(|e| e.to_string())?;
             let summaries: Vec<String> = file

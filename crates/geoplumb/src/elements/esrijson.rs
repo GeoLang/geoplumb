@@ -9,7 +9,7 @@ use topoi_core::{Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, P
 use super::ogr_text::{DateKind, OgrDateTime, gdal_atoll, ogr_parse_date};
 use super::organize_polygons::polygons_from_rings;
 use super::stac::civil_from_days;
-use super::vector::{OgrLayer, VecSrc, geometries_extent};
+use super::vector::{OgrFlatType, OgrLayer, OgrType, VecSrc, geometries_extent};
 use projicio_core::iso19111;
 
 use crate::caps::{Crs, esri_wkt_match};
@@ -381,48 +381,6 @@ fn esri_date_text(milliseconds: i64) -> String {
         (second_of_day % 60) as f32 + fraction,
     )
     .iso_text(DateKind::DateTime)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OgrFlatType {
-    Point,
-    LineString,
-    Polygon,
-    MultiPoint,
-    MultiLineString,
-    MultiPolygon,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OgrType {
-    flat: OgrFlatType,
-    z: bool,
-    m: bool,
-}
-
-impl OgrType {
-    fn ogr_name(self) -> &'static str {
-        // ogrinfo -json's names, a Z and an M suffix after the flat name
-        const NAMES: [[&str; 4]; 6] = [
-            ["Point", "PointZ", "PointM", "PointZM"],
-            ["LineString", "LineStringZ", "LineStringM", "LineStringZM"],
-            ["Polygon", "PolygonZ", "PolygonM", "PolygonZM"],
-            ["MultiPoint", "MultiPointZ", "MultiPointM", "MultiPointZM"],
-            [
-                "MultiLineString",
-                "MultiLineStringZ",
-                "MultiLineStringM",
-                "MultiLineStringZM",
-            ],
-            [
-                "MultiPolygon",
-                "MultiPolygonZ",
-                "MultiPolygonM",
-                "MultiPolygonZM",
-            ],
-        ];
-        NAMES[self.flat as usize][usize::from(self.z) + 2 * usize::from(self.m)]
-    }
 }
 
 struct ReadGeometry {

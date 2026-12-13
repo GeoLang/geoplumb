@@ -224,6 +224,13 @@ pub enum SourceConfig {
         layer: Option<String>,
         crs: Option<CrsConfig>,
     },
+    // one table or view of a sqlite or spatialite database, read whole at startup as gdal's SQLite driver reads it.
+    // layer may be left out when the database lists one, crs defaults to the srid of the layer's geometry column
+    Sqlite {
+        path: PathBuf,
+        layer: Option<String>,
+        crs: Option<CrsConfig>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -1544,6 +1551,7 @@ impl SourceConfig {
             | SourceConfig::Osm { .. }
             | SourceConfig::Gpx { .. }
             | SourceConfig::Gml { .. }
+            | SourceConfig::Sqlite { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }

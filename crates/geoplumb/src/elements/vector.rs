@@ -201,6 +201,57 @@ pub struct OgrLayer {
     pub extent: Option<Bbox>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OgrFlatType {
+    Geometry,
+    Point,
+    LineString,
+    Polygon,
+    MultiPoint,
+    MultiLineString,
+    MultiPolygon,
+    GeometryCollection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OgrType {
+    pub flat: OgrFlatType,
+    pub z: bool,
+    pub m: bool,
+}
+
+impl OgrType {
+    pub fn ogr_name(self) -> &'static str {
+        // ogrinfo -json's names, a Z and an M suffix after the flat name
+        const NAMES: [[&str; 4]; 8] = [
+            ["Geometry", "GeometryZ", "GeometryM", "GeometryZM"],
+            ["Point", "PointZ", "PointM", "PointZM"],
+            ["LineString", "LineStringZ", "LineStringM", "LineStringZM"],
+            ["Polygon", "PolygonZ", "PolygonM", "PolygonZM"],
+            ["MultiPoint", "MultiPointZ", "MultiPointM", "MultiPointZM"],
+            [
+                "MultiLineString",
+                "MultiLineStringZ",
+                "MultiLineStringM",
+                "MultiLineStringZM",
+            ],
+            [
+                "MultiPolygon",
+                "MultiPolygonZ",
+                "MultiPolygonM",
+                "MultiPolygonZM",
+            ],
+            [
+                "GeometryCollection",
+                "GeometryCollectionZ",
+                "GeometryCollectionM",
+                "GeometryCollectionZM",
+            ],
+        ];
+        NAMES[self.flat as usize][usize::from(self.z) + 2 * usize::from(self.m)]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OgrFieldType {
     Boolean,
