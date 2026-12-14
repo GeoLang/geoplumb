@@ -65,9 +65,9 @@ no `dem` builds a source over the same model instead.
   latitude and ellipsoidal height, runs the forward model to an image
   pixel, and resamples the scene there, bilinearly for continuous bands
   and by nearest pixel for categorical ones.
-- The scene level is picked by `LevelSampling` from the output
-  resolution, as `gdalwarp -ovr AUTO` picks an overview. Base pixel
-  coordinates from the model are divided by the level's ratio.
+- The scene level is picked as `gdalwarp -ovr AUTO` picks an overview
+  for a window given by `-te` and `-tr`, and each level has a model with
+  its offsets and scales rescaled as `GDALOverviewDataset` rescales them.
 
 ## Parts
 
@@ -91,8 +91,8 @@ no `dem` builds a source over the same model instead.
       antimeridian for a world DEM.
 - [x] Grid. `suggested_warp_output` takes the RPC model in place of a
       projicio transform.
-- [ ] Pulls and overviews, as under Graph. `geoplumb info` prints the RPC
-      grid.
+- [x] Pulls and overviews, as under Graph.
+- [ ] `geoplumb info` prints the RPC grid.
 
 ## Proofs
 

@@ -1113,7 +1113,7 @@ struct RpcScene {
     bands: u16,
     value_kinds: BandKinds,
     crs: Crs,
-    model: RpcModel,
+    level_models: Vec<RpcModel>,
     output_to_wgs84: projicio_core::Transform,
     grid: GridSpec,
     extent: Bbox,
@@ -1126,6 +1126,19 @@ fn open_scene(file: &RpcSceneFile) -> Result<(CogReader<File>, RpcCoefficients)>
     let (reader, _) = open_local_tiff(&file.path)?;
     let coefficients = rpc_coefficients(&file.path, &reader)?;
     Ok((reader, coefficients))
+}
+
+fn pixel_bounds(pixels: &[Option<(f64, f64)>]) -> Bbox {
+    let mut covered = Bbox::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for &(pixel, line) in pixels.iter().flatten() {
+        covered = covered.union(&Bbox::new(pixel, line, pixel, line));
+    }
+    covered
 }
 
 impl RpcScene {
@@ -1157,16 +1170,32 @@ impl RpcScene {
                 "has a mask and no nodata value, and an rpc layer reads no mask".to_string(),
             ));
         }
-        let model = RpcModel::new(coefficients, heights)?;
+        let base = &reader.levels()[0];
+        let level_models = reader
+            .levels()
+            .iter()
+            .map(|level| {
+                let column_ratio = level.width as f64 / base.width as f64;
+                let row_ratio = level.height as f64 / base.height as f64;
+                // gdal's GDALOverviewDataset rescales the RPC offsets about pixel corners
+                let level_coefficients = RpcCoefficients {
+                    line_offset: (coefficients.line_offset + 0.5) * row_ratio - 0.5,
+                    line_scale: coefficients.line_scale * row_ratio,
+                    sample_offset: (coefficients.sample_offset + 0.5) * column_ratio - 0.5,
+                    sample_scale: coefficients.sample_scale * column_ratio,
+                    ..coefficients.clone()
+                };
+                RpcModel::new(level_coefficients, heights)
+            })
+            .collect::<Result<Vec<_>>>()?;
         let transform = |from: &Crs, to: &Crs| {
             projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
                 .map_err(|e| Error::Projection(e.to_string()))
         };
         let wgs84_to_output = transform(&Crs::wgs84(), &file.crs)?;
         let output_to_wgs84 = transform(&file.crs, &Crs::wgs84())?;
-        let base = &reader.levels()[0];
         let image_pixels = RpcImagePixels {
-            model: &model,
+            model: &level_models[0],
             heights,
             wgs84_to_output: &wgs84_to_output,
             output_to_wgs84: &output_to_wgs84,
@@ -1188,7 +1217,7 @@ impl RpcScene {
             bands,
             value_kinds: file.value_kinds,
             crs: file.crs,
-            model,
+            level_models,
             output_to_wgs84,
             grid,
             extent: suggested.extent,
@@ -1220,6 +1249,7 @@ impl RpcScene {
 
     fn row_image_pixels(
         &self,
+        model: &RpcModel,
         points: &[(f64, f64)],
         heights: &RpcHeights,
     ) -> Result<Vec<Option<(f64, f64)>>> {
@@ -1229,22 +1259,79 @@ impl RpcScene {
             .collect();
         // gdal's warper hands the transformer a row of pixel centres at once, which takes the whole-line DEM path
         if let Some(longitude_latitudes) = longitude_latitudes {
-            return self.model.pixel_lines(&longitude_latitudes, heights);
+            return model.pixel_lines(&longitude_latitudes, heights);
         }
         points
             .iter()
-            .map(|&(x, y)| self.image_pixel(x, y, heights))
+            .map(|&(x, y)| self.image_pixel(model, x, y, heights))
             .collect()
     }
 
-    fn image_pixel(&self, x: f64, y: f64, heights: &RpcHeights) -> Result<Option<(f64, f64)>> {
+    fn image_pixel(
+        &self,
+        model: &RpcModel,
+        x: f64,
+        y: f64,
+        heights: &RpcHeights,
+    ) -> Result<Option<(f64, f64)>> {
         match self.longitude_latitude(x, y) {
-            Some((longitude, latitude)) => self.model.pixel_line(longitude, latitude, heights),
+            Some((longitude, latitude)) => model.pixel_line(longitude, latitude, heights),
             None => Ok(None),
         }
     }
 
+    fn overview_level(&self, out: &WindowReq, heights: &RpcHeights) -> Result<usize> {
+        let columns = (out.bbox.width() / out.resolution).round() as usize;
+        let rows = (out.bbox.height() / out.resolution).round() as usize;
+        // gdalwarp -ovr AUTO with -te and -tr maps a 10 by 10 lattice of output pixel corners to the full scene
+        const LATTICE_POINTS: usize = 10;
+        let along =
+            |size: usize, index: usize| size as f64 * index as f64 / (LATTICE_POINTS - 1) as f64;
+        let lattice: Vec<(f64, f64)> = (0..LATTICE_POINTS)
+            .flat_map(|column| {
+                (0..LATTICE_POINTS).map(move |row| {
+                    (
+                        out.bbox.min_x + along(columns, column) * out.resolution,
+                        out.bbox.max_y - along(rows, row) * out.resolution,
+                    )
+                })
+            })
+            .collect();
+        let pixels = self.row_image_pixels(&self.level_models[0], &lattice, heights)?;
+        let covered = pixel_bounds(&pixels);
+        let ratio = |low: f64, high: f64, size: usize| match high > low {
+            true => (high - low) / size as f64,
+            false => 0.0,
+        };
+        let column_ratio = ratio(covered.min_x, covered.max_x, columns);
+        let row_ratio = ratio(covered.min_y, covered.max_y, rows);
+        let target_ratio = column_ratio.min(row_ratio);
+        // gdal's GDALBandGetBestOverviewLevel allows overviews up to a tenth coarser than the target
+        const RATIO_TOLERANCE: f64 = 0.1;
+        if target_ratio < 1.0 + RATIO_TOLERANCE {
+            return Ok(0);
+        }
+        let levels = self.reader.levels();
+        let base = &levels[0];
+        let (mut best_level, mut best_ratio) = (0, 1.0);
+        for (index, level) in levels.iter().enumerate().skip(1) {
+            let level_ratio = (base.width as f64 / level.width as f64)
+                .min(base.height as f64 / level.height as f64);
+            if level_ratio >= target_ratio + RATIO_TOLERANCE || level_ratio <= best_ratio {
+                continue;
+            }
+            best_level = index;
+            best_ratio = level_ratio;
+            if (target_ratio - level_ratio).abs() < RATIO_TOLERANCE {
+                break;
+            }
+        }
+        Ok(best_level)
+    }
+
     fn orthorectified(&self, out: &WindowReq, heights: &RpcHeights) -> Result<RasterChunk> {
+        let level = self.overview_level(out, heights)?;
+        let model = &self.level_models[level];
         let resolution = out.resolution;
         let columns = (out.bbox.width() / resolution).round() as usize;
         let rows = (out.bbox.height() / resolution).round() as usize;
@@ -1254,13 +1341,13 @@ impl RpcScene {
             let points: Vec<(f64, f64)> = (0..columns)
                 .map(|column| (out.bbox.min_x + (column as f64 + 0.5) * resolution, y))
                 .collect();
-            centres.extend(self.row_image_pixels(&points, heights)?);
+            centres.extend(self.row_image_pixels(model, &points, heights)?);
         }
-        let base = &self.reader.levels()[0];
-        let window = SceneWindow::covering(&centres, base.width, base.height);
+        let scene_level = &self.reader.levels()[level];
+        let window = SceneWindow::covering(&centres, scene_level.width, scene_level.height);
         let scene_bands = read_window(
             &self.reader,
-            0,
+            level,
             (window.first_column, window.first_row),
             (window.columns, window.rows),
             self.nodata,
@@ -1273,7 +1360,7 @@ impl RpcScene {
                 false => {
                     let x = out.bbox.min_x + column * resolution;
                     let y = out.bbox.max_y - row * resolution;
-                    match self.image_pixel(x, y, heights) {
+                    match self.image_pixel(model, x, y, heights) {
                         Ok(pixel) => pixel,
                         Err(error) => {
                             failure.lock().unwrap().get_or_insert(error);
@@ -1334,15 +1421,7 @@ struct SceneWindow {
 
 impl SceneWindow {
     fn covering(pixels: &[Option<(f64, f64)>], width: usize, height: usize) -> SceneWindow {
-        let mut covered = Bbox::new(
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &(pixel, line) in pixels.iter().flatten() {
-            covered = covered.union(&Bbox::new(pixel, line, pixel, line));
-        }
+        let covered = pixel_bounds(pixels);
         let span = |low: f64, high: f64, limit: usize| {
             let first = (low - SCENE_READ_MARGIN).floor().clamp(0.0, limit as f64) as usize;
             let end = (high + SCENE_READ_MARGIN).ceil().clamp(0.0, limit as f64) as usize;
@@ -2160,7 +2239,7 @@ mod tests {
 
     #[test]
     fn orthorectified_windows_match_gdalwarp() {
-        // gdal 3.13.3's gdalwarp -rpc -et 0 -ovr NONE over rpc_scene.tif beside md_dg.RPB
+        // gdal 3.13.3's gdalwarp -rpc -et 0 over rpc_scene.tif beside md_dg.RPB, which has overviews at 2 and 4
         let fixture: serde_json::Value = serde_json::from_str(GDAL_RPC).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let scene = directory.path().join("scene.tif");

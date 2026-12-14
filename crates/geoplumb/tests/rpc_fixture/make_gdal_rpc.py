@@ -203,18 +203,23 @@ pattern = gdal.GetDriverByName("GTiff").Create(
     "rpc_scene.tif", IMAGE_COLUMNS, IMAGE_ROWS, 1, gdal.GDT_Byte, ["COMPRESS=DEFLATE", "PREDICTOR=2"]
 )
 pattern.GetRasterBand(1).WriteArray(values.astype(np.uint8))
+pattern.BuildOverviews("AVERAGE", [2, 4])
 pattern = None
 shutil.copy("rpc_scene.tif", work / "scene.tif")
 shutil.copy("md_dg.RPB", work / "scene.RPB")
 warps = []
-for dem, crs, resampling, column, row in [
-    (None, "EPSG:32633", "bilinear", 600, 700),
-    ("geographic", "EPSG:4326", "near", 900, 800),
+# coarser windows take an overview, with a widened kernel when the overview is finer than the window
+for dem, crs, resampling, column, row, coarsening in [
+    (None, "EPSG:32633", "bilinear", 600, 700, 1),
+    ("geographic", "EPSG:4326", "near", 900, 800, 1),
+    (None, "EPSG:32633", "bilinear", 500, 600, 2.5),
+    (None, "EPSG:32633", "near", 300, 300, 4),
+    ("geographic", "EPSG:4326", "bilinear", 800, 700, 6),
 ]:
     grid = next(grid for grid in grids if grid["dem"] == dem and grid["crs"] == crs)
-    resolution = float(grid["resolution"])
-    west = float(grid["min_x"]) + column * resolution
-    north = float(grid["max_y"]) - row * resolution
+    west = float(grid["min_x"]) + column * float(grid["resolution"])
+    north = float(grid["max_y"]) - row * float(grid["resolution"])
+    resolution = float(grid["resolution"]) * coarsening
     bounds = [west, north - 30 * resolution, west + 40 * resolution, north]
     options = [f"RPC_HEIGHT={HEIGHT}", f"RPC_HEIGHT_SCALE={HEIGHT_SCALE}"]
     if dem is not None:
@@ -231,7 +236,6 @@ for dem, crs, resampling, column, row in [
         errorThreshold=0,
         rpc=True,
         transformerOptions=options,
-        overviewLevel="NONE",
     )
     warps.append(
         {
