@@ -472,17 +472,17 @@ fn written_features() -> Vec<VectorFeature> {
     };
     vec![
         feature(
-            0,
+            1,
             FeatureGeometry::Polygon(holed),
             json!({ "name": "pier", "count": 3, "depth": 1.5, "open": true }),
         ),
         feature(
-            1,
+            2,
             FeatureGeometry::MultiPolygon(parts),
             json!({ "name": "dock", "count": 7, "open": false }),
         ),
         feature(
-            2,
+            3,
             FeatureGeometry::Point(Point::new(PIER_X + 50.0, NORTHING + 500.0)),
             json!({ "name": "buoy", "count": 1, "depth": 4 }),
         ),
@@ -507,6 +507,7 @@ async fn a_written_geopackage_reads_back_through_gpkg_src() {
     let [pier, dock, buoy] = &chunk.features[..] else {
         panic!("{} features", chunk.features.len());
     };
+    assert_eq!([pier.id, dock.id, buoy.id], [1, 2, 3]);
     let FeatureGeometry::Polygon(holed) = &pier.geometry else {
         panic!("the pier is {:?}", pier.geometry);
     };

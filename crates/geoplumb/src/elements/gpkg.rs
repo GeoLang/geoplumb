@@ -1584,8 +1584,15 @@ pub fn write_geopackage(
             .collect(),
     };
     let rows = features.iter().map(|feature| {
+        let fid = i64::try_from(feature.id).map_err(|_| {
+            Error::Write(format!(
+                "{}: feature id {} does not fit a geopackage fid",
+                path.display(),
+                feature.id
+            ))
+        })?;
         Ok(TableRow {
-            fid: None,
+            fid: Some(fid),
             geometry: Some(GeometryValue::Feature(&feature.geometry)),
             values: columns
                 .iter()

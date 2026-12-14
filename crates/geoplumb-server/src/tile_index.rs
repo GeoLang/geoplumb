@@ -35,7 +35,7 @@ fn footprint(path: &Path) -> Result<(FeatureGeometry, Crs), String> {
 pub fn write_tile_index(files: &[PathBuf], output: &Path) -> Result<(), String> {
     let mut index_crs: Option<Crs> = None;
     let mut features = Vec::with_capacity(files.len());
-    for (id, path) in files.iter().enumerate() {
+    for (index, path) in files.iter().enumerate() {
         let (geometry, crs) = footprint(path)?;
         match &index_crs {
             Some(first) if *first != crs => {
@@ -52,7 +52,7 @@ pub fn write_tile_index(files: &[PathBuf], output: &Path) -> Result<(), String> 
             .to_str()
             .ok_or_else(|| format!("{} is not valid unicode", path.display()))?;
         features.push(VectorFeature {
-            id: id as u64,
+            id: index as u64 + 1,
             geometry,
             properties: HashMap::from([("location".to_string(), location.into())]),
         });

@@ -788,7 +788,7 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       self-touching rings split as GEOS splits them. The `sqlite` source
       and `geoplumb info` on OGR-style, SpatiaLite and plain databases, with
       SpatiaLite blobs, compressed ones included, WKB, WKT and FGF, and JSON
-      list columns. `proofs/esrijson.sh` passes 18 reads, 17 infos and the
+      list columns. `proofs/esrijson.sh` passes 19 reads, 18 infos and the
       paging, `proofs/sqlite.sh` 24 reads and 28 infos.
 - [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
 - [ ] 12.11 HDF4, for older MODIS and other NASA products.
