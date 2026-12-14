@@ -232,6 +232,11 @@ pub enum SourceConfig {
         layer: Option<String>,
         crs: Option<CrsConfig>,
     },
+    // a mapinfo .tab or .mif read whole at startup as gdal's MapInfo File driver reads it, crs defaults to its CoordSys
+    Mapinfo {
+        path: PathBuf,
+        crs: Option<CrsConfig>,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -1553,6 +1558,7 @@ impl SourceConfig {
             | SourceConfig::Gpx { .. }
             | SourceConfig::Gml { .. }
             | SourceConfig::Sqlite { .. }
+            | SourceConfig::Mapinfo { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }

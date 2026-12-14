@@ -138,7 +138,7 @@ pub(crate) enum TextValueType {
     Real,
 }
 
-fn is_c_space(byte: u8) -> bool {
+pub(crate) fn is_c_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c')
 }
 
@@ -219,13 +219,13 @@ pub(crate) fn gdal_value_type(text: &str) -> TextValueType {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OgrDateTime {
-    year: i32,
-    month: u8,
-    day: u8,
-    hour: u8,
-    minute: u8,
-    second: f32,
-    time_zone: u8,
+    pub(crate) year: i32,
+    pub(crate) month: u8,
+    pub(crate) day: u8,
+    pub(crate) hour: u8,
+    pub(crate) minute: u8,
+    pub(crate) second: f32,
+    pub(crate) time_zone: u8,
 }
 
 fn digit(bytes: &[u8], at: usize) -> Option<u8> {

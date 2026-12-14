@@ -777,7 +777,11 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       `.xsd`. `proofs/gpx-gml.sh` compares 40 layers and 33 `info` runs
       with GDAL 3.13.3.
 - [ ] 12.7 DXF read.
-- [ ] 12.8 MapInfo TAB and MIF read.
+- [x] 12.8 MapInfo TAB and MIF read.
+      Built: the `mapinfo` source and `geoplumb info` on native `.tab` and on
+      `.mif`, read whole at startup, every object type, field type and charset
+      GDAL reads, and GDAL's CoordSys to CRS through generated tables.
+      `proofs/mapinfo.sh` passes 31 infos, 24 reads and 12 reprojections.
 - [x] 12.9 SQLite/SpatiaLite and ESRIJSON read, the latter being an ArcGIS
       FeatureServer's response.
       Built: the `esrijson` source from a file or a query url paged as GDAL
@@ -880,6 +884,11 @@ section 12, and drivers past 12.13 are not read.
       GLO-30 N46E007, whose heights are above EGM2008 and whose file names
       only EPSG:4326, `gdalwarp -t_srs EPSG:4326+5773` shifts them by up to
       50 m. By demand.
+- [ ] 13.10 GDAL's FIDs from sources read whole at startup. `VecSrc::new` numbers
+      features by position among those with a geometry, so a `.gpkg` output of
+      a shapefile, sqlite, esrijson, gml, kml, osm, gpx, filegdb or mapinfo
+      layer has other fids than ogr2ogr's. Each reader gives the FID GDAL
+      gives the feature, and `VecSrc` keeps it.
 
 ## Order
 

@@ -1,0 +1,17 @@
+!table
+!version 900
+!charset Neutral
+
+Definition Table
+  Type NATIVE Charset "Neutral"
+  Fields 10
+    name Char (20) ;
+    count Integer ;
+    small Integer ;
+    big LargeInt ;
+    ratio Float ;
+    amount Decimal (10,2) ;
+    day Date ;
+    clock Time ;
+    stamp DateTime ;
+    flag Logical ;

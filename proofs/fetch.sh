@@ -113,6 +113,11 @@ for entry in "${wfs_responses[@]}" "${esrijson_responses[@]}"; do
   IFS='|' read -r file sha256 url <<<"$entry"
   fetch "$url" "$file" "$sha256"
 done
+mkdir -p "$mapinfo_data"
+for entry in "${mapinfo_files[@]}"; do
+  IFS='|' read -r file sha256 <<<"$entry"
+  fetch "$gdal_data/mitab/$file" "$mapinfo_data/$file" "$sha256"
+done
 # grib2 from the noaa and ecmwf open data buckets on aws: hrrr 2 m temperature and composite reflectivity, hrrr alaska
 # 2 m temperature, gfs and gfs surface flux soil moisture and 2 m temperature, ecmwf 2 m temperature and snow depth
 hrrr=https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261210

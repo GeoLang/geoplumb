@@ -30,6 +30,8 @@ pmtiles = { version = "0.28", default-features = false, features = ["iter", "zst
 flate2 = "1"
 postgres = "0.19.15"
 shapefile = { version = "0.9", features = ["encoding_rs"] }
+encoding_rs = "0.8"
+oem_cp = "2.1"
 csv = "1.4"
 flatgeobuf = { version = "7.1", default-features = false }
 quick-xml = "0.42"
