@@ -12,6 +12,9 @@ NODATA = -9999.0
 HEIGHT = 7.0
 HEIGHT_SCALE = 1.5
 MISSING_VALUE = -50.0
+# twice md_dg.RPB's line and sample offsets
+IMAGE_COLUMNS = 1700
+IMAGE_ROWS = 1624
 NODATA_CELLS = (
     {(10, 10), (11, 10), (30, 20)}
     | {(column, row) for column in range(44, 48) for row in range(4, 8)}
@@ -161,9 +164,56 @@ for dem, interpolation, missing_value, dem_crs in [
         found, successes = transformer.TransformPoints(True, [(x, y, 0) for x, y in row])
         case("forward_row", row, [point[:2] if success else None for point, success in zip(found, successes)])
 
-header = {"height": repr(HEIGHT), "height_scale": repr(HEIGHT_SCALE), "nodata": repr(NODATA), "dems": dems}
+image = work / "image.tif"
+gdal.GetDriverByName("GTiff").Create(str(image), IMAGE_COLUMNS, IMAGE_ROWS, 1, gdal.GDT_Byte)
+shutil.copy("md_dg.RPB", work / "image.RPB")
+grids = []
+for dem, interpolation, crs in [
+    (None, None, "EPSG:4326"),
+    (None, None, "EPSG:32633"),
+    ("geographic", "bilinear", "EPSG:4326"),
+    ("utm", "cubic", "EPSG:32633"),
+    ("world", "bilinear", "EPSG:4326"),
+]:
+    options = ["METHOD=RPC", f"DST_SRS={crs}", f"RPC_HEIGHT={HEIGHT}", f"RPC_HEIGHT_SCALE={HEIGHT_SCALE}"]
+    if dem is not None:
+        options += [f"RPC_DEM={work / (dem + '.tif')}", f"RPC_DEMINTERPOLATION={interpolation}"]
+    dataset = gdal.Open(str(image))
+    output = gdal.SuggestedWarpOutput(dataset, gdal.Transformer(dataset, None, options))
+    geotransform = output.geotransform
+    # gdal's border adjustment makes the two pixel sizes differ, and geoplumb grids have one
+    assert geotransform[1] == -geotransform[5], (dem, crs, geotransform)
+    grids.append(
+        {
+            "dem": dem,
+            "interpolation": interpolation,
+            "missing_value": None,
+            "dem_crs": None,
+            "crs": crs,
+            "min_x": repr(output.xmin),
+            "max_y": repr(output.ymax),
+            "resolution": repr(geotransform[1]),
+            "columns": output.width,
+            "rows": output.height,
+        }
+    )
+
+header = {
+    "height": repr(HEIGHT),
+    "height_scale": repr(HEIGHT_SCALE),
+    "nodata": repr(NODATA),
+    "image_columns": IMAGE_COLUMNS,
+    "image_rows": IMAGE_ROWS,
+    "dems": dems,
+}
 lines = [json.dumps(case, separators=(",", ":")) for case in cases]
-Path("dem_heights.json").write_text(
-    json.dumps(header, separators=(",", ":"))[:-1] + ',"cases":[\n' + ",\n".join(lines) + "\n]}\n"
+grid_lines = [json.dumps(grid, separators=(",", ":")) for grid in grids]
+Path("gdal_rpc.json").write_text(
+    json.dumps(header, separators=(",", ":"))[:-1]
+    + ',"cases":[\n'
+    + ",\n".join(lines)
+    + '\n],"grids":[\n'
+    + ",\n".join(grid_lines)
+    + "\n]}\n"
 )
 shutil.rmtree(work)

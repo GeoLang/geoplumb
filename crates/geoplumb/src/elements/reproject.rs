@@ -457,11 +457,17 @@ impl Transform for Reproject {
                 self.to
             ))
         })?;
+        let input_pixels = ReprojectedInputPixels {
+            forward: &configured.forward,
+            inverse: &configured.inverse,
+            min_x: input_extent.min_x,
+            max_y: input_extent.max_y,
+            resolution: input.base_resolution,
+        };
         let suggested = suggested_warp_output(
-            &configured.forward,
-            &configured.inverse,
-            &input_extent,
-            input.base_resolution,
+            &input_pixels,
+            input_extent.width() / input.base_resolution,
+            input_extent.height() / input.base_resolution,
         )?;
         let clamped = mercator_clamped_extent(
             &configured.from,
@@ -579,23 +585,46 @@ fn probed_vector_grid(
     })
 }
 
-struct SuggestedWarpOutput {
+pub(crate) struct SuggestedWarpOutput {
+    pub(crate) resolution: f64,
+    pub(crate) extent: Bbox,
+}
+
+pub(crate) trait ImagePixelTransform {
+    fn output_point(&self, pixel: f64, line: f64) -> Result<Option<(f64, f64)>>;
+    fn image_pixel(&self, x: f64, y: f64) -> Result<Option<(f64, f64)>>;
+}
+
+struct ReprojectedInputPixels<'a> {
+    forward: &'a projicio_core::Transform,
+    inverse: &'a projicio_core::Transform,
+    min_x: f64,
+    max_y: f64,
     resolution: f64,
-    extent: Bbox,
+}
+
+impl ImagePixelTransform for ReprojectedInputPixels<'_> {
+    fn output_point(&self, pixel: f64, line: f64) -> Result<Option<(f64, f64)>> {
+        let x = self.min_x + pixel * self.resolution;
+        let y = self.max_y - line * self.resolution;
+        Ok(converted(self.forward, Coord3d::new(x, y, 0.0)))
+    }
+
+    fn image_pixel(&self, x: f64, y: f64) -> Result<Option<(f64, f64)>> {
+        let input = converted(self.inverse, Coord3d::new(x, y, 0.0));
+        Ok(input.map(|(x, y)| {
+            (
+                (x - self.min_x) / self.resolution,
+                (self.max_y - y) / self.resolution,
+            )
+        }))
+    }
 }
 
 // gdal's GDALSuggestedWarpOutput2 retries a sign change or a failed point between two samples this many times
 const BOUNDARY_SEARCH_STEPS: usize = 16;
 
-fn at_ratio(extent: &Bbox, x_ratio: f64, y_ratio: f64) -> Coord3d {
-    Coord3d::new(
-        extent.min_x + x_ratio * extent.width(),
-        extent.max_y - y_ratio * extent.height(),
-        0.0,
-    )
-}
-
-fn converted(t: &projicio_core::Transform, point: Coord3d) -> Option<(f64, f64)> {
+pub(crate) fn converted(t: &projicio_core::Transform, point: Coord3d) -> Option<(f64, f64)> {
     t.convert(point).ok().map(|point| (point.x, point.y))
 }
 
@@ -611,18 +640,48 @@ fn antimeridian_wrap_sign(outputs: &[Option<(f64, f64)>]) -> Option<f64> {
 }
 
 #[derive(Clone, Copy)]
+struct WarpSample {
+    pixel: f64,
+    line: f64,
+    // gdal searches between a sample and the one before it only along the top and bottom edges and the rows of its grid
+    row_step: Option<RowStep>,
+}
+
+#[derive(Clone, Copy)]
+struct RowStep {
+    column: usize,
+    row: usize,
+}
+
+#[derive(Clone, Copy)]
 struct RowSample {
-    x_ratio: f64,
+    pixel: f64,
     output: Option<(f64, f64)>,
 }
 
+struct WarpSampling {
+    columns: f64,
+    rows: f64,
+    steps: usize,
+}
+
 fn boundary_points(
-    forward: &projicio_core::Transform,
-    extent: &Bbox,
-    y_ratio: f64,
-    mut before: RowSample,
-    mut after: RowSample,
-) -> Vec<(f64, f64)> {
+    transform: &impl ImagePixelTransform,
+    sampling: &WarpSampling,
+    row_step: RowStep,
+    before_output: Option<(f64, f64)>,
+    after_output: Option<(f64, f64)>,
+) -> Result<Vec<(f64, f64)>> {
+    let steps = sampling.steps as f64;
+    let mut before = RowSample {
+        pixel: (row_step.column - 1) as f64 * sampling.columns / steps,
+        output: before_output,
+    };
+    let mut after = RowSample {
+        pixel: row_step.column as f64 * sampling.columns / steps,
+        output: after_output,
+    };
+    let line = row_step.row as f64 * sampling.rows / steps;
     let mut found = Vec::new();
     for _ in 0..BOUNDARY_SEARCH_STEPS {
         let sign_change =
@@ -630,12 +689,12 @@ fn boundary_points(
         if before.output.is_some() && after.output.is_some() && !sign_change {
             break;
         }
-        let middle = (before.x_ratio + after.x_ratio) / 2.0;
-        match converted(forward, at_ratio(extent, middle, y_ratio)) {
+        let middle = (before.pixel + after.pixel) / 2.0;
+        match transform.output_point(middle, line)? {
             Some(point) => {
                 found.push(point);
                 let probe = RowSample {
-                    x_ratio: middle,
+                    pixel: middle,
                     output: Some(point),
                 };
                 match before.output.is_none_or(|b| b.0 * point.0 < 0.0) {
@@ -643,12 +702,12 @@ fn boundary_points(
                     false => before = probe,
                 }
             }
-            None if before.output.is_none() => before.x_ratio = middle,
-            None if after.output.is_none() => after.x_ratio = middle,
+            None if before.output.is_none() => before.pixel = middle,
+            None if after.output.is_none() => after.pixel = middle,
             None => break,
         }
     }
-    found
+    Ok(found)
 }
 
 const MERCATOR_VARIANT_A_METHOD: i32 = 9804;
@@ -797,68 +856,80 @@ fn mercator_clamped_extent(
     )))
 }
 
-fn suggested_warp_output(
-    forward: &projicio_core::Transform,
-    inverse: &projicio_core::Transform,
-    extent: &Bbox,
-    base_resolution: f64,
+pub(crate) fn suggested_warp_output(
+    transform: &impl ImagePixelTransform,
+    columns: f64,
+    rows: f64,
 ) -> Result<SuggestedWarpOutput> {
-    // adapted from gdal 3.12's GDALSuggestedWarpOutput2 over a georeferenced extent, without its geolocation and pole cases, TransformBounds and border adjustment
-    let columns = extent.width() / base_resolution;
-    let rows = extent.height() / base_resolution;
+    // adapted from gdal 3.13's GDALSuggestedWarpOutput2, without its geolocation and pole cases, TransformBounds and border adjustment
     // gdal samples every 50 pixels, with 20 to 100 steps per edge
     let steps = ((columns.min(rows) / 50.0 + 0.5) as usize).clamp(20, 100);
-    let ratio = |step: usize| match step == steps {
-        true => 1.0,
-        false => step as f64 / steps as f64,
+    let sampling = WarpSampling {
+        columns,
+        rows,
+        steps,
     };
-    let edge_ratios: Vec<(f64, f64)> = [
-        (0..=steps).map(|s| (ratio(s), 0.0)).collect::<Vec<_>>(),
-        (0..=steps).map(|s| (ratio(s), 1.0)).collect(),
-        (0..=steps).map(|s| (0.0, ratio(s))).collect(),
-        (0..=steps).map(|s| (1.0, ratio(s))).collect(),
-    ]
-    .concat();
-    let mut outputs: Vec<Option<(f64, f64)>> = edge_ratios
-        .iter()
-        .map(|&(x, y)| converted(forward, at_ratio(extent, x, y)))
+    let step = 1.0 / steps as f64;
+    let ratio = |index: usize| match index == steps {
+        true => 1.0,
+        false => index as f64 * step,
+    };
+    let sample = |column: usize, row: usize, on_a_row: bool| WarpSample {
+        pixel: ratio(column) * columns,
+        line: ratio(row) * rows,
+        row_step: on_a_row.then_some(RowStep { column, row }),
+    };
+    let edges: Vec<WarpSample> = (0..=steps)
+        .map(|index| sample(index, 0, true))
+        .chain((0..=steps).map(|index| sample(index, steps, true)))
+        .chain((0..=steps).map(|index| sample(0, index, false)))
+        .chain((0..=steps).map(|index| sample(steps, index, false)))
         .collect();
-    let wrap_sign = antimeridian_wrap_sign(&outputs);
-    if let Some(sign) = wrap_sign {
+    let output_points = |samples: &[WarpSample]| -> Result<Vec<Option<(f64, f64)>>> {
+        samples
+            .iter()
+            .map(|sample| transform.output_point(sample.pixel, sample.line))
+            .collect()
+    };
+    let mut outputs = output_points(&edges)?;
+    if let Some(sign) = antimeridian_wrap_sign(&outputs) {
         for (x, y) in outputs.iter_mut().flatten() {
-            let on_the_wrapped_side = (*x - sign * -180.0).abs() < 1e-8;
-            let both_sides_invert_alike = || {
-                let west = converted(inverse, Coord3d::new(sign * -180.0, *y, 0.0));
-                let east = converted(inverse, Coord3d::new(sign * 180.0, *y, 0.0));
-                matches!((west, east), (Some(w), Some(e)) if (w.0 - e.0).abs() < 1e-8 && (w.1 - e.1).abs() < 1e-8)
-            };
-            if on_the_wrapped_side && both_sides_invert_alike() {
+            if (*x - sign * -180.0).abs() >= 1e-8 {
+                continue;
+            }
+            let west = transform.image_pixel(sign * -180.0, *y)?;
+            let east = transform.image_pixel(sign * 180.0, *y)?;
+            let both_sides_invert_alike = matches!((west, east), (Some(w), Some(e)) if (w.0 - e.0).abs() < 1e-8 && (w.1 - e.1).abs() < 1e-8);
+            if both_sides_invert_alike {
                 *x = sign * 180.0;
             }
         }
     }
-    let x_tolerance = extent.width() / steps as f64;
-    let y_tolerance = extent.height() / steps as f64;
-    let reverts = |(&(x_ratio, y_ratio), output): (&(f64, f64), &Option<(f64, f64)>)| {
-        let expected = at_ratio(extent, x_ratio, y_ratio);
-        let reverted = output.and_then(|(x, y)| converted(inverse, Coord3d::new(x, y, 0.0)));
-        reverted.is_some_and(|(x, y)| {
-            (x - expected.x).abs() <= x_tolerance && (y - expected.y).abs() <= y_tolerance
-        })
-    };
-    let edges_hold = edge_ratios.iter().zip(&outputs).all(reverts);
-    let sample_ratios = match edges_hold {
-        true => edge_ratios,
+    let pixel_tolerance = columns / steps as f64;
+    let line_tolerance = rows / steps as f64;
+    let mut edges_hold = true;
+    for (sample, output) in edges.iter().zip(&outputs) {
+        let reverted = match output {
+            Some((x, y)) => transform.image_pixel(*x, *y)?,
+            None => None,
+        };
+        let holds = reverted.is_some_and(|(pixel, line)| {
+            (pixel - sample.pixel).abs() <= pixel_tolerance
+                && (line - sample.line).abs() <= line_tolerance
+        });
+        if !holds {
+            edges_hold = false;
+            break;
+        }
+    }
+    let samples = match edges_hold {
+        true => edges,
         false => {
-            let grid: Vec<(f64, f64)> = (0..=steps)
-                .flat_map(|row| (0..=steps).map(move |column| (column, row)))
-                .map(|(column, row)| (ratio(column), ratio(row)))
+            let rows_of_samples: Vec<WarpSample> = (0..=steps)
+                .flat_map(|row| (0..=steps).map(move |column| sample(column, row, true)))
                 .collect();
-            outputs = grid
-                .iter()
-                .map(|&(x, y)| converted(forward, at_ratio(extent, x, y)))
-                .collect();
-            grid
+            outputs = output_points(&rows_of_samples)?;
+            rows_of_samples
         }
     };
     let mut envelope = Bbox::new(
@@ -869,19 +940,19 @@ fn suggested_warp_output(
     );
     let mut include = |(x, y): (f64, f64)| envelope = envelope.union(&Bbox::new(x, y, x, y));
     let mut failed = 0;
-    for index in 0..outputs.len() {
-        let follows_on_its_row = index > 0 && sample_ratios[index - 1].1 == sample_ratios[index].1;
-        if follows_on_its_row && (outputs[index - 1].is_some() || outputs[index].is_some()) {
-            let before = RowSample {
-                x_ratio: sample_ratios[index - 1].0,
-                output: outputs[index - 1],
-            };
-            let after = RowSample {
-                x_ratio: sample_ratios[index].0,
-                output: outputs[index],
-            };
-            let y_ratio = sample_ratios[index].1;
-            for point in boundary_points(forward, extent, y_ratio, before, after) {
+    for (index, sample) in samples.iter().enumerate() {
+        if let Some(row_step) = sample.row_step
+            && row_step.column > 0
+            && (outputs[index - 1].is_some() || outputs[index].is_some())
+        {
+            let found = boundary_points(
+                transform,
+                &sampling,
+                row_step,
+                outputs[index - 1],
+                outputs[index],
+            )?;
+            for point in found {
                 include(point);
             }
         }
@@ -890,13 +961,13 @@ fn suggested_warp_output(
             None => failed += 1,
         }
     }
-    let samples = outputs.len();
-    if failed + 10 > samples {
+    let sample_count = outputs.len();
+    if failed + 10 > sample_count {
         return Err(Error::Projection(format!(
-            "too many points ({failed} out of {samples}) failed to transform, unable to compute output bounds of {extent:?}"
+            "too many points ({failed} out of {sample_count}) failed to transform, unable to compute output bounds of an image of {columns} by {rows} pixels"
         )));
     }
-    let corner_to_corner = match (outputs[0], outputs[samples - 1]) {
+    let corner_to_corner = match (outputs[0], outputs[sample_count - 1]) {
         (Some(first), Some(last)) => (last.0 - first.0, last.1 - first.1),
         _ => (0.0, 0.0),
     };
@@ -904,8 +975,10 @@ fn suggested_warp_output(
         (dx, dy) if dx == 0.0 || dy == 0.0 => (envelope.width(), envelope.height()),
         diagonal => diagonal,
     };
+    // gdal takes both diagonals with sqrt, which can differ from hypot in the last bit
+    let diagonal = (dx * dx + dy * dy).sqrt();
     Ok(SuggestedWarpOutput {
-        resolution: dx.hypot(dy) / columns.hypot(rows),
+        resolution: diagonal / (columns * columns + rows * rows).sqrt(),
         extent: envelope,
     })
 }

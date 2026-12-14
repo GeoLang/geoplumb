@@ -13,6 +13,7 @@ use projicio_core::operation_factory::{
 };
 use terrano_core::{CogReader, RangeRead, RpcCoefficients};
 
+use crate::elements::reproject::{ImagePixelTransform, converted};
 use crate::elements::vrt::are_real_equal;
 use crate::error::{Error, Result};
 
@@ -909,6 +910,35 @@ impl RpcModel {
     }
 }
 
+pub struct RpcImagePixels<'a> {
+    pub model: &'a RpcModel,
+    pub heights: &'a RpcHeights<'a>,
+    pub wgs84_to_output: &'a projicio_core::Transform,
+    pub output_to_wgs84: &'a projicio_core::Transform,
+}
+
+impl ImagePixelTransform for RpcImagePixels<'_> {
+    fn output_point(&self, pixel: f64, line: f64) -> Result<Option<(f64, f64)>> {
+        let Some((longitude, latitude)) =
+            self.model.longitude_latitude(pixel, line, self.heights)?
+        else {
+            return Ok(None);
+        };
+        Ok(converted(
+            self.wgs84_to_output,
+            Coord3d::new(longitude, latitude, 0.0),
+        ))
+    }
+
+    fn image_pixel(&self, x: f64, y: f64) -> Result<Option<(f64, f64)>> {
+        let Some((longitude, latitude)) = converted(self.output_to_wgs84, Coord3d::new(x, y, 0.0))
+        else {
+            return Ok(None);
+        };
+        self.model.pixel_line(longitude, latitude, self.heights)
+    }
+}
+
 fn pixel_line(
     coefficients: &RpcCoefficients,
     longitude: f64,
@@ -1215,6 +1245,7 @@ fn is_c_space(byte: u8) -> bool {
 mod tests {
     use super::*;
     use crate::caps::Crs;
+    use crate::elements::reproject::suggested_warp_output;
 
     const MD_DG_RPB: &str = include_str!("../../tests/rpc_fixture/md_dg.RPB");
 
@@ -1270,7 +1301,7 @@ mod tests {
         }
     }
 
-    const DEM_HEIGHTS: &str = include_str!("../../tests/rpc_fixture/dem_heights.json");
+    const GDAL_RPC: &str = include_str!("../../tests/rpc_fixture/gdal_rpc.json");
 
     fn number(value: &serde_json::Value) -> f64 {
         value.as_str().unwrap().parse().unwrap()
@@ -1301,62 +1332,65 @@ mod tests {
         assert!(error.to_string().contains("us_nga_egm96_15.tif"), "{error}");
     }
 
+    fn fixture_dem(fixture: &serde_json::Value, case: &serde_json::Value) -> (Dem, DemWindow) {
+        let nodata = number(&fixture["nodata"]);
+        let dem_fixture = &fixture["dems"][case["dem"].as_str().unwrap()];
+        let columns = dem_fixture["columns"].as_u64().unwrap() as usize;
+        let rows = dem_fixture["rows"].as_u64().unwrap() as usize;
+        let geotransform: Vec<f64> = dem_fixture["geotransform"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(number)
+            .collect();
+        let cells = (0..rows)
+            .flat_map(|row| (0..columns).map(move |column| synthetic_dem_cell(column, row, nodata)))
+            .collect();
+        let cells = DemWindow::new(0..columns, 0..rows, cells).unwrap();
+        let interpolation = match case["interpolation"].as_str().unwrap() {
+            "near" => DemInterpolation::Near,
+            "bilinear" => DemInterpolation::Bilinear,
+            "cubic" => DemInterpolation::Cubic,
+            other => panic!("the fixture names interpolation {other}"),
+        };
+        let grid = DemGrid {
+            geotransform: geotransform.try_into().unwrap(),
+            columns,
+            rows,
+            nodata: Some(nodata),
+        };
+        let options = DemOptions {
+            interpolation,
+            missing_value: case["missing_value"]
+                .as_str()
+                .map(|value| value.parse().unwrap()),
+            height: number(&fixture["height"]),
+            height_scale: number(&fixture["height_scale"]),
+        };
+        let crs = match case["dem_crs"].as_str() {
+            Some(dem_crs) => Crs::parse_projicio(dem_crs).unwrap(),
+            None => {
+                create_coordinate_reference_system(dem_fixture["epsg"].as_u64().unwrap() as u32)
+                    .unwrap()
+            }
+        };
+        let dem = Dem::new(grid, &crs, options, &md_dg()).unwrap();
+        (dem, cells)
+    }
+
     #[test]
     fn dem_heights_match_gdal() {
-        // proj-data installs the EGM2008 grid that gdal reads for the fixture's EPSG:4326+3855 case
+        // a 30 by 26 cell window of proj-data's EGM2008 grid, cut with gdal_translate -srcwin 4608 1142 30 26
         projicio_core::horizontal_shift_grid::register_from_directory(
-            Path::new("/usr/share/proj"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture"),
             "us_nga_egm08_25.tif",
         )
         .unwrap();
         // gdal 3.13.3's Transformer over the same synthetic DEMs
-        let fixture: serde_json::Value = serde_json::from_str(DEM_HEIGHTS).unwrap();
-        let nodata = number(&fixture["nodata"]);
+        let fixture: serde_json::Value = serde_json::from_str(GDAL_RPC).unwrap();
         let mut mismatches = Vec::new();
         for case in fixture["cases"].as_array().unwrap() {
-            let dem_fixture = &fixture["dems"][case["dem"].as_str().unwrap()];
-            let columns = dem_fixture["columns"].as_u64().unwrap() as usize;
-            let rows = dem_fixture["rows"].as_u64().unwrap() as usize;
-            let geotransform: Vec<f64> = dem_fixture["geotransform"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(number)
-                .collect();
-            let cells = (0..rows)
-                .flat_map(|row| {
-                    (0..columns).map(move |column| synthetic_dem_cell(column, row, nodata))
-                })
-                .collect();
-            let cells = DemWindow::new(0..columns, 0..rows, cells).unwrap();
-            let interpolation = match case["interpolation"].as_str().unwrap() {
-                "near" => DemInterpolation::Near,
-                "bilinear" => DemInterpolation::Bilinear,
-                "cubic" => DemInterpolation::Cubic,
-                other => panic!("the fixture names interpolation {other}"),
-            };
-            let grid = DemGrid {
-                geotransform: geotransform.try_into().unwrap(),
-                columns,
-                rows,
-                nodata: Some(nodata),
-            };
-            let options = DemOptions {
-                interpolation,
-                missing_value: case["missing_value"]
-                    .as_str()
-                    .map(|value| value.parse().unwrap()),
-                height: number(&fixture["height"]),
-                height_scale: number(&fixture["height_scale"]),
-            };
-            let crs = match case["dem_crs"].as_str() {
-                Some(dem_crs) => Crs::parse_projicio(dem_crs).unwrap(),
-                None => {
-                    create_coordinate_reference_system(dem_fixture["epsg"].as_u64().unwrap() as u32)
-                        .unwrap()
-                }
-            };
-            let dem = Dem::new(grid, &crs, options, &md_dg()).unwrap();
+            let (dem, cells) = fixture_dem(&fixture, case);
             let heights = RpcHeights::Dem {
                 dem: &dem,
                 cells: &cells,
@@ -1410,6 +1444,60 @@ mod tests {
                         case["direction"]
                     ));
                 }
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn the_suggested_grid_over_the_model_matches_gdal() {
+        // gdal 3.13.3's SuggestedWarpOutput over a Transformer with METHOD=RPC, on an image beside md_dg.RPB
+        let fixture: serde_json::Value = serde_json::from_str(GDAL_RPC).unwrap();
+        let image_columns = fixture["image_columns"].as_f64().unwrap();
+        let image_rows = fixture["image_rows"].as_f64().unwrap();
+        let mut mismatches = Vec::new();
+        for case in fixture["grids"].as_array().unwrap() {
+            let dem = case["dem"].is_string().then(|| fixture_dem(&fixture, case));
+            let heights = match &dem {
+                Some((dem, cells)) => RpcHeights::Dem { dem, cells },
+                None => RpcHeights::Constant(number(&fixture["height"])),
+            };
+            let model = RpcModel::new(md_dg(), &heights).unwrap();
+            let crs = Crs::parse(case["crs"].as_str().unwrap()).unwrap();
+            let transform = |from: &Crs, to: &Crs| {
+                projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
+                    .unwrap()
+            };
+            let pixels = RpcImagePixels {
+                model: &model,
+                heights: &heights,
+                wgs84_to_output: &transform(&Crs::wgs84(), &crs),
+                output_to_wgs84: &transform(&crs, &Crs::wgs84()),
+            };
+            let found = suggested_warp_output(&pixels, image_columns, image_rows).unwrap();
+            // heights over a DEM read through a transform differ from gdal's by a few ulps
+            let resolution_tolerance = match case["dem"] == "utm" {
+                true => 1e-13,
+                false => 0.0,
+            };
+            let resolution = number(&case["resolution"]);
+            let counts = |length: f64| (length / found.resolution + 0.5) as u64;
+            let agrees = found.extent.min_x == number(&case["min_x"])
+                && found.extent.max_y == number(&case["max_y"])
+                && (found.resolution - resolution).abs() <= resolution_tolerance * resolution
+                && counts(found.extent.width()) == case["columns"].as_u64().unwrap()
+                && counts(found.extent.height()) == case["rows"].as_u64().unwrap();
+            if !agrees {
+                mismatches.push(format!(
+                    "{} {}: min_x {} max_y {} resolution {} {} x {} pixels, gdal {case}",
+                    case["dem"],
+                    case["crs"],
+                    found.extent.min_x,
+                    found.extent.max_y,
+                    found.resolution,
+                    counts(found.extent.width()),
+                    counts(found.extent.height())
+                ));
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
