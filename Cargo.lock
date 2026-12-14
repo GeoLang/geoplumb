@@ -16,6 +16,7 @@ checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1310,9 +1311,9 @@ dependencies = [
 
 [[package]]
 name = "geolang-geotiff-reader"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81df35fd48b375ee031dde12eb5e97f33b2d7935fd1b034ce8401ba91641984d"
+checksum = "e50c097c05ecb06fc8a3ed37e9c32162d406dad15c759d55f86c72f2ad169e98"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -4313,7 +4314,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
@@ -4322,7 +4323,7 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#e314cf7e2e6f7e21a935b6440e74bf408ffbd1f5"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#f1e7757dee928a97bdae6f0e3f6ff7bdd8beeacc"
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",

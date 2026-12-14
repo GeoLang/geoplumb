@@ -45,6 +45,7 @@ mod raster_file;
 pub mod raster_vector;
 pub mod remote;
 pub mod reproject;
+pub mod rpc;
 mod shapefile_reader;
 pub mod sieve;
 pub mod source;
