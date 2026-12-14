@@ -410,7 +410,7 @@ that opens the user's file and writes it back in its own dtype.
       GDAL's `validate_gpkg.py` reports nothing, OGR reads each in the
       `--crs` given, and every feature's attributes equal OGR's read with
       geometry within 5.3e-16 of its area.
-- [ ] 9.2 Open every GeoTIFF GDAL writes with its defaults. Built: striped
+- [x] 9.2 Open every GeoTIFF GDAL writes with its defaults. Built: striped
       GeoTIFF, BigTIFF and band interleave (PlanarConfiguration 2), raw, LZW,
       deflate or ZSTD with either predictor, including the floating-point
       predictor over pixel-interleaved bands, JPEG through libjpeg-turbo and
@@ -438,7 +438,7 @@ that opens the user's file and writes it back in its own dtype.
       as GDAL writes them, Equal Earth with its CRS in an `.aux.xml`.
       A compound CRS in the geokeys reads as its horizontal part,
       compared with GDAL's CRS stripped of its vertical part.
-      Left, with creation options: 12 bit JPEG. A CRS given as
+      Left by demand, with creation options: 12 bit JPEG. A CRS given as
       WKT or PROJ JSON is 8.10. Vector: the `shapefile` and `csv` layer
       sources are built, read by geoplumb itself, dBase text in the
       encoding GDAL picks. Proof: the 9.1 `.gpkg` inputs, read as
@@ -447,7 +447,7 @@ that opens the user's file and writes it back in its own dtype.
       (section 7).
 - [x] 9.3 Native dtype on output, which is 8.9. A byte raster exports as
       Byte, where it used to come back as Float64.
-- [ ] 9.4 GDAL operators with no geoplumb element. Nothing in geoplumb or
+- [x] 9.4 GDAL operators with no geoplumb element. Nothing in geoplumb or
       terrano clips a raster to a polygon as `gdalwarp -cutline` does
       (`vec_clip` clips features only), fills nodata (`gdal_fillnodata`),
       sieves (`gdal_sieve`), computes proximity (`gdal_proximity`), colours
@@ -802,7 +802,8 @@ ECW and MrSID stay out: GDAL reads both only through proprietary SDKs.
 What a routine user still hits after sections 9 to 12, in build order. A
 box is ticked on the terms of section 10, against GDAL 3.13.3. A codec
 comes from a pure-Rust crate when one passes the proof, else from the C
-library behind a cargo feature. Drivers past 12.13 are not read.
+library behind a cargo feature. The readers 12.7 to 12.13 are tracked in
+section 12, and drivers past 12.13 are not read.
 
 - [x] 13.1 Cloud storage. Every source that reads a url today, `cog`,
       `copc`, `netcdf`, `zarr`, `geoparquet`, `flatgeobuf` and STAC
@@ -857,7 +858,6 @@ library behind a cargo feature. Drivers past 12.13 are not read.
       Built: `proofs/compound-crs.sh`, 2 infos and 3 runs equal to GDAL
       3.13.3 with a largest geometry difference of 1.74e-15, and the raster
       run refused.
-- [ ] 13.4 The section 12 readers, 12.7 to 12.13.
 - [ ] 13.5 Writers. Shapefile, GeoJSON in any CRS, NetCDF classic (CDF-2
       and CDF-5) with CF georeferencing, Zarr v3 through zarrs, MBTiles and
       PMTiles from the `pyramid` and MVT tiles, a PostGIS table, and JPEG
