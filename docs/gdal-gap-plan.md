@@ -888,7 +888,16 @@ section 12, and drivers past 12.13 are not read.
       features by position among those with a geometry, so a `.gpkg` output of
       a shapefile, sqlite, esrijson, gml, kml, osm, gpx, filegdb or mapinfo
       layer has other fids than ogr2ogr's. Each reader gives the FID GDAL
-      gives the feature, and `VecSrc` keeps it.
+      gives the feature, and `VecSrc` keeps it. The FID goes in a new
+      `id: Option<u64>` on topoi's `Feature`, which also holds GeoJSON's `id`,
+      and `VecSrc::new` numbers by position only the features without one.
+- [ ] 13.11 GDAL comparison of the MapInfo objects GDAL's tests and writer
+      lack: compressed arcs, rectangles, ellipses, font and custom symbols and
+      text, uncompressed multipoints and collections, and V800 collections,
+      whose section count geoplumb reads where GDAL skips it. OGR's writer
+      splits multipoints and collections and writes symbols uncompressed, so
+      a Python tool writes `.tab`, `.dat`, `.map` and `.id` files holding them,
+      and `proofs/mapinfo.sh` compares geoplumb with ogrinfo on those files.
 
 ## Order
 

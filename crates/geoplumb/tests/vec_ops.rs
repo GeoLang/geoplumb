@@ -1280,3 +1280,21 @@ async fn a_polygon_outside_every_operation_area_projects_through_the_ballpark_op
         "south edge at {min_y}"
     );
 }
+
+#[test]
+fn a_polygon_with_no_area_goes_whole_to_the_tile_holding_its_first_vertex() {
+    // dwd's Pollenfluggebiete.23, which ogr reads as this polygon
+    let flat = FeatureGeometry::Polygon(Polygon::new(
+        Ring::new(vec![
+            Coord::new(9.0223, 53.8794),
+            Coord::new(9.0223, 53.8794),
+            Coord::new(9.0226, 53.8794),
+            Coord::new(9.0223, 53.8794),
+        ]),
+        vec![],
+    ));
+    let left = geoplumb::chunk::clip_geometry(&flat, &Bbox::new(9.0, 53.8, 9.0225, 53.9));
+    let right = geoplumb::chunk::clip_geometry(&flat, &Bbox::new(9.0225, 53.8, 9.1, 53.9));
+    assert_eq!(left, vec![flat]);
+    assert!(right.is_empty());
+}

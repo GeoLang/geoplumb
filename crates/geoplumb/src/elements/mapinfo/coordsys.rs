@@ -2,6 +2,7 @@ mod tables;
 
 use projicio_core::epsg;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::iso19111::datum::datum_name_from_wkt1;
 use projicio_core::iso19111::operation::ParameterValue;
 use projicio_core::iso19111::{self, WktDialect, WktLayout};
 use projicio_core::registry::CrsCode;
@@ -443,7 +444,8 @@ pub(super) fn crs_from_projection_info(info: &ProjectionInfo) -> Result<Option<C
     }
     let parameters = &info.projection_parameters;
     let known_datum = DATUMS.iter().find(|datum| matches_datum(datum, info));
-    let mut datum_name = datum_name(known_datum, info);
+    // gdal's SetGeogCS reaches proj_create_geographic_crs, which renames a WKT1 datum name to the datum it finds
+    let mut datum_name = datum_name_from_wkt1(&datum_name(known_datum, info));
 
     // gdal's TABFileGetSpatialRefFromTABProj uses WGS 84 for an unknown ellipsoid
     let (spheroid_name, semi_major_axis, inverse_flattening) = SPHEROIDS
@@ -681,6 +683,12 @@ mod tests {
             r#"GEOGCS["unnamed",DATUM["North_American_Datum_1983",SPHEROID["GRS 80",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST]]"#,
             "unnamed",
             "North American Datum 1983",
+        );
+        assert_matches_gdal(
+            "Earth Projection 1, 80",
+            r#"GEOGCS["unnamed",DATUM["Pico_de_las_Nieves_1984",SPHEROID["International 1924",6378388,297]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Latitude",NORTH],AXIS["Longitude",EAST]]"#,
+            "unnamed",
+            "Pico de las Nieves 1984",
         );
     }
 

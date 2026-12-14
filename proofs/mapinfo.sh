@@ -90,8 +90,7 @@ with open(work / "layers.txt", "w") as layers:
             west, east, south, north = layer.GetExtent()
             pad = max(east - west, north - south, 1.0)
             bbox = f"{west - pad!r},{south - pad!r},{east + pad!r},{north + pad!r}"
-            # geoplumb reads a layer unsimplified at or below its median segment length, and cuts a polygon spanning
-            # thousands of tiles into fragments it merges back with area lost, so the run takes that length
+            # geoplumb reads a layer unsimplified at or below its median segment length, so the run takes that length
             lengths = sorted(segment_lengths(layer))
             resolution = lengths[len(lengths) // 2] if lengths else pad / 1000
             # a NonEarth file has no crs geoplumb reads, so its layer names one, which leaves the coordinates as they are

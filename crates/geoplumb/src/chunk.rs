@@ -415,6 +415,11 @@ fn clip_line_parts(coords: &[Coord], bbox: &Bbox) -> Vec<Vec<Coord>> {
 }
 
 fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
+    // gdal keeps polygons with no area, and sutherland-hodgman clipping leaves them no ring
+    if p.exterior().area() == 0.0 {
+        let first = p.exterior().coords().first()?;
+        return tile_contains(bbox, first.x, first.y).then(|| p.clone());
+    }
     // sutherland-hodgman leaves a zero-area ring along the window edge for a polygon that only touches it
     let enclosing = |source: &[Coord]| {
         let mut coords = clip_polygon_rect(source, bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y);

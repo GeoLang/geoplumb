@@ -3268,9 +3268,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "projicio-core"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee00f15ce4cc3071a3ebc163dda7f010700c900f665c937543102f8b086aef94"
+checksum = "cf2d6022603b1656a955bb16a1ee1b5e8262c423709f24e8ce811ce8b7825097"
 dependencies = [
  "geolang-geotiff-reader",
  "jiff",
@@ -3281,9 +3281,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3eb489007ef79d514b2346e99ad5b8f0008b12d6984af58d470a0fe0c769b75"
+checksum = "05710845878f84e7c272d091a1156929bbac3611e730cb49216333f52f4b6589"
 
 [[package]]
 name = "protobuf"
@@ -4592,7 +4592,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topoi-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/topoi.git?branch=master#62b69276b899903495580901939652360f982103"
+source = "git+https://github.com/GeoLang/topoi.git?branch=master#7baa72d6e8595d51ab024416400e6e42a0a48b80"
 dependencies = [
  "i_overlay",
  "serde",

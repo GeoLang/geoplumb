@@ -13,16 +13,15 @@ gdal_gml_samples=(archsites bom choicepolygonmultipolygon datetime expected_gml_
 gpx_files=("$GEOPLUMB_PROOF_DATA"/fells_loop.gpx "$GEOPLUMB_PROOF_DATA"/osm-trace-8800000.gpx "$GEOPLUMB_PROOF_DATA"/gdal-test.gpx)
 gml_files=("${gdal_gml_samples[@]/#/$GEOPLUMB_PROOF_DATA/gdal-}")
 gml_files=("${gml_files[@]/%/.gml}")
-# wfs GetFeature responses saved on 2026-12-10, as <file>|<sha256>|<url they were saved from>. servers answer with a
-# new timestamp each time, so a fresh download does not match and fetch.sh refuses it
+# wfs GetFeature responses with their timeStamp attribute removed, as <file>|<sha256>|<url>
 wfs_responses=(
   "$GEOPLUMB_PROOF_DATA/wfs-mapserver-wfs10.gml|91977a3d40d743a3b871ba3565759dfb10d927d691188359821a017d563ccd41|https://demo.mapserver.org/cgi-bin/wfs?SERVICE=WFS&VERSION=1.0.0&REQUEST=GetFeature&TYPENAME=cities&MAXFEATURES=40"
   "$GEOPLUMB_PROOF_DATA/wfs-mapserver-wfs11.gml|34ba6ad4cac03e9bae24b0165259a5e7d9bed0db2492307822d82bd1c7329462|https://demo.mapserver.org/cgi-bin/wfs?SERVICE=WFS&VERSION=1.1.0&REQUEST=GetFeature&TYPENAME=continents&MAXFEATURES=5"
-  "$GEOPLUMB_PROOF_DATA/wfs-mapserver-wfs20.gml|d43f5bad425e97ce81f64af26b252f510a8b76bfede01e0ed408837f26425861|https://demo.mapserver.org/cgi-bin/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=continents&COUNT=8"
-  "$GEOPLUMB_PROOF_DATA/wfs-geoserver-dwd-wfs11.gml|5c232f14e52b088f00935b842b6e504caa736e3f471112bbea653068a1864a7c|https://maps.dwd.de/geoserver/dwd/wfs?service=WFS&version=1.1.0&request=GetFeature&typeName=dwd:Warngebiete_Kreise&maxFeatures=40"
-  "$GEOPLUMB_PROOF_DATA/wfs-geoserver-dwd-wfs20.gml|0dd8b87b2abcbbdc033d8efc7750da23e44f6fc01724abb310471c7f69ef9cbd|https://maps.dwd.de/geoserver/dwd/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=dwd:Warngebiete_Kreise&count=40"
-  "$GEOPLUMB_PROOF_DATA/wfs-pdok-wfs20.gml|d9dbc10317b9ff1375bccc97eb5434482b98e35c63c7a1b89e46ea0ab425d374|https://service.pdok.nl/cbs/gebiedsindelingen/2023/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeName=gebiedsindelingen:provincie_gegeneraliseerd&count=12"
-  "$GEOPLUMB_PROOF_DATA/wfs-nrw-wfs20.gml|e0c74a8ee5768f2544c4fb97064685b6df21680b731459ef427812f4985db425|https://www.wfs.nrw.de/geobasis/wfs_nw_dvg?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=dvg:nw_dvg1_rbz&COUNT=5"
+  "$GEOPLUMB_PROOF_DATA/wfs-mapserver-wfs20.gml|98d53f93d4f53fcc68dd46f793d5b900db31cdb74d24dcc757a8c86beeff8494|https://demo.mapserver.org/cgi-bin/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=continents&COUNT=8"
+  "$GEOPLUMB_PROOF_DATA/wfs-geoserver-dwd-wfs11.gml|6df21e77ff9f3ad6dda9c2098e7d09020e782beb680dbd97a46bf166ad74cbda|https://maps.dwd.de/geoserver/dwd/wfs?service=WFS&version=1.1.0&request=GetFeature&typeName=dwd:Pollenfluggebiete&maxFeatures=40"
+  "$GEOPLUMB_PROOF_DATA/wfs-geoserver-dwd-wfs20.gml|1003d80badf9209cc49796dbafc2a055ff052ad3177c2af7af612eb3a9e2bb02|https://maps.dwd.de/geoserver/dwd/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=dwd:Pollenfluggebiete&count=40"
+  "$GEOPLUMB_PROOF_DATA/wfs-pdok-wfs20.gml|44d4c1dd8f902bedc90da8ebe241aad8f17886826786c2b620fac3ed0334bec5|https://service.pdok.nl/cbs/gebiedsindelingen/2023/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeName=gebiedsindelingen:provincie_gegeneraliseerd&count=12"
+  "$GEOPLUMB_PROOF_DATA/wfs-nrw-wfs20.gml|42d80f9bf89b974db44f84613a48a1c2d00cec8078758c0149ac14af3c7cb5c0|https://www.wfs.nrw.de/geobasis/wfs_nw_dvg?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=dvg:nw_dvg1_rbz&COUNT=5"
 )
 gml_files+=("${wfs_responses[@]%%|*}")
 # arcgis server query responses, us states and the first 1000 massachusetts census block groups the server sends
