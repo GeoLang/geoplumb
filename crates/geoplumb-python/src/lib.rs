@@ -355,6 +355,7 @@ impl ChipDataset {
 #[pymodule]
 #[pyo3(name = "geoplumb")]
 fn geoplumb_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    projicio_core::horizontal_shift_grid::search_proj_directories();
     module.add_class::<Chips>()?;
     module.add_class::<ChipDataset>()?;
     Ok(())

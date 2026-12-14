@@ -116,12 +116,12 @@ image_points = [
 world_points = [(372.5798, 41.8791), (-347.4202, 41.8791)]
 
 cases = []
-for dem, interpolation, missing_value in [
-    (dem, interpolation, missing_value)
+for dem, interpolation, missing_value, dem_crs in [
+    (dem, interpolation, missing_value, None)
     for dem, missing_values in [("geographic", [None, MISSING_VALUE]), ("utm", [None])]
     for interpolation in ["near", "bilinear", "cubic"]
     for missing_value in missing_values
-] + [("world", "bilinear", None)]:
+] + [("world", "bilinear", None, None), ("geographic", "bilinear", None, "EPSG:4326+3855")]:
     options = [
         "METHOD=RPC",
         f"RPC_DEM={work / (dem + '.tif')}",
@@ -131,6 +131,8 @@ for dem, interpolation, missing_value in [
     ]
     if missing_value is not None:
         options.append(f"RPC_DEM_MISSING_VALUE={missing_value}")
+    if dem_crs is not None:
+        options.append(f"RPC_DEM_SRS={dem_crs}")
     transformer = gdal.Transformer(gdal.Open(str(scene)), None, options)
 
     def case(direction, points, expected):
@@ -139,6 +141,7 @@ for dem, interpolation, missing_value in [
                 "dem": dem,
                 "interpolation": interpolation,
                 "missing_value": None if missing_value is None else repr(missing_value),
+                "dem_crs": dem_crs,
                 "direction": direction,
                 "points": [as_text(point) for point in points],
                 "expected": [None if found is None else as_text(found) for found in expected],

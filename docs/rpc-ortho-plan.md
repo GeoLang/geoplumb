@@ -114,10 +114,16 @@ and `cubic`, and nodata on the same pixels.
 
 DEM heights equal GDAL's bit for bit over a DEM in EPSG:4326 or
 EPSG:4979, which GDAL reads with no coordinate transform. A DEM in a
-projected CRS such as UTM goes through projicio where GDAL goes through
-PROJ, and the two can place a point a few ulps apart. Bilinear and cubic
-heights then differ in their last digits, and image pixels by up to
-about 5e-11, so the unit test holds them within 1e-9 pixel. Each image is run with a
+projected CRS such as UTM, or with a geoid such as `EPSG:4326+3855`, goes
+through projicio where GDAL goes through PROJ, and the two can give a
+coordinate or a geoid height a few ulps apart. Heights then differ in
+their last digits, and image pixels by up to about 5e-11, so the unit
+test holds them within 1e-9 pixel.
+
+projicio finds geoid grids where PROJ looks for them, see projicio's
+`horizontal_shift_grid::search_proj_directories`. A DEM CRS whose
+geoid grid is missing is refused, where GDAL falls back to an operation
+that leaves heights unshifted. Each image is run with a
 constant height and with a DEM and `dem_crs` naming EGM2008, at native
 resolution with `-ovr NONE`, at a coarser one with `-ovr AUTO`, and in
 EPSG:4326 and a UTM `crs`.

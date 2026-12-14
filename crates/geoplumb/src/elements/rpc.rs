@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
+use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+use projicio_core::operation_factory::{
+    CandidateOperation, CrsToCrsOptions, GridAvailabilityUse, crs_to_crs_operations,
+    operations_with_known_grids_available,
+};
 use terrano_core::{CogReader, RangeRead, RpcCoefficients};
 
-use crate::caps::Crs;
 use crate::elements::vrt::are_real_equal;
 use crate::error::{Error, Result};
 
@@ -364,14 +368,52 @@ impl BilinearCells {
 }
 
 fn transform_from_wgs84(
-    crs: &Crs,
+    dem_crs: &iso19111::Crs,
     coefficients: &RpcCoefficients,
 ) -> Result<Option<projicio_core::Transform>> {
-    let compound = matches!(crs.projicio()?, iso19111::Crs::Compound(_));
+    let compound = matches!(dem_crs, iso19111::Crs::Compound(_));
     // gdal's GDALRPCOpenDEM starts from EPSG:4979 when the DEM CRS has a vertical part, so heights go through it too
     let wgs84 = if compound { "EPSG:4979" } else { "EPSG:4326" };
-    let transform = projicio_core::Transform::new(wgs84, &crs.transform_input())
-        .map_err(|e| Error::Projection(e.to_string()))?;
+    let projection_error = |e: projicio_core::Error| Error::Projection(e.to_string());
+    if compound {
+        let wgs84_3d = create_coordinate_reference_system(4979).map_err(projection_error)?;
+        let candidates = crs_to_crs_operations(
+            &wgs84_3d,
+            dem_crs,
+            None,
+            None,
+            CrsToCrsOptions::default(),
+            GridAvailabilityUse::DiscardOperationIfMissingGrid,
+        )
+        .map_err(projection_error)?;
+        // gdal runs a ballpark operation that leaves DEM heights unshifted when the geoid grid is missing
+        if candidates
+            .iter()
+            .all(CandidateOperation::has_ballpark_transformation)
+        {
+            let geoid_grids: Vec<String> =
+                operations_with_known_grids_available(&wgs84_3d, dem_crs, None)
+                    .map_err(projection_error)?
+                    .iter()
+                    .filter(|candidate| !candidate.has_ballpark_transformation())
+                    .flat_map(|candidate| {
+                        candidate
+                            .operation()
+                            .grids_needed()
+                            .into_iter()
+                            .map(|grid| grid.file_name.to_string())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+            return Err(Error::Crs(format!(
+                "the DEM CRS {} shifts heights to the ellipsoid through one of the grids {}, and none is in PROJ's search directories",
+                dem_crs.name(),
+                geoid_grids.join(", ")
+            )));
+        }
+    }
+    let transform =
+        projicio_core::Transform::new(wgs84, &dem_crs.to_projjson()).map_err(projection_error)?;
     if compound {
         return Ok(Some(transform));
     }
@@ -417,7 +459,7 @@ fn cubic_spline_kernel(value: f64) -> f64 {
 impl Dem {
     pub fn new(
         grid: DemGrid,
-        crs: &Crs,
+        crs: &iso19111::Crs,
         options: DemOptions,
         coefficients: &RpcCoefficients,
     ) -> Result<Self> {
@@ -1172,6 +1214,7 @@ fn is_c_space(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caps::Crs;
 
     const MD_DG_RPB: &str = include_str!("../../tests/rpc_fixture/md_dg.RPB");
 
@@ -1252,7 +1295,20 @@ mod tests {
     }
 
     #[test]
+    fn compound_dem_crs_without_its_geoid_grid_is_refused() {
+        let crs = Crs::parse_projicio("EPSG:4326+5773").unwrap();
+        let error = transform_from_wgs84(&crs, &md_dg()).err().unwrap();
+        assert!(error.to_string().contains("us_nga_egm96_15.tif"), "{error}");
+    }
+
+    #[test]
     fn dem_heights_match_gdal() {
+        // proj-data installs the EGM2008 grid that gdal reads for the fixture's EPSG:4326+3855 case
+        projicio_core::horizontal_shift_grid::register_from_directory(
+            Path::new("/usr/share/proj"),
+            "us_nga_egm08_25.tif",
+        )
+        .unwrap();
         // gdal 3.13.3's Transformer over the same synthetic DEMs
         let fixture: serde_json::Value = serde_json::from_str(DEM_HEIGHTS).unwrap();
         let nodata = number(&fixture["nodata"]);
@@ -1293,7 +1349,13 @@ mod tests {
                 height: number(&fixture["height"]),
                 height_scale: number(&fixture["height_scale"]),
             };
-            let crs = Crs::from_epsg(dem_fixture["epsg"].as_u64().unwrap() as u32).unwrap();
+            let crs = match case["dem_crs"].as_str() {
+                Some(dem_crs) => Crs::parse_projicio(dem_crs).unwrap(),
+                None => {
+                    create_coordinate_reference_system(dem_fixture["epsg"].as_u64().unwrap() as u32)
+                        .unwrap()
+                }
+            };
             let dem = Dem::new(grid, &crs, options, &md_dg()).unwrap();
             let heights = RpcHeights::Dem {
                 dem: &dem,
@@ -1326,11 +1388,9 @@ mod tests {
                     .collect(),
                 other => panic!("the fixture names direction {other}"),
             };
-            // projicio and gdal's osr project UTM coordinates a few ulps apart, which moves bilinear and cubic heights over a UTM DEM
-            let tolerance = match case["dem"].as_str().unwrap() {
-                "utm" => 1e-9,
-                _ => 0.0,
-            };
+            // projicio and PROJ give UTM coordinates and geoid heights a few ulps apart, which moves heights over a DEM read through a transform
+            let reads_through_transform = case["dem"] == "utm" || case["dem_crs"].is_string();
+            let tolerance = if reads_through_transform { 1e-9 } else { 0.0 };
             let agrees =
                 |found: Option<(f64, f64)>, expected: Option<(f64, f64)>| match (found, expected) {
                     (Some(found), Some(expected)) => {
@@ -1342,8 +1402,9 @@ mod tests {
             for ((point, found), expected) in points.iter().zip(found).zip(expected) {
                 if !agrees(found, expected) {
                     mismatches.push(format!(
-                        "{} {} {} {} at {point:?}: {found:?}, gdal {expected:?}",
+                        "{} {} {} {} {} at {point:?}: {found:?}, gdal {expected:?}",
                         case["dem"],
+                        case["dem_crs"],
                         case["interpolation"],
                         case["missing_value"],
                         case["direction"]

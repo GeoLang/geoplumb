@@ -304,6 +304,7 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
+    projicio_core::horizontal_shift_grid::search_proj_directories();
     let result = match Arguments::parse().command {
         Command::Run {
             layers,

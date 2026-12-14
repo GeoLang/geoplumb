@@ -16,7 +16,6 @@ checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1393,6 +1392,7 @@ version = "0.1.0"
 dependencies = [
  "geoplumb-server",
  "numpy",
+ "projicio-core",
  "pyo3",
  "terrano-core",
  "tokio",
@@ -3269,9 +3269,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "projicio-core"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf2d6022603b1656a955bb16a1ee1b5e8262c423709f24e8ce811ce8b7825097"
+checksum = "0bd39bfed7c0a5beeed3c98922c616ac1fd296b40fe149f54f10ec3e4af0ad32"
 dependencies = [
  "geolang-geotiff-reader",
  "jiff",
@@ -3282,9 +3282,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05710845878f84e7c272d091a1156929bbac3611e730cb49216333f52f4b6589"
+checksum = "cfbacf4f22831ad82b652b0a10513a83b1c80d40bb736a02719ff8c21e682c2e"
 
 [[package]]
 name = "protobuf"
@@ -4314,7 +4314,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",

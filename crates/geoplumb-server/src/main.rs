@@ -9,6 +9,7 @@ const DEFAULT_PORT: u16 = 3000;
 
 #[tokio::main]
 async fn main() {
+    projicio_core::horizontal_shift_grid::search_proj_directories();
     if let Err(message) = run().await {
         eprintln!("geoplumb-server: {message}");
         std::process::exit(1);
