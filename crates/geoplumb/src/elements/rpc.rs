@@ -1,9 +1,12 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs::{self, File};
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use futures::executor::block_on;
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
@@ -13,9 +16,11 @@ use projicio_core::operation_factory::{
 };
 use terrano_core::{CogReader, RangeRead, RpcCoefficients};
 
+use crate::chunk::RasterChunk;
+use crate::element::Source;
 use crate::elements::reproject::{ImagePixelTransform, converted};
-use crate::elements::vrt::are_real_equal;
 use crate::error::{Error, Result};
+use crate::window::{ChunkKey, WindowReq};
 
 pub fn rpc_coefficients<R: RangeRead>(
     image: &Path,
@@ -286,11 +291,47 @@ pub enum DemInterpolation {
     Cubic,
 }
 
+#[derive(Debug, Clone)]
 pub struct DemGrid {
     pub geotransform: [f64; 6],
     pub columns: usize,
     pub rows: usize,
-    pub nodata: Option<f64>,
+}
+
+impl DemGrid {
+    pub fn of_source(source: &dyn Source) -> Result<DemGrid> {
+        let grid = source.grid();
+        let extent = source.extent().ok_or_else(|| {
+            Error::Source("a DEM source must report its extent to be read for heights".to_string())
+        })?;
+        let resolution = grid.base_resolution;
+        let cells_from_origin = [
+            (extent.min_x - grid.origin_x) / resolution,
+            (grid.origin_y - extent.max_y) / resolution,
+        ];
+        // DemWindow::from_chunk places chunk cells by rounding, which shifts every cell of a DEM whose corner is off its grid
+        if cells_from_origin
+            .iter()
+            .any(|cells| (cells - cells.round()).abs() > 1e-6)
+        {
+            return Err(Error::Source(format!(
+                "the DEM extent {extent:?} does not start on a cell of its grid at ({}, {}) with resolution {resolution}",
+                grid.origin_x, grid.origin_y
+            )));
+        }
+        Ok(DemGrid {
+            geotransform: [
+                extent.min_x,
+                resolution,
+                0.0,
+                extent.max_y,
+                0.0,
+                -resolution,
+            ],
+            columns: (extent.width() / resolution).round() as usize,
+            rows: (extent.height() / resolution).round() as usize,
+        })
+    }
 }
 
 pub struct DemOptions {
@@ -325,6 +366,42 @@ impl DemWindow {
             cells,
         })
     }
+
+    pub fn from_chunk(chunk: &RasterChunk, grid: &DemGrid) -> Result<Self> {
+        let resolution = grid.geotransform[1];
+        if chunk.resolution != resolution {
+            return Err(Error::Source(format!(
+                "a DEM chunk at resolution {} holds no cells of a DEM at resolution {resolution}",
+                chunk.resolution
+            )));
+        }
+        let band = chunk.bands.band(0).ok_or_else(|| {
+            Error::Source("a DEM chunk needs a band to read heights from".to_string())
+        })?;
+        let values = band.to_raster();
+        let first_column = ((chunk.bbox.min_x - grid.geotransform[0]) / resolution).round() as i64;
+        let first_row = ((grid.geotransform[3] - chunk.bbox.max_y) / resolution).round() as i64;
+        let inside = |first: i64, length: usize, limit: usize| {
+            first.clamp(0, limit as i64) as usize
+                ..(first + length as i64).clamp(0, limit as i64) as usize
+        };
+        let columns = inside(first_column, chunk.width(), grid.columns);
+        let rows = inside(first_row, chunk.height(), grid.rows);
+        let width = chunk.width();
+        let cells = rows
+            .clone()
+            .flat_map(|row| columns.clone().map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let index = (row as i64 - first_row) as usize * width
+                    + (column as i64 - first_column) as usize;
+                match band.is_absent(index) {
+                    true => f64::NAN,
+                    false => values.data()[index],
+                }
+            })
+            .collect();
+        DemWindow::new(columns, rows, cells)
+    }
 }
 
 impl DemCells for DemWindow {
@@ -337,6 +414,54 @@ impl DemCells for DemWindow {
         }
         let index = (row - self.rows.start) * self.columns.len() + column - self.columns.start;
         Ok(self.cells[index])
+    }
+}
+
+pub struct SourceDemCells<'a> {
+    source: &'a dyn Source,
+    grid: DemGrid,
+    windows: RefCell<HashMap<(i64, i64), DemWindow>>,
+}
+
+impl<'a> SourceDemCells<'a> {
+    pub fn new(source: &'a dyn Source) -> Result<Self> {
+        Ok(SourceDemCells {
+            source,
+            grid: DemGrid::of_source(source)?,
+            windows: RefCell::new(HashMap::new()),
+        })
+    }
+
+    pub fn grid(&self) -> &DemGrid {
+        &self.grid
+    }
+}
+
+impl DemCells for SourceDemCells<'_> {
+    fn cell(&self, column: usize, row: usize) -> Result<f64> {
+        let source_grid = self.source.grid();
+        let resolution = self.grid.geotransform[1];
+        let x = self.grid.geotransform[0] + (column as f64 + 0.5) * resolution;
+        let y = self.grid.geotransform[3] - (row as f64 + 0.5) * resolution;
+        let chunk_size = source_grid.chunk_ground_size(0);
+        let key = ChunkKey {
+            level: 0,
+            ix: ((x - source_grid.origin_x) / chunk_size).floor() as i64,
+            iy: ((source_grid.origin_y - y) / chunk_size).floor() as i64,
+            time: None,
+        };
+        let mut windows = self.windows.borrow_mut();
+        if let Entry::Vacant(vacant) = windows.entry((key.ix, key.iy)) {
+            let request = WindowReq {
+                bbox: source_grid.chunk_bbox(key),
+                resolution,
+                time: None,
+            };
+            // output_grid runs inside Engine::new, which is synchronous
+            let chunk = block_on(self.source.read(&request))?;
+            vacant.insert(DemWindow::from_chunk(chunk.raster()?, &self.grid)?);
+        }
+        windows[&(key.ix, key.iy)].cell(column, row)
     }
 }
 
@@ -525,9 +650,8 @@ impl Dem {
     }
 
     fn is_nodata(&self, value: f64) -> bool {
-        self.grid
-            .nodata
-            .is_some_and(|nodata| are_real_equal(nodata, value))
+        // gdal compares cells with the band's nodata value, and DemWindow holds absent cells as NaN
+        value.is_nan()
     }
 
     fn clamped_cell(&self, cells: &dyn DemCells, column: f64, row: f64) -> Result<f64> {
@@ -1245,7 +1369,11 @@ fn is_c_space(byte: u8) -> bool {
 mod tests {
     use super::*;
     use crate::caps::Crs;
+    use crate::caps::ValueKind;
+    use crate::elements::RasterSrc;
     use crate::elements::reproject::suggested_warp_output;
+    use crate::window::Bbox;
+    use terrano_core::{BandedRaster, Raster};
 
     const MD_DG_RPB: &str = include_str!("../../tests/rpc_fixture/md_dg.RPB");
 
@@ -1332,9 +1460,9 @@ mod tests {
         assert!(error.to_string().contains("us_nga_egm96_15.tif"), "{error}");
     }
 
-    fn fixture_dem(fixture: &serde_json::Value, case: &serde_json::Value) -> (Dem, DemWindow) {
+    fn fixture_dem_source(fixture: &serde_json::Value, name: &str) -> RasterSrc {
         let nodata = number(&fixture["nodata"]);
-        let dem_fixture = &fixture["dems"][case["dem"].as_str().unwrap()];
+        let dem_fixture = &fixture["dems"][name];
         let columns = dem_fixture["columns"].as_u64().unwrap() as usize;
         let rows = dem_fixture["rows"].as_u64().unwrap() as usize;
         let geotransform: Vec<f64> = dem_fixture["geotransform"]
@@ -1343,21 +1471,28 @@ mod tests {
             .iter()
             .map(number)
             .collect();
-        let cells = (0..rows)
+        let values = (0..rows)
             .flat_map(|row| (0..columns).map(move |column| synthetic_dem_cell(column, row, nodata)))
             .collect();
-        let cells = DemWindow::new(0..columns, 0..rows, cells).unwrap();
+        let band = Raster::from_vec(columns, rows, values, geotransform[1], nodata).unwrap();
+        let epsg = dem_fixture["epsg"].as_u64().unwrap() as u32;
+        RasterSrc::new(
+            BandedRaster::new(vec![band]).unwrap(),
+            geotransform[0],
+            geotransform[3],
+            Crs::from_epsg(epsg).unwrap(),
+            ValueKind::Continuous,
+        )
+    }
+
+    fn fixture_dem(fixture: &serde_json::Value, case: &serde_json::Value) -> (Dem, RasterSrc) {
+        let name = case["dem"].as_str().unwrap();
+        let source = fixture_dem_source(fixture, name);
         let interpolation = match case["interpolation"].as_str().unwrap() {
             "near" => DemInterpolation::Near,
             "bilinear" => DemInterpolation::Bilinear,
             "cubic" => DemInterpolation::Cubic,
             other => panic!("the fixture names interpolation {other}"),
-        };
-        let grid = DemGrid {
-            geotransform: geotransform.try_into().unwrap(),
-            columns,
-            rows,
-            nodata: Some(nodata),
         };
         let options = DemOptions {
             interpolation,
@@ -1370,12 +1505,35 @@ mod tests {
         let crs = match case["dem_crs"].as_str() {
             Some(dem_crs) => Crs::parse_projicio(dem_crs).unwrap(),
             None => {
-                create_coordinate_reference_system(dem_fixture["epsg"].as_u64().unwrap() as u32)
-                    .unwrap()
+                let epsg = fixture["dems"][name]["epsg"].as_u64().unwrap() as u32;
+                create_coordinate_reference_system(epsg).unwrap()
             }
         };
+        let grid = DemGrid::of_source(&source).unwrap();
         let dem = Dem::new(grid, &crs, options, &md_dg()).unwrap();
-        (dem, cells)
+        (dem, source)
+    }
+
+    #[test]
+    fn source_dem_cells_read_every_cell_of_a_dem_wider_than_a_chunk() {
+        let fixture: serde_json::Value = serde_json::from_str(GDAL_RPC).unwrap();
+        let source = fixture_dem_source(&fixture, "world");
+        assert!(source.grid().chunk_px < 360);
+        let cells = SourceDemCells::new(&source).unwrap();
+        let nodata = number(&fixture["nodata"]);
+        for row in 0..180 {
+            for column in 0..360 {
+                let expected = match synthetic_dem_cell(column, row, nodata) {
+                    value if value == nodata => f64::NAN,
+                    value => value,
+                };
+                let found = cells.cell(column, row).unwrap();
+                assert!(
+                    found == expected || (found.is_nan() && expected.is_nan()),
+                    "column {column}, row {row}: {found}, expected {expected}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1390,7 +1548,8 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(GDAL_RPC).unwrap();
         let mut mismatches = Vec::new();
         for case in fixture["cases"].as_array().unwrap() {
-            let (dem, cells) = fixture_dem(&fixture, case);
+            let (dem, source) = fixture_dem(&fixture, case);
+            let cells = SourceDemCells::new(&source).unwrap();
             let heights = RpcHeights::Dem {
                 dem: &dem,
                 cells: &cells,
@@ -1449,6 +1608,24 @@ mod tests {
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 
+    fn window_past_the_dem(source: &RasterSrc) -> DemWindow {
+        let grid = DemGrid::of_source(source).unwrap();
+        let extent = source.extent().unwrap();
+        let resolution = grid.geotransform[1];
+        let request = WindowReq {
+            bbox: Bbox::new(
+                extent.min_x - 3.0 * resolution,
+                extent.min_y - resolution,
+                extent.max_x + 2.0 * resolution,
+                extent.max_y + 2.0 * resolution,
+            ),
+            resolution,
+            time: None,
+        };
+        let chunk = block_on(source.read(&request)).unwrap();
+        DemWindow::from_chunk(chunk.raster().unwrap(), &grid).unwrap()
+    }
+
     #[test]
     fn the_suggested_grid_over_the_model_matches_gdal() {
         // gdal 3.13.3's SuggestedWarpOutput over a Transformer with METHOD=RPC, on an image beside md_dg.RPB
@@ -1457,7 +1634,10 @@ mod tests {
         let image_rows = fixture["image_rows"].as_f64().unwrap();
         let mut mismatches = Vec::new();
         for case in fixture["grids"].as_array().unwrap() {
-            let dem = case["dem"].is_string().then(|| fixture_dem(&fixture, case));
+            let dem = case["dem"].is_string().then(|| {
+                let (dem, source) = fixture_dem(&fixture, case);
+                (dem, window_past_the_dem(&source))
+            });
             let heights = match &dem {
                 Some((dem, cells)) => RpcHeights::Dem { dem, cells },
                 None => RpcHeights::Constant(number(&fixture["height"])),
@@ -1475,15 +1655,18 @@ mod tests {
                 output_to_wgs84: &transform(&crs, &Crs::wgs84()),
             };
             let found = suggested_warp_output(&pixels, image_columns, image_rows).unwrap();
-            // heights over a DEM read through a transform differ from gdal's by a few ulps
-            let resolution_tolerance = match case["dem"] == "utm" {
-                true => 1e-13,
-                false => 0.0,
+            // utm coordinates go through libm's trig, whose last bit differs between glibc and macos
+            let utm = case["crs"] != "EPSG:4326" || case["dem"] == "utm";
+            let (coordinate_tolerance, resolution_tolerance) = match utm {
+                true => (1e-9, 1e-13),
+                false => (0.0, 0.0),
             };
             let resolution = number(&case["resolution"]);
             let counts = |length: f64| (length / found.resolution + 0.5) as u64;
-            let agrees = found.extent.min_x == number(&case["min_x"])
-                && found.extent.max_y == number(&case["max_y"])
+            let within =
+                |found: f64, key: &str| (found - number(&case[key])).abs() <= coordinate_tolerance;
+            let agrees = within(found.extent.min_x, "min_x")
+                && within(found.extent.max_y, "max_y")
                 && (found.resolution - resolution).abs() <= resolution_tolerance * resolution
                 && counts(found.extent.width()) == case["columns"].as_u64().unwrap()
                 && counts(found.extent.height()) == case["rows"].as_u64().unwrap();
