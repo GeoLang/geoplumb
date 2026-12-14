@@ -110,7 +110,14 @@ no `dem` builds a source over the same model instead.
 
 Thresholds, fixed before the first run: the grid equal to gdalwarp's,
 pixel values equal for `near`, within 1e-6 of the range for `bilinear`
-and `cubic`, and nodata on the same pixels. Each image is run with a
+and `cubic`, and nodata on the same pixels.
+
+DEM heights equal GDAL's bit for bit over a DEM in EPSG:4326 or
+EPSG:4979, which GDAL reads with no coordinate transform. A DEM in a
+projected CRS such as UTM goes through projicio where GDAL goes through
+PROJ, and the two can place a point a few ulps apart. Bilinear and cubic
+heights then differ in their last digits, and image pixels by up to
+about 5e-11, so the unit test holds them within 1e-9 pixel. Each image is run with a
 constant height and with a DEM and `dem_crs` naming EGM2008, at native
 resolution with `-ovr NONE`, at a coarser one with `-ovr AUTO`, and in
 EPSG:4326 and a UTM `crs`.

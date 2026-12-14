@@ -489,7 +489,7 @@ fn pixel_span(pixels: &[Option<usize>]) -> Option<Range<usize>> {
     Some(*first..last + 1)
 }
 
-fn are_real_equal(a: f64, b: f64) -> bool {
+pub(crate) fn are_real_equal(a: f64, b: f64) -> bool {
     a == b || (a - b).abs() < f64::from(f32::EPSILON) * (a + b).abs() * 2.0
 }
 

@@ -1,0 +1,166 @@
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from osgeo import gdal, osr
+
+gdal.UseExceptions()
+
+NODATA = -9999.0
+HEIGHT = 7.0
+HEIGHT_SCALE = 1.5
+MISSING_VALUE = -50.0
+NODATA_CELLS = (
+    {(10, 10), (11, 10), (30, 20)}
+    | {(column, row) for column in range(44, 48) for row in range(4, 8)}
+    | {(column, row) for column in range(40, 42) for row in range(30, 32)}
+)
+
+
+def cell(column, row):
+    if (column, row) in NODATA_CELLS:
+        return NODATA
+    return 50 + 4 * column + 2.5 * row + ((7 * column + 3 * row) % 11) * 0.5
+
+
+def write_dem(path, epsg, geotransform, columns, rows):
+    values = np.array(
+        [[cell(column, row) for column in range(columns)] for row in range(rows)],
+        dtype=np.float32,
+    )
+    dataset = gdal.GetDriverByName("GTiff").Create(str(path), columns, rows, 1, gdal.GDT_Float32)
+    dataset.SetGeoTransform(geotransform)
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(epsg)
+    dataset.SetSpatialRef(srs)
+    band = dataset.GetRasterBand(1)
+    band.SetNoDataValue(NODATA)
+    band.WriteArray(values)
+    dataset = None
+    return {
+        "geotransform": [repr(value) for value in gdal.Open(str(path)).GetGeoTransform()],
+        "columns": columns,
+        "rows": rows,
+        "epsg": epsg,
+    }
+
+
+def as_text(point):
+    return [repr(point[0]), repr(point[1])]
+
+
+def geographic_point(pixel, line):
+    return (12.57 + pixel * 0.0005, 41.885 - line * 0.0005)
+
+
+def row_of(line, first_pixel, step, count):
+    return [geographic_point(first_pixel + step * index, line) for index in range(count)]
+
+
+work = Path(tempfile.mkdtemp())
+scene = work / "scene.tif"
+gdal.GetDriverByName("GTiff").Create(str(scene), 16, 16, 1, gdal.GDT_Byte)
+shutil.copy("md_dg.RPB", work / "scene.RPB")
+
+dems = {
+    "geographic": write_dem(work / "geographic.tif", 4326, (12.57, 0.0005, 0, 41.885, 0, -0.0005), 60, 40),
+    "world": write_dem(work / "world.tif", 4326, (-180, 1, 0, 90, 0, -1), 360, 180),
+}
+wgs84 = osr.SpatialReference()
+wgs84.ImportFromEPSG(4326)
+wgs84.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+utm = osr.SpatialReference()
+utm.ImportFromEPSG(32633)
+utm.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+west, north, _ = osr.CoordinateTransformation(wgs84, utm).TransformPoint(12.555, 41.895)
+dems["utm"] = write_dem(work / "utm.tif", 32633, (west // 30 * 30, 30, 0, north // 30 * 30, 0, -30), 140, 120)
+
+single_points = [
+    geographic_point(pixel, line)
+    for pixel, line in [
+        (5.3, 7.8),
+        (10.4, 10.6),
+        (10.9, 10.2),
+        (30.5, 20.5),
+        (45.7, 6.1),
+        (46.0, 6.5),
+        (41.0, 31.0),
+        (0.2, 0.1),
+        (59.9, 39.95),
+        (60.000001, 20.0),
+        (59.99, 40.000004),
+        (60.2, 20.0),
+        (-1.0, 5.0),
+        (25.0, -0.5),
+    ]
+]
+rows = [
+    row_of(10.7, 2.13, 3.1, 12),
+    row_of(6.4, 40.2, 0.5, 12),
+    row_of(31.2, 36.0, 0.4, 12),
+    row_of(15.0, -3.0, 2.0, 12),
+    row_of(10.7, 2.13, 3.1, 9),
+]
+image_points = [
+    (0.5, 0.5),
+    (100.0, 200.0),
+    (1600.25, 1500.75),
+    (850.0, 812.0),
+    (1650.0, 50.0),
+    (30.0, 1600.0),
+    (900.0, 100.0),
+    (1200.0, 700.0),
+]
+world_points = [(372.5798, 41.8791), (-347.4202, 41.8791)]
+
+cases = []
+for dem, interpolation, missing_value in [
+    (dem, interpolation, missing_value)
+    for dem, missing_values in [("geographic", [None, MISSING_VALUE]), ("utm", [None])]
+    for interpolation in ["near", "bilinear", "cubic"]
+    for missing_value in missing_values
+] + [("world", "bilinear", None)]:
+    options = [
+        "METHOD=RPC",
+        f"RPC_DEM={work / (dem + '.tif')}",
+        f"RPC_DEMINTERPOLATION={interpolation}",
+        f"RPC_HEIGHT={HEIGHT}",
+        f"RPC_HEIGHT_SCALE={HEIGHT_SCALE}",
+    ]
+    if missing_value is not None:
+        options.append(f"RPC_DEM_MISSING_VALUE={missing_value}")
+    transformer = gdal.Transformer(gdal.Open(str(scene)), None, options)
+
+    def case(direction, points, expected):
+        cases.append(
+            {
+                "dem": dem,
+                "interpolation": interpolation,
+                "missing_value": None if missing_value is None else repr(missing_value),
+                "direction": direction,
+                "points": [as_text(point) for point in points],
+                "expected": [None if found is None else as_text(found) for found in expected],
+            }
+        )
+
+    def one_by_one(direction, points):
+        found = [transformer.TransformPoint(direction == "forward", x, y, 0) for x, y in points]
+        case(direction, points, [point[:2] if success else None for success, point in found])
+
+    if dem == "world":
+        one_by_one("forward", world_points)
+        continue
+    one_by_one("forward", single_points)
+    one_by_one("inverse", image_points)
+    for row in rows if dem == "geographic" else rows[:1]:
+        found, successes = transformer.TransformPoints(True, [(x, y, 0) for x, y in row])
+        case("forward_row", row, [point[:2] if success else None for point, success in zip(found, successes)])
+
+header = {"height": repr(HEIGHT), "height_scale": repr(HEIGHT_SCALE), "nodata": repr(NODATA), "dems": dems}
+lines = [json.dumps(case, separators=(",", ":")) for case in cases]
+Path("dem_heights.json").write_text(
+    json.dumps(header, separators=(",", ":"))[:-1] + ',"cases":[\n' + ",\n".join(lines) + "\n]}\n"
+)
+shutil.rmtree(work)
