@@ -158,6 +158,7 @@ pub enum SourceConfig {
         value_kind: ValueKindConfig,
         nodata: Option<f64>,
         poll_seconds: Option<u64>,
+        rpc: Option<RpcConfig>,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
     Geojson {
@@ -376,6 +377,50 @@ pub struct RasterFileConfig {
     pub crs: Option<CrsConfig>,
     #[serde(default)]
     pub value_kind: ValueKindConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RpcConfig {
+    pub crs: Option<String>,
+    pub dem: Option<String>,
+    pub dem_crs: Option<String>,
+    pub dem_interpolation: Option<DemInterpolationConfig>,
+    pub dem_missing_value: Option<f64>,
+    #[serde(default)]
+    pub height: f64,
+    pub height_scale: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DemInterpolationConfig {
+    Near,
+    Bilinear,
+    Cubic,
+}
+
+impl RpcConfig {
+    fn check(&self) -> Result<(), String> {
+        let dem_keys = [
+            ("dem_crs", self.dem_crs.is_some()),
+            ("dem_interpolation", self.dem_interpolation.is_some()),
+            ("dem_missing_value", self.dem_missing_value.is_some()),
+            ("height_scale", self.height_scale.is_some()),
+        ];
+        match (&self.dem, &self.dem_crs) {
+            (Some(_), None) => Err(
+                "rpc names a dem and no dem_crs, and dem_crs says which heights the DEM holds, \
+                 such as EPSG:4326+3855 above EGM2008 or EPSG:4979 above the ellipsoid"
+                    .into(),
+            ),
+            (None, _) => match dem_keys.iter().find(|(_, set)| *set) {
+                Some((key, _)) => Err(format!("rpc sets {key}, which applies only with a dem")),
+                None => Ok(()),
+            },
+            (Some(_), Some(_)) => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -985,6 +1030,16 @@ impl Config {
                     cutline_layer(&config.layers, cutline).map_err(named)?;
                 }
             }
+            let input_sources = layer.inputs.iter().map(|input| &input.source);
+            for source in layer.source.iter().chain(input_sources) {
+                if let SourceConfig::Cog {
+                    rpc: Some(RpcConfig { dem: Some(dem), .. }),
+                    ..
+                } = source
+                {
+                    dem_layer(&config.layers, dem).map_err(named)?;
+                }
+            }
         }
         Ok(config)
     }
@@ -1114,6 +1169,23 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         } => {
             return Err("a cog polls at least every second, poll_seconds = 0 never waits".into());
         }
+        SourceConfig::Cog {
+            rpc: Some(_),
+            url: Some(_),
+            ..
+        } => {
+            return Err(
+                "an rpc cog reads the .RPB or _RPC.TXT beside the image, so it takes a path".into(),
+            );
+        }
+        SourceConfig::Cog {
+            rpc: Some(_),
+            poll_seconds: Some(_),
+            ..
+        } => {
+            return Err("an rpc cog is not polled, its grid is fixed at startup".into());
+        }
+        SourceConfig::Cog { rpc: Some(rpc), .. } => rpc.check()?,
         SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
             return Err("the las source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
@@ -1343,6 +1415,27 @@ pub fn read_boundary(path: &Path) -> Result<MultiPolygon, String> {
         return Err(named("the file holds no polygons".into()));
     }
     Ok(MultiPolygon::new(polygons))
+}
+
+pub(crate) fn dem_layer<'a>(
+    layer_file: &'a [LayerConfig],
+    name: &str,
+) -> Result<&'a LayerConfig, String> {
+    let dem = layer_file
+        .iter()
+        .find(|layer| layer.name == name)
+        .ok_or_else(|| format!("rpc names the dem layer {name}, which the file does not hold"))?;
+    // RpcOrtho reads the DEM source at startup for its grid, and those cells must be the ones it pulls
+    let plain_source = matches!(dem.shape()?, LayerShape::Single(_)) && dem.ops.is_empty();
+    if !plain_source {
+        return Err(format!(
+            "the dem layer {name} must be one source with no op, as the rpc grid reads that source"
+        ));
+    }
+    if let Some(SourceConfig::Cog { rpc: Some(_), .. }) = &dem.source {
+        return Err(format!("the dem layer {name} is an rpc scene itself"));
+    }
+    Ok(dem)
 }
 
 pub(crate) fn cutline_layer<'a>(

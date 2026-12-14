@@ -25,7 +25,7 @@ source = { kind = "cog", path = "pleiades.tif", rpc = { dem = "glo30", dem_crs =
 |---|---|---|
 | `crs` | `gdalwarp -t_srs` | EPSG:4326 |
 | `dem` | `RPC_DEM`, here the name of another layer | none, the constant `height` is used |
-| `dem_crs` | `RPC_DEM_SRS` | the DEM layer's CRS, refused without a vertical part |
+| `dem_crs` | `RPC_DEM_SRS` | none, required with `dem` |
 | `dem_interpolation` | `RPC_DEMINTERPOLATION`: `near`, `bilinear`, `cubic` | `bilinear` |
 | `dem_missing_value` | `RPC_DEM_MISSING_VALUE` | none, a missing height leaves the pixel nodata |
 | `height` | `RPC_HEIGHT` | 0 |
@@ -37,9 +37,9 @@ tiles sets `crs = "EPSG:3857"`.
 
 A vertical part in `dem_crs`, such as EGM2008 in `EPSG:4326+3855`, shifts
 DEM heights to the ellipsoid through projicio's `vgridshift`, as GDAL does
-with `RPC_DEM_APPLY_VDATUM_SHIFT` on by default. A DEM whose CRS has no
-vertical part and no `dem_crs` is refused at open, where GDAL reads its
-heights as ellipsoidal. Copernicus GLO-30 names only EPSG:4326 while its
+with `RPC_DEM_APPLY_VDATUM_SHIFT` on by default. A `dem` without
+`dem_crs` is refused at startup, since geoplumb CRSs drop a file's
+vertical part, where GDAL reads such heights as ellipsoidal. Copernicus GLO-30 names only EPSG:4326 while its
 heights are above EGM2008, so GDAL puts it up to about 50 m off.
 `dem_crs = "EPSG:4979"` declares heights that are ellipsoidal.
 
@@ -54,23 +54,24 @@ no `dem` builds a source over the same model instead.
 - `output_grid` ignores the DEM grid. The grid and extent come from
   `suggested_warp_output` with the RPC model as the transform, from the
   scene's edges run through the iterative inverse. The inverse needs DEM
-  heights before any pull, so `output_grid` reads the DEM layer's window
-  under the scene's footprint at the reference height directly from its
-  source, at base resolution.
+  heights before any pull, so `RpcOrtho::open` computes the grid,
+  reading DEM cells straight from the DEM layer's source through
+  `SourceDemCells`.
 - `plan` asks for the output window's footprint in the DEM CRS, at the
   DEM's base resolution whatever the output resolution, as GDAL reads
   its DEM at full resolution.
 - `compute` takes each output pixel center to the DEM CRS, interpolates a
   height, shifts it to the ellipsoid, takes the point to longitude,
   latitude and ellipsoidal height, runs the forward model to an image
-  pixel, and resamples the scene there with the layer's `resampling`.
+  pixel, and resamples the scene there, bilinearly for continuous bands
+  and by nearest pixel for categorical ones.
 - The scene level is picked by `LevelSampling` from the output
   resolution, as `gdalwarp -ovr AUTO` picks an overview. Base pixel
   coordinates from the model are divided by the level's ratio.
 
 ## Parts
 
-- [ ] Coefficients. A `.RPB` or `_RPC.TXT` beside the image, in the
+- [x] Coefficients. A `.RPB` or `_RPC.TXT` beside the image, in the
       order `GDALLoadRPBFile` and `GDALLoadRPCFile` in
       `gcore/gdal_mdreader.cpp` look for them, then the GeoTIFF tag 50844
       from `CogReader::rpc_coefficients` in geotiff-reader 0.2.4. GDAL
@@ -78,17 +79,17 @@ no `dem` builds a source over the same model instead.
       value with `%.15g` before parsing it back, so the port rounds tag
       values to 15 significant digits. DIMAP `RPC_*.XML` comes with a
       real scene.
-- [ ] The model, ported from GDAL 3.13.3 `alg/gdal_rpc.cpp`:
+- [x] The model, ported from GDAL 3.13.3 `alg/gdal_rpc.cpp`:
       `RPCTransformPoint` from longitude, latitude and height to pixel and
       line, and `RPCInverseTransformPoint`, the iterative inverse that
       intersects the line of sight with the DEM, with its pixel error
       threshold and iteration count.
-- [ ] Heights. Both of GDAL's paths: `GDALRPCGetDEMHeight` through
+- [x] Heights. Both of GDAL's paths: `GDALRPCGetDEMHeight` through
       `GDALInterpolateAtPoint` for single points, and the whole-line path
       with `CubicSplineKernel` from `gdal_rpc.cpp`, each where GDAL uses
       it. The missing value, the vertical shift and the retry across the
       antimeridian for a world DEM.
-- [ ] Grid. `suggested_warp_output` takes the RPC model in place of a
+- [x] Grid. `suggested_warp_output` takes the RPC model in place of a
       projicio transform.
 - [ ] Pulls and overviews, as under Graph. `geoplumb info` prints the RPC
       grid.

@@ -3,7 +3,6 @@
 //! auto-plugged reprojects are appended after their consumers, so walk in
 //! `topo_order`, not index order
 
-#[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
 #[cfg(feature = "cuda")]
@@ -16,7 +15,7 @@ use crate::gpu::GpuContext;
 pub struct NodeId(pub(crate) usize);
 
 pub(crate) enum Node {
-    Source(Box<dyn Source>),
+    Source(Arc<dyn Source>),
     Transform {
         parent: NodeId,
         element: Box<dyn Transform>,
@@ -86,6 +85,10 @@ impl Graph {
     }
 
     pub fn add_source(&mut self, source: Box<dyn Source>) -> NodeId {
+        self.add_shared_source(Arc::from(source))
+    }
+
+    pub fn add_shared_source(&mut self, source: Arc<dyn Source>) -> NodeId {
         self.nodes.push(Node::Source(source));
         NodeId(self.nodes.len() - 1)
     }

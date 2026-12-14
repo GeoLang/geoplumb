@@ -741,9 +741,11 @@ fn config_parses_sources_ops_and_their_order() {
             value_kind,
             nodata,
             poll_seconds,
+            rpc,
         } => {
             assert_eq!(path.as_deref(), Some(Path::new("/data/dem.tif")));
             assert_eq!(*poll_seconds, None);
+            assert!(rpc.is_none());
             assert_eq!(*url, None);
             assert!(matches!(value_kind, ValueKindConfig::Continuous));
             assert_eq!(*nodata, None);
@@ -3880,6 +3882,84 @@ async fn a_clip_raster_layer_blanks_the_tile_past_its_cutline() {
         }
     }
     assert!(kept > 0 && blanked > 0, "{kept} kept, {blanked} blanked");
+}
+
+fn rpc_layer_file(dir: &Path) -> String {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/rpc_fixture");
+    std::fs::copy(fixtures.join("rpc_scene.tif"), dir.join("scene.tif")).unwrap();
+    std::fs::copy(fixtures.join("md_dg.RPB"), dir.join("scene.RPB")).unwrap();
+    // a window of EGM2008 around the scene, standing in for a DEM
+    let dem = fixtures.join("us_nga_egm08_25.tif");
+    format!(
+        r#"
+[[layer]]
+name = "dem"
+source = {{ kind = "cog", path = "{}" }}
+
+[[layer]]
+name = "scene"
+source = {{ kind = "cog", path = "{}", rpc = {{ dem = "dem", dem_crs = "EPSG:4979", crs = "EPSG:32633" }} }}
+
+[[layer]]
+name = "flat"
+source = {{ kind = "cog", path = "{}", rpc = {{ height = 100 }} }}
+"#,
+        dem.display(),
+        dir.join("scene.tif").display(),
+        dir.join("scene.tif").display()
+    )
+}
+
+#[test]
+fn config_checks_the_rpc_dem_keys_and_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = rpc_layer_file(dir.path());
+    Config::parse(&text).unwrap();
+    let refusals = [
+        (
+            r#"dem = "dem", dem_crs = "EPSG:4979", "#,
+            r#"dem = "dem", "#,
+            "no dem_crs",
+        ),
+        (
+            r#"dem = "dem", "#,
+            r#"dem = "elevation", "#,
+            "dem layer elevation",
+        ),
+        (
+            r#"height = 100"#,
+            r#"height = 100, height_scale = 2"#,
+            "only with a dem",
+        ),
+    ];
+    for (from, to, expected) in refusals {
+        let error = Config::parse(&text.replacen(from, to, 1)).unwrap_err();
+        assert!(error.contains(expected), "{to}: {error}");
+    }
+    let dem_with_op = text.replacen(
+        "name = \"dem\"\nsource",
+        "name = \"dem\"\nop = [{ kind = \"slope\" }]\nsource",
+        1,
+    );
+    let error = Config::parse(&dem_with_op).unwrap_err();
+    assert!(error.contains("one source with no op"), "{error}");
+}
+
+#[tokio::test]
+async fn rpc_layers_serve_tiles_over_their_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&rpc_layer_file(dir.path()));
+    // md_dg.RPB's offset point, near the middle of the scene
+    let (x, y) = tile_of(16, 12.5798, 41.8791);
+    for layer in ["scene", "flat"] {
+        let (status, tile) = get(&app, &format!("/tiles/{layer}/16/{x}/{y}.png")).await;
+        assert_eq!(status, StatusCode::OK, "{layer}");
+        let opaque = png_pixels(&tile)
+            .iter()
+            .filter(|pixel| pixel.1 == 255)
+            .count();
+        assert_eq!(opaque, 256 * 256, "{layer}");
+    }
 }
 
 // west of this longitude the relief fixture holds RELIEF_VALUE, east of it nodata

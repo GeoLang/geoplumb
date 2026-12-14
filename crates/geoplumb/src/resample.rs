@@ -481,7 +481,7 @@ pub(crate) fn mapped_in_parallel<S, T: Clone + Default + Send>(
 
 pub(crate) fn resampled_bands(
     resampling: Resampling,
-    input: &RasterChunk,
+    input: &[TypedBand],
     (cols, rows): (usize, usize),
     cell_size: f64,
     scale_window: &ScaleWindow,
@@ -494,7 +494,7 @@ pub(crate) fn resampled_bands(
             |_, index| to_input_pixel((index % cols) as f64 + 0.5, (index / cols) as f64 + 0.5),
         )
     };
-    let bands = input.bands.bands().iter();
+    let bands = input.iter();
     match resampling {
         Resampling::Nearest => {
             let centers = centers();
@@ -821,7 +821,7 @@ mod tests {
         };
         let bands = resampled_bands(
             method.parse().unwrap(),
-            input,
+            input.bands.bands(),
             (cols, rows),
             factor,
             &whole_output,

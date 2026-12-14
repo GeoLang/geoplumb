@@ -334,7 +334,7 @@ fn warp_by_method(
     };
     let bands = resampled_bands(
         resampling.method,
-        input,
+        input.bands.bands(),
         (cols, rows),
         res,
         &scale_window,

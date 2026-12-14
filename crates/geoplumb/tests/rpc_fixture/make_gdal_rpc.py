@@ -198,6 +198,55 @@ for dem, interpolation, crs in [
         }
     )
 
+values = (np.arange(IMAGE_COLUMNS)[None, :] * 3 + np.arange(IMAGE_ROWS)[:, None] * 5) % 251
+pattern = gdal.GetDriverByName("GTiff").Create(
+    "rpc_scene.tif", IMAGE_COLUMNS, IMAGE_ROWS, 1, gdal.GDT_Byte, ["COMPRESS=DEFLATE", "PREDICTOR=2"]
+)
+pattern.GetRasterBand(1).WriteArray(values.astype(np.uint8))
+pattern = None
+shutil.copy("rpc_scene.tif", work / "scene.tif")
+shutil.copy("md_dg.RPB", work / "scene.RPB")
+warps = []
+for dem, crs, resampling, column, row in [
+    (None, "EPSG:32633", "bilinear", 600, 700),
+    ("geographic", "EPSG:4326", "near", 900, 800),
+]:
+    grid = next(grid for grid in grids if grid["dem"] == dem and grid["crs"] == crs)
+    resolution = float(grid["resolution"])
+    west = float(grid["min_x"]) + column * resolution
+    north = float(grid["max_y"]) - row * resolution
+    bounds = [west, north - 30 * resolution, west + 40 * resolution, north]
+    options = [f"RPC_HEIGHT={HEIGHT}", f"RPC_HEIGHT_SCALE={HEIGHT_SCALE}"]
+    if dem is not None:
+        options += [f"RPC_DEM={work / (dem + '.tif')}", "RPC_DEMINTERPOLATION=bilinear"]
+    warped = gdal.Warp(
+        "",
+        str(work / "scene.tif"),
+        format="MEM",
+        dstSRS=crs,
+        outputBounds=bounds,
+        xRes=resolution,
+        yRes=resolution,
+        resampleAlg=resampling,
+        errorThreshold=0,
+        rpc=True,
+        transformerOptions=options,
+        overviewLevel="NONE",
+    )
+    warps.append(
+        {
+            "dem": dem,
+            "interpolation": None if dem is None else "bilinear",
+            "missing_value": None,
+            "dem_crs": None,
+            "crs": crs,
+            "resampling": resampling,
+            "bounds": [repr(value) for value in bounds],
+            "resolution": repr(resolution),
+            "values": warped.GetRasterBand(1).ReadAsArray().flatten().tolist(),
+        }
+    )
+
 header = {
     "height": repr(HEIGHT),
     "height_scale": repr(HEIGHT_SCALE),
@@ -208,12 +257,15 @@ header = {
 }
 lines = [json.dumps(case, separators=(",", ":")) for case in cases]
 grid_lines = [json.dumps(grid, separators=(",", ":")) for grid in grids]
+warp_lines = [json.dumps(warp, separators=(",", ":")) for warp in warps]
 Path("gdal_rpc.json").write_text(
     json.dumps(header, separators=(",", ":"))[:-1]
     + ',"cases":[\n'
     + ",\n".join(lines)
     + '\n],"grids":[\n'
     + ",\n".join(grid_lines)
+    + '\n],"warps":[\n'
+    + ",\n".join(warp_lines)
     + "\n]}\n"
 )
 shutil.rmtree(work)

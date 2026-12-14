@@ -147,7 +147,7 @@ impl Engine {
             {
                 Node::Source(s) => {
                     let (grid, extent) = (s.grid(), s.extent());
-                    (RtElem::Source(Arc::from(s)), grid, extent)
+                    (RtElem::Source(s), grid, extent)
                 }
                 Node::Transform {
                     parent,

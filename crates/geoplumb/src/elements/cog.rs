@@ -276,7 +276,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
     }
 }
 
-fn read_window<R: RangeRead>(
+pub(crate) fn read_window<R: RangeRead>(
     reader: &CogReader<R>,
     level: usize,
     (col0, row0): (usize, usize),

@@ -42,6 +42,7 @@ use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
+use geoplumb::elements::rpc::{DemInterpolation, DemOptions, RpcOrtho, RpcSceneFile, RpcSource};
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
@@ -60,7 +61,8 @@ use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 
 use config::{
-    Config, FaninConfig, InputConfig, LayerConfig, LayerShape, OpConfig, PngEncoding, SourceConfig,
+    Config, DemInterpolationConfig, FaninConfig, InputConfig, LayerConfig, LayerShape, OpConfig,
+    PngEncoding, RpcConfig, SourceConfig,
 };
 
 pub use export::ExportQuery;
@@ -396,19 +398,13 @@ fn add_layer_chain(
     files: ChainFiles<'_>,
 ) -> Result<LayerChain, String> {
     let (node, crs, info) = match layer.shape()? {
-        LayerShape::Single(source) => {
-            let (source, info) = open_source(&layer.name, source)?;
-            let crs = source_crs(source.as_ref())?;
-            (graph.add_source(source), crs, info)
-        }
+        LayerShape::Single(source) => add_source_node(graph, &layer.name, source, files)?,
         LayerShape::Fanin(fanin, inputs) => {
             let mut tips = Vec::with_capacity(inputs.len());
             let mut infos = Vec::with_capacity(inputs.len());
             let mut input_crs = Vec::with_capacity(inputs.len());
             for input in inputs {
-                let (source, info) = open_source(&layer.name, &input.source)?;
-                let crs = source_crs(source.as_ref())?;
-                let head = graph.add_source(source);
+                let (head, crs, info) = add_source_node(graph, &layer.name, &input.source, files)?;
                 let (tip, tip_crs) = add_ops(graph, head, crs, OpChain::Input(input), files)?;
                 tips.push(tip);
                 infos.push(info);
@@ -823,15 +819,92 @@ fn open_raster_file(
     ))
 }
 
+fn add_source_node(
+    graph: &mut Graph,
+    layer: &str,
+    source: &SourceConfig,
+    files: ChainFiles<'_>,
+) -> Result<(NodeId, Crs, LayerInfo), String> {
+    if let SourceConfig::Cog {
+        path: Some(path),
+        rpc: Some(rpc),
+        value_kind,
+        nodata,
+        ..
+    } = source
+    {
+        let file = RpcSceneFile {
+            path: path.clone(),
+            value_kinds: ValueKind::from(*value_kind).into(),
+            nodata: *nodata,
+            crs: match &rpc.crs {
+                Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
+                None => Crs::wgs84(),
+            },
+        };
+        let crs = file.crs.clone();
+        let node = add_rpc_scene(graph, file, rpc, files)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let info = LayerInfo {
+            name: layer.to_string(),
+            source: "cog",
+            collection: None,
+            default_datetime: None,
+            temporal_extent: None,
+        };
+        return Ok((node, crs, info));
+    }
+    let (source, info) = open_source(layer, source)?;
+    let crs = source_crs(source.as_ref())?;
+    Ok((graph.add_source(source), crs, info))
+}
+
+fn add_rpc_scene(
+    graph: &mut Graph,
+    file: RpcSceneFile,
+    rpc: &RpcConfig,
+    files: ChainFiles<'_>,
+) -> Result<NodeId, String> {
+    let (Some(dem), Some(dem_crs)) = (&rpc.dem, &rpc.dem_crs) else {
+        let source = RpcSource::open(file, rpc.height).map_err(|e| e.to_string())?;
+        return Ok(graph.add_source(Box::new(source)));
+    };
+    let dem_layer = config::dem_layer(files.layer_file, dem)?;
+    let LayerShape::Single(dem_config) = dem_layer.shape()? else {
+        unreachable!("dem_layer refuses a dem layer that joins inputs")
+    };
+    let (dem_source, _) = open_source(dem, dem_config)?;
+    let dem_source: Arc<dyn Source> = Arc::from(dem_source);
+    let options = DemOptions {
+        interpolation: match rpc.dem_interpolation {
+            Some(DemInterpolationConfig::Near) => DemInterpolation::Near,
+            Some(DemInterpolationConfig::Bilinear) | None => DemInterpolation::Bilinear,
+            Some(DemInterpolationConfig::Cubic) => DemInterpolation::Cubic,
+        },
+        missing_value: rpc.dem_missing_value,
+        height: rpc.height,
+        height_scale: rpc.height_scale.unwrap_or(1.0),
+    };
+    let dem_crs = Crs::parse_projicio(dem_crs).map_err(|e| e.to_string())?;
+    let ortho = RpcOrtho::open(file, dem_source.as_ref(), &dem_crs, options)
+        .map_err(|e| format!("over the dem layer {dem}: {e}"))?;
+    let dem_node = graph.add_shared_source(dem_source);
+    Ok(graph.add_transform(dem_node, Box::new(ortho)))
+}
+
 fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, LayerInfo), String> {
     let name = layer.to_string();
     match source {
+        SourceConfig::Cog { rpc: Some(_), .. } => {
+            unreachable!("add_source_node opens rpc scenes")
+        }
         SourceConfig::Cog {
             path,
             url,
             value_kind,
             nodata,
             poll_seconds,
+            rpc: None,
         } => {
             let value_kind = ValueKind::from(*value_kind);
             let nodata = *nodata;
