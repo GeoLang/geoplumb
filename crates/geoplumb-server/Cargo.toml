@@ -46,7 +46,7 @@ jp2 = ["geoplumb/jp2"]
 [dev-dependencies]
 nubis-core.workspace = true
 tokio = { version = "1", features = ["test-util"] }
-png = "0.17"
+png = "0.18"
 rusqlite = { version = "0.43", features = ["bundled"] }
 shapefile = "0.9"
 copc-writer.workspace = true
