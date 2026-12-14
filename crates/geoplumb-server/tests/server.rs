@@ -3890,6 +3890,7 @@ fn rpc_layer_file(dir: &Path) -> String {
     std::fs::copy(fixtures.join("md_dg.RPB"), dir.join("scene.RPB")).unwrap();
     // a window of EGM2008 around the scene, standing in for a DEM
     let dem = fixtures.join("us_nga_egm08_25.tif");
+    let toml_path = |path: &Path| path.display().to_string().replace('\\', "/");
     format!(
         r#"
 [[layer]]
@@ -3904,9 +3905,9 @@ source = {{ kind = "cog", path = "{}", rpc = {{ dem = "dem", dem_crs = "EPSG:497
 name = "flat"
 source = {{ kind = "cog", path = "{}", rpc = {{ height = 100 }} }}
 "#,
-        dem.display(),
-        dir.join("scene.tif").display(),
-        dir.join("scene.tif").display()
+        toml_path(&dem),
+        toml_path(&dir.join("scene.tif")),
+        toml_path(&dir.join("scene.tif"))
     )
 }
 
