@@ -20,7 +20,7 @@ use crate::chunk::{
     Chunk, PointChunk, RasterChunk, TensorChunk, TensorData, VectorChunk, VectorFeature,
     clip_geometry, tile_contains,
 };
-use crate::element::{BatchSource, Fanin, Source, Transform};
+use crate::element::{BatchSource, Fanin, FaninInput, Source, Transform};
 use crate::error::{Error, Result};
 use crate::graph::{Graph, Node, NodeId};
 use crate::solver;
@@ -141,53 +141,54 @@ impl Engine {
         let mut nodes: Vec<Option<RtNode>> = (0..boxes.len()).map(|_| None).collect();
         for &i in &topo {
             let built = |p: usize| -> &RtNode { nodes[p].as_ref().expect("parents built first") };
-            let (elem, mut grid, extent) = match boxes[i]
-                .take()
-                .expect("topo visits each node once")
-            {
-                Node::Source(s) => {
-                    let (grid, extent) = (s.grid(), s.extent());
-                    (RtElem::Source(s), grid, extent)
-                }
-                Node::Transform {
-                    parent,
-                    mut element,
-                } => {
-                    let input = built(parent.0);
-                    element.configure(&caps[parent.0], input.extent, &caps[i])?;
-                    let (grid, extent) = element.output_grid(&input.grid, input.extent)?;
-                    (
-                        RtElem::Transform {
-                            parent: parent.0,
-                            element: Arc::from(element),
-                        },
-                        grid,
-                        extent,
-                    )
-                }
-                Node::Fanin {
-                    parents,
-                    mut element,
-                } => {
-                    let input_caps: Vec<Caps> = parents.iter().map(|p| caps[p.0].clone()).collect();
-                    element.configure(&input_caps, &caps[i])?;
-                    let grids: Vec<GridSpec> = parents.iter().map(|p| built(p.0).grid).collect();
-                    let grid = element.output_grid(&grids);
-                    let extent = parents
-                        .iter()
-                        .map(|p| built(p.0).extent)
-                        .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(&b)))
-                        .flatten();
-                    (
-                        RtElem::Fanin {
-                            parents: parents.iter().map(|p| p.0).collect(),
-                            element: Arc::from(element),
-                        },
-                        grid,
-                        extent,
-                    )
-                }
-            };
+            let (elem, mut grid, extent) =
+                match boxes[i].take().expect("topo visits each node once") {
+                    Node::Source(s) => {
+                        let (grid, extent) = (s.grid(), s.extent());
+                        (RtElem::Source(s), grid, extent)
+                    }
+                    Node::Transform {
+                        parent,
+                        mut element,
+                    } => {
+                        let input = built(parent.0);
+                        element.configure(&caps[parent.0], input.extent, &caps[i])?;
+                        let (grid, extent) = element.output_grid(&input.grid, input.extent)?;
+                        (
+                            RtElem::Transform {
+                                parent: parent.0,
+                                element: Arc::from(element),
+                            },
+                            grid,
+                            extent,
+                        )
+                    }
+                    Node::Fanin {
+                        parents,
+                        mut element,
+                    } => {
+                        let inputs: Vec<FaninInput> = parents
+                            .iter()
+                            .map(|p| FaninInput {
+                                caps: caps[p.0].clone(),
+                                grid: built(p.0).grid,
+                                extent: built(p.0).extent,
+                            })
+                            .collect();
+                        element.configure(&inputs, &caps[i])?;
+                        let grids: Vec<GridSpec> = inputs.iter().map(|input| input.grid).collect();
+                        let grid = element.output_grid(&grids);
+                        let extent = element.output_extent(&inputs);
+                        (
+                            RtElem::Fanin {
+                                parents: parents.iter().map(|p| p.0).collect(),
+                                element: Arc::from(element),
+                            },
+                            grid,
+                            extent,
+                        )
+                    }
+                };
             if grid.chunk_px != caps[i].chunk_px() {
                 grid.chunk_px = caps[i].chunk_px();
                 grid.chunk_px_halving_levels = 0;

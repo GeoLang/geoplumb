@@ -79,12 +79,15 @@ pub enum LayerShape<'a> {
 
 /// how a fan-in layer joins its inputs. `mosaic` takes the first input
 /// with a value at a pixel, `combine` runs a per-cell binary op across
-/// exactly two, `onnx` feeds them to a model's inputs in the model's order
+/// exactly two, `pansharpen` sharpens a multispectral input with a
+/// panchromatic one, `onnx` feeds them to a model's inputs in the model's order
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum FaninConfig {
     Mosaic,
     Combine { op: BinaryOpConfig },
+    // otb's BundleToPerfectSensor with method rcs, the panchromatic input first
+    Pansharpen,
     Onnx(Box<OnnxConfig>),
 }
 
@@ -1644,6 +1647,9 @@ impl FaninConfig {
             )),
             FaninConfig::Combine { .. } if count != 2 => Err(format!(
                 "combine joins exactly two inputs, the layer names {count}"
+            )),
+            FaninConfig::Pansharpen if count != 2 => Err(format!(
+                "pansharpen joins a panchromatic and a multispectral input, the layer names {count}"
             )),
             FaninConfig::Onnx(_) if count < 2 => Err(format!(
                 "an onnx fanin joins two or more inputs, the layer names {count}, \

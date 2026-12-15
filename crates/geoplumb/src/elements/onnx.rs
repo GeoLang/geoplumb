@@ -25,7 +25,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, TensorChunk, TensorData, VectorChunk, VectorFeature};
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
-use crate::element::{Fanin, Transform};
+use crate::element::{Fanin, FaninInput, Transform};
 use crate::elements::file_stamp;
 use crate::elements::tensor::ClassRule;
 use crate::elements::time_stack::TimeStack;
@@ -1502,9 +1502,9 @@ impl Fanin for ModelWindows {
         self.windows_constraint(SetField::Any)
     }
 
-    fn configure(&mut self, inputs: &[Caps], _output: &Caps) -> Result<()> {
-        for (caps, input) in inputs.iter().zip(&self.model.shape.inputs) {
-            let channels = usize::from(caps.tensor().channels);
+    fn configure(&mut self, inputs: &[FaninInput], _output: &Caps) -> Result<()> {
+        for (link, input) in inputs.iter().zip(&self.model.shape.inputs) {
+            let channels = usize::from(link.caps.tensor().channels);
             if channels != input.link_channels() {
                 return Err(onnx_error(format!(
                     "model input {} takes {} channels, the graph gives it {channels}",

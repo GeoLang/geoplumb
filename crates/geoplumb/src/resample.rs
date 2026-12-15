@@ -721,7 +721,7 @@ pub(crate) fn nearest_index(chunk: &RasterChunk, x: f64, y: f64) -> Option<usize
     Some(row * chunk.width() + col)
 }
 
-fn centers_within(offset_cells: f64, half_width_cells: f64, len: usize) -> Range<usize> {
+pub(crate) fn centers_within(offset_cells: f64, half_width_cells: f64, len: usize) -> Range<usize> {
     let first = (offset_cells - half_width_cells - 0.5).ceil().max(0.0) as usize;
     let end = (offset_cells + half_width_cells - 0.5).ceil().max(0.0) as usize;
     first.min(len)..end.min(len)

@@ -5,11 +5,14 @@
 
 use std::sync::Arc;
 
+use crate::caps::Caps;
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
 use crate::element::{Adapter, Fanin, Source, Transform};
+use crate::error::{Error, Result};
 #[cfg(feature = "wgpu")]
 use crate::gpu::GpuContext;
+use crate::solver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub(crate) usize);
@@ -112,6 +115,13 @@ impl Graph {
             element,
         });
         NodeId(self.nodes.len() - 1)
+    }
+
+    pub fn raster_bands(&mut self, node: NodeId) -> Result<u16> {
+        match &solver::solve(self)?[node.0] {
+            Caps::Raster(caps) => Ok(caps.bands),
+            _ => Err(Error::Kind("raster")),
+        }
     }
 
     pub(crate) fn parents(&self, id: NodeId) -> Vec<NodeId> {

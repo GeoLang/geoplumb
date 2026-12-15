@@ -3,7 +3,7 @@ use crate::caps::{
     BandDtypes, Caps, CapsPattern, CapsSet, Constraint, Dtype, FieldMask, RasterPattern, SetField,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Fanin;
+use crate::element::{Fanin, FaninInput};
 use crate::error::{Error, Result};
 use crate::window::{GridSpec, WindowReq};
 use terrano_core::SampleFormat;
@@ -72,8 +72,9 @@ impl Fanin for ClipRaster {
         Constraint::AnyOf(members)
     }
 
-    fn configure(&mut self, inputs: &[Caps], output: &Caps) -> Result<()> {
-        let [Caps::Raster(raster), Caps::Vector(_)] = inputs else {
+    fn configure(&mut self, inputs: &[FaninInput], output: &Caps) -> Result<()> {
+        let input_caps: Vec<&Caps> = inputs.iter().map(|input| &input.caps).collect();
+        let [Caps::Raster(raster), Caps::Vector(_)] = input_caps.as_slice() else {
             return Err(Error::InvalidGraph(
                 "a raster clip takes a raster and then a polygon layer as its two inputs".into(),
             ));

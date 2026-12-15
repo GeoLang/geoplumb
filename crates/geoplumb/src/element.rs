@@ -126,6 +126,12 @@ pub trait Transform: Send + Sync {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk>;
 }
 
+pub struct FaninInput {
+    pub caps: Caps,
+    pub grid: GridSpec,
+    pub extent: Option<Bbox>,
+}
+
 pub trait Fanin: Send + Sync {
     /// applies to every input link, and the input links agree with each
     /// other on the fields it couples: every field under `Identity`, the
@@ -136,9 +142,9 @@ pub trait Fanin: Send + Sync {
     /// like `Source::identity`, the element's parameters
     fn identity(&self) -> String;
 
-    /// called once after the solve with the fixated caps of every input
-    /// link, wiring order, and the output link
-    fn configure(&mut self, inputs: &[Caps], output: &Caps) -> Result<()> {
+    /// called once after the solve with the fixated caps, grid and extent of
+    /// every input link, wiring order, and the output link
+    fn configure(&mut self, inputs: &[FaninInput], output: &Caps) -> Result<()> {
         let _ = (inputs, output);
         Ok(())
     }
@@ -149,6 +155,14 @@ pub trait Fanin: Send + Sync {
             .iter()
             .min_by(|a, b| a.base_resolution.total_cmp(&b.base_resolution))
             .expect("fanin has inputs")
+    }
+
+    fn output_extent(&self, inputs: &[FaninInput]) -> Option<Bbox> {
+        inputs
+            .iter()
+            .map(|input| input.extent)
+            .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(&b)))
+            .flatten()
     }
 
     /// like `Source::time_varying`, ored with every input's

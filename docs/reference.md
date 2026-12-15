@@ -27,7 +27,7 @@ A served layer file can name these:
 - Point ops: `idw`, which grids LAS or COPC points into one raster band, and `grid`, which grids them with one of `gdal_grid`'s algorithms. See below.
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, and `classifier`, a random forest trained on labelled points or polygons when the layer starts. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed` and `stream_order`, each over a one-band DEM. See below.
-- Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine` or an `onnx` model with several inputs, with an optional chain after the join.
+- Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine`, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
 
 Every `url` a source takes, and every STAC asset href, may name an object in cloud storage: `s3://bucket/key`, `gs://bucket/key` or `az://container/key`. Credentials come from the environment and the machine, never from the layer file. S3 takes `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a web identity token file, or the container's or instance's role, and `AWS_REGION`, `AWS_ENDPOINT` with `AWS_ALLOW_HTTP=true` for an S3-compatible server, and `AWS_REQUEST_PAYER=requester` for a requester-pays bucket. `~/.aws/credentials` and `AWS_PROFILE` are not read. A public bucket reads unsigned only with `AWS_NO_SIGN_REQUEST=YES`, as in GDAL, and an S3 read that fails for want of credentials names that variable. Google Cloud Storage takes `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_KEY`, and Azure `AZURE_STORAGE_ACCOUNT_NAME` with `AZURE_STORAGE_ACCOUNT_KEY` or a service principal's `AZURE_STORAGE_CLIENT_ID`, `AZURE_STORAGE_CLIENT_SECRET` and `AZURE_STORAGE_TENANT_ID`. These are the variables object_store 0.14 reads.
 
@@ -160,6 +160,21 @@ source = { kind = "cog", path = "/data/before.tif" }
 
 [[layer.input]]
 source = { kind = "cog", path = "/data/after.tif" }
+```
+
+`pansharpen` is a fanin of a panchromatic input and then a multispectral input, and writes the multispectral bands as float32 on the panchromatic grid, as Orfeo ToolBox's `BundleToPerfectSensor` does with its default `bco` interpolation and method `rcs`. The multispectral bands are resampled onto that grid with the cubic kernel, then each value is multiplied by the panchromatic pixel over the mean of the 19 by 19 panchromatic pixels around it. A mean window or kernel past an image's edge repeats the edge pixels. A cell is nodata where the panchromatic pixel is, and where its centre is outside the multispectral image or in a nodata pixel of it. On a tile coarser than the panchromatic image the mean window keeps its ground size, so from sixteen times the panchromatic pixel size up the tile is the multispectral input. Both inputs need to line up on the ground, such as two orthorectified images, and a multispectral input in another CRS is reprojected first. A `cast` after the join rounds to an integer type.
+
+```toml
+[[layer]]
+name = "sharp"
+fanin = { kind = "pansharpen" }
+gray = { min = 0.0, max = 4096.0 }
+
+[[layer.input]]
+source = { kind = "cog", path = "/data/panchromatic.tif" }
+
+[[layer.input]]
+source = { kind = "cog", path = "/data/multispectral.tif" }
 ```
 
 `vec_filter` keeps the features its `where` clause is true for, as `ogr2ogr -where` does on a GeoJSON or shapefile source: `where = "CONTINENT = 'Europe' AND POP_EST > 1e7"`. The clause is the WHERE subset of OGR SQL: `=`, `<>` or `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `NOT`, `[NOT] IN (...)`, `[NOT] BETWEEN ... AND ...`, `[NOT] LIKE` and `[NOT] ILIKE` with `%`, `_` and an optional `ESCAPE`, and `IS [NOT] NULL`, over field names, strings in single quotes and numbers. A field name in double quotes may be a keyword, and field names match ignoring ASCII case. Strings compare ignoring ASCII case, `LIKE` excepted. GDAL 3.13 compares `<` and `>` ignoring case too, where the OGR SQL page has them case sensitive. A comparison with a null or missing property is unknown, and only a true clause keeps a feature, so `NOT n = 10` drops a feature without `n`. A JSON boolean compares as 1 or 0. A number compared with a string, or an array or object property compared with anything, fails the pull, where OGR fails the command up front from the field's declared type, and a field no feature has reads as null where OGR fails. Arithmetic, functions and subqueries fail when the layer starts. `ogr2ogr -where` on a GeoPackage source runs in SQLite instead, whose `=` is case sensitive. `vec_schema` keeps the properties `select` names, matched ignoring ASCII case as `ogr2ogr -select` does, and not named in `drop`, then renames them per `rename` and adds the `add` defaults a feature lacks. `vec_clip` cuts every feature to the polygons of the GeoJSON file `boundary` names, in the CRS of the chain before it.

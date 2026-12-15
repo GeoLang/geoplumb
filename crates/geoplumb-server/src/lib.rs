@@ -51,7 +51,7 @@ use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
     FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
     Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
-    OpenedSource, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
+    OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
     ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
     RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
     TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
@@ -417,6 +417,10 @@ fn add_layer_chain(
                 FaninConfig::Mosaic => graph.add_fanin(&tips, Box::new(Mosaic::default())),
                 FaninConfig::Combine { op } => {
                     graph.add_fanin(&tips, Box::new(Combine::new((*op).into())))
+                }
+                FaninConfig::Pansharpen => {
+                    let bands = graph.raster_bands(tips[1]).map_err(|e| e.to_string())?;
+                    graph.add_fanin(&tips, Box::new(Pansharpen::new(bands)))
                 }
                 #[cfg(feature = "onnx")]
                 FaninConfig::Onnx(onnx) => add_onnx(graph, onnx, &tips)?,

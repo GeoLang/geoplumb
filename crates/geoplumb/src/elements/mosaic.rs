@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use crate::bands::{RasterBands, finite_value, gathered, narrowed_like};
 use crate::caps::{BandKinds, Caps, CapsSet, Constraint, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Fanin;
+use crate::element::{Fanin, FaninInput};
 use crate::error::Result;
 use crate::resample::{nearest_index, peak_index, sample_point};
 use crate::window::WindowReq;
@@ -23,7 +23,7 @@ impl Fanin for Mosaic {
         Constraint::Identity(CapsSet::any_raster())
     }
 
-    fn configure(&mut self, _inputs: &[Caps], output: &Caps) -> Result<()> {
+    fn configure(&mut self, _inputs: &[FaninInput], output: &Caps) -> Result<()> {
         self.value_kinds = Some(output.raster().value_kinds.clone());
         Ok(())
     }

@@ -5,7 +5,7 @@ use crate::caps::{
     BandKinds, Caps, CapsPattern, CapsSet, Constraint, Dtype, RasterPattern, SetField, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::{Fanin, Transform};
+use crate::element::{Fanin, FaninInput, Transform};
 use crate::error::{Error, Result};
 use crate::resample::sample_point;
 use crate::window::WindowReq;
@@ -184,7 +184,7 @@ impl Fanin for Combine {
         )
     }
 
-    fn configure(&mut self, inputs: &[Caps], _output: &Caps) -> Result<()> {
+    fn configure(&mut self, inputs: &[FaninInput], _output: &Caps) -> Result<()> {
         let [first, second] = inputs else {
             return Err(Error::InvalidGraph(format!(
                 "combine needs exactly two inputs, wired with {}",
@@ -192,8 +192,8 @@ impl Fanin for Combine {
             )));
         };
         self.input_value_kinds = Some([
-            first.raster().value_kinds.clone(),
-            second.raster().value_kinds.clone(),
+            first.caps.raster().value_kinds.clone(),
+            second.caps.raster().value_kinds.clone(),
         ]);
         Ok(())
     }

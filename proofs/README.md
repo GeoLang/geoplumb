@@ -67,6 +67,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `cloud-storage.sh` | the `cog`, `zarr`, `netcdf`, `flatgeobuf` and `geoparquet` sources on `s3://` urls of a private bucket in a versitygw container against GDAL's `/vsis3/` read, the refusals without credentials, with wrong ones and unsigned, and the public Copernicus GLO-30 bucket read with `AWS_NO_SIGN_REQUEST=YES`, in a podman container |
 | `tile-sources.sh` | the `xyz_tiles`, `wmts` and `wms` sources against GDAL's WMS and WMTS drivers reading the same local tile, WMTS and WMS server, every cell and the urls each fetched |
 | `confusion-matrix.sh` | `geoplumb accuracy` against Orfeo ToolBox 10.0.0's `ComputeConfusionMatrix` on a WorldCover window in EPSG:4326 and UTM 32N with random triangles and points as GeoJSON and a shapefile: every cell of the matrix and every measure |
+| `pansharpen.sh` | a `pansharpen` fan-in against Orfeo ToolBox 10.0.0's `BundleToPerfectSensor` and `Pansharpening` with method `rcs` on ESA's Pleiades Neo and SPOT 6 products orthorectified by gdalwarp: aligned and shifted grids, a multispectral image ending inside the panchromatic one, and a scene edge with nodata |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 

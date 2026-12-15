@@ -35,7 +35,7 @@ a random forest.
       Pleiades, SPOT 6/7 and WorldView 2. Sentinel-2 L1C is already
       reflectance and needs its quantification value and band offset.
       Levels `toatoim` and `toc` need an atmosphere model and stay out.
-- [ ] Pansharpening, as `Pansharpening` and `BundleToPerfectSensor`: the
+- [x] Pansharpening, as `Pansharpening` and `BundleToPerfectSensor`: the
       multispectral bands resampled onto the panchromatic grid, then the
       `rcs` method. `lmvm` and `bayes` by demand. GDAL's pansharpened VRT
       uses a weighted Brovey method, a second proof target if geoplumb
