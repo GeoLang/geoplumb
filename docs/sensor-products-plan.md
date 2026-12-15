@@ -51,9 +51,10 @@ fails at startup naming the file and the value.
       `numColumns` by `numRows`. RPCs from the `.RPB` or `<isd>` XML of
       the `.TIL`'s name. GDAL never reads tile overviews for a `.TIL`, and
       geoplumb does as for DIMAP.
-- [ ] JPEG 2000 tiles in a build with the `jp2` feature, read by pixel
-      window.
-- [ ] `geoplumb info` on a `DIM_*.XML` or `.TIL`: size, bands, sample
+- [x] JPEG 2000 tiles in a build with the `jp2` feature, read by pixel
+      window through the decoder the `jp2` source uses, with the
+      resolution levels as tile overviews.
+- [x] `geoplumb info` on a `DIM_*.XML` or `.TIL`: size, bands, sample
       format, tiles, overviews and the rpc grid.
 
 ## Proofs
@@ -71,7 +72,23 @@ overview:
       overview so both read the mosaic overview at four times.
 - [x] GDAL's `til` test files, with `md_dg.RPB` beside the `.TIL`.
 - [ ] Real Pleiades, SPOT 6/7 and WorldView sample products, GeoTIFF and
-      JPEG 2000. The tile size of real products is checked here.
+      JPEG 2000. The tile size of real products is checked here. ESA
+      serves samples over La Crau with no sign-up, © CNES and Airbus, so
+      `fetch.sh` downloads them and none is vendored. Their product level
+      and tile layout are not checked yet. Under
+      `https://earth.esa.int/eogateway/ftp/missions/sample-data/third-party-missions/`:
+      - `pleiades/Polygon1_SO24012539-2-01_DS_PHR1B_202404231033373_FR1_PX_E005N43_0118_03298.zip`,
+        Pleiades 1B Primary, 505 MB
+      - `pleiades-neo/WO_000194880_1_1_SAL24178541-1_ACQ_PNEO4_03432708887687.zip`,
+        Pleiades Neo Primary subset, 149 MB
+      - `pleiades-neo/WO_000194893_1_1_SAL24178558-1_ACQ_PNEO4_03900110291627.zip`,
+        Pleiades Neo Primary, 2 GB
+      - `spot-6/LaCrauFrance_SO24012488-2-01_DS_SPOT6_202404211020526_FR1_FR1_FR1_FR1_E005N44_01263.zip`,
+        SPOT 6, 184 MB
+      - `spot-6/LaCrauFrance_SO24012490-2-01_DS_SPOT6_202404211020526_FR1_FR1_FR1_FR1_E005N44_01263.zip`,
+        SPOT 6, 152 MB
+
+      No free WorldView or QuickBird sensor product was found.
 
 Against OTB 10.0.0's `OrthoRectification` on the same products, after
 the GDAL proofs pass.

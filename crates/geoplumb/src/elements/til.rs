@@ -1,9 +1,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::elements::cog::{band_count, open_local_tiff};
 use crate::elements::rpc::{KeywordText, OpenedScene, in_file, sibling, sidecar_rpc_coefficients};
-use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile};
+use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile, TileReader};
 use crate::elements::xml::parse_xml;
 use crate::error::Result;
 
@@ -91,7 +90,7 @@ pub(crate) fn til_scene(til: &Path) -> Result<OpenedScene> {
                 ));
             }
             let path = directory.join(relative);
-            let (reader, _) = open_local_tiff(&path)?;
+            let reader = TileReader::open(&path)?;
             let offset = |name: &str| keyword_count(&keywords, til, &key(name));
             let (column, row) = (offset("ULColOffset")?, offset("ULRowOffset")?);
             // gdal's TILDataset takes the lower right offsets as the last pixel of the tile
@@ -102,13 +101,22 @@ pub(crate) fn til_scene(til: &Path) -> Result<OpenedScene> {
                     format!("has tile {index} end before it starts"),
                 ));
             }
+            if column >= size.width || row >= size.height {
+                return Err(in_file(
+                    til,
+                    format!(
+                        "places tile {index} outside its {} by {} image",
+                        size.width, size.height
+                    ),
+                ));
+            }
             Ok(SceneTile {
                 path,
                 reader,
                 column,
                 row,
-                columns: last_column - column + 1,
-                rows: last_row - row + 1,
+                columns: (last_column - column + 1).min(size.width - column),
+                rows: (last_row - row + 1).min(size.height - row),
                 first_band: 0,
             })
         })
@@ -116,7 +124,8 @@ pub(crate) fn til_scene(til: &Path) -> Result<OpenedScene> {
     let first = tiles
         .first()
         .ok_or_else(|| in_file(til, "has numTiles 0".to_string()))?;
-    let bands = band_count(&first.reader)?;
+    let bands = u16::try_from(first.bands())
+        .map_err(|_| in_file(&first.path, format!("has {} bands", first.bands())))?;
     Ok(OpenedScene {
         image: SceneImage::mosaic(size, bands, tiles)?,
         coefficients,

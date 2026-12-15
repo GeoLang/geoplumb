@@ -1586,6 +1586,10 @@ impl RpcSource {
     pub fn height(&self) -> f64 {
         self.height
     }
+
+    pub fn image(&self) -> &SceneImage {
+        &self.scene.image
+    }
 }
 
 impl Source for RpcSource {

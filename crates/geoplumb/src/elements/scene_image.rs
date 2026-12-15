@@ -1,31 +1,134 @@
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use terrano_core::{CogReader, TypedBand};
+use terrano_core::{CogReader, SampleFormat, TypedBand};
 
 use crate::bands::{PixelOffset, mosaicked, narrowed};
 use crate::caps::Dtype;
-use crate::elements::cog::{band_count, cog_dtype, read_window};
+use crate::elements::cog::{band_count, cog_dtype, open_local_tiff, read_window};
+#[cfg(feature = "jp2")]
+use crate::elements::jp2::Jp2Tile;
 use crate::elements::rpc::in_file;
 use crate::error::{Error, Result};
 
-pub(crate) struct SceneTile {
-    pub(crate) path: PathBuf,
-    pub(crate) reader: CogReader<File>,
-    pub(crate) column: usize,
-    pub(crate) row: usize,
-    pub(crate) columns: usize,
-    pub(crate) rows: usize,
-    pub(crate) first_band: usize,
+pub(crate) enum TileReader {
+    GeoTiff(CogReader<File>),
+    #[cfg(feature = "jp2")]
+    Jp2(Jp2Tile),
+}
+
+impl TileReader {
+    pub(crate) fn open(path: &Path) -> Result<TileReader> {
+        let jpeg_2000 = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("jp2") || extension.eq_ignore_ascii_case("j2k")
+            });
+        match jpeg_2000 {
+            #[cfg(feature = "jp2")]
+            true => Ok(TileReader::Jp2(Jp2Tile::open(path)?)),
+            #[cfg(not(feature = "jp2"))]
+            true => Err(in_file(
+                path,
+                "is JPEG 2000, which needs a geoplumb built with --features jp2".to_string(),
+            )),
+            false => Ok(TileReader::GeoTiff(open_local_tiff(path)?.0)),
+        }
+    }
+
+    fn levels(&self) -> Vec<LevelSize> {
+        match self {
+            TileReader::GeoTiff(reader) => reader
+                .levels()
+                .iter()
+                .map(|level| LevelSize {
+                    width: level.width,
+                    height: level.height,
+                })
+                .collect(),
+            #[cfg(feature = "jp2")]
+            TileReader::Jp2(tile) => tile
+                .levels()
+                .iter()
+                .map(|level| LevelSize {
+                    width: level.columns,
+                    height: level.rows,
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn bands(&self) -> usize {
+        match self {
+            TileReader::GeoTiff(reader) => reader.levels()[0].samples,
+            #[cfg(feature = "jp2")]
+            TileReader::Jp2(tile) => tile.bands(),
+        }
+    }
+
+    fn sample_format(&self) -> SampleFormat {
+        match self {
+            TileReader::GeoTiff(reader) => reader.levels()[0].sample_format(),
+            #[cfg(feature = "jp2")]
+            TileReader::Jp2(tile) => tile.format(),
+        }
+    }
+
+    fn masked(&self) -> bool {
+        match self {
+            TileReader::GeoTiff(reader) => reader.levels()[0].masked(),
+            #[cfg(feature = "jp2")]
+            TileReader::Jp2(_) => false,
+        }
+    }
+
+    fn dtype(&self, nodata: Option<f64>) -> Result<Dtype> {
+        match self {
+            TileReader::GeoTiff(reader) => cog_dtype(reader, nodata),
+            #[cfg(feature = "jp2")]
+            TileReader::Jp2(tile) => Dtype::from_format(tile.format(), nodata),
+        }
+    }
+
+    fn read_window(
+        &self,
+        level: usize,
+        first: (usize, usize),
+        size: (usize, usize),
+        nodata: Option<f64>,
+    ) -> Result<Vec<TypedBand>> {
+        match self {
+            TileReader::GeoTiff(reader) => read_window(reader, level, first, size, nodata),
+            #[cfg(feature = "jp2")]
+            TileReader::Jp2(tile) => tile.read_window(level, first, size, nodata),
+        }
+    }
+}
+
+pub struct SceneTile {
+    pub path: PathBuf,
+    pub(crate) reader: TileReader,
+    pub column: usize,
+    pub row: usize,
+    pub columns: usize,
+    pub rows: usize,
+    pub first_band: usize,
+}
+
+impl SceneTile {
+    pub fn bands(&self) -> usize {
+        self.reader.bands()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LevelSize {
-    pub(crate) width: usize,
-    pub(crate) height: usize,
+pub struct LevelSize {
+    pub width: usize,
+    pub height: usize,
 }
 
-pub(crate) struct SceneImage {
+pub struct SceneImage {
     tiles: Vec<SceneTile>,
     levels: Vec<LevelSize>,
     bands: u16,
@@ -34,24 +137,17 @@ pub(crate) struct SceneImage {
 impl SceneImage {
     pub(crate) fn single(path: PathBuf, reader: CogReader<File>) -> Result<SceneImage> {
         let bands = band_count(&reader)?;
-        let levels = reader
-            .levels()
-            .iter()
-            .map(|level| LevelSize {
-                width: level.width,
-                height: level.height,
-            })
-            .collect();
-        let base = &reader.levels()[0];
-        let (columns, rows) = (base.width, base.height);
+        let reader = TileReader::GeoTiff(reader);
+        let levels = reader.levels();
+        let LevelSize { width, height } = levels[0];
         Ok(SceneImage {
             tiles: vec![SceneTile {
                 path,
                 reader,
                 column: 0,
                 row: 0,
-                columns,
-                rows,
+                columns: width,
+                rows: height,
                 first_band: 0,
             }],
             levels,
@@ -63,20 +159,19 @@ impl SceneImage {
         let first = tiles
             .first()
             .ok_or_else(|| Error::Source("a mosaic needs at least one tile".to_string()))?;
-        let format = first.reader.levels()[0].sample_format();
+        let format = first.reader.sample_format();
         for tile in &tiles {
-            let base = &tile.reader.levels()[0];
-            if base.sample_format() != format {
+            if tile.reader.sample_format() != format {
                 return Err(in_file(
                     &tile.path,
                     format!(
                         "has {:?} samples, where {} has {format:?}",
-                        base.sample_format(),
+                        tile.reader.sample_format(),
                         first.path.display()
                     ),
                 ));
             }
-            let tile_bands = usize::from(band_count(&tile.reader)?);
+            let tile_bands = tile.reader.bands();
             if tile.first_band + tile_bands > usize::from(bands) {
                 return Err(in_file(
                     &tile.path,
@@ -84,21 +179,23 @@ impl SceneImage {
                 ));
             }
         }
+        let tile_levels: Vec<Vec<LevelSize>> =
+            tiles.iter().map(|tile| tile.reader.levels()).collect();
         let shared_overview = |level: usize| {
             let factor = 1 << level;
-            tiles.iter().all(|tile| {
-                let base = &tile.reader.levels()[0];
+            tiles.iter().zip(&tile_levels).all(|(tile, levels)| {
+                let base = levels[0];
                 tile.column % factor == 0
                     && tile.row % factor == 0
-                    && tile.reader.levels().get(level).is_some_and(|overview| {
+                    && levels.get(level).is_some_and(|overview| {
                         overview.width == base.width.div_ceil(factor)
                             && overview.height == base.height.div_ceil(factor)
                     })
             })
         };
-        let level_count = tiles
+        let level_count = tile_levels
             .iter()
-            .map(|tile| tile.reader.levels().len())
+            .map(Vec::len)
             .min()
             .expect("the mosaic has a first tile");
         let levels = (0..level_count)
@@ -115,22 +212,28 @@ impl SceneImage {
         })
     }
 
-    pub(crate) fn levels(&self) -> &[LevelSize] {
+    pub fn levels(&self) -> &[LevelSize] {
         &self.levels
     }
 
-    pub(crate) fn bands(&self) -> u16 {
+    pub fn bands(&self) -> u16 {
         self.bands
     }
 
+    pub fn tiles(&self) -> &[SceneTile] {
+        &self.tiles
+    }
+
+    pub fn sample_format(&self) -> SampleFormat {
+        self.tiles[0].reader.sample_format()
+    }
+
     pub(crate) fn masked(&self) -> bool {
-        self.tiles
-            .iter()
-            .any(|tile| tile.reader.levels()[0].masked())
+        self.tiles.iter().any(|tile| tile.reader.masked())
     }
 
     pub(crate) fn dtype(&self, nodata: Option<f64>) -> Result<Dtype> {
-        cog_dtype(&self.tiles[0].reader, nodata)
+        self.tiles[0].reader.dtype(nodata)
     }
 
     pub(crate) fn read_window(
@@ -144,8 +247,7 @@ impl SceneImage {
             && tile.column == 0
             && tile.row == 0
         {
-            return read_window(
-                &tile.reader,
+            return tile.reader.read_window(
                 level,
                 (first_column, first_row),
                 (columns, rows),
@@ -156,7 +258,7 @@ impl SceneImage {
         let mut placed: Vec<Vec<(TypedBand, PixelOffset)>> =
             (0..self.bands).map(|_| Vec::new()).collect();
         for tile in &self.tiles {
-            let overview = &tile.reader.levels()[level];
+            let overview = tile.reader.levels()[level];
             let tile_column = tile.column / factor;
             let tile_row = tile.row / factor;
             let tile_columns = tile.columns.div_ceil(factor).min(overview.width);
@@ -168,14 +270,15 @@ impl SceneImage {
             if start_column >= end_column || start_row >= end_row {
                 continue;
             }
-            let bands = read_window(
-                &tile.reader,
-                level,
-                (start_column - tile_column, start_row - tile_row),
-                (end_column - start_column, end_row - start_row),
-                nodata,
-            )
-            .map_err(|e| in_file(&tile.path, e.to_string()))?;
+            let bands = tile
+                .reader
+                .read_window(
+                    level,
+                    (start_column - tile_column, start_row - tile_row),
+                    (end_column - start_column, end_row - start_row),
+                    nodata,
+                )
+                .map_err(|e| in_file(&tile.path, e.to_string()))?;
             let offset = PixelOffset {
                 col: (start_column - first_column) as isize,
                 row: (start_row - first_row) as isize,

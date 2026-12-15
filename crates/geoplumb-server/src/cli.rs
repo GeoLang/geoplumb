@@ -574,19 +574,22 @@ pub async fn write_pyramid(
     Ok(written)
 }
 
-fn rpc_grid(path: &Path) -> Result<String, String> {
+fn wgs84_rpc_source(path: &Path, format: SceneFormat) -> Result<RpcSource, String> {
     let file = RpcSceneFile {
         path: path.to_path_buf(),
-        format: SceneFormat::GeoTiff,
+        format,
         value_kinds: ValueKind::Continuous.into(),
         nodata: None,
         crs: Crs::wgs84(),
     };
     // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326
-    let source = RpcSource::open(file, None).map_err(|e| e.to_string())?;
+    RpcSource::open(file, None).map_err(|e| e.to_string())
+}
+
+fn rpc_grid(source: &RpcSource) -> String {
     let resolution = source.grid().base_resolution;
     let extent = source.extent().expect("rpc sources have an extent");
-    Ok(format!(
+    format!(
         "rpc grid: {} x {} in EPSG:4326 at height {}, geotransform: {}, {resolution}, 0, {}, 0, {}",
         (extent.width() / resolution).round(),
         (extent.height() / resolution).round(),
@@ -594,7 +597,50 @@ fn rpc_grid(path: &Path) -> Result<String, String> {
         extent.min_x,
         extent.max_y,
         -resolution
-    ))
+    )
+}
+
+fn overview_lines(sizes: impl ExactSizeIterator<Item = (usize, usize)>) -> Vec<String> {
+    if sizes.len() == 0 {
+        return vec!["overviews: none".to_string()];
+    }
+    std::iter::once("overviews:".to_string())
+        .chain(sizes.map(|(width, height)| format!("- {width} x {height}")))
+        .collect()
+}
+
+pub fn scene_info(path: &Path, format: SceneFormat) -> Result<String, String> {
+    let source = wgs84_rpc_source(path, format)?;
+    let image = source.image();
+    let (base, overviews) = image
+        .levels()
+        .split_first()
+        .expect("scene images have a base level");
+    let sample_format = image.sample_format();
+    let mut lines = vec![
+        format!("size: {} x {}", base.width, base.height),
+        format!("bands: {}", image.bands()),
+        format!("sample format: {}", sample_format.name()),
+        format!("bits: {}", sample_format.bits()),
+        "tiles:".to_string(),
+    ];
+    lines.extend(image.tiles().iter().map(|tile| {
+        format!(
+            "- {} at column {}, row {}, {} x {}, bands {} to {}",
+            tile.path.display(),
+            tile.column,
+            tile.row,
+            tile.columns,
+            tile.rows,
+            tile.first_band + 1,
+            tile.first_band + tile.bands()
+        )
+    }));
+    lines.extend(overview_lines(
+        overviews.iter().map(|level| (level.width, level.height)),
+    ));
+    lines.push(rpc_grid(&source));
+    Ok(lines.join("\n") + "\n")
 }
 
 pub fn cog_info(path: &Path) -> Result<String, String> {
@@ -644,7 +690,7 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
                 true => vec![
                     "geotransform: none".to_string(),
                     "rpc: yes".to_string(),
-                    rpc_grid(path)?,
+                    rpc_grid(&wgs84_rpc_source(path, SceneFormat::GeoTiff)?),
                 ],
                 false => vec!["geotransform: none".to_string()],
             }
@@ -690,15 +736,8 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
         format!("predictor: {predictor}"),
         format!("nodata: {nodata}"),
     ]);
-    if overviews.is_empty() {
-        lines.push("overviews: none".to_string());
-    } else {
-        lines.push("overviews:".to_string());
-        lines.extend(
-            overviews
-                .iter()
-                .map(|level| format!("- {} x {}", level.width, level.height)),
-        );
-    }
+    lines.extend(overview_lines(
+        overviews.iter().map(|level| (level.width, level.height)),
+    ));
     Ok(lines.join("\n") + "\n")
 }

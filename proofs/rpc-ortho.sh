@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/rpc-ortho.sh
+# usage: GEOPLUMB_BIN=<geoplumb built with --features jp2> GEOPLUMB_PROOF_DATA=<directory> proofs/rpc-ortho.sh
 # an rpc layer against gdalwarp -rpc -et 0 on a synthetic scene over lauterbrunnen and the jungfrau, 900 m to 4158 m.
 # the scene is worldcover n45e006 cut to the scene's ground and resampled to 3400 by 3248 pixels, with overviews at 3
 # and 9, given md_dg.RPB's coefficients with its ground, image and height scales doubled from the image size and its
@@ -16,16 +16,18 @@
 # geoplumb reads only square DEM pixels, so that DEM is resampled to its row height for both.
 # gdal's sensor product test files run at height 0 in EPSG:4326 against -r near on the layer's own grid: md_dg_2.tif
 # beside its <isd> XML, testtil.til beside md_dg.RPB, and the dimap2 single component product with md_dg.RPB's values
-# written into its placeholder RPC file under PHR_SENSOR and PNEO_SENSOR, the dimap ones also at two and four times
-# that pixel size, where both read the base level at two and the mosaic overview at four.
-# geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0
+# written into its placeholder RPC file under PHR_SENSOR and PNEO_SENSOR, and under PHR_SENSOR with its tiles as
+# lossless JPEG 2000. the dimap ones also run at two and four times that pixel size, where both read the base level at
+# two and the mosaic overview at four, except the JPEG 2000 tiles, which are too small for overviews.
+# geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0 or
+# a DIM's Center.H, on all nine scenes
 # thresholds, fixed before the first run: gdalwarp's grid, the same size and each geotransform term within 1e-9 of a
 # pixel, the same cells valid, and on cells valid in both, near values equal and bilinear values within 1e-6 of the
 # scene's value range
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
-geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
+geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb --features jp2}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 require_inputs "$dem" "$worldcover" "$gdal_rpc_byte" "$gdal_rpc_text" "$gdal_rpc_unstable" "$gdal_rpc_unstable_dem" \
@@ -194,17 +196,33 @@ for profile, corner in [("PHR_SENSOR", 1), ("PNEO_SENSOR", 0)]:
     path.write_text(text)
 EOF
 
+cp -r "$work/dimap_phr" "$work/dimap_jp2"
+for tile in R1C1 R2C1; do
+  gdal_translate -q -of JP2OpenJPEG -co REVERSIBLE=YES -co QUALITY=100 "$gdal_dimap/IMG_foo_$tile.TIF" \
+    "$work/$tile.jp2" || { echo "FAIL: writing IMG_foo_$tile.TIF as JPEG 2000"; exit 1; }
+  mv "$work/$tile.jp2" "$work/dimap_jp2/IMG_foo_$tile.JP2"
+  rm "$work/dimap_jp2/IMG_foo_$tile.TIF"
+done
+sed -i -e 's/\.TIF"/.JP2"/' -e 's|image/tiff|image/jp2|' "$work/dimap_jp2/DIM_foo.XML"
+
 # name, source kind, image the source opens
 products="isd cog $work/isd.tif
 til til $work/til/testtil.til
 dimap_phr dimap $work/dimap_phr/DIM_foo.XML
-dimap_pneo dimap $work/dimap_pneo/DIM_foo.XML"
+dimap_pneo dimap $work/dimap_pneo/DIM_foo.XML
+dimap_jp2 dimap $work/dimap_jp2/DIM_foo.XML"
 while read -r name kind image; do
   cat >"$work/$name.toml" <<TOML
 [[layer]]
 name = "scene"
 source = { kind = "$kind", path = "$image", value_kind = "categorical", nodata = 0, rpc = { height = 0, crs = "EPSG:4326" } }
 TOML
+  # md_dg_2.tif has a geotransform, which geoplumb info prints in place of the rpc grid
+  if [ "$kind" != cog ]; then
+    "$geoplumb" info "$image" >"$work/$name.info.txt" || { echo "FAIL: geoplumb info on $name"; exit 1; }
+    gdalwarp -q -rpc -et 0 -of VRT "$image" "$work/$name.default.vrt" \
+      || { echo "FAIL: gdalwarp $name to the default grid"; exit 1; }
+  fi
   "$geoplumb" run "$work/$name.toml" scene -o "$work/$name.native.run.tif" >"$work/$name.log" 2>&1 \
     || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
   gdalwarp -q -rpc -to RPC_HEIGHT=0 -r near -et 0 -ovr NONE -srcnodata 0 -dstnodata 0 "$image" \

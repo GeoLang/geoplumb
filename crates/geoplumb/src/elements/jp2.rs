@@ -19,7 +19,7 @@ use grokj2k_sys::{
     grk_palette_data, grk_set_msg_handlers, grk_stream_params, grk_swath_buffer, grk_wait_swath,
 };
 use rayon::prelude::*;
-use terrano_core::{CogReader, SampleFormat};
+use terrano_core::{CogReader, SampleFormat, TypedBand};
 
 use crate::bands::{RasterBands, Sample};
 use crate::caps::{
@@ -368,6 +368,20 @@ fn copy_swath(codec: &Codec, swath: &grk_wait_swath, buffer: &mut grk_swath_buff
     }
 }
 
+#[derive(Clone, Copy)]
+struct TileLayout {
+    columns: usize,
+    rows: usize,
+    tile_columns: usize,
+    tile_rows: usize,
+}
+
+impl TileLayout {
+    fn single_tile(&self) -> bool {
+        self.tile_columns == self.columns && self.tile_rows == self.rows
+    }
+}
+
 struct Decode {
     window: PixelWindow,
     first_resident_row: usize,
@@ -435,13 +449,13 @@ impl LevelDecoder {
     fn read(
         &mut self,
         path: &Path,
-        dataset: &Jp2Dataset,
+        layout: TileLayout,
         reduce: u8,
         window: &PixelWindow,
         mut copy_tiles: impl FnMut(&Codec, &grk_wait_swath),
     ) -> std::result::Result<(), String> {
-        let single_tile = dataset.single_tile();
-        let tile_height = dataset.tile_rows.div_ceil(1 << reduce);
+        let single_tile = layout.single_tile();
+        let tile_height = layout.tile_rows.div_ceil(1 << reduce);
         if self.codec.is_none() {
             let mut header: grk_header_info = unsafe { std::mem::zeroed() };
             self.codec = Some(open_codec(path, &mut header)?);
@@ -468,8 +482,8 @@ impl LevelDecoder {
             self.retarget(path)?;
         }
         let level = PixelWindow {
-            columns: 0..dataset.columns.div_ceil(1 << reduce),
-            rows: 0..dataset.rows.div_ceil(1 << reduce),
+            columns: 0..layout.columns.div_ceil(1 << reduce),
+            rows: 0..layout.rows.div_ceil(1 << reduce),
         };
         // jp2grok compares the advised window with the full resolution image, so only level 0 decodes without a window
         let full_decompress = reduce == 0 && self.advised.as_ref() == Some(&level);
@@ -759,8 +773,13 @@ impl Jp2Dataset {
         self.nodata.len()
     }
 
-    fn single_tile(&self) -> bool {
-        self.tile_columns == self.columns && self.tile_rows == self.rows
+    fn layout(&self) -> TileLayout {
+        TileLayout {
+            columns: self.columns,
+            rows: self.rows,
+            tile_columns: self.tile_columns,
+            tile_rows: self.tile_rows,
+        }
     }
 
     fn levels(&self) -> impl Iterator<Item = Jp2Level> + '_ {
@@ -832,6 +851,36 @@ fn window_is_output(sampling: &LevelSampling) -> bool {
     })
 }
 
+fn copy_window_swath<T: SwathSample>(
+    codec: &Codec,
+    swath: &grk_wait_swath,
+    window: &PixelWindow,
+    bands: &mut [Vec<T>],
+) {
+    let sample_bytes = size_of::<T>();
+    let width = window.columns.len();
+    let plane = width * window.rows.len();
+    for (band, samples) in bands.iter_mut().enumerate() {
+        let mut component = band as i32 + 1;
+        let mut buffer = grk_swath_buffer {
+            data: samples.as_mut_ptr().cast(),
+            prec: T::PRECISION,
+            sgnd: T::SIGNED,
+            numcomps: 1,
+            pixel_space: sample_bytes as i64,
+            line_space: (width * sample_bytes) as i64,
+            band_space: (plane * sample_bytes) as i64,
+            band_map: &mut component,
+            promote_alpha: -1,
+            x0: window.columns.start as u32,
+            y0: window.rows.start as u32,
+            x1: window.columns.end as u32,
+            y1: window.rows.end as u32,
+        };
+        copy_swath(codec, swath, &mut buffer);
+    }
+}
+
 fn read_typed_batch<T: SwathSample>(
     file: &Jp2File,
     reqs: &[WindowReq],
@@ -899,26 +948,7 @@ fn read_typed_batch<T: SwathSample>(
     let mut sent = vec![false; reqs.len()];
     let mut unfinished: Vec<bool> = vec![true; parts.len()];
     let copy_tiles = |codec: &Codec, swath: &grk_wait_swath| {
-        let sample_bytes = size_of::<T>();
-        for (band, samples) in window_bands.iter_mut().enumerate() {
-            let mut component = band as i32 + 1;
-            let mut buffer = grk_swath_buffer {
-                data: samples.as_mut_ptr().cast(),
-                prec: T::PRECISION,
-                sgnd: T::SIGNED,
-                numcomps: 1,
-                pixel_space: sample_bytes as i64,
-                line_space: (width * sample_bytes) as i64,
-                band_space: (plane * sample_bytes) as i64,
-                band_map: &mut component,
-                promote_alpha: -1,
-                x0: window.columns.start as u32,
-                y0: window.rows.start as u32,
-                x1: window.columns.end as u32,
-                y1: window.rows.end as u32,
-            };
-            copy_swath(codec, swath, &mut buffer);
-        }
+        copy_window_swath(codec, swath, &window, &mut window_bands);
         let mut finishing: Vec<usize> = (0..parts.len())
             .filter(|&index| unfinished[index] && parts[index].rows.end <= swath.y1 as usize)
             .collect();
@@ -950,7 +980,13 @@ fn read_typed_batch<T: SwathSample>(
         }
     };
     let mut decoder = file.decoders[usize::from(grid.reduce)].lock().unwrap();
-    let read = decoder.read(&file.path, dataset, grid.reduce, &window, copy_tiles);
+    let read = decoder.read(
+        &file.path,
+        dataset.layout(),
+        grid.reduce,
+        &window,
+        copy_tiles,
+    );
     let Err(message) = read else {
         return;
     };
@@ -975,9 +1011,125 @@ fn read_batch(
     }
 }
 
+fn level_decoders(codec: Codec, overviews: usize) -> Vec<Mutex<LevelDecoder>> {
+    // jp2grok decodes full resolution reads on the codec that read the header
+    std::iter::once(LevelDecoder {
+        codec: Some(codec),
+        ..LevelDecoder::default()
+    })
+    .chain((0..overviews).map(|_| LevelDecoder::default()))
+    .map(Mutex::new)
+    .collect()
+}
+
+pub(crate) struct Jp2Tile {
+    path: PathBuf,
+    layout: TileLayout,
+    format: SampleFormat,
+    bands: usize,
+    levels: Vec<Jp2Level>,
+    decoders: Vec<Mutex<LevelDecoder>>,
+}
+
+impl Jp2Tile {
+    pub(crate) fn open(path: &Path) -> Result<Jp2Tile> {
+        let in_file = |message: String| Error::Source(format!("{}: {message}", path.display()));
+        let codestream = read_codestream(path).map_err(in_file)?;
+        if codestream.palette.is_some() {
+            return Err(in_file(
+                "has a palette, and a scene tile reads no palette".to_string(),
+            ));
+        }
+        let format = sample_format(codestream.precision, codestream.signed).map_err(in_file)?;
+        let base = Jp2Level {
+            columns: codestream.columns,
+            rows: codestream.rows,
+        };
+        let levels: Vec<Jp2Level> = std::iter::once(base)
+            .chain(overview_levels(
+                codestream.columns,
+                codestream.rows,
+                codestream.resolution_levels,
+            ))
+            .collect();
+        let decoders = level_decoders(codestream.codec, levels.len() - 1);
+        Ok(Jp2Tile {
+            path: path.to_path_buf(),
+            layout: TileLayout {
+                columns: codestream.columns,
+                rows: codestream.rows,
+                tile_columns: codestream.tile_columns,
+                tile_rows: codestream.tile_rows,
+            },
+            format,
+            bands: codestream.bands,
+            levels,
+            decoders,
+        })
+    }
+
+    pub(crate) fn format(&self) -> SampleFormat {
+        self.format
+    }
+
+    pub(crate) fn bands(&self) -> usize {
+        self.bands
+    }
+
+    pub(crate) fn levels(&self) -> &[Jp2Level] {
+        &self.levels
+    }
+
+    pub(crate) fn read_window(
+        &self,
+        level: usize,
+        (first_column, first_row): (usize, usize),
+        (columns, rows): (usize, usize),
+        nodata: Option<f64>,
+    ) -> Result<Vec<TypedBand>> {
+        let window = PixelWindow {
+            columns: first_column..first_column + columns,
+            rows: first_row..first_row + rows,
+        };
+        match self.format {
+            SampleFormat::U8 => self.typed_window::<u8>(level, &window, nodata),
+            SampleFormat::U16 => self.typed_window::<u16>(level, &window, nodata),
+            SampleFormat::I16 => self.typed_window::<i16>(level, &window, nodata),
+            other => unreachable!("sample_format reads no {other:?} samples"),
+        }
+    }
+
+    fn typed_window<T: SwathSample>(
+        &self,
+        level: usize,
+        window: &PixelWindow,
+        nodata: Option<f64>,
+    ) -> Result<Vec<TypedBand>> {
+        let (columns, rows) = (window.columns.len(), window.rows.len());
+        let mut bands: Vec<Vec<T>> = vec![vec![T::default(); columns * rows]; self.bands];
+        let mut decoder = self.decoders[level].lock().unwrap();
+        let read = decoder.read(
+            &self.path,
+            self.layout,
+            level as u8,
+            window,
+            |codec, swath| copy_window_swath(codec, swath, window, &mut bands),
+        );
+        if let Err(message) = read {
+            decoder.forget_failed_read();
+            return Err(Error::Source(format!("{}: {message}", self.path.display())));
+        }
+        let nodata = nodata.map(T::saturate);
+        Ok(bands
+            .into_iter()
+            .map(|samples| T::build(columns, rows, 1.0, samples, nodata))
+            .collect())
+    }
+}
+
 fn tile_chunks(dataset: &Jp2Dataset) -> bool {
     // jp2grok reads a single tile in strips of 1024 rows, which a square chunk cannot match
-    dataset.tile_columns == dataset.tile_rows && !dataset.single_tile()
+    dataset.tile_columns == dataset.tile_rows && !dataset.layout().single_tile()
 }
 
 pub struct Jp2Src {
@@ -1008,14 +1160,7 @@ impl Jp2Src {
             file_stamp(path),
             file_stamp(&sidecar_path(path, ".aux.xml"))
         );
-        // jp2grok decodes full resolution reads on the codec that read the header
-        let decoders = std::iter::once(LevelDecoder {
-            codec: Some(codec),
-            ..LevelDecoder::default()
-        })
-        .chain(dataset.overviews.iter().map(|_| LevelDecoder::default()))
-        .map(Mutex::new)
-        .collect();
+        let decoders = level_decoders(codec, dataset.overviews.len());
         Ok(Jp2Src {
             file: Arc::new(Jp2File {
                 path: path.to_path_buf(),

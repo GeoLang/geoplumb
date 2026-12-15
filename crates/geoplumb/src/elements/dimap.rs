@@ -3,12 +3,11 @@ use std::path::{Component, Path, PathBuf};
 
 use terrano_core::RpcCoefficients;
 
-use crate::elements::cog::{band_count, open_local_tiff};
 use crate::elements::rpc::{
     OpenedScene, RpcMetadata, coefficients_from_metadata, fifteen_significant_digits, in_file,
     sibling,
 };
-use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile};
+use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile, TileReader};
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::Result;
 
@@ -298,7 +297,7 @@ pub(crate) fn dimap_scene(dim: &Path) -> Result<OpenedScene> {
     let tiles = entries
         .into_iter()
         .map(|entry| {
-            let (reader, _) = open_local_tiff(&entry.path)?;
+            let reader = TileReader::open(&entry.path)?;
             let tile_size = match (tile_size, one_tile) {
                 (Some(tile_size), _) => tile_size,
                 (None, true) => size,
@@ -317,7 +316,7 @@ pub(crate) fn dimap_scene(dim: &Path) -> Result<OpenedScene> {
                     ),
                 ));
             }
-            let tile_bands = usize::from(band_count(&reader)?);
+            let tile_bands = reader.bands();
             let first_band = match (two_files_per_tile, entry.part) {
                 (false, 0) if tile_bands == bands => 0,
                 (true, 0) if tile_bands == 3 && bands == 6 => 0,
