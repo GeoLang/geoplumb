@@ -176,8 +176,8 @@ impl GridSpec {
 
     pub fn snap_level_below_base(&self, resolution: f64) -> i8 {
         let ratio = resolution / self.base_resolution;
-        ratio
-            .log2()
+        // pixel sizes reach here an ulp under a level's, as size * columns / columns, and read that level
+        (ratio.log2() + 1e-9)
             .floor()
             .clamp(f64::from(MIN_LEVEL), f64::from(MAX_LEVEL)) as i8
     }
@@ -225,5 +225,25 @@ impl GridSpec {
             }
         }
         keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resolution_an_ulp_finer_than_a_level_reads_that_level() {
+        let grid = GridSpec {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            base_resolution: 1.5767769268541043,
+            chunk_px: 256,
+            chunk_px_halving_levels: 0,
+        };
+        let finer = |resolution: f64| f64::from_bits(resolution.to_bits() - 1);
+        assert_eq!(grid.snap_level_below_base(finer(grid.base_resolution)), 0);
+        assert_eq!(grid.snap_level_below_base(finer(grid.resolution_at(2))), 2);
+        assert_eq!(grid.snap_level_below_base(grid.base_resolution * 0.75), -1);
     }
 }

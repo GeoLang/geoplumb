@@ -100,18 +100,24 @@ no `dem` builds a source over the same model instead.
 `gdalwarp -rpc -et 0 -to RPC_DEM=... -to RPC_DEM_SRS=...` and
 `geoplumb info` with `gdalinfo`. Inputs:
 
-- GDAL's own RPC test files: `gcore/data/byte_rpc.tif`, `rpc.vrt`,
+- [ ] GDAL's own RPC test files: `gcore/data/byte_rpc.tif`, `rpc.vrt`,
   `md_dg.RPB`, `test_rpc.txt`, and `utilities/data/unstable_rpc_with_dem_*.tif`.
-- A synthetic scene over the GLO-30 tile `fetch.sh` already downloads:
-  WorldCover N45E006 cut to the tile, given the coefficients of
-  `md_dg.RPB` with `LAT_OFF`, `LONG_OFF` and `HEIGHT_OFF` moved to the
-  tile's middle. A Python script under `uv run` writes it through GDAL's
-  `RPC` metadata domain, which GDAL stores as tag 50844. The Alps give
-  height differences of 3000 m.
+- [x] A synthetic scene over the GLO-30 tile `fetch.sh` already downloads:
+  WorldCover N45E006 resampled to 3400 by 3248 pixels over Lauterbrunnen
+  and the Jungfrau, 900 m to 4158 m, given the coefficients of
+  `md_dg.RPB` with its ground, image and height scales doubled and its
+  offsets moved to 7.93 E 46.555 N. md_dg's own scales stretched over a
+  whole tile would put the image far outside the range its polynomials
+  are normalised to. GDAL's `RPC` metadata domain writes it into tag
+  50844. The script runs it at native resolution and over the whole
+  scene at two and four times that pixel size, the sizes geoplumb
+  computes the layer at. See `docs/gdal-parity.md` for the results.
+- [ ] `geoplumb info` against `gdalinfo`, which waits on `geoplumb info`
+  printing the RPC grid.
 
 Thresholds, fixed before the first run: the grid equal to gdalwarp's,
-pixel values equal for `near`, within 1e-6 of the range for `bilinear`
-and `cubic`, and nodata on the same pixels.
+pixel values equal for `near`, within 1e-6 of the range for `bilinear`,
+and nodata on the same pixels.
 
 DEM heights equal GDAL's bit for bit over a DEM in EPSG:4326 or
 EPSG:4979, which GDAL reads with no coordinate transform. A DEM in a

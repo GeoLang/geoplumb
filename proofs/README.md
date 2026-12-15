@@ -23,6 +23,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `cli.sh` | `geoplumb info` against `gdalinfo`, `geoplumb run` to UTM 32N against `gdalwarp -r bilinear -et 0` |
 | `geotiff-write.sh` | `geoplumb run --format gtiff` and a ZSTD COG against `gdal_translate -co` with LZW, deflate, ZSTD, predictors 2 and 3, strips and tiles, both ways |
 | `image-write.sh` | `.png`, `.jpg` and `.webp` outputs against `gdal_translate -of PNG`, `JPEG` and `WEBP` |
+| `rpc-ortho.sh` | an `rpc` layer at a constant height and over Copernicus GLO-30 against `gdalwarp -rpc -et 0` with `-r near` and `-r bilinear`, on a synthetic scene over the Jungfrau in EPSG:4326 and UTM 32N, on gdalwarp's default grid and over the whole scene at two and four times its pixel size |
 | `export-cog.sh` | a categorical COG in UTM 32N against `gdalwarp -r near` and GDAL's COG validator |
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |

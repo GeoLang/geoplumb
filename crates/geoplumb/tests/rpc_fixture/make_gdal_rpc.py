@@ -70,6 +70,8 @@ shutil.copy("md_dg.RPB", work / "scene.RPB")
 dems = {
     "geographic": write_dem(work / "geographic.tif", 4326, (12.57, 0.0005, 0, 41.885, 0, -0.0005), 60, 40),
     "world": write_dem(work / "world.tif", 4326, (-180, 1, 0, 90, 0, -1), 360, 180),
+    # gdal reads DEM heights a row at a time only where the whole output row fits inside the DEM
+    "whole_scene": write_dem(work / "whole_scene.tif", 4326, (12.55, 0.0005, 0, 41.9, 0, -0.0005), 120, 80),
 }
 wgs84 = osr.SpatialReference()
 wgs84.ImportFromEPSG(4326)
@@ -174,6 +176,7 @@ for dem, interpolation, crs in [
     ("geographic", "bilinear", "EPSG:4326"),
     ("utm", "cubic", "EPSG:32633"),
     ("world", "bilinear", "EPSG:4326"),
+    ("whole_scene", "bilinear", "EPSG:4326"),
 ]:
     options = ["METHOD=RPC", f"DST_SRS={crs}", f"RPC_HEIGHT={HEIGHT}", f"RPC_HEIGHT_SCALE={HEIGHT_SCALE}"]
     if dem is not None:
@@ -203,24 +206,25 @@ pattern = gdal.GetDriverByName("GTiff").Create(
     "rpc_scene.tif", IMAGE_COLUMNS, IMAGE_ROWS, 1, gdal.GDT_Byte, ["COMPRESS=DEFLATE", "PREDICTOR=2"]
 )
 pattern.GetRasterBand(1).WriteArray(values.astype(np.uint8))
-pattern.BuildOverviews("AVERAGE", [2, 4])
+pattern.BuildOverviews("AVERAGE", [3, 9])
 pattern = None
 shutil.copy("rpc_scene.tif", work / "scene.tif")
 shutil.copy("md_dg.RPB", work / "scene.RPB")
 warps = []
-# coarser windows take an overview, with a widened kernel when the overview is finer than the window
+# gdalwarp warps the whole scene at the grid's pixel size times a power of two, as geoplumb computes it, and a window of
+# 40 by 30 pixels is kept. at two the base level is read with a widened kernel, at four the overview at 3
 for dem, crs, resampling, column, row, coarsening in [
     (None, "EPSG:32633", "bilinear", 600, 700, 1),
-    ("geographic", "EPSG:4326", "near", 900, 800, 1),
-    (None, "EPSG:32633", "bilinear", 500, 600, 2.5),
-    (None, "EPSG:32633", "near", 300, 300, 4),
-    ("geographic", "EPSG:4326", "bilinear", 800, 700, 6),
+    ("whole_scene", "EPSG:4326", "near", 900, 800, 1),
+    (None, "EPSG:32633", "bilinear", 250, 300, 2),
+    (None, "EPSG:32633", "near", 75, 75, 4),
+    ("whole_scene", "EPSG:4326", "bilinear", 400, 350, 2),
+    ("whole_scene", "EPSG:4326", "bilinear", 200, 175, 4),
 ]:
     grid = next(grid for grid in grids if grid["dem"] == dem and grid["crs"] == crs)
-    west = float(grid["min_x"]) + column * float(grid["resolution"])
-    north = float(grid["max_y"]) - row * float(grid["resolution"])
     resolution = float(grid["resolution"]) * coarsening
-    bounds = [west, north - 30 * resolution, west + 40 * resolution, north]
+    west, north = float(grid["min_x"]), float(grid["max_y"])
+    columns, rows = -(-grid["columns"] // coarsening), -(-grid["rows"] // coarsening)
     options = [f"RPC_HEIGHT={HEIGHT}", f"RPC_HEIGHT_SCALE={HEIGHT_SCALE}"]
     if dem is not None:
         options += [f"RPC_DEM={work / (dem + '.tif')}", "RPC_DEMINTERPOLATION=bilinear"]
@@ -229,7 +233,7 @@ for dem, crs, resampling, column, row, coarsening in [
         str(work / "scene.tif"),
         format="MEM",
         dstSRS=crs,
-        outputBounds=bounds,
+        outputBounds=[west, north - rows * resolution, west + columns * resolution, north],
         xRes=resolution,
         yRes=resolution,
         resampleAlg=resampling,
@@ -237,6 +241,10 @@ for dem, crs, resampling, column, row, coarsening in [
         rpc=True,
         transformerOptions=options,
     )
+    window_west = west + column * resolution
+    window_north = north - row * resolution
+    values = warped.GetRasterBand(1).ReadAsArray()[row : row + 30, column : column + 40]
+    assert values.shape == (30, 40) and (values != 0).mean() > 0.9, (dem, crs, coarsening)
     warps.append(
         {
             "dem": dem,
@@ -245,9 +253,12 @@ for dem, crs, resampling, column, row, coarsening in [
             "dem_crs": None,
             "crs": crs,
             "resampling": resampling,
-            "bounds": [repr(value) for value in bounds],
+            "bounds": [
+                repr(value)
+                for value in [window_west, window_north - 30 * resolution, window_west + 40 * resolution, window_north]
+            ],
             "resolution": repr(resolution),
-            "values": warped.GetRasterBand(1).ReadAsArray().flatten().tolist(),
+            "values": values.flatten().tolist(),
         }
     )
 

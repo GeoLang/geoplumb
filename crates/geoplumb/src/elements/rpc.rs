@@ -27,8 +27,8 @@ use crate::element::{Source, Transform};
 use crate::elements::cog::{band_count, cog_dtype, open_local_tiff, read_window};
 use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
 use crate::error::{Error, Result};
-use crate::resample::{Kernel, Resampling, ScaleWindow, resampled_bands};
-use crate::window::{Bbox, ChunkKey, DirtyArea, GridSpec, WindowReq};
+use crate::resample::{Kernel, Resampling, ScaleWindow, kernel_scale, resampled_bands};
+use crate::window::{Bbox, ChunkKey, DirtyArea, GridSpec, MAX_LEVEL, MIN_LEVEL, WindowReq};
 
 pub fn rpc_coefficients<R: RangeRead>(
     image: &Path,
@@ -1117,6 +1117,12 @@ struct RpcScene {
     output_to_wgs84: projicio_core::Transform,
     grid: GridSpec,
     extent: Bbox,
+    whole_scene_warps: Vec<WholeSceneWarp>,
+}
+
+struct WholeSceneWarp {
+    overview_level: usize,
+    kernel_scale: (f64, f64),
 }
 
 // bilinear kernels read the pixel beside the one under a point
@@ -1209,7 +1215,7 @@ impl RpcScene {
             chunk_px: 256,
             chunk_px_halving_levels: 0,
         };
-        Ok(RpcScene {
+        let mut scene = RpcScene {
             path: file.path,
             reader: Arc::new(reader),
             nodata: file.nodata,
@@ -1221,6 +1227,59 @@ impl RpcScene {
             output_to_wgs84,
             grid,
             extent: suggested.extent,
+            whole_scene_warps: Vec::new(),
+        };
+        let whole_scene_warps = (MIN_LEVEL..=MAX_LEVEL)
+            .map(|level| scene.whole_scene_warp(level, heights))
+            .collect::<Result<Vec<_>>>()?;
+        scene.whole_scene_warps = whole_scene_warps;
+        Ok(scene)
+    }
+
+    fn whole_scene_warp(&self, level: i8, heights: &RpcHeights) -> Result<WholeSceneWarp> {
+        let resolution = self.grid.resolution_at(level);
+        // extents a few ulps past a whole number of pixels end on it
+        let pixels = |length: f64| (length / resolution * (1.0 - 1e-9)).ceil();
+        let (columns, rows) = (pixels(self.extent.width()), pixels(self.extent.height()));
+        let scene = WindowReq {
+            bbox: Bbox::new(
+                self.extent.min_x,
+                self.extent.max_y - rows * resolution,
+                self.extent.min_x + columns * resolution,
+                self.extent.max_y,
+            ),
+            resolution,
+            time: None,
+        };
+        let overview_level = self.overview_level(&scene, heights)?;
+        let model = &self.level_models[overview_level];
+        let failure = Mutex::new(None);
+        let to_input_pixel = |column: f64, row: f64| {
+            let x = scene.bbox.min_x + column * resolution;
+            let y = scene.bbox.max_y - row * resolution;
+            match self.image_pixel(model, x, y, heights) {
+                Ok(pixel) => pixel,
+                Err(error) => {
+                    failure.lock().unwrap().get_or_insert(error);
+                    None
+                }
+            }
+        };
+        let kernel_scale = kernel_scale(
+            to_input_pixel,
+            &ScaleWindow {
+                first_column: 0.0,
+                first_row: 0.0,
+                columns: columns as usize,
+                rows: rows as usize,
+            },
+        );
+        if let Some(error) = failure.into_inner().unwrap() {
+            return Err(error);
+        }
+        Ok(WholeSceneWarp {
+            overview_level,
+            kernel_scale,
         })
     }
 
@@ -1330,7 +1389,9 @@ impl RpcScene {
     }
 
     fn orthorectified(&self, out: &WindowReq, heights: &RpcHeights) -> Result<RasterChunk> {
-        let level = self.overview_level(out, heights)?;
+        let output_level = self.grid.snap_level_below_base(out.resolution);
+        let warp = &self.whole_scene_warps[(output_level - MIN_LEVEL) as usize];
+        let level = warp.overview_level;
         let model = &self.level_models[level];
         let resolution = out.resolution;
         let columns = (out.bbox.width() / resolution).round() as usize;
@@ -1352,35 +1413,14 @@ impl RpcScene {
             (window.columns, window.rows),
             self.nodata,
         )?;
-        let failure = Mutex::new(None);
+        // resampled_bands calls this at pixel centres only when it is given the kernel scale
         let to_input_pixel = |column: f64, row: f64| {
-            let at_centre = column.fract() == 0.5 && row.fract() == 0.5;
-            let pixel = match at_centre {
-                true => centres[row as usize * columns + column as usize],
-                false => {
-                    let x = out.bbox.min_x + column * resolution;
-                    let y = out.bbox.max_y - row * resolution;
-                    match self.image_pixel(model, x, y, heights) {
-                        Ok(pixel) => pixel,
-                        Err(error) => {
-                            failure.lock().unwrap().get_or_insert(error);
-                            None
-                        }
-                    }
-                }
-            };
-            pixel.map(|(pixel, line)| {
+            centres[row as usize * columns + column as usize].map(|(pixel, line)| {
                 (
                     pixel - window.first_column as f64,
                     line - window.first_row as f64,
                 )
             })
-        };
-        let whole_chunk = ScaleWindow {
-            first_column: 0.0,
-            first_row: 0.0,
-            columns,
-            rows,
         };
         let bands = scene_bands
             .iter()
@@ -1395,14 +1435,11 @@ impl RpcScene {
                     std::slice::from_ref(band),
                     (columns, rows),
                     resolution,
-                    &whole_chunk,
+                    || warp.kernel_scale,
                     to_input_pixel,
                 )
             })
             .collect();
-        if let Some(error) = failure.into_inner().unwrap() {
-            return Err(error);
-        }
         Ok(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: out.bbox,
@@ -1569,20 +1606,19 @@ impl Transform for RpcOrtho {
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
-        // the resampling kernel evaluates the model one output pixel past the chunk
-        let reach = out.bbox.expand(out.resolution);
+        let window = out.bbox;
         const EDGE_POINTS: usize = 21;
         let along = |index: usize, low: f64, high: f64| {
             low + (high - low) * index as f64 / (EDGE_POINTS - 1) as f64
         };
         let edge_points = (0..EDGE_POINTS).flat_map(|index| {
-            let x = along(index, reach.min_x, reach.max_x);
-            let y = along(index, reach.min_y, reach.max_y);
+            let x = along(index, window.min_x, window.max_x);
+            let y = along(index, window.min_y, window.max_y);
             [
-                (x, reach.min_y),
-                (x, reach.max_y),
-                (reach.min_x, y),
-                (reach.max_x, y),
+                (x, window.min_y),
+                (x, window.max_y),
+                (window.min_x, y),
+                (window.max_x, y),
             ]
         });
         let longitude_latitudes: Vec<(f64, f64)> = edge_points
@@ -2239,7 +2275,7 @@ mod tests {
 
     #[test]
     fn orthorectified_windows_match_gdalwarp() {
-        // gdal 3.13.3's gdalwarp -rpc -et 0 over rpc_scene.tif beside md_dg.RPB, which has overviews at 2 and 4
+        // windows of gdal 3.13.3's gdalwarp -rpc -et 0 over the whole of rpc_scene.tif beside md_dg.RPB, which has overviews at 3 and 9
         let fixture: serde_json::Value = serde_json::from_str(GDAL_RPC).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let scene = directory.path().join("scene.tif");

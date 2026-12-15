@@ -280,7 +280,7 @@ fn square_lengths(
     Some((side, side))
 }
 
-fn kernel_scale(
+pub(crate) fn kernel_scale(
     to_input_pixel: impl Fn(f64, f64) -> Option<(f64, f64)>,
     window: &ScaleWindow,
 ) -> (f64, f64) {
@@ -484,7 +484,7 @@ pub(crate) fn resampled_bands(
     input: &[TypedBand],
     (cols, rows): (usize, usize),
     cell_size: f64,
-    scale_window: &ScaleWindow,
+    scale: impl FnOnce() -> (f64, f64),
     to_input_pixel: impl Fn(f64, f64) -> Option<(f64, f64)> + Sync,
 ) -> Vec<TypedBand> {
     let centers = || -> Vec<Option<(f64, f64)>> {
@@ -509,7 +509,7 @@ pub(crate) fn resampled_bands(
         }
         Resampling::Kernel(kernel) => {
             let centers = centers();
-            let scale = kernel_scale(&to_input_pixel, scale_window);
+            let scale = scale();
             bands
                 .map(|band| {
                     let cells = band.to_raster();
@@ -819,13 +819,14 @@ mod tests {
             columns: cols,
             rows,
         };
+        let to_input_pixel = |col, row| Some((col * factor + shift.0, row * factor + shift.1));
         let bands = resampled_bands(
             method.parse().unwrap(),
             input.bands.bands(),
             (cols, rows),
             factor,
-            &whole_output,
-            |col, row| Some((col * factor + shift.0, row * factor + shift.1)),
+            || kernel_scale(to_input_pixel, &whole_output),
+            to_input_pixel,
         );
         bands[0].to_raster().data().to_vec()
     }

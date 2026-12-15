@@ -8,7 +8,9 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::Transform;
 use crate::error::{Error, Result};
-use crate::resample::{OutputGrid, Resampling, ScaleWindow, resampled_band, resampled_bands};
+use crate::resample::{
+    OutputGrid, Resampling, ScaleWindow, kernel_scale, resampled_band, resampled_bands,
+};
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
@@ -337,7 +339,7 @@ fn warp_by_method(
         input.bands.bands(),
         (cols, rows),
         res,
-        &scale_window,
+        || kernel_scale(to_input_pixel, &scale_window),
         to_input_pixel,
     );
     Ok(RasterChunk {
@@ -861,7 +863,7 @@ pub(crate) fn suggested_warp_output(
     columns: f64,
     rows: f64,
 ) -> Result<SuggestedWarpOutput> {
-    // adapted from gdal 3.13's GDALSuggestedWarpOutput2, without its geolocation and pole cases, TransformBounds and border adjustment
+    // adapted from gdal 3.13's GDALSuggestedWarpOutput2, without its geolocation and pole cases, TransformBounds, border adjustment and clamps at 180 and -90
     // gdal samples every 50 pixels, with 20 to 100 steps per edge
     let steps = ((columns.min(rows) / 50.0 + 0.5) as usize).clamp(20, 100);
     let sampling = WarpSampling {
@@ -977,9 +979,18 @@ pub(crate) fn suggested_warp_output(
     };
     // gdal takes both diagonals with sqrt, which can differ from hypot in the last bit
     let diagonal = (dx * dx + dy * dy).sqrt();
+    let resolution = diagonal / (columns * columns + rows * rows).sqrt();
+    // gdal rounds the output to whole pixels and moves the right and bottom edges onto them
+    let output_columns = (envelope.width() / resolution + 0.5).floor();
+    let output_rows = (envelope.height() / resolution + 0.5).floor();
     Ok(SuggestedWarpOutput {
-        resolution: diagonal / (columns * columns + rows * rows).sqrt(),
-        extent: envelope,
+        resolution,
+        extent: Bbox::new(
+            envelope.min_x,
+            envelope.max_y - output_rows * resolution,
+            envelope.min_x + output_columns * resolution,
+            envelope.max_y,
+        ),
     })
 }
 
