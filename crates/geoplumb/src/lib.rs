@@ -6,6 +6,7 @@
 //! chunks flow back, cached and coalesced per node. batch is a full-extent
 //! pull, live is invalidation plus re-pull. see DESIGN.md
 
+pub mod accuracy;
 pub mod bands;
 pub mod caps;
 pub mod chunk;
@@ -21,6 +22,7 @@ pub mod export;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod graph;
+pub mod labels;
 pub mod random;
 pub mod resample;
 pub mod solver;

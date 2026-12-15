@@ -47,7 +47,7 @@ a random forest.
       eight features, a focal op over a grey-level co-occurrence matrix.
 - [ ] Unsupervised classification, as `KMeansClassification`, next to
       `classifier`, trained on a sample of the layer when it starts.
-- [ ] Accuracy, as `ComputeConfusionMatrix`: a classified layer against
+- [x] Accuracy, as `ComputeConfusionMatrix`: a classified layer against
       validation points or polygons.
 
 ## After OTB lite

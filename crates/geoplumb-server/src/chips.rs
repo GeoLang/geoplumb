@@ -195,12 +195,12 @@ fn layer_engine(
     ))
 }
 
-fn check_label_caps(name: &str, caps: &RasterCaps) -> Result<(), String> {
+pub(crate) fn check_class_band(name: &str, caps: &RasterCaps) -> Result<(), String> {
     let integer = !matches!(caps.dtypes.band(0), Dtype::F32 | Dtype::F64);
     let categorical = caps.value_kinds.band(0) == ValueKind::Categorical;
     if caps.bands != 1 || !integer || !categorical {
         return Err(format!(
-            "label layer {name} needs one categorical band of an integer dtype, it ends in {} \
+            "layer {name} needs one categorical band of an integer dtype, it ends in {} \
              bands of {:?}, {:?}",
             caps.bands, caps.dtypes, caps.value_kinds
         ));
@@ -243,7 +243,7 @@ impl ChipLayers {
         }
         let (image, plan) = layer_engine(layers, &query.image, &query.window)?;
         let (label, _) = layer_engine(layers, &query.label, &query.window)?;
-        check_label_caps(&query.label, &label.caps)?;
+        check_class_band(&query.label, &label.caps)?;
         let size = query.size;
         if plan.grid.cols / size == 0 || plan.grid.rows / size == 0 {
             return Err(format!(

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use geoplumb::elements::{Geodatabase, write_filegdb_geopackage};
 use geoplumb_server::ExportQuery;
+use geoplumb_server::accuracy::{AccuracyQuery, accuracy_report};
 use geoplumb_server::build_vrt::{BuildVrtQuery, ResolutionStrategy, build_vrt};
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
 use geoplumb_server::cli::{PyramidQuery, RunQuery, TiffArguments, write_layer, write_pyramid};
@@ -14,7 +15,7 @@ use geoplumb_server::translate::TranslateQuery;
 #[derive(Parser)]
 #[command(
     name = "geoplumb",
-    about = "Write a geoplumb layer to disk, or print what a GeoTIFF or a vector file declares"
+    about = "Write a geoplumb layer to disk, measure its accuracy, or print what a GeoTIFF or a vector file declares"
 )]
 struct Arguments {
     #[command(subcommand)]
@@ -186,6 +187,30 @@ enum Command {
         block: usize,
         #[arg(short = 'o', long = "output", help = "an empty or new directory")]
         output: PathBuf,
+    },
+    #[command(
+        about = "Print the confusion matrix of a classified layer against validation points or polygons, with the precision, recall and F-score of each class, kappa and the overall accuracy, as Orfeo ToolBox's ComputeConfusionMatrix"
+    )]
+    Accuracy {
+        #[arg(help = "the layer TOML geoplumb-server reads")]
+        layers: PathBuf,
+        #[arg(help = "the classified layer, one categorical integer band")]
+        layer: String,
+        #[arg(
+            long,
+            help = "the layer of validation points or polygons, a geojson, gpkg, shapefile or csv source with no ops"
+        )]
+        reference: String,
+        #[arg(
+            long,
+            help = "the integer property of the validation features with their class code"
+        )]
+        property: String,
+        #[arg(
+            long,
+            help = "rfc 3339 start/end interval, the source's own when absent"
+        )]
+        t: Option<String>,
     },
     #[command(
         about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the same without compression and overviews for an AAIGrid, XYZ, ENVI, HFA, SRTMHGT or EHdr raster, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file or a PostGIS database"
@@ -405,6 +430,23 @@ async fn main() {
                     output.display()
                 )
             })
+        }
+        Command::Accuracy {
+            layers,
+            layer,
+            reference,
+            property,
+            t,
+        } => {
+            let query = AccuracyQuery {
+                layer,
+                reference,
+                property,
+                t,
+            };
+            accuracy_report(&layers, query)
+                .await
+                .map(|report| print!("{report}"))
         }
         // the postgres client in a PG: info blocks on a runtime of its own, which panics on a tokio worker thread
         Command::Info { file, x, y } => {

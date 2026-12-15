@@ -1,10 +1,11 @@
 use std::path::Path;
 
 use geoplumb::classifier::{
-    ForestClassifier, OutOfBagAccuracy, labels_from_features, train_forest, training_key,
+    ForestClassifier, OutOfBagAccuracy, TRAINING_CLASS_CODES, train_forest, training_key,
     training_samples,
 };
 use geoplumb::elements::{GpkgSrc, Reproject, read_csv, read_shapefile};
+use geoplumb::labels::labels_from_features;
 use geoplumb::{Crs, Engine, Graph};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
@@ -27,7 +28,7 @@ pub(crate) struct TrainedClassifier {
     pub report: String,
 }
 
-fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String> {
+pub(crate) fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String> {
     match source {
         SourceConfig::Geojson { path } => {
             let text =
@@ -53,7 +54,7 @@ fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String
             let collection = read_csv(path, x, y).map_err(|e| e.to_string())?;
             Ok((collection, crs.0.clone()))
         }
-        _ => Err("classifier labels come from a geojson, gpkg, shapefile or csv source".into()),
+        _ => Err("labels come from a geojson, gpkg, shapefile or csv source".into()),
     }
 }
 
@@ -112,8 +113,14 @@ pub(crate) fn train_classifier(
     files: ChainFiles<'_>,
 ) -> Result<TrainedClassifier, String> {
     let (collection, labels_crs) = read_labels(training.labels)?;
-    let labels = labels_from_features(&collection, training.property, &labels_crs, &training.crs)
-        .map_err(|e| e.to_string())?;
+    let labels = labels_from_features(
+        &collection,
+        training.property,
+        TRAINING_CLASS_CODES,
+        &labels_crs,
+        &training.crs,
+    )
+    .map_err(|e| e.to_string())?;
     let polygon_labels = labels.iter().any(|label| {
         matches!(
             label.geometry,

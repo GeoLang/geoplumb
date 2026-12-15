@@ -1,7 +1,6 @@
-use geoplumb::classifier::{
-    Label, TrainingSamples, labels_from_features, train_forest, training_samples,
-};
+use geoplumb::classifier::{TRAINING_CLASS_CODES, TrainingSamples, train_forest, training_samples};
 use geoplumb::elements::{RasterSrc, Reproject};
+use geoplumb::labels::{Label, labels_from_features};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 use topoi_core::geojson::read_geojson;
@@ -72,6 +71,7 @@ fn labels(features: &[String]) -> geoplumb::Result<Vec<Label>> {
     labels_from_features(
         &read_geojson(&json).unwrap(),
         "class",
+        TRAINING_CLASS_CODES,
         &utm_32n(),
         &utm_32n(),
     )

@@ -1,88 +1,38 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap};
 use std::io::Write;
+use std::ops::RangeInclusive;
 
 use smartcore::ensemble::random_forest_classifier::{
     RandomForestClassifier, RandomForestClassifierParameters,
 };
 use smartcore::linalg::basic::matrix::DenseMatrix;
 use terrano_core::Raster;
-use topoi_core::geojson::{FeatureCollection, FeatureGeometry};
 
 use crate::bands::{RasterBands, narrowed_raster};
 use crate::caps::{
-    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, FieldMask, RasterPattern,
-    SetField, ValueKind,
+    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, FieldMask, RasterPattern, SetField,
+    ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
-use crate::elements::reproject::project_geometry;
 use crate::elements::tensor::CLASS_DTYPE;
-use crate::elements::vector::geometry_envelope;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::graph::NodeId;
+use crate::labels::{Label, for_each_labelled_chunk};
 use crate::random::cell_hash;
 use crate::spill::Fnv1a;
-use crate::window::{Bbox, ChunkKey, WindowReq};
-use crate::zonal::zone_labels;
+use crate::window::WindowReq;
 
 type Forest = RandomForestClassifier<f64, u8, DenseMatrix<f64>, Vec<u8>>;
-
-pub struct Label {
-    pub geometry: FeatureGeometry,
-    pub class: u8,
-}
 
 fn classifier_error(message: impl std::fmt::Display) -> Error {
     Error::Classifier(message.to_string())
 }
 
-pub fn labels_from_features(
-    collection: &FeatureCollection,
-    property: &str,
-    from: &Crs,
-    to: &Crs,
-) -> Result<Vec<Label>> {
-    if collection.features.is_empty() {
-        return Err(classifier_error("the label file holds no features"));
-    }
-    let transform = projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
-        .map_err(|e| Error::Projection(e.to_string()))?;
-    let mut labels = Vec::with_capacity(collection.features.len());
-    for (index, feature) in collection.features.iter().enumerate() {
-        let named = |message: String| classifier_error(format!("label feature {index}: {message}"));
-        let geometry = match &feature.geometry {
-            Some(
-                geometry @ (FeatureGeometry::Point(_)
-                | FeatureGeometry::MultiPoint(_)
-                | FeatureGeometry::Polygon(_)
-                | FeatureGeometry::MultiPolygon(_)),
-            ) => geometry,
-            Some(_) => return Err(named("labels are points or polygons".into())),
-            None => return Err(named("has no geometry".into())),
-        };
-        let value = feature
-            .properties
-            .get(property)
-            .ok_or_else(|| named(format!("has no {property} property")))?;
-        let class = value
-            .as_u64()
-            .and_then(|code| u8::try_from(code).ok())
-            .filter(|code| *code != u8::MAX)
-            .ok_or_else(|| {
-                named(format!(
-                    "{property} = {value} is not a class code from 0 to 254"
-                ))
-            })?;
-        labels.push(Label {
-            geometry: project_geometry(geometry, &transform)?,
-            class,
-        });
-    }
-    Ok(labels)
-}
+pub const TRAINING_CLASS_CODES: RangeInclusive<i32> = 0..=254;
 
 pub struct TrainingSamples {
     pub values: Vec<f64>,
@@ -125,44 +75,9 @@ pub async fn training_samples(
 ) -> Result<TrainingSamples> {
     let grid = *engine.grid(node);
     let resolution = grid.base_resolution;
-    let envelopes: Vec<Bbox> = labels
-        .iter()
-        .map(|label| {
-            let envelope = geometry_envelope(&label.geometry);
-            Bbox::new(
-                envelope.min_x,
-                envelope.min_y,
-                envelope.max_x,
-                envelope.max_y,
-            )
-            .expand(resolution)
-        })
-        .collect();
-    let keys: BTreeSet<ChunkKey> = envelopes
-        .iter()
-        .flat_map(|envelope| grid.cover(envelope, 0))
-        .collect();
-    let mut kept: BTreeMap<u8, BinaryHeap<Candidate>> = BTreeMap::new();
+    let mut kept: BTreeMap<i32, BinaryHeap<Candidate>> = BTreeMap::new();
     let mut bands = 0;
-    for key in keys {
-        let bbox = grid.chunk_bbox(key);
-        let shapes: Vec<(FeatureGeometry, f64)> = labels
-            .iter()
-            .zip(&envelopes)
-            .filter(|(_, envelope)| envelope.intersects(&bbox))
-            .map(|(label, _)| (label.geometry.clone(), f64::from(label.class)))
-            .collect();
-        let chunk = engine
-            .pull(
-                node,
-                WindowReq {
-                    bbox,
-                    resolution,
-                    time: None,
-                },
-            )
-            .await?;
-        let tile = chunk.raster()?;
+    for_each_labelled_chunk(engine, node, labels, None, |tile, tile_classes| {
         let rasters: Vec<Cow<'_, Raster>> = tile
             .bands
             .bands()
@@ -173,7 +88,7 @@ pub async fn training_samples(
         let first_column = ((tile.bbox.min_x - grid.origin_x) / resolution).round() as i64;
         let first_row = ((grid.origin_y - tile.bbox.max_y) / resolution).round() as i64;
         let columns = tile.width();
-        for (pixel, class) in zone_labels(&shapes, tile).into_iter().enumerate() {
+        for (pixel, class) in tile_classes.into_iter().enumerate() {
             if class.is_nan() {
                 continue;
             }
@@ -192,7 +107,7 @@ pub async fn training_samples(
                 priority: cell_hash(seed, column as u64, row as u64),
                 values,
             };
-            let heap = kept.entry(class as u8).or_default();
+            let heap = kept.entry(class as i32).or_default();
             if heap.len() < max_samples_per_class {
                 heap.push(candidate);
                 continue;
@@ -202,8 +117,10 @@ pub async fn training_samples(
                 *highest = candidate;
             }
         }
-    }
-    let mut features_per_class: BTreeMap<u8, usize> = BTreeMap::new();
+        Ok(())
+    })
+    .await?;
+    let mut features_per_class: BTreeMap<i32, usize> = BTreeMap::new();
     for label in labels {
         *features_per_class.entry(label.class).or_default() += 1;
     }
@@ -217,6 +134,9 @@ pub async fn training_samples(
     let mut values = Vec::new();
     let mut classes = Vec::new();
     for (class, heap) in kept {
+        let class = u8::try_from(class).map_err(|_| {
+            classifier_error(format!("class {class} is not a class code from 0 to 254"))
+        })?;
         for candidate in heap.into_sorted_vec() {
             values.extend(candidate.values);
             classes.push(class);

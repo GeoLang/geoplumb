@@ -21,6 +21,8 @@ pub enum Error {
     Source(String),
     #[error("classifier: {0}")]
     Classifier(String),
+    #[error("labels: {0}")]
+    Labels(String),
     #[error("write failed: {0}")]
     Write(String),
     #[error("compute failed at node {node:?}: {detail}")]

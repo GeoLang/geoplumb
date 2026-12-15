@@ -11,6 +11,7 @@
 // proving Send for geoplumb's wgpu chunks exceeds the default limit
 #![recursion_limit = "256"]
 
+pub mod accuracy;
 pub mod build_vrt;
 pub mod chips;
 mod classifier;
