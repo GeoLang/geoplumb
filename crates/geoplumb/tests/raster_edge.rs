@@ -1,7 +1,8 @@
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::{
-    Aspect, CogSrc, Combine, Contours, Focal, FocalOp, GridResampling, Hillshade, Mosaic,
-    Polygonize, Reproject, RuggednessAlgorithm, Slope, TerrainIndex, TerrainIndexBand, Texture,
+    Aspect, CogSrc, Combine, Contours, Focal, FocalOp, GridResampling, Hillshade, MeanShift,
+    Mosaic, Polygonize, Reproject, RuggednessAlgorithm, Slope, TerrainIndex, TerrainIndexBand,
+    Texture,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::zonal::window_statistics;
@@ -112,11 +113,12 @@ fn assert_same(byte: &[f64], float: &[f64], tolerance: f64, name: &str) {
 async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
     let index_band = |index| Box::new(TerrainIndexBand::new(index)) as Box<dyn Transform>;
     type Build = fn() -> Box<dyn Transform>;
-    let float_output_ops: [(&str, Build); 5] = [
+    let float_output_ops: [(&str, Build); 6] = [
         ("focal", || Box::new(Focal::new(FocalOp::Mean, 2))),
         ("slope", || Box::new(Slope::default())),
         ("aspect", || Box::new(Aspect::default())),
         ("hillshade", || Box::new(Hillshade::new(315.0, 45.0))),
+        ("mean_shift", || Box::new(MeanShift::new(2, 10.0).unwrap())),
         ("texture", || {
             Box::new(Texture::new(90.0, 140.0, 8, 2, [1, 1]).unwrap())
         }),

@@ -172,6 +172,14 @@ pub struct ForestClassifier {
     training_digest: u64,
 }
 
+impl ForestClassifier {
+    pub(crate) fn predict(&self, values: Vec<f64>) -> Result<Vec<u8>> {
+        let matrix = DenseMatrix::new(values.len() / self.bands, self.bands, values, false)
+            .map_err(classifier_error)?;
+        self.forest.predict(&matrix).map_err(classifier_error)
+    }
+}
+
 pub(crate) fn class_constraint(bands: usize) -> Constraint {
     Constraint::Derived {
         input: CapsSet::one(CapsPattern::Raster(RasterPattern {
@@ -240,10 +248,6 @@ impl Transform for ForestClassifier {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        classified(out, input, self.resolution, |values| {
-            let matrix = DenseMatrix::new(values.len() / self.bands, self.bands, values, false)
-                .map_err(classifier_error)?;
-            self.forest.predict(&matrix).map_err(classifier_error)
-        })
+        classified(out, input, self.resolution, |values| self.predict(values))
     }
 }

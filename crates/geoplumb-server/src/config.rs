@@ -663,6 +663,11 @@ pub enum OpConfig {
         /// the window is the square of side `2 * radius + 1` cells
         radius: u32,
     },
+    // otb's MeanShiftSmoothing, `radius` in pixels and `range` in the units of the bands
+    MeanShift {
+        radius: u32,
+        range: f64,
+    },
     // otb's HaralickTextureExtraction with its simple set of features, `offset` in columns and rows
     Texture {
         min: f64,
@@ -936,7 +941,7 @@ fn default_max_samples_per_class() -> usize {
     5000
 }
 
-fn default_trees() -> u16 {
+pub(crate) fn default_trees() -> u16 {
     100
 }
 
@@ -1663,6 +1668,7 @@ impl LayerConfig {
                 | OpConfig::FillNodata { .. }
                 | OpConfig::Sieve { .. }
                 | OpConfig::Focal { .. }
+                | OpConfig::MeanShift { .. }
                 | OpConfig::Mask { .. }
                 | OpConfig::Cast { .. }
                 | OpConfig::ClipRaster { .. }

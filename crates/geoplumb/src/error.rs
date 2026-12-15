@@ -27,6 +27,8 @@ pub enum Error {
     PrincipalComponents(String),
     #[error("kmeans: {0}")]
     KMeans(String),
+    #[error("segmentation: {0}")]
+    Segmentation(String),
     #[error("write failed: {0}")]
     Write(String),
     #[error("compute failed at node {node:?}: {detail}")]

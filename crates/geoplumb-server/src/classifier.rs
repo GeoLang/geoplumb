@@ -6,7 +6,7 @@ use geoplumb::elements::{GpkgSrc, read_csv, read_shapefile};
 use geoplumb::labels::labels_from_features;
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
-use crate::config::SourceConfig;
+use crate::config::{LayerConfig, LayerShape, SourceConfig};
 use crate::source_crs;
 use crate::training::{Trained, TrainingChain};
 
@@ -19,7 +19,7 @@ pub(crate) struct ClassifierTraining<'a> {
     pub seed: u64,
 }
 
-pub(crate) fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String> {
+fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String> {
     match source {
         SourceConfig::Geojson { path } => {
             let text =
@@ -49,17 +49,37 @@ pub(crate) fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, C
     }
 }
 
-fn accuracy_report(out_of_bag: &OutOfBagAccuracy, polygon_labels: bool) -> String {
+pub(crate) fn read_label_layer(layer: &LayerConfig) -> Result<(FeatureCollection, Crs), String> {
+    let LayerShape::Single(source) = layer.shape()? else {
+        return Err(format!(
+            "the label layer {} is a fan-in, and labels come from one source",
+            layer.name
+        ));
+    };
+    if !layer.ops.is_empty() {
+        return Err(format!(
+            "the label layer {} has ops, and labels are read from its source alone",
+            layer.name
+        ));
+    }
+    read_labels(source)
+}
+
+pub(crate) fn class_accuracies(out_of_bag: &OutOfBagAccuracy, samples: &str) -> String {
     let per_class: Vec<String> = out_of_bag
         .per_class
         .iter()
         .map(|class| {
             format!(
-                "class {} {:.3} over {} pixels",
+                "class {} {:.3} over {} {samples}",
                 class.class, class.accuracy, class.samples
             )
         })
         .collect();
+    per_class.join(", ")
+}
+
+fn accuracy_report(out_of_bag: &OutOfBagAccuracy, polygon_labels: bool) -> String {
     let caveat = match polygon_labels {
         true => ", optimistic for polygon labels whose pixels resemble their neighbours",
         false => "",
@@ -67,7 +87,7 @@ fn accuracy_report(out_of_bag: &OutOfBagAccuracy, polygon_labels: bool) -> Strin
     format!(
         "classifier out-of-bag accuracy {:.3}{caveat}: {}",
         out_of_bag.overall,
-        per_class.join(", ")
+        class_accuracies(out_of_bag, "pixels")
     )
 }
 

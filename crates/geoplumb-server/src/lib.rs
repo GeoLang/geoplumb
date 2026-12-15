@@ -21,8 +21,10 @@ mod export;
 pub mod info;
 mod kmeans;
 mod mvt;
+mod output;
 mod pca;
 pub mod pixel_info;
+pub mod segment;
 pub mod tile_index;
 mod training;
 pub mod translate;
@@ -53,13 +55,14 @@ use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
     FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
-    Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
-    OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
-    ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
-    TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression,
-    VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed,
-    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, read_esrijson, read_esrijson_url,
+    Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
+    NetcdfSrc, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc,
+    Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc,
+    Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv,
+    TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, VecClip,
+    VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc,
+    Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, read_esrijson,
+    read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -594,6 +597,10 @@ fn add_ops(
             ),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
+            }
+            OpConfig::MeanShift { radius, range } => {
+                let mean_shift = MeanShift::new(*radius, *range).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(mean_shift))
             }
             OpConfig::Texture {
                 min,

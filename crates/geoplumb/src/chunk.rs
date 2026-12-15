@@ -2,7 +2,7 @@
 //! than trusting the request, since snapping may widen or align the window
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
@@ -243,14 +243,10 @@ impl VectorChunk {
     /// inside that tile, so no in-graph element can see two fragments of one
     /// feature. dissolve after an assembled pull instead
     pub fn dissolve(&self) -> VectorChunk {
-        let mut groups: Vec<(u64, Vec<&VectorFeature>)> = Vec::new();
+        let mut groups: BTreeMap<u64, Vec<&VectorFeature>> = BTreeMap::new();
         for f in &self.features {
-            match groups.iter_mut().find(|(id, _)| *id == f.id) {
-                Some((_, group)) => group.push(f),
-                None => groups.push((f.id, vec![f])),
-            }
+            groups.entry(f.id).or_default().push(f);
         }
-        groups.sort_by_key(|(id, _)| *id);
         let features = groups
             .iter()
             .filter_map(|(id, group)| {

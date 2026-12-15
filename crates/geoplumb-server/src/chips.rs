@@ -12,8 +12,9 @@ use tempfile::NamedTempFile;
 use terrano_core::Raster;
 
 use crate::DEFAULT_CACHE_BYTES;
-use crate::cli::{read_layer_file, replace_aux_xml};
+use crate::cli::read_layer_file;
 use crate::export::{ExportQuery, Plan, engine_onto_grid, refuse_vertical_part};
+use crate::output::replace_aux_xml;
 use crate::{DEFAULT_GPU_CACHE_BYTES, build_layer_graph, open_cuda_graphs};
 
 #[derive(Debug, Clone, Copy)]

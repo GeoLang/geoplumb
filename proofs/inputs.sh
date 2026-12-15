@@ -129,6 +129,8 @@ esa_dimaps=(
 )
 # copernicus glo-30 over the esa samples
 crau_dems=("$GEOPLUMB_PROOF_DATA"/Copernicus_DSM_COG_10_N43_00_E00{4,5}_00_DEM.tif)
+# esa worldcover over the esa samples
+crau_worldcover=$GEOPLUMB_PROOF_DATA/ESA_WorldCover_10m_2021_v200_N42E003_Map.tif
 # cuts of digital number products from otb's test data repository, each beside the metadata ossim read from the product
 otb_data=$GEOPLUMB_PROOF_DATA/otb-data
 otb_data_files=(

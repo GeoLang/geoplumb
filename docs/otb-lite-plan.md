@@ -58,8 +58,7 @@ a random forest.
 
 ## After OTB lite
 
-- Segmentation, as `LargeScaleMeanShift`. Segments cross tile edges, so
-  it needs the stitching problem solved first, as dissolve does.
+- Segmentation, as `LargeScaleMeanShift`, see `docs/segmentation-plan.md`.
 - SAR, a second milestone: a Sentinel-1 reader, `SARCalibration` with
   thermal noise removal, `Despeckle` with `lee`, `frost`, `gammamap` and
   `kuan`, and orthorectification through a SAR sensor model, about the

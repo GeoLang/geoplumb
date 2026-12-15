@@ -6,20 +6,18 @@ use std::sync::Arc;
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, SceneFormat, rpc_coefficients};
-#[cfg(feature = "geoparquet")]
-use geoplumb::elements::write_geoparquet;
-use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
 use geoplumb::encode::png_overview;
-use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
+use geoplumb::export::{TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, Source, TimeInterval, VectorChunk, WindowReq};
-use tempfile::NamedTempFile;
 use terrano_core::{Compression, Georeferencing, Predictor};
-use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
 
 use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox, refuse_vertical_part};
+use crate::output::{
+    OutputFormat, output_format, replace_output, temporary_output, write_vector_output,
+};
 use crate::translate::{
     SourceImage, TranslateQuery, layer_translate, output_size, parse_outsize, parse_source_window,
     projected_window, source_grid,
@@ -30,43 +28,9 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-enum OutputFormat {
-    Tiff,
-    Image(ImageFormat),
-    Geojson,
-    Gpkg,
-    Flatgeobuf,
-    Geoparquet,
-    Kml,
-}
-
-#[derive(Clone, Copy)]
 enum LayerKind {
     Raster,
     Vector,
-}
-
-fn output_format(output: &Path) -> Result<OutputFormat, String> {
-    let extension = output
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("tif" | "tiff") => Ok(OutputFormat::Tiff),
-        Some("png") => Ok(OutputFormat::Image(ImageFormat::Png)),
-        Some("jpg" | "jpeg") => Ok(OutputFormat::Image(ImageFormat::Jpeg)),
-        Some("webp") => Ok(OutputFormat::Image(ImageFormat::Webp)),
-        Some("geojson") => Ok(OutputFormat::Geojson),
-        Some("gpkg") => Ok(OutputFormat::Gpkg),
-        Some("fgb") => Ok(OutputFormat::Flatgeobuf),
-        Some("parquet") => Ok(OutputFormat::Geoparquet),
-        Some("kml") => Ok(OutputFormat::Kml),
-        _ => Err(format!(
-            "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson, \
-             .gpkg, .fgb, .parquet or .kml for a vector layer",
-            output.display()
-        )),
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -226,21 +190,6 @@ fn translate_window(
     })
 }
 
-pub(crate) fn replace_aux_xml(output: &Path, aux_xml: Option<String>) -> Result<(), String> {
-    let mut aux_path = output.as_os_str().to_owned();
-    aux_path.push(".aux.xml");
-    let aux_path = PathBuf::from(aux_path);
-    let written = match aux_xml {
-        Some(aux_xml) => std::fs::write(&aux_path, aux_xml),
-        // gdal reads an .aux.xml srs before the tiff's geokeys, so one left by an earlier output overrides the crs
-        None => std::fs::remove_file(&aux_path).or_else(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(e),
-        }),
-    };
-    written.map_err(|e| format!("{}: {e}", aux_path.display()))
-}
-
 pub async fn write_layer(
     layers: &Path,
     layer: &str,
@@ -341,29 +290,19 @@ pub async fn write_layer(
     if let (LayerKind::Raster, Some(crs)) = (layer_kind, &query.crs) {
         refuse_vertical_part(crs)?;
     }
-    let directory = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut file = NamedTempFile::new_in(directory).map_err(|e| {
-        format!(
-            "no temp file for the output in {}: {e}",
-            directory.display()
-        )
-    })?;
-    let mut aux_xml = None;
     match (layer_kind, format) {
         (LayerKind::Raster, OutputFormat::Tiff) => {
             let options = tiff_options(&tiff_arguments)?;
+            let file = temporary_output(output)?;
             let LayerJob { engine, node, plan } = job;
             let written =
                 write_geotiff(Arc::new(engine), node, plan.grid, plan.time, options, file)
                     .await
                     .map_err(|e| e.to_string())?;
-            file = written.tiff;
-            aux_xml = written.aux_xml;
+            replace_output(output, written.tiff, written.aux_xml)
         }
         (LayerKind::Raster, OutputFormat::Image(image_format)) => {
+            let mut file = temporary_output(output)?;
             let encoded = encoded_image(
                 &job.engine,
                 job.node,
@@ -375,95 +314,22 @@ pub async fn write_layer(
             .map_err(|e| e.to_string())?;
             file.write_all(&encoded.image)
                 .map_err(|e| format!("{}: {e}", file.path().display()))?;
-            aux_xml = Some(encoded.aux_xml);
+            replace_output(output, file, Some(encoded.aux_xml))
         }
-        (LayerKind::Vector, OutputFormat::Geojson) => {
-            if job.plan.crs != Crs::wgs84() {
-                return Err(format!(
-                    "geojson coordinates are lon/lat (rfc 7946), so a .geojson output takes \
-                     --crs EPSG:4326, not {}",
-                    job.plan.crs
-                ));
-            }
-            let collection = FeatureCollection {
-                features: features(&job)
-                    .await?
-                    .features
-                    .into_iter()
-                    .map(|feature| Feature {
-                        geometry: Some(feature.geometry),
-                        properties: feature.properties,
-                    })
-                    .collect(),
-            };
-            let path = file.path().to_path_buf();
-            let mut writer = std::io::BufWriter::new(file.as_file_mut());
-            write_geojson_to(&collection, &mut writer)
-                .and_then(|()| writer.flush())
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        (LayerKind::Vector, OutputFormat::Gpkg) => {
+        (LayerKind::Vector, OutputFormat::Vector(vector_format)) => {
+            vector_format
+                .check_crs(&job.plan.crs)
+                .map_err(|e| format!("{e}, run takes --crs EPSG:4326"))?;
             let chunk = features(&job).await?;
-            // sqlite rolls back a failed write to an existing geopackage
-            if output.exists() {
-                return write_geopackage(output, layer, &chunk.features, &job.plan.crs)
-                    .map_err(|e| e.to_string());
-            }
-            write_geopackage(file.path(), layer, &chunk.features, &job.plan.crs)
-                .map_err(|e| e.to_string())?;
+            write_vector_output(output, vector_format, layer, chunk.features, &job.plan.crs)
         }
-        (LayerKind::Vector, OutputFormat::Flatgeobuf) => {
-            let chunk = features(&job).await?;
-            write_flatgeobuf(file.as_file_mut(), layer, &chunk.features, &job.plan.crs)
-                .map_err(|e| e.to_string())?;
-        }
-        #[cfg(not(feature = "geoparquet"))]
-        (LayerKind::Vector, OutputFormat::Geoparquet) => {
-            return Err(crate::config::GEOPARQUET_NOT_BUILT.into());
-        }
-        #[cfg(feature = "geoparquet")]
-        (LayerKind::Vector, OutputFormat::Geoparquet) => {
-            let chunk = features(&job).await?;
-            write_geoparquet(file.path(), &chunk.features, &job.plan.crs)
-                .map_err(|e| e.to_string())?;
-        }
-        (LayerKind::Vector, OutputFormat::Kml) => {
-            if job.plan.crs != Crs::wgs84() {
-                return Err(format!(
-                    "kml coordinates are lon/lat, so a .kml output takes --crs EPSG:4326, not {}",
-                    job.plan.crs
-                ));
-            }
-            let chunk = features(&job).await?;
-            write_kml(file.as_file_mut(), layer, &chunk.features).map_err(|e| e.to_string())?;
-        }
-        (
-            LayerKind::Raster,
-            OutputFormat::Geojson
-            | OutputFormat::Gpkg
-            | OutputFormat::Flatgeobuf
-            | OutputFormat::Geoparquet
-            | OutputFormat::Kml,
-        ) => {
-            return Err(format!(
-                "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
-            ));
-        }
-        (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => {
-            return Err(format!(
-                "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .fgb, a .parquet or a .kml"
-            ));
-        }
+        (LayerKind::Raster, OutputFormat::Vector(_)) => Err(format!(
+            "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
+        )),
+        (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => Err(format!(
+            "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .fgb, a .parquet or a .kml"
+        )),
     }
-    // btrfs flushes a file that is renamed over an existing one
-    if let Err(e) = std::fs::remove_file(output)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(format!("{}: {e}", output.display()));
-    }
-    file.persist(output)
-        .map_err(|e| format!("{}: {}", output.display(), e.error))?;
-    replace_aux_xml(output, aux_xml)
 }
 
 pub struct PyramidQuery {

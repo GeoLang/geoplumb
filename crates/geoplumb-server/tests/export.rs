@@ -1116,6 +1116,108 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
     );
 }
 
+const FIELD_SIDE: usize = 100;
+
+fn is_bare_field(col: usize, row: usize) -> bool {
+    (col / FIELD_SIDE + row / FIELD_SIDE).is_multiple_of(2)
+}
+
+fn field_at(col: usize, row: usize) -> f64 {
+    if is_bare_field(col, row) {
+        return 40.0;
+    }
+    100.0 + 4.0 * ((col + row) % 2) as f64
+}
+
+#[test]
+fn geoplumb_segment_writes_a_classified_polygon_per_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let centre_of = |field_col: usize, field_row: usize| {
+        let cell = |field: usize| (field * FIELD_SIDE + FIELD_SIDE / 2) as f64 + 0.5;
+        [
+            ORIGIN_X + cell(field_col) * CELL,
+            ORIGIN_Y - cell(field_row) * CELL,
+        ]
+    };
+    let training: Vec<_> = (0..W / FIELD_SIDE)
+        .map(|field_col| {
+            serde_json::json!({
+                "type": "Feature",
+                "properties": { "class": if field_col % 2 == 0 { 1 } else { 2 } },
+                "geometry": { "type": "Point", "coordinates": centre_of(field_col, 0) },
+            })
+        })
+        .collect();
+    let training = serde_json::json!({ "type": "FeatureCollection", "features": training });
+    let training_path = dir.path().join("training.geojson");
+    std::fs::write(&training_path, training.to_string()).unwrap();
+    let layers = dir.path().join("layers.toml");
+    let text = format!(
+        r#"
+[[layer]]
+name = "fields"
+source = {{ kind = "cog", path = "{fields}" }}
+
+[[layer]]
+name = "training"
+source = {{ kind = "geojson", path = "{training}" }}
+"#,
+        fields = write_cog_of(dir.path(), "fields.tif", field_at),
+        training = training_path.display().to_string().replace('\\', "/"),
+    );
+    std::fs::write(&layers, text).unwrap();
+    let output = dir.path().join("segments.geojson");
+    let ran = geoplumb(&[
+        "segment",
+        layers.to_str().unwrap(),
+        "fields",
+        "--radius",
+        "2",
+        "--labels",
+        "training",
+        "--property",
+        "class",
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let collection = read_geojson(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    assert_eq!(
+        collection.features.len(),
+        (W / FIELD_SIDE) * (H / FIELD_SIDE)
+    );
+    for feature in &collection.features {
+        let Some(FeatureGeometry::Polygon(polygon)) = &feature.geometry else {
+            panic!("{:?}", feature.geometry);
+        };
+        let corners = polygon.exterior().coords();
+        let west = corners
+            .iter()
+            .map(|corner| corner.x)
+            .fold(f64::MAX, f64::min);
+        let north = corners
+            .iter()
+            .map(|corner| corner.y)
+            .fold(f64::MIN, f64::max);
+        let col = ((west - ORIGIN_X) / CELL).round() as usize;
+        let row = ((ORIGIN_Y - north) / CELL).round() as usize;
+        let number = |name: &str| feature.properties[name].as_f64().unwrap();
+        let (mean, class) = if is_bare_field(col, row) {
+            (40.0, 1.0)
+        } else {
+            (102.0, 2.0)
+        };
+        assert_eq!(number("pixels"), (FIELD_SIDE * FIELD_SIDE) as f64);
+        assert!((number("mean_b1") - mean).abs() < 1e-9);
+        assert_eq!(number("class"), class, "field at {col},{row}");
+        let area = polygon.exterior().area() / (CELL * CELL);
+        assert!(
+            (area - number("pixels")).abs() < 1e-3,
+            "{area} pixels of area"
+        );
+    }
+}
+
 #[test]
 fn geoplumb_info_prints_what_the_cog_declares() {
     let dir = tempfile::tempdir().unwrap();

@@ -9,6 +9,7 @@ use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips}
 use geoplumb_server::cli::{PyramidQuery, RunQuery, TiffArguments, write_layer, write_pyramid};
 use geoplumb_server::info::file_info;
 use geoplumb_server::pixel_info::{PointCoordinates, pixel_values};
+use geoplumb_server::segment::{SegmentLabels, SegmentQuery, write_segments};
 use geoplumb_server::tile_index::write_tile_index;
 use geoplumb_server::translate::TranslateQuery;
 
@@ -211,6 +212,56 @@ enum Command {
             help = "rfc 3339 start/end interval, the source's own when absent"
         )]
         t: Option<String>,
+    },
+    #[command(
+        about = "Cut a raster layer into segments of similar neighbouring pixels, those of Orfeo ToolBox's LargeScaleMeanShift, and write them as polygons with the pixel count and the mean and variance of each band, or as a COG of segment numbers. With --labels each segment gets a class, and the COG has the classes"
+    )]
+    Segment {
+        #[arg(help = "the layer TOML geoplumb-server reads")]
+        layers: PathBuf,
+        #[arg(help = "the layer to segment, a raster of continuous bands")]
+        layer: String,
+        #[arg(
+            long,
+            default_value_t = 5,
+            help = "how far in pixels a mean is taken around a pixel, OTB's spatialr"
+        )]
+        radius: u32,
+        #[arg(
+            long,
+            default_value_t = 15.0,
+            help = "how far apart in the units of the bands two pixels can be to share a mean, OTB's ranger"
+        )]
+        range: f64,
+        #[arg(
+            long,
+            default_value_t = 50,
+            help = "segments with fewer pixels are merged into the neighbour with the closest mean, OTB's minsize"
+        )]
+        min_size: u32,
+        #[arg(
+            long,
+            requires = "property",
+            help = "a layer of points or polygons with classes to train on, a geojson, gpkg, shapefile or csv source with no ops"
+        )]
+        labels: Option<String>,
+        #[arg(
+            long,
+            requires = "labels",
+            help = "the integer property of the label features with their class code"
+        )]
+        property: Option<String>,
+        #[arg(
+            long,
+            help = "rfc 3339 start/end interval, the source's own when absent"
+        )]
+        t: Option<String>,
+        #[arg(
+            short = 'o',
+            long = "output",
+            help = "a .tif, .geojson, .gpkg, .fgb, .parquet or .kml path"
+        )]
+        output: PathBuf,
     },
     #[command(
         about = "Print the size, bands, sample format, CRS, geotransform, compression, nodata and overviews of a COG, the same without compression and overviews for an AAIGrid, XYZ, ENVI, HFA, SRTMHGT or EHdr raster, the size, CRS, geotransform and bands of a VRT, or the layers, geometry type, feature count, extent, CRS and field types of a vector file or a PostGIS database"
@@ -447,6 +498,31 @@ async fn main() {
             accuracy_report(&layers, query)
                 .await
                 .map(|report| print!("{report}"))
+        }
+        Command::Segment {
+            layers,
+            layer,
+            radius,
+            range,
+            min_size,
+            labels,
+            property,
+            t,
+            output,
+        } => {
+            let query = SegmentQuery {
+                layer,
+                radius,
+                range,
+                min_size,
+                labels: labels
+                    .zip(property)
+                    .map(|(layer, property)| SegmentLabels { layer, property }),
+                t,
+            };
+            write_segments(&layers, query, &output)
+                .await
+                .map(|report| println!("{report}"))
         }
         // the postgres client in a PG: info blocks on a runtime of its own, which panics on a tokio worker thread
         Command::Info { file, x, y } => {

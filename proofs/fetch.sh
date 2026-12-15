@@ -42,6 +42,8 @@ done
 # esa worldcover 2021 v200, aws open data bucket esa-worldcover in eu-central-1
 fetch https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif \
   "$worldcover" 9d4d371430b1aaec777228df59616cb503a9b62fe192c1de855036c43b07e75d
+fetch https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N42E003_Map.tif \
+  "$crau_worldcover" 5e53545a20a2093b6f1939a79d530302601f536fbfdad3c29359784ce22c356d
 # natural earth 1:110m admin 0 countries at release v5.1.2 of the natural earth vector repository
 fetch https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson \
   "$countries" 6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f

@@ -27,6 +27,7 @@ pub mod labels;
 pub mod pca;
 pub mod random;
 pub mod resample;
+pub mod segmentation;
 pub mod solver;
 mod spill;
 pub mod tile;
