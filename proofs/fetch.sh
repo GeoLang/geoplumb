@@ -31,6 +31,14 @@ mkdir -p "$GEOPLUMB_PROOF_DATA"
 # copernicus glo-30 public, aws open data bucket copernicus-dem-30m
 fetch https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N46_00_E007_00_DEM/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif \
   "$dem" 426e3d1492d94e4f23d444843f852ff5be675da5c4c14e661b5642006864047d
+crau_dem_sha256=(
+  3fdd8d56c7d236389c7dffdd2bdd613d7dbff631410a9f5cdd7ddc9a19096b43
+  66e133cc87539928d41d495b6a06645d522923c39131a25cd721afb12b8052fc
+)
+for index in "${!crau_dems[@]}"; do
+  tile=$(basename "${crau_dems[$index]}" .tif)
+  fetch "https://copernicus-dem-30m.s3.amazonaws.com/$tile/$tile.tif" "${crau_dems[$index]}" "${crau_dem_sha256[$index]}"
+done
 # esa worldcover 2021 v200, aws open data bucket esa-worldcover in eu-central-1
 fetch https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif \
   "$worldcover" 9d4d371430b1aaec777228df59616cb503a9b62fe192c1de855036c43b07e75d

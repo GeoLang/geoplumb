@@ -89,8 +89,9 @@ overview:
         SPOT 6, 152 MB
 - [ ] A WorldView or QuickBird sensor product. No free one was found.
 
-Against OTB 10.0.0's `OrthoRectification` on the same products, after
-the GDAL proofs pass.
+Against OTB 10.0.0's `OrthoRectification`:
+
+- [x] The same ESA products, with the results in `docs/otb-lite-plan.md`.
 
 Thresholds, fixed before the first run: gdalwarp's grid, near values
 equal, bilinear values within 1e-6 of the range, nodata on the same

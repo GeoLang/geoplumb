@@ -1,6 +1,6 @@
 # proofs
 
-Scripts that compare the current geoplumb with GDAL on public data. [docs/gdal-parity.md](../docs/gdal-parity.md) holds the results.
+Scripts that compare the current geoplumb with GDAL and Orfeo ToolBox on public data. [docs/gdal-parity.md](../docs/gdal-parity.md) holds the results.
 
 Needs bash, curl, GDAL 3.12 or later with its Python bindings and numpy, and GNU time for `bench.sh`. The warp check in `cli.sh` passes against gdalwarp 3.13 and fails against 3.12, see the reprojection row of the parity table.
 
@@ -12,7 +12,9 @@ proofs/fetch.sh
 proofs/cutline.sh
 ```
 
-`fetch.sh` downloads Copernicus GLO-30 N46 E007, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, three NOAA OISST days, an ERA5 crop, Geofabrik's OpenStreetMap extract of Liechtenstein, the GPX and GML files `gpx-gml.sh` reads, two ArcGIS Server query responses `esrijson.sh` reads, GDAL's MapInfo test files `mapinfo.sh` reads, GDAL's RPC and sensor product test files and ESA's Pleiades Neo, SPOT 6 and Pleiades 1B samples `rpc-ortho.sh` reads, and 11 MB of GRIB2 messages from the NOAA and ECMWF buckets, fetched by byte range, about 1.05 GB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch. `netcdf4.sh` also reads one OISST file from NCEI over HTTP, and needs uv to run h5py. `grib.sh` and `rpc-ortho.sh` need a geoplumb built with `--features jp2`, since one GRIB field and the JPEG 2000 DIMAP products decode only through Grok.
+The scripts that compare with Orfeo ToolBox also need Orfeo ToolBox 10.0.0, with `OTB_DIR` set to the directory its binary package unpacks to.
+
+`fetch.sh` downloads Copernicus GLO-30 N46 E007, N43 E004 and N43 E005, ESA WorldCover 2021 N45E006, Natural Earth 1:110m countries and 1:10m states and provinces, three NOAA OISST days, an ERA5 crop, Geofabrik's OpenStreetMap extract of Liechtenstein, the GPX and GML files `gpx-gml.sh` reads, two ArcGIS Server query responses `esrijson.sh` reads, GDAL's MapInfo test files `mapinfo.sh` reads, GDAL's RPC and sensor product test files and ESA's Pleiades Neo, SPOT 6 and Pleiades 1B samples `rpc-ortho.sh` and `otb-ortho.sh` read, and 11 MB of GRIB2 messages from the NOAA and ECMWF buckets, fetched by byte range, about 1.1 GB, and checks each against the sha256 the published results were measured on. `sentinel2-median.sh` reads Earth Search over HTTP and needs no fetch. `netcdf4.sh` also reads one OISST file from NCEI over HTTP, and needs uv to run h5py. `grib.sh`, `rpc-ortho.sh` and `otb-ortho.sh` need a geoplumb built with `--features jp2`, since one GRIB field and the JPEG 2000 DIMAP products decode only through Grok.
 
 Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and ends with `PROOF PASS`, `PROOF FAIL` or `INCONCLUSIVE`. It exits 0 only on `PROOF PASS`. `INCONCLUSIVE` means an input did not have the property the comparison depends on, such as a GDAL file that is not striped.
 
@@ -24,6 +26,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `geotiff-write.sh` | `geoplumb run --format gtiff` and a ZSTD COG against `gdal_translate -co` with LZW, deflate, ZSTD, predictors 2 and 3, strips and tiles, both ways |
 | `image-write.sh` | `.png`, `.jpg` and `.webp` outputs against `gdal_translate -of PNG`, `JPEG` and `WEBP` |
 | `rpc-ortho.sh` | an `rpc` layer at a constant height and over Copernicus GLO-30 against `gdalwarp -rpc -et 0` with `-r near` and `-r bilinear`, on a synthetic scene over the Jungfrau in EPSG:4326 and UTM 32N, on gdalwarp's default grid and over the whole scene at two and four times its pixel size, then gdal's `byte_rpc.tif` with its RPCs in the tag, `_rpc.txt` and `.RPB`, and `unstable_rpc_with_dem_source.tif` over its DEM in EPSG:3857, gdal's sensor product test files as `cog`, `til` and `dimap` layers, md_dg_2's `<isd>` XML, a `.TIL` mosaic and the `dimap2` product under `PHR_SENSOR` and `PNEO_SENSOR` and as JPEG 2000, ESA's Pleiades Neo, SPOT 6 and Pleiades 1B sensor products as `dimap` layers, and `geoplumb info`'s rpc grid against `gdalwarp -rpc` with no options |
+| `otb-ortho.sh` | `dimap` layers against Orfeo ToolBox 10.0.0's `OrthoRectification` with interpolator `nn` and `linear` on ESA's Pleiades Neo, SPOT 6 and Pleiades 1B sensor products, at height 0 in EPSG:4326 and the multispectral ones over Copernicus GLO-30 in UTM 31N |
 | `export-cog.sh` | a categorical COG in UTM 32N against `gdalwarp -r near` and GDAL's COG validator |
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |

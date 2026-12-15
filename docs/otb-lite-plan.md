@@ -5,8 +5,8 @@ OTB lite is the optical part of Orfeo ToolBox 10.0.0 that takes a raw
 Pleiades, SPOT 6/7 or WorldView scene to a classified map: sensor
 orthorectification, reflectance, pansharpening, features and
 classification. Each part is proven against the OTB 10.0.0 application of
-the same name, and against GDAL where GDAL has one. OTB is not installed
-on the build machines yet, and the proofs need its binary package.
+the same name, and against GDAL where GDAL has one. The proofs
+need OTB's binary package, unpacked under `OTB_DIR`.
 
 geoplumb already covers OTB's `BandMath`, `RadiometricIndices` through
 band math, `Mosaic` without its colour balancing, `Superimpose` through
@@ -16,14 +16,19 @@ a random forest.
 
 ## Parts
 
-- [ ] Sensor orthorectification, as `OrthoRectification`. RPC over a DEM
-      and geoid as in `docs/rpc-ortho-plan.md`, then the metadata readers
-      that carry RPCs and the facts reflectance needs: DIMAP for Pleiades
-      and SPOT 6/7, the `.IMD` and `.RPB` of WorldView 2 and QuickBird.
-      The RPC readers are in `docs/sensor-products-plan.md`.
-      OTB's default interpolator is `bco`, bicubic, and its output grid
-      modes reduce to geoplumb's `suggested_warp_output` grid or a named
-      one. Largest part.
+- [x] Sensor orthorectification, as `OrthoRectification`. RPC over a DEM
+      and geoid as in `docs/rpc-ortho-plan.md`, with the readers in
+      `docs/sensor-products-plan.md`. Its output grid modes reduce to
+      geoplumb's `suggested_warp_output` grid or a named one. On ESA's
+      Pleiades Neo, SPOT 6 and Pleiades 1B products, at height 0 in
+      EPSG:4326 and over Copernicus GLO-30 in UTM 31N, 18 comparisons of
+      31 to 431 million values: every `nn` value is equal, and every
+      `linear` one is within 0.5 of OTB's float32, which geoplumb rounds
+      to the product's integers.
+      Both take the DEM's heights as ellipsoidal, so OTB's geoid is not
+      compared.
+- [ ] OTB's default interpolator, `bco`, which is bicubic, for `rpc`
+      layers.
 - [ ] Reflectance, as `OpticalCalibration` at level `toa`: digital numbers
       to top-of-atmosphere reflectance from the gains, biases, solar
       irradiance, sun elevation and acquisition date in the metadata, for
