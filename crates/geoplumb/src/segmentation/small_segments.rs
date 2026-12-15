@@ -91,8 +91,8 @@ pub(super) fn merge_small_segments(
     let mut sets = DisjointSets::new(sums.rows());
     let mut members: Vec<Vec<u32>> = vec![Vec::new(); sums.rows()];
     let mut by_size: Vec<Vec<u32>> = vec![Vec::new(); min_size as usize];
-    for segment in 1..sums.rows() {
-        if let Some(same_size) = by_size.get_mut(sums.pixels[segment] as usize) {
+    for (segment, pixels) in sums.pixels.iter().enumerate().skip(1) {
+        if let Some(same_size) = by_size.get_mut(*pixels as usize) {
             same_size.push(segment as u32);
         }
     }
