@@ -220,6 +220,8 @@ for dem, crs, resampling, column, row, coarsening in [
     (None, "EPSG:32633", "near", 75, 75, 4),
     ("whole_scene", "EPSG:4326", "bilinear", 400, 350, 2),
     ("whole_scene", "EPSG:4326", "bilinear", 200, 175, 4),
+    (None, "EPSG:32633", "cubic", 600, 700, 1),
+    ("whole_scene", "EPSG:4326", "cubic", 400, 350, 2),
 ]:
     grid = next(grid for grid in grids if grid["dem"] == dem and grid["crs"] == crs)
     resolution = float(grid["resolution"]) * coarsening

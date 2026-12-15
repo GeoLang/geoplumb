@@ -60,12 +60,13 @@ use geoplumb::elements::{
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
+use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 
 use config::{
     Config, DemInterpolationConfig, FaninConfig, InputConfig, LayerConfig, LayerShape, OpConfig,
-    PngEncoding, RpcConfig, SourceConfig,
+    PngEncoding, RpcConfig, RpcResamplingConfig, SourceConfig,
 };
 
 pub use export::ExportQuery;
@@ -850,6 +851,10 @@ fn add_source_node(
             format: scene.format,
             value_kinds: ValueKind::from(scene.value_kind).into(),
             nodata: scene.nodata,
+            continuous_kernel: match rpc.resampling {
+                Some(RpcResamplingConfig::Bilinear) | None => Kernel::Bilinear,
+                Some(RpcResamplingConfig::Cubic) => Kernel::Cubic,
+            },
             crs: match &rpc.crs {
                 Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
                 None => Crs::wgs84(),

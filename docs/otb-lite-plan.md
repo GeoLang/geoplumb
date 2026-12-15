@@ -27,8 +27,13 @@ a random forest.
       to the product's integers.
       Both take the DEM's heights as ellipsoidal, so OTB's geoid is not
       compared.
-- [ ] OTB's default interpolator, `bco`, which is bicubic, for `rpc`
-      layers.
+- [x] OTB's default interpolator, `bco`, which is bicubic, for `rpc`
+      layers, as `resampling = "cubic"`. On the same products and grids, 9
+      comparisons of 31 to 431 million values: every one is within 0.5 of
+      OTB's float32 clamped to uint16, which geoplumb rounds. At most 0.5%
+      of the values are left out, those within 3 output pixels of the
+      image's edge, where OTB repeats the edge pixels and geoplumb is
+      bilinear as gdalwarp is.
 - [ ] Reflectance, as `OpticalCalibration` at level `toa`: digital numbers
       to top-of-atmosphere reflectance from the gains, biases, solar
       irradiance, sun elevation and acquisition date in the metadata, for

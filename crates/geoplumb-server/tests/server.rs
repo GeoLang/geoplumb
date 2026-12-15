@@ -3932,6 +3932,11 @@ fn config_checks_the_rpc_dem_keys_and_layer() {
             r#"height = 100, height_scale = 2"#,
             "only with a dem",
         ),
+        (
+            r#"rpc = { height = 100"#,
+            r#"value_kind = "categorical", rpc = { height = 100, resampling = "cubic""#,
+            "nearest pixel",
+        ),
     ];
     for (from, to, expected) in refusals {
         let error = Config::parse(&text.replacen(from, to, 1)).unwrap_err();

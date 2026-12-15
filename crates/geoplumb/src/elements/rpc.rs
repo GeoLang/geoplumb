@@ -1165,6 +1165,7 @@ pub struct RpcSceneFile {
     pub format: SceneFormat,
     pub value_kinds: BandKinds,
     pub nodata: Option<f64>,
+    pub continuous_kernel: Kernel,
     pub crs: Crs,
 }
 
@@ -1172,6 +1173,7 @@ struct RpcScene {
     path: PathBuf,
     image: SceneImage,
     nodata: Option<f64>,
+    continuous_kernel: Kernel,
     dtype: Dtype,
     bands: u16,
     value_kinds: BandKinds,
@@ -1187,9 +1189,6 @@ struct WholeSceneWarp {
     overview_level: usize,
     kernel_scale: (f64, f64),
 }
-
-// bilinear kernels read the pixel beside the one under a point
-const SCENE_READ_MARGIN: f64 = 2.0;
 
 pub(crate) struct OpenedScene {
     pub(crate) image: SceneImage,
@@ -1260,7 +1259,11 @@ fn narrowed_with_partial_nodata(
         .into_iter()
         .map(|band| band.to_raster().into_owned())
         .collect();
-    let rounds_to_nodata = |value: f64| (value + 0.5).floor() == nodata;
+    let (lowest, highest) = dtype
+        .format()
+        .integer_range()
+        .expect("only integer bands have a nodata value");
+    let rounds_to_nodata = |value: f64| (value + 0.5).floor().clamp(lowest, highest) == nodata;
     for index in 0..rasters[0].data().len() {
         // gdal's GWKAvoidNoDataMultiBand moves values off the nodata only where every band rounds to it
         if rasters
@@ -1300,7 +1303,7 @@ impl RpcScene {
         if (0..usize::from(bands)).any(|band| file.value_kinds.band(band) == ValueKind::Peak) {
             return Err(in_file(
                 &file.path,
-                "is resampled bilinearly or by nearest pixel, and a peak band takes neither"
+                "is resampled by a kernel or by nearest pixel, and a peak band takes neither"
                     .to_string(),
             ));
         }
@@ -1354,6 +1357,7 @@ impl RpcScene {
             path: file.path,
             image,
             nodata: file.nodata,
+            continuous_kernel: file.continuous_kernel,
             dtype,
             bands,
             value_kinds: file.value_kinds,
@@ -1432,8 +1436,8 @@ impl RpcScene {
 
     fn identity(&self) -> String {
         format!(
-            "path={:?} nodata={:?} value_kinds={:?} crs={:?}",
-            self.path, self.nodata, self.value_kinds, self.crs
+            "path={:?} nodata={:?} continuous_kernel={:?} value_kinds={:?} crs={:?}",
+            self.path, self.nodata, self.continuous_kernel, self.value_kinds, self.crs
         )
     }
 
@@ -1540,7 +1544,12 @@ impl RpcScene {
             centres.extend(self.row_image_pixels(model, &points, heights)?);
         }
         let scene_level = self.image.levels()[level];
-        let window = SceneWindow::covering(&centres, scene_level.width, scene_level.height);
+        let (scale_x, scale_y) = warp.kernel_scale;
+        let window = SceneWindow::covering(
+            &centres,
+            self.continuous_kernel.reach(scale_x.min(scale_y)) + 1.0,
+            (scene_level.width, scene_level.height),
+        );
         let scene_bands = self.image.read_window(
             level,
             (window.first_column, window.first_row),
@@ -1570,7 +1579,7 @@ impl RpcScene {
             .flat_map(|(index, band)| {
                 let resampling = match self.value_kinds.band(index) {
                     ValueKind::Categorical => Resampling::Nearest,
-                    _ => Resampling::Kernel(Kernel::Bilinear),
+                    _ => Resampling::Kernel(self.continuous_kernel),
                 };
                 resampled_bands(
                     resampling,
@@ -1603,11 +1612,15 @@ struct SceneWindow {
 }
 
 impl SceneWindow {
-    fn covering(pixels: &[Option<(f64, f64)>], width: usize, height: usize) -> SceneWindow {
+    fn covering(
+        pixels: &[Option<(f64, f64)>],
+        margin: f64,
+        (width, height): (usize, usize),
+    ) -> SceneWindow {
         let covered = pixel_bounds(pixels);
         let span = |low: f64, high: f64, limit: usize| {
-            let first = (low - SCENE_READ_MARGIN).floor().clamp(0.0, limit as f64) as usize;
-            let end = (high + SCENE_READ_MARGIN).ceil().clamp(0.0, limit as f64) as usize;
+            let first = (low - margin).floor().clamp(0.0, limit as f64) as usize;
+            let end = (high + margin).ceil().clamp(0.0, limit as f64) as usize;
             match end > first {
                 true => (first, end - first),
                 false => (0, 1),
@@ -2460,15 +2473,18 @@ mod tests {
                 resolution: number(&warp["resolution"]),
                 time: None,
             };
-            let value_kind = match warp["resampling"].as_str().unwrap() {
-                "near" => ValueKind::Categorical,
-                _ => ValueKind::Continuous,
+            let (value_kind, continuous_kernel) = match warp["resampling"].as_str().unwrap() {
+                "near" => (ValueKind::Categorical, Kernel::Bilinear),
+                "bilinear" => (ValueKind::Continuous, Kernel::Bilinear),
+                "cubic" => (ValueKind::Continuous, Kernel::Cubic),
+                other => panic!("{other}"),
             };
             let file = RpcSceneFile {
                 path: scene.clone(),
                 format: SceneFormat::GeoTiff,
                 value_kinds: value_kind.into(),
                 nodata: None,
+                continuous_kernel,
                 crs: Crs::parse(warp["crs"].as_str().unwrap()).unwrap(),
             };
             let chunk = match warp["dem"].as_str() {
@@ -2548,6 +2564,64 @@ mod tests {
             narrowed_samples(vec![one_cell(0.2), one_cell(0.3)]),
             [[1], [1]]
         );
+        assert_eq!(
+            narrowed_samples(vec![one_cell(-4.0), one_cell(3.0)]),
+            [[0], [3]]
+        );
+        assert_eq!(
+            narrowed_samples(vec![one_cell(-4.0), one_cell(0.3)]),
+            [[1], [1]]
+        );
+    }
+
+    #[test]
+    fn a_window_past_the_last_overview_equals_its_part_of_a_larger_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.tif");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture");
+        fs::copy(fixtures.join("rpc_scene.tif"), &scene).unwrap();
+        fs::copy(
+            fixtures.join("md_dg.RPB"),
+            directory.path().join("scene.RPB"),
+        )
+        .unwrap();
+        for continuous_kernel in [Kernel::Bilinear, Kernel::Cubic] {
+            let file = RpcSceneFile {
+                path: scene.clone(),
+                format: SceneFormat::GeoTiff,
+                value_kinds: ValueKind::Continuous.into(),
+                nodata: None,
+                continuous_kernel,
+                crs: Crs::wgs84(),
+            };
+            let source = RpcSource::open(file, Some(0.0)).unwrap();
+            // rpc_scene.tif's last overview is at 9
+            let resolution = source.grid().base_resolution * 64.0;
+            let extent = source.extent().unwrap();
+            let (left, top) = (
+                extent.min_x + 8.0 * resolution,
+                extent.max_y - 8.0 * resolution,
+            );
+            let values = |first: usize, size: usize| {
+                let min_x = left + first as f64 * resolution;
+                let max_y = top - first as f64 * resolution;
+                let length = size as f64 * resolution;
+                let out = WindowReq {
+                    bbox: Bbox::new(min_x, max_y - length, min_x + length, max_y),
+                    resolution,
+                    time: None,
+                };
+                let chunk = block_on(source.read(&out)).unwrap();
+                let band = chunk.raster().unwrap().bands.band(0).unwrap().to_raster();
+                band.data().to_vec()
+            };
+            let larger = values(0, 8);
+            let part: Vec<f64> = (2..6)
+                .flat_map(|row| larger[row * 8 + 2..row * 8 + 6].to_vec())
+                .collect();
+            assert!(part.iter().all(|value| *value > 0.0), "{part:?}");
+            assert_eq!(values(2, 4), part, "{continuous_kernel:?}");
+        }
     }
 
     #[test]

@@ -4,34 +4,35 @@
 # the scene is worldcover n45e006 cut to the scene's ground and resampled to 3400 by 3248 pixels, with overviews at 3
 # and 9, given md_dg.RPB's coefficients with its ground, image and height scales doubled from the image size and its
 # offsets moved to 7.93 e 46.555 n, written through gdal's RPC metadata domain into the geotiff rpc tag. it runs as a
-# byte image declared categorical against -r near and as a float32 copy declared continuous against -r bilinear, each
-# at a constant height of 2400 m and over copernicus glo-30 n46 e007 with RPC_DEM_SRS=EPSG:4326+3855, in EPSG:4326 and
-# utm 32n. each runs on the layer's own grid against gdalwarp's default grid with -ovr NONE, and at two and four times
-# that pixel size over the whole scene with -te -tr and -ovr AUTO, the sizes geoplumb computes the layer at, where
-# both widen the kernel, reading the base level at two and the overview at 3 at four. gdalwarp warps each of these
-# outputs as one chunk, so its overview and kernel scale come from the whole scene as geoplumb's do.
-# gdal's own rpc test files run on the layer's own grid against -r near: byte_rpc.tif with its rpcs in the tiff tag, and
-# its pixels without the tag beside test_rpc.txt and beside md_dg.RPB, at height 0 in EPSG:4326, and
-# unstable_rpc_with_dem_source.tif over its DEM with RPC_DEM_MISSING_VALUE=0 in EPSG:3857, as gdal's warp tests run it.
-# geoplumb reads only square DEM pixels, so that DEM is resampled to its row height for both.
+# byte image declared categorical against -r near and as a float32 copy declared continuous against -r bilinear and,
+# with resampling = "cubic", -r cubic, each at a constant height of 2400 m and over copernicus glo-30 n46 e007 with
+# RPC_DEM_SRS=EPSG:4326+3855, in EPSG:4326 and utm 32n. each runs on the layer's own grid against gdalwarp's default
+# grid with -ovr NONE, and at two and four times that pixel size over the whole scene with -te -tr and -ovr AUTO, the
+# sizes geoplumb computes the layer at, where both widen the kernel, reading the base level at two and the overview at
+# 3 at four. gdalwarp warps each of these outputs as one chunk, so its overview and kernel scale come from the whole
+# scene as geoplumb's do. gdal's own rpc test files run on the layer's own grid against -r near: byte_rpc.tif with its
+# rpcs in the tiff tag, and its pixels without the tag beside test_rpc.txt and beside md_dg.RPB, at height 0 in
+# EPSG:4326, and unstable_rpc_with_dem_source.tif over its DEM with RPC_DEM_MISSING_VALUE=0 in EPSG:3857, as gdal's
+# warp tests run it. geoplumb reads only square DEM pixels, so that DEM is resampled to its row height for both.
 # gdal's sensor product test files run at height 0 in EPSG:4326 against -r near on the layer's own grid: md_dg_2.tif
 # beside its <isd> XML, testtil.til beside md_dg.RPB, and the dimap2 single component product with md_dg.RPB's values
 # written into its placeholder RPC file under PHR_SENSOR and PNEO_SENSOR, and under PHR_SENSOR with its tiles as
 # lossless JPEG 2000. the dimap ones also run at two and four times that pixel size, where both read the base level at
-# two and the mosaic overview at four, except the JPEG 2000 tiles, which are too small for overviews.
-# esa's pleiades neo, spot 6 and pleiades 1b sensor products, multispectral and panchromatic, each one JPEG 2000 file
-# or two in 2048 pixel codestream tiles with five overviews, run at height 0 in EPSG:4326 declared categorical against
-# -r near and continuous against -r bilinear, on the layer's own grid and at two and four times that pixel size, with
+# two and the mosaic overview at four, except the JPEG 2000 tiles, which are too small for overviews. esa's pleiades
+# neo, spot 6 and pleiades 1b sensor products, multispectral and panchromatic, each one JPEG 2000 file or two in 2048
+# pixel codestream tiles with five overviews, run at height 0 in EPSG:4326 declared categorical against -r near and
+# continuous against -r bilinear and -r cubic, on the layer's own grid and at two and four times that pixel size, with
 # gdalwarp's -wm 9000 so it warps each output as one chunk. at four times, where both read the overview at 2, gdalwarp
-# reads the product's pixels and JPEG 2000 overviews from a GeoTIFF copy, as gdal's DIMAP driver gives other pixels than
-# the JPEG 2000 overview of an image with an odd width or height.
-# geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0 or
-# a DIM's Center.H, on all fifteen scenes
+# reads the product's pixels and JPEG 2000 overviews from a GeoTIFF copy, as gdal's DIMAP driver gives other pixels
+# than the JPEG 2000 overview of an image with an odd width or height.
+# geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0 or a
+# DIM's Center.H, on all fifteen scenes
 # thresholds, fixed before the first run: gdalwarp's grid, the same size and each geotransform term within 1e-9 of a
-# pixel, the same cells valid, and on cells valid in both, near values equal and bilinear values within 1e-6 of the
-# scene's value range, which is equality on the integer outputs. added after the first run on esa's products: a bilinear
-# integer value may differ by 1 where gdalwarp's unrounded float64 value is within 1e-6 of a half, as the two round it
-# to different sides
+# pixel, the same cells valid, and on cells valid in both, near values equal and bilinear and cubic values within 1e-6
+# of the scene's value range, which is equality on the integer outputs. added after the first run on esa's products
+# and before the first cubic run: a bilinear or cubic integer value may differ by 1 where gdalwarp's unrounded float64
+# value is within 1e-6 of a half, as the two round it to different sides. widened to 1e-4 for cubic after its first run,
+# where one pleiades neo panchromatic value is 2.5e-6 from a half and the two differ by up to 4.1e-5 before rounding
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -285,22 +286,28 @@ assert all(copied[key].strip() == value.strip() for key, value in rpc.items()), 
 EOF
 }
 
+# sets the value kind and rpc keys of a layer that gdalwarp's -r method is compared with
+layer_resampling() {
+  case $1 in
+    near) kind=categorical resampling="" ;;
+    bilinear) kind=continuous resampling="" ;;
+    cubic) kind=continuous resampling=', resampling = "cubic"' ;;
+  esac
+}
+
 for entry in "${esa_dimaps[@]}"; do
   IFS='|' read -r product image <<<"$entry"
   copy_with_overviews "$image" "$work/$product.copy.tif" || { echo "FAIL: copying $product"; exit 1; }
   "$geoplumb" info "$image" >"$work/$product.info.txt" || { echo "FAIL: geoplumb info on $product"; exit 1; }
   gdalwarp -q -rpc -et 0 -of VRT "$image" "$work/$product.default.vrt" \
     || { echo "FAIL: gdalwarp $product to the default grid"; exit 1; }
-  for kind in categorical continuous; do
-    case $kind in
-      categorical) method=near ;;
-      continuous) method=bilinear ;;
-    esac
+  for method in near bilinear cubic; do
+    layer_resampling "$method"
     name=$product.$method
     cat >"$work/$name.toml" <<TOML
 [[layer]]
 name = "scene"
-source = { kind = "dimap", path = "$image", value_kind = "$kind", nodata = 0, rpc = { height = 0, crs = "EPSG:4326" } }
+source = { kind = "dimap", path = "$image", value_kind = "$kind", nodata = 0, rpc = { height = 0, crs = "EPSG:4326"$resampling } }
 TOML
     "$geoplumb" run "$work/$name.toml" scene -o "$work/$name.native.run.tif" >"$work/$name.log" 2>&1 \
       || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
@@ -328,13 +335,15 @@ TOML
   done
 done
 
-# name, image, value kind, gdalwarp resampling
-images="landcover landcover categorical near
-float landcover_float continuous bilinear"
+# name, image, gdalwarp resampling
+images="landcover landcover near
+float landcover_float bilinear
+float_cubic landcover_float cubic"
 # name, crs
 crss="geographic EPSG:4326
 utm EPSG:32632"
-while read -r image file kind method; do
+while read -r image file method; do
+  layer_resampling "$method"
   while read -r place crs; do
     cat >"$work/$image.$place.toml" <<TOML
 [[layer]]
@@ -343,11 +352,11 @@ source = { kind = "cog", path = "$dem" }
 
 [[layer]]
 name = "constant"
-source = { kind = "cog", path = "$work/$file.tif", value_kind = "$kind", nodata = 0, rpc = { height = 2400, crs = "$crs" } }
+source = { kind = "cog", path = "$work/$file.tif", value_kind = "$kind", nodata = 0, rpc = { height = 2400, crs = "$crs"$resampling } }
 
 [[layer]]
 name = "terrain"
-source = { kind = "cog", path = "$work/$file.tif", value_kind = "$kind", nodata = 0, rpc = { dem = "dem", dem_crs = "EPSG:4326+3855", crs = "$crs" } }
+source = { kind = "cog", path = "$work/$file.tif", value_kind = "$kind", nodata = 0, rpc = { dem = "dem", dem_crs = "EPSG:4326+3855", crs = "$crs"$resampling } }
 TOML
     for heights in constant terrain; do
       case $heights in
@@ -456,10 +465,11 @@ for entry in sys.argv[2:]:
     tolerance = 0.0 if method == "near" else 1e-6 * scene_range
     outside = int((difference > tolerance).sum())
     ties = 0
-    if outside and method == "bilinear" and (work / f"{name}.gdal.command").exists():
+    if outside and method != "near" and (work / f"{name}.gdal.command").exists():
         unrounded = unrounded_values(name)[both]
         from_half = numpy.abs(unrounded - numpy.floor(unrounded) - 0.5)
-        ties = int(((difference == 1) & (from_half <= 1e-6)).sum())
+        tie_distance = 1e-4 if method == "cubic" else 1e-6
+        ties = int(((difference == 1) & (from_half <= tie_distance)).sum())
         outside -= ties
     largest = float(difference.max()) if difference.size else float("nan")
     if validity_differs:

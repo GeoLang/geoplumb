@@ -407,6 +407,14 @@ pub struct RpcConfig {
     pub dem_missing_value: Option<f64>,
     pub height: Option<f64>,
     pub height_scale: Option<f64>,
+    pub resampling: Option<RpcResamplingConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RpcResamplingConfig {
+    Bilinear,
+    Cubic,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -418,7 +426,12 @@ pub enum DemInterpolationConfig {
 }
 
 impl RpcConfig {
-    fn check(&self) -> Result<(), String> {
+    fn check(&self, value_kind: ValueKindConfig) -> Result<(), String> {
+        if self.resampling.is_some() && matches!(value_kind, ValueKindConfig::Categorical) {
+            return Err(
+                "rpc sets resampling, and categorical bands are resampled by nearest pixel".into(),
+            );
+        }
         let dem_keys = [
             ("dem_crs", self.dem_crs.is_some()),
             ("dem_interpolation", self.dem_interpolation.is_some()),
@@ -1210,9 +1223,17 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         } => {
             return Err("an rpc cog is not polled, its grid is fixed at startup".into());
         }
-        SourceConfig::Cog { rpc: Some(rpc), .. }
-        | SourceConfig::Dimap { rpc, .. }
-        | SourceConfig::Til { rpc, .. } => rpc.check()?,
+        SourceConfig::Cog {
+            rpc: Some(rpc),
+            value_kind,
+            ..
+        }
+        | SourceConfig::Dimap {
+            rpc, value_kind, ..
+        }
+        | SourceConfig::Til {
+            rpc, value_kind, ..
+        } => rpc.check(*value_kind)?,
         SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
             return Err("the las source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"

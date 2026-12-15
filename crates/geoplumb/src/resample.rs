@@ -83,6 +83,10 @@ impl Kernel {
         }
     }
 
+    pub(crate) fn reach(self, scale: f64) -> f64 {
+        (self.radius() / scale.min(1.0)).ceil()
+    }
+
     fn weight(self, x: f64) -> f64 {
         let distance = x.abs();
         match self {
@@ -192,12 +196,8 @@ fn cubic_value(cells: &Raster, (x, y): (f64, f64)) -> Option<f64> {
 fn axis_weights(kernel: Kernel, scale: f64, position: f64, weights: &mut Vec<f64>) -> i64 {
     let cell = (position - 0.5).floor();
     let offset = position - 0.5 - cell;
-    let (reach, step) = if scale < 1.0 {
-        ((kernel.radius() / scale).ceil(), scale)
-    } else {
-        (kernel.radius(), 1.0)
-    };
-    let reach = reach as i64;
+    let step = scale.min(1.0);
+    let reach = kernel.reach(scale) as i64;
     weights.clear();
     weights.extend((-reach..=reach).map(|i| kernel.weight((i as f64 - offset) * step)));
     cell as i64 - reach

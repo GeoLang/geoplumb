@@ -2,13 +2,16 @@
 # usage: GEOPLUMB_BIN=<geoplumb built with --features jp2> GEOPLUMB_PROOF_DATA=<directory> OTB_DIR=<directory> proofs/otb-ortho.sh
 # dimap layers against orfeo toolbox 10.0.0's OrthoRectification on esa's pleiades neo, spot 6 and pleiades 1b sensor
 # products, multispectral and panchromatic. each runs on the layer's own grid with interpolator nn against a layer
-# declared categorical and linear against one declared continuous, at height 0 in EPSG:4326, and the multispectral ones
-# also in utm 31n over copernicus glo-30 n43 e004 and e005, its heights taken as ellipsoidal by both.
-# OrthoRectification computes the rpc model on a grid of opt.gridspacing and interpolates between its nodes, 4 m apart by
-# default, so the spacing is set to the output pixel. it has no nodata value, so the layers are given none, and both
-# write 0 outside the image. OrthoRectification writes float32, and geoplumb rounds to the product's uint16.
-# thresholds, fixed before the first run of this script: the same size, every nn value equal, and every linear value
-# within 0.51 of OrthoRectification's, half for the rounding and 0.01 for float32
+# declared categorical, linear against one declared continuous and bco against one with resampling = "cubic", at
+# height 0 in EPSG:4326, and the multispectral ones also in utm 31n over copernicus glo-30 n43 e004 and e005, its
+# heights taken as ellipsoidal by both. OrthoRectification computes the rpc model on a grid of opt.gridspacing and
+# interpolates between its nodes, 4 m apart by default, so the spacing is set to the output pixel. it has no nodata
+# value, so the layers are given none, and both write 0 outside the image. OrthoRectification writes float32, and
+# geoplumb rounds to the product's uint16. thresholds, fixed before the first run of this script: the same size, every
+# nn value equal, and every linear value within 0.51 of OrthoRectification's, half for the rounding and 0.01 for
+# float32. fixed before the first bco run: every bco value within 0.51 of OrthoRectification's clamped to uint16,
+# where the 7 by 7 output pixels around it are all inside the image, which leaves out at most 1 in 100. bco repeats
+# the image's edge pixels, and geoplumb is bilinear there as gdalwarp is
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -31,20 +34,21 @@ for entry in "${esa_dimaps[@]}"; do
   for height in $heights; do
     case $height in
       constant)
-        rpc='{ height = 0, crs = "EPSG:4326" }'
+        rpc='height = 0, crs = "EPSG:4326"'
         epsg=4326
         elevation=(-elev.default 0)
         ;;
       terrain)
-        rpc='{ dem = "dem", dem_crs = "EPSG:4979", crs = "EPSG:32631" }'
+        rpc='dem = "dem", dem_crs = "EPSG:4979", crs = "EPSG:32631"'
         epsg=32631
         elevation=(-elev.dem "$work/dem")
         ;;
     esac
-    for interpolator in nn linear; do
+    for interpolator in nn linear bco; do
       case $interpolator in
-        nn) kind=categorical ;;
-        linear) kind=continuous ;;
+        nn) kind=categorical resampling="" ;;
+        linear) kind=continuous resampling="" ;;
+        bco) kind=continuous resampling=', resampling = "cubic"' ;;
       esac
       name=$product.$height.$interpolator
       cat >"$work/$name.toml" <<TOML
@@ -54,7 +58,7 @@ source = { kind = "cog", path = "$work/dem/crau.tif" }
 
 [[layer]]
 name = "scene"
-source = { kind = "dimap", path = "$image", value_kind = "$kind", rpc = $rpc }
+source = { kind = "dimap", path = "$image", value_kind = "$kind", rpc = { $rpc$resampling } }
 TOML
       "$geoplumb" run "$work/$name.toml" scene -o "$work/$name.run.tif" >"$work/$name.log" 2>&1 \
         || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
@@ -79,6 +83,15 @@ from osgeo import gdal
 gdal.UseExceptions()
 work = Path(sys.argv[1])
 failures = []
+
+
+def near_the_image_edge(values):
+    absent = numpy.pad(values == 0, 3, constant_values=True)
+    for axis in (0, 1):
+        absent = numpy.lib.stride_tricks.sliding_window_view(absent, 7, axis=axis).any(axis=-1)
+    return absent
+
+
 for name in sys.argv[2:]:
     ours_dataset, theirs_dataset = (gdal.Open(str(work / f"{name}.{tool}.tif")) for tool in ("run", "otb"))
     size = (ours_dataset.RasterXSize, ours_dataset.RasterYSize, ours_dataset.RasterCount)
@@ -88,18 +101,23 @@ for name in sys.argv[2:]:
         print(f"RESULT {name}: size differs FAIL")
         continue
     tolerance = 0.0 if name.endswith(".nn") else 0.51
-    outside, largest, imaged = 0, 0.0, 0
+    outside, largest, imaged, edge = 0, 0.0, 0, 0
     for band in range(1, size[2] + 1):
         ours = ours_dataset.GetRasterBand(band).ReadAsArray().astype(float)
         theirs = theirs_dataset.GetRasterBand(band).ReadAsArray().astype(float)
         difference = numpy.abs(ours - theirs)
+        if name.endswith(".bco"):
+            difference = numpy.abs(ours - theirs.clip(0, 65535))
+            left_out = near_the_image_edge(theirs)
+            difference[left_out] = 0
+            edge += int((left_out & (theirs != 0)).sum())
         outside += int((difference > tolerance).sum())
         largest = max(largest, float(difference.max()))
         imaged += int((theirs != 0).sum())
-    passed = outside == 0 and imaged > 0
+    passed = outside == 0 and imaged > 0 and edge <= imaged / 100
     if not passed:
-        failures.append(f"{name}: {outside} values differ by more than {tolerance}, {imaged} are not 0")
-    print(f"RESULT {name}: {size[0]}x{size[1]}x{size[2]}, {imaged} values not 0, {outside} past {tolerance}, "
+        failures.append(f"{name}: {outside} values differ by more than {tolerance}, {imaged} are not 0, {edge} of them at the edge")
+    print(f"RESULT {name}: {size[0]}x{size[1]}x{size[2]}, {imaged} values not 0, {edge} left out at the edge, {outside} past {tolerance}, "
           f"largest difference {largest:.4g} {'PASS' if passed else 'FAIL'}")
 
 for failure in failures:

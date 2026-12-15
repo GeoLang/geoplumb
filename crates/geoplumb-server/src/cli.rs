@@ -11,6 +11,7 @@ use geoplumb::elements::write_geoparquet;
 use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
 use geoplumb::encode::png_overview;
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
+use geoplumb::resample::Kernel;
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, Source, TimeInterval, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
@@ -580,6 +581,7 @@ fn wgs84_rpc_source(path: &Path, format: SceneFormat) -> Result<RpcSource, Strin
         format,
         value_kinds: ValueKind::Continuous.into(),
         nodata: None,
+        continuous_kernel: Kernel::Bilinear,
         crs: Crs::wgs84(),
     };
     // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326
