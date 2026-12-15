@@ -18,6 +18,11 @@ pub(crate) enum TileReader {
 }
 
 impl TileReader {
+    fn of_tiff(reader: CogReader<File>) -> TileReader {
+        // CogReader reverses the rows of a south-up file, and RPCs give the row in the file
+        TileReader::GeoTiff(reader.with_geotransform([0.0, 1.0, 0.0, 0.0, 0.0, -1.0]))
+    }
+
     pub(crate) fn open(path: &Path) -> Result<TileReader> {
         let jpeg_2000 = path
             .extension()
@@ -33,7 +38,7 @@ impl TileReader {
                 path,
                 "is JPEG 2000, which needs a geoplumb built with --features jp2".to_string(),
             )),
-            false => Ok(TileReader::GeoTiff(open_local_tiff(path)?.0)),
+            false => Ok(TileReader::of_tiff(open_local_tiff(path)?.0)),
         }
     }
 
@@ -137,7 +142,7 @@ pub struct SceneImage {
 impl SceneImage {
     pub(crate) fn single(path: PathBuf, reader: CogReader<File>) -> Result<SceneImage> {
         let bands = band_count(&reader)?;
-        let reader = TileReader::GeoTiff(reader);
+        let reader = TileReader::of_tiff(reader);
         let levels = reader.levels();
         let LevelSize { width, height } = levels[0];
         Ok(SceneImage {
@@ -307,5 +312,28 @@ impl SceneImage {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn south_up_files_are_read_in_stored_row_order() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture/rpc_scene.tif");
+        let pixels = |row_step: f64| {
+            let reader = open_local_tiff(&path).unwrap().0;
+            let reader = reader.with_geotransform([0.0, 1.0, 0.0, 0.0, 0.0, row_step]);
+            let image = SceneImage::single(path.clone(), reader).unwrap();
+            let bands = image.read_window(0, (100, 200), (6, 4), None).unwrap();
+            bands[0].to_raster().data().to_vec()
+        };
+        let stored: Vec<f64> = (0..24)
+            .map(|index| ((100 + index % 6) * 3 + (200 + index / 6) * 5) % 251)
+            .map(f64::from)
+            .collect();
+        assert_eq!(pixels(1.0), stored);
+        assert_eq!(pixels(-1.0), stored);
     }
 }
