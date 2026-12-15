@@ -37,9 +37,15 @@ fn raster_to_features(value_kind: ValueKind) -> Constraint {
     }
 }
 
-// flipping the sign bit makes the u64 ids sort like the i64 indices
-fn ordered_feature_id(index: i64) -> u64 {
-    (index as u64) ^ (1 << 63)
+fn ordered_feature_id(index: i64) -> Result<u64> {
+    // geopackage fids are signed, and zonal labels and javascript map clients read ids as f64, exact up to 2^53
+    const ID_OF_ZERO: i64 = 1 << 52;
+    if index.unsigned_abs() > ID_OF_ZERO.unsigned_abs() {
+        return Err(Error::Source(format!(
+            "a contour level index or class code of {index} is past 2^52 and has no feature id"
+        )));
+    }
+    Ok((ID_OF_ZERO + index) as u64)
 }
 
 struct TileAxis {
@@ -162,13 +168,13 @@ impl Transform for Contours {
             .filter_map(|(index, (elevation, lines))| {
                 let lines = FeatureGeometry::MultiLineString(MultiLineString::new(lines));
                 let geometry = clip_geometry(&lines, &out.bbox).into_iter().next()?;
-                Some(VectorFeature {
-                    id: ordered_feature_id(index),
+                Some(ordered_feature_id(index).map(|id| VectorFeature {
+                    id,
                     geometry,
                     properties: HashMap::from([("elevation".to_string(), Value::from(elevation))]),
-                })
+                }))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Vector(VectorChunk::new(
             features,
             out.bbox,
@@ -248,12 +254,14 @@ impl Transform for Polygonize {
         }
         let features = classes
             .into_iter()
-            .map(|(code, polygons)| VectorFeature {
-                id: ordered_feature_id(code),
-                geometry: FeatureGeometry::MultiPolygon(MultiPolygon::new(polygons)),
-                properties: HashMap::from([("value".to_string(), Value::from(code))]),
+            .map(|(code, polygons)| {
+                Ok(VectorFeature {
+                    id: ordered_feature_id(code)?,
+                    geometry: FeatureGeometry::MultiPolygon(MultiPolygon::new(polygons)),
+                    properties: HashMap::from([("value".to_string(), Value::from(code))]),
+                })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Vector(VectorChunk::new(
             features,
             out.bbox,

@@ -7,7 +7,7 @@ use geoplumb::caps::{
     BandKinds, CapsPattern, CapsSet, Constraint, RasterPattern, SetField, ValueKind,
 };
 use geoplumb::element::{Source, Transform};
-use geoplumb::elements::{Contours, Polygonize, RasterSrc, Viewshed};
+use geoplumb::elements::{Contours, GpkgSrc, Polygonize, RasterSrc, Viewshed, write_geopackage};
 use geoplumb::window::{ChunkKey, GridSpec};
 use geoplumb::{
     Bbox, Chunk, Crs, DirtyArea, Engine, Graph, NodeId, RasterChunk, VectorChunk, WindowReq,
@@ -590,6 +590,64 @@ async fn polygonize_refuses_a_fractional_class_code() {
         .await
         .expect_err("polygonize took a class code of 2.5");
     assert!(err.to_string().contains("integer class codes"), "{err}");
+}
+
+async fn values_read_back_from_a_geopackage(
+    property: &str,
+    src: RasterSrc,
+    columns: usize,
+    element: Box<dyn Transform>,
+) -> Vec<f64> {
+    let bbox = window(CELL, 0, 0, columns, 8);
+    let (engine, node) = engine_over(src, None, element);
+    let features = pull(&engine, node, bbox, CELL)
+        .await
+        .into_vector()
+        .unwrap()
+        .dissolve()
+        .features;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("features.gpkg");
+    write_geopackage(&path, "features", &features, &Crs::wgs84()).unwrap();
+
+    let written = GpkgSrc::open(&path, Some("features"), None).unwrap();
+    let request = WindowReq {
+        bbox,
+        resolution: written.grid().base_resolution,
+        time: None,
+    };
+    let mut rows = written
+        .read(&request)
+        .await
+        .unwrap()
+        .into_vector()
+        .unwrap()
+        .features;
+    rows.sort_by_key(|row| row.id);
+    rows.iter()
+        .map(|row| row.properties[property].as_f64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn contours_and_polygons_below_and_above_zero_write_to_a_geopackage_in_order() {
+    let step = |column: usize, _: usize| (column / 4) as f64 - 1.0;
+    let elevations = values_read_back_from_a_geopackage(
+        "elevation",
+        source(CELL, 16, 8, ValueKind::Continuous, step),
+        16,
+        Box::new(Contours::new(1.0, 0.5)),
+    )
+    .await;
+    assert_eq!(elevations, [-0.5, 0.5, 1.5]);
+    let codes = values_read_back_from_a_geopackage(
+        "value",
+        source(CELL, 12, 8, ValueKind::Categorical, step),
+        12,
+        Box::new(Polygonize::default()),
+    )
+    .await;
+    assert_eq!(codes, [-1.0, 0.0, 1.0]);
 }
 
 const WALL_COLUMN: usize = 30;
