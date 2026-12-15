@@ -19,11 +19,15 @@
 # written into its placeholder RPC file under PHR_SENSOR and PNEO_SENSOR, and under PHR_SENSOR with its tiles as
 # lossless JPEG 2000. the dimap ones also run at two and four times that pixel size, where both read the base level at
 # two and the mosaic overview at four, except the JPEG 2000 tiles, which are too small for overviews.
+# esa's pleiades neo, spot 6 and pleiades 1b sensor products, multispectral and panchromatic, each one JPEG 2000 file
+# or two in 2048 pixel codestream tiles with five overviews, run at height 0 in EPSG:4326 declared categorical against
+# -r near and continuous against -r bilinear, on the layer's own grid and at two and four times that pixel size, with
+# gdalwarp's -wm 9000 so it warps each output as one chunk.
 # geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0 or
-# a DIM's Center.H, on all nine scenes
+# a DIM's Center.H, on all fifteen scenes
 # thresholds, fixed before the first run: gdalwarp's grid, the same size and each geotransform term within 1e-9 of a
 # pixel, the same cells valid, and on cells valid in both, near values equal and bilinear values within 1e-6 of the
-# scene's value range
+# scene's value range, which is equality on the integer outputs
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -31,7 +35,8 @@ geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build -
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 require_inputs "$dem" "$worldcover" "$gdal_rpc_byte" "$gdal_rpc_text" "$gdal_rpc_unstable" "$gdal_rpc_unstable_dem" \
-  "$gdal_rpc_isd" "${gdal_dimap_files[@]/#/$gdal_dimap/}" "${gdal_til_files[@]/#/$gdal_til/}"
+  "$gdal_rpc_isd" "${gdal_dimap_files[@]/#/$gdal_dimap/}" "${gdal_til_files[@]/#/$gdal_til/}" \
+  "${esa_dimaps[@]#*|}"
 
 python3 -I - "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg.RPB" "$worldcover" "$work" <<'EOF' \
   || { echo "FAIL: writing the scene"; exit 1; }
@@ -241,6 +246,40 @@ TOML
   done
 done <<<"$products"
 
+for entry in "${esa_dimaps[@]}"; do
+  IFS='|' read -r product image <<<"$entry"
+  "$geoplumb" info "$image" >"$work/$product.info.txt" || { echo "FAIL: geoplumb info on $product"; exit 1; }
+  gdalwarp -q -rpc -et 0 -of VRT "$image" "$work/$product.default.vrt" \
+    || { echo "FAIL: gdalwarp $product to the default grid"; exit 1; }
+  for kind in categorical continuous; do
+    case $kind in
+      categorical) method=near ;;
+      continuous) method=bilinear ;;
+    esac
+    name=$product.$method
+    cat >"$work/$name.toml" <<TOML
+[[layer]]
+name = "scene"
+source = { kind = "dimap", path = "$image", value_kind = "$kind", nodata = 0, rpc = { height = 0, crs = "EPSG:4326" } }
+TOML
+    "$geoplumb" run "$work/$name.toml" scene -o "$work/$name.native.run.tif" >"$work/$name.log" 2>&1 \
+      || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
+    gdalwarp -q -rpc -to RPC_HEIGHT=0 -r "$method" -et 0 -ovr NONE -wm 9000 -srcnodata 0 -dstnodata 0 "$image" \
+      "$work/$name.native.gdal.tif" || { echo "FAIL: gdalwarp on $name"; exit 1; }
+    names="$names $name.native:$method"
+    for coarsening in 2 4; do
+      read -r bbox pixel < <(coarse_grid "$work/$name.native.run.tif" "$coarsening")
+      "$geoplumb" run "$work/$name.toml" scene --bbox "$bbox" --crs EPSG:4326 --resolution "$pixel" \
+        -o "$work/$name.coarse$coarsening.run.tif" >"$work/$name.log" 2>&1 \
+        || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name at $pixel"; exit 1; }
+      gdalwarp -q -rpc -to RPC_HEIGHT=0 -te ${bbox//,/ } -tr "$pixel" "$pixel" -r "$method" -et 0 -ovr AUTO -wm 9000 \
+        -srcnodata 0 -dstnodata 0 "$image" "$work/$name.coarse$coarsening.gdal.tif" \
+        || { echo "FAIL: gdalwarp on $name at $pixel"; exit 1; }
+      names="$names $name.coarse$coarsening:$method"
+    done
+  done
+done
+
 # name, image, value kind, gdalwarp resampling
 images="landcover landcover categorical near
 float landcover_float continuous bilinear"
@@ -304,7 +343,7 @@ scene_range = float(scene[scene != 0].max() - scene[scene != 0].min())
 
 def valid_cells(dataset):
     band = dataset.GetRasterBand(1)
-    values = band.ReadAsArray().astype(float)
+    values = dataset.ReadAsArray().astype(float)
     nodata = band.GetNoDataValue()
     valid = numpy.isfinite(values)
     if nodata is not None:

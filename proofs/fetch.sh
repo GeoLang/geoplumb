@@ -158,6 +158,19 @@ for index in "${!gdal_til_files[@]}"; do
   file=${gdal_til_files[$index]}
   fetch "$gdal_autotest/gdrivers/data/til/$file" "$gdal_til/$file" "${til_sha256[$index]}"
 done
+esa_samples=https://earth.esa.int/eogateway/ftp/missions/sample-data/third-party-missions
+for entry in \
+  "pleiades-neo/WO_000194880_1_1_SAL24178541-1_ACQ_PNEO4_03432708887687.zip|$esa_pneo|01b9790211d36350defbf067ba44e8c9bfb6236e474fbcdcdd6faeb7f92a5d0b" \
+  "spot-6/LaCrauFrance_SO24012490-2-01_DS_SPOT6_202404211020526_FR1_FR1_FR1_FR1_E005N44_01263.zip|$esa_spot6|d04044afbaf2c2b699ae61501f4a273a7e0d8f6566f745cccde30f67df0f32b4" \
+  "pleiades/Polygon1_SO24012539-2-01_DS_PHR1B_202404231033373_FR1_PX_E005N43_0118_03298.zip|$esa_phr1b|bdaa5972b49873ff276e944154f93f25f1463016356d4c9abaed7bf7970ba430"; do
+  IFS='|' read -r file directory sha256 <<<"$entry"
+  fetch "$esa_samples/$file" "$directory.zip" "$sha256"
+  if [ ! -d "$directory" ]; then
+    rm -rf "$directory.part"
+    unzip -q "$directory.zip" -d "$directory.part"
+    mv "$directory.part" "$directory"
+  fi
+done
 # grib2 from the noaa and ecmwf open data buckets on aws: hrrr 2 m temperature and composite reflectivity, hrrr alaska
 # 2 m temperature, gfs and gfs surface flux soil moisture and 2 m temperature, ecmwf 2 m temperature and snow depth
 hrrr=https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261210
