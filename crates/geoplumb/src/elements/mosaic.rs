@@ -6,12 +6,13 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Fanin, FaninInput};
 use crate::error::Result;
 use crate::resample::{nearest_index, peak_index, sample_point};
-use crate::window::WindowReq;
+use crate::window::{Bbox, WindowReq};
 use terrano_core::{Raster, TypedBand};
 
 #[derive(Default)]
 pub struct Mosaic {
     value_kinds: Option<BandKinds>,
+    input_extents: Vec<Option<Bbox>>,
 }
 
 impl Fanin for Mosaic {
@@ -23,13 +24,18 @@ impl Fanin for Mosaic {
         Constraint::Identity(CapsSet::any_raster())
     }
 
-    fn configure(&mut self, _inputs: &[FaninInput], output: &Caps) -> Result<()> {
+    fn configure(&mut self, inputs: &[FaninInput], output: &Caps) -> Result<()> {
+        self.input_extents = inputs.iter().map(|input| input.extent).collect();
         self.value_kinds = Some(output.raster().value_kinds.clone());
         Ok(())
     }
 
     fn compute(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
-        let inputs: Vec<&RasterChunk> = inputs.iter().map(Chunk::raster).collect::<Result<_>>()?;
+        let inputs: Vec<Cow<'_, RasterChunk>> = inputs
+            .iter()
+            .zip(&self.input_extents)
+            .map(|(input, extent)| Ok(input.raster()?.cropped_to_extent(*extent)))
+            .collect::<Result<_>>()?;
         let value_kinds = self.value_kinds.as_ref().expect("configured");
         let res = out.resolution;
         let cols = (out.bbox.width() / res).round() as usize;

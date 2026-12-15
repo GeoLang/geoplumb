@@ -98,6 +98,7 @@ pub fn overview_levels(cols: usize, rows: usize) -> u32 {
 
 fn tile_from_chunk(
     chunk: &RasterChunk,
+    extent: Option<Bbox>,
     tile: &ExportGrid,
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
@@ -122,7 +123,7 @@ fn tile_from_chunk(
         ));
     }
     Ok(resample_to_grid(
-        chunk,
+        &chunk.cropped_to_extent(extent),
         &bbox,
         tile.cols,
         tile.rows,
@@ -244,7 +245,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
                 && (chunk.resolution / strip_grid.pixel_size - 1.0).abs() < 1e-9;
             let exact = match on_strip_grid {
                 true => chunk,
-                false => tile_from_chunk(&chunk, &strip_grid, value_kinds)?,
+                false => tile_from_chunk(&chunk, engine.extent(node), &strip_grid, value_kinds)?,
             };
             let valid = exact.bands.mask().map(|mask| {
                 let mask = mask.to_raster();
@@ -363,7 +364,12 @@ pub async fn encoded_image(
         time,
     };
     let pulled = engine.pull(node, request).await?;
-    let chunk = tile_from_chunk(pulled.raster()?, &grid, &caps.value_kinds)?;
+    let chunk = tile_from_chunk(
+        pulled.raster()?,
+        engine.extent(node),
+        &grid,
+        &caps.value_kinds,
+    )?;
     let image = match format {
         ImageFormat::Png => png_image(&chunk, engine.palette(node))?,
         ImageFormat::Jpeg => jpeg_image(&chunk)?,

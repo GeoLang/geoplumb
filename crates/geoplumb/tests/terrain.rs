@@ -1,5 +1,7 @@
 use geoplumb::caps::ValueKind;
-use geoplumb::elements::{Aspect, RasterSrc, RuggednessAlgorithm, TerrainIndex, gdaldem_aspect};
+use geoplumb::elements::{
+    Aspect, RasterSrc, RuggednessAlgorithm, TerrainIndex, TerrainIndexBand, gdaldem_aspect,
+};
 use geoplumb::{Bbox, Crs, Engine, Graph, Transform, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
@@ -81,7 +83,7 @@ async fn pull(source: RasterSrc, transform: Box<dyn Transform>, bbox: Bbox) -> R
 }
 
 async fn pull_aspect(source: RasterSrc) -> Vec<f64> {
-    let band = pull(source, Box::new(Aspect), test_window()).await;
+    let band = pull(source, Box::new(Aspect::default()), test_window()).await;
     assert_eq!((band.width(), band.height()), (COLS, ROWS));
     band.data().to_vec()
 }
@@ -146,7 +148,12 @@ async fn pull_index(index: TerrainIndex, cells: [f64; 9]) -> Vec<f64> {
         max_y: ORIGIN_Y,
         min_y: ORIGIN_Y - 3.0 * CELL,
     };
-    let band = pull(src_of(dem), Box::new(index), whole_dem).await;
+    let band = pull(
+        src_of(dem),
+        Box::new(TerrainIndexBand::new(index)),
+        whole_dem,
+    )
+    .await;
     assert_eq!((band.width(), band.height()), (3, 3));
     band.data().to_vec()
 }

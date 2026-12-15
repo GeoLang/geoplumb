@@ -225,7 +225,13 @@ async fn exact_bands(
         .await
         .map_err(|e| e.to_string())?;
     let raster = pulled.raster().map_err(|e| e.to_string())?;
-    let exact = resample_to_grid(raster, &bbox, grid.cols, grid.rows, &layer.caps.value_kinds);
+    let exact = resample_to_grid(
+        &raster.cropped_to_extent(layer.engine.extent(layer.node)),
+        &bbox,
+        grid.cols,
+        grid.rows,
+        &layer.caps.value_kinds,
+    );
     Ok(exact.bands.into_rasters())
 }
 

@@ -11,7 +11,6 @@ use crate::element::Transform;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use projicio_core::iso19111;
-use std::borrow::Cow;
 use terrano_core::{Raster, SampleGrid, TypedBand};
 
 const HALO_CELLS: f64 = 1.0;
@@ -37,17 +36,11 @@ fn crop(result: TypedBand, input: &RasterChunk, out: &WindowReq) -> Result<Chunk
     Ok(Chunk::Raster(full.crop_to(&out.bbox)))
 }
 
-fn dem_band(input: &RasterChunk) -> Result<Cow<'_, Raster>> {
-    let band = input.bands.band(0);
-    Ok(band
-        .ok_or(Error::Source("empty input chunk".into()))?
-        .to_raster())
-}
-
 pub struct Hillshade {
     pub azimuth: f64,
     pub altitude: f64,
     ground_metres: Option<GroundMetres>,
+    input_extent: Option<Bbox>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +55,7 @@ impl Hillshade {
             azimuth,
             altitude,
             ground_metres: None,
+            input_extent: None,
         }
     }
 }
@@ -221,6 +215,7 @@ impl Transform for Hillshade {
             return Err(Error::Kind("raster"));
         };
         self.ground_metres = Some(GroundMetres::of(&raster.crs, input_extent)?);
+        self.input_extent = input_extent;
         Ok(())
     }
 
@@ -237,7 +232,7 @@ impl Transform for Hillshade {
         let ground = self
             .ground_metres
             .expect("the engine configures every transform before it computes");
-        let dem = dem_band(input)?;
+        let dem = input.band_within(0, self.input_extent)?;
         let shade = gdaldem_hillshade(&dem, ground, input.resolution, self.azimuth, self.altitude);
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, shade)?;
         crop(
@@ -296,6 +291,7 @@ fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64) -> Raster 
 #[derive(Default)]
 pub struct Slope {
     ground_metres: Option<GroundMetres>,
+    input_extent: Option<Bbox>,
 }
 
 impl Transform for Slope {
@@ -317,6 +313,7 @@ impl Transform for Slope {
             return Err(Error::Kind("raster"));
         };
         self.ground_metres = Some(GroundMetres::of(&raster.crs, input_extent)?);
+        self.input_extent = input_extent;
         Ok(())
     }
 
@@ -333,7 +330,11 @@ impl Transform for Slope {
         let ground = self
             .ground_metres
             .expect("the engine configures every transform before it computes");
-        let sloped = gdaldem_slope(&*dem_band(input)?, ground, input.resolution);
+        let sloped = gdaldem_slope(
+            &*input.band_within(0, self.input_extent)?,
+            ground,
+            input.resolution,
+        );
         crop(TypedBand::F64(sloped), input, out)
     }
 }
@@ -366,7 +367,10 @@ pub fn gdaldem_aspect(dem: &Raster) -> Raster {
 
 /// downslope direction in degrees. a flat cell has no direction, so it
 /// comes out nodata rather than pointing north
-pub struct Aspect;
+#[derive(Default)]
+pub struct Aspect {
+    input_extent: Option<Bbox>,
+}
 
 impl Transform for Aspect {
     fn identity(&self) -> String {
@@ -375,6 +379,16 @@ impl Transform for Aspect {
 
     fn constraint(&self) -> Constraint {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
+    }
+
+    fn configure(
+        &mut self,
+        _input: &Caps,
+        input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
+        self.input_extent = input_extent;
+        Ok(())
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -387,7 +401,7 @@ impl Transform for Aspect {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let faced = gdaldem_aspect(&*dem_band(input)?);
+        let faced = gdaldem_aspect(&*input.band_within(0, self.input_extent)?);
         crop(TypedBand::F64(faced), input, out)
     }
 }
@@ -441,13 +455,37 @@ impl TerrainIndex {
     }
 }
 
-impl Transform for TerrainIndex {
+pub struct TerrainIndexBand {
+    index: TerrainIndex,
+    input_extent: Option<Bbox>,
+}
+
+impl TerrainIndexBand {
+    pub fn new(index: TerrainIndex) -> TerrainIndexBand {
+        TerrainIndexBand {
+            index,
+            input_extent: None,
+        }
+    }
+}
+
+impl Transform for TerrainIndexBand {
     fn identity(&self) -> String {
-        format!("TerrainIndex {self:?}")
+        format!("TerrainIndex {:?}", self.index)
     }
 
     fn constraint(&self) -> Constraint {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F32)
+    }
+
+    fn configure(
+        &mut self,
+        _input: &Caps,
+        input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
+        self.input_extent = input_extent;
+        Ok(())
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -460,8 +498,8 @@ impl Transform for TerrainIndex {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let dem = dem_band(input)?;
-        let values = map_neighborhoods(&dem, f32::NAN, |cells| self.of(cells));
+        let dem = input.band_within(0, self.input_extent)?;
+        let values = map_neighborhoods(&dem, f32::NAN, |cells| self.index.of(cells));
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, values)?;
         crop(TypedBand::F32(samples), input, out)
     }

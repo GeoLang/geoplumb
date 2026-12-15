@@ -1,7 +1,9 @@
 //! self-describing chunks. a pull response carries its resolved grid rather
 //! than trusting the request, since snapping may widen or align the window
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
@@ -14,6 +16,7 @@ use crate::error::{Error, Result};
 use crate::gpu::GpuContext;
 use crate::window::Bbox;
 use nubis_core::{Point3, PointCloud};
+use terrano_core::Raster;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -617,7 +620,94 @@ pub(crate) struct ValidPixels {
     pub(crate) values_by_pixel: Vec<f64>,
 }
 
+struct CellWindow {
+    columns: Range<usize>,
+    rows: Range<usize>,
+}
+
 impl RasterChunk {
+    fn cells_overlapping(&self, extent: &Bbox) -> CellWindow {
+        let overlapping = |low: f64, high: f64, cells: usize| {
+            // edges a rounding error past a cell edge do not reach the next cell
+            const EDGE_TOLERANCE_CELLS: f64 = 1e-6;
+            let first = (low / self.resolution + EDGE_TOLERANCE_CELLS)
+                .floor()
+                .max(0.0) as usize;
+            let end = (high / self.resolution - EDGE_TOLERANCE_CELLS)
+                .ceil()
+                .max(0.0) as usize;
+            first.min(cells)..end.min(cells).max(first.min(cells))
+        };
+        CellWindow {
+            columns: overlapping(
+                extent.min_x - self.bbox.min_x,
+                extent.max_x - self.bbox.min_x,
+                self.width(),
+            ),
+            rows: overlapping(
+                self.bbox.max_y - extent.max_y,
+                self.bbox.max_y - extent.min_y,
+                self.height(),
+            ),
+        }
+    }
+
+    pub(crate) fn band_within(&self, band: usize, extent: Option<Bbox>) -> Result<Cow<'_, Raster>> {
+        let raster = self
+            .bands
+            .band(band)
+            .ok_or(Error::Kind("raster with a band"))?
+            .to_raster();
+        let Some(extent) = extent else {
+            return Ok(raster);
+        };
+        let (width, height) = (self.width(), self.height());
+        let inside = self.cells_overlapping(&extent);
+        if inside.columns.len() == width && inside.rows.len() == height {
+            return Ok(raster);
+        }
+        // integer bands with no nodata value are 0 outside the extent
+        let values = raster
+            .data()
+            .iter()
+            .enumerate()
+            .map(|(index, &value)| {
+                let outside = !inside.columns.contains(&(index % width))
+                    || !inside.rows.contains(&(index / width));
+                if outside || raster.is_nodata(value) {
+                    f64::NAN
+                } else {
+                    value
+                }
+            })
+            .collect();
+        Ok(Cow::Owned(Raster::from_vec(
+            width,
+            height,
+            values,
+            raster.cell_size,
+            f64::NAN,
+        )?))
+    }
+
+    pub fn cropped_to_extent(&self, extent: Option<Bbox>) -> Cow<'_, RasterChunk> {
+        let Some(extent) = extent else {
+            return Cow::Borrowed(self);
+        };
+        let CellWindow { columns, rows } = self.cells_overlapping(&extent);
+        if columns.len() == self.width() && rows.len() == self.height() {
+            return Cow::Borrowed(self);
+        }
+        let x = |column: usize| self.bbox.min_x + column as f64 * self.resolution;
+        let y = |row: usize| self.bbox.max_y - row as f64 * self.resolution;
+        Cow::Owned(self.crop_to(&Bbox::new(
+            x(columns.start),
+            y(rows.end),
+            x(columns.end),
+            y(rows.start),
+        )))
+    }
+
     pub fn width(&self) -> usize {
         self.bands.width()
     }

@@ -16,13 +16,12 @@ async fn main() {
         // gdal_contour's lines end at the outermost pixel centers, not the window edge
         [name, interval] if name == "contours" => (
             ValueKind::Continuous,
-            Box::new(Contours {
-                interval: number(interval),
-                base: 0.0,
-            }),
+            Box::new(Contours::new(number(interval), 0.0)),
             0.5,
         ),
-        [name] if name == "polygonize" => (ValueKind::Categorical, Box::new(Polygonize), 0.0),
+        [name] if name == "polygonize" => {
+            (ValueKind::Categorical, Box::new(Polygonize::default()), 0.0)
+        }
         _ => panic!("{USAGE}"),
     };
     let file = std::fs::File::open(path).expect("open the raster");

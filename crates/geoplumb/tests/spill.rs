@@ -436,7 +436,7 @@ async fn reopening_over_the_disk_budget_keeps_the_newest_files() {
 fn element_identities_tell_parameters_apart() {
     let singles = [
         Slope::default().identity(),
-        Aspect.identity(),
+        Aspect::default().identity(),
         ToRaster.identity(),
         Mosaic::default().identity(),
     ];

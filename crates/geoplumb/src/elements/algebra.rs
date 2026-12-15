@@ -8,7 +8,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Fanin, FaninInput, Transform};
 use crate::error::{Error, Result};
 use crate::resample::sample_point;
-use crate::window::WindowReq;
+use crate::window::{Bbox, WindowReq};
 use terrano_core::{BinaryOp, Raster, TypedBand, UnaryOp, reclassify};
 
 pub enum AlgebraOp {
@@ -149,17 +149,19 @@ impl Transform for MapAlgebra {
     }
 }
 
+struct CombineInput {
+    value_kinds: BandKinds,
+    extent: Option<Bbox>,
+}
+
 pub struct Combine {
     op: BinaryOp,
-    input_value_kinds: Option<[BandKinds; 2]>,
+    inputs: Option<[CombineInput; 2]>,
 }
 
 impl Combine {
     pub fn new(op: BinaryOp) -> Self {
-        Combine {
-            op,
-            input_value_kinds: None,
-        }
+        Combine { op, inputs: None }
     }
 }
 
@@ -191,16 +193,17 @@ impl Fanin for Combine {
                 inputs.len()
             )));
         };
-        self.input_value_kinds = Some([
-            first.caps.raster().value_kinds.clone(),
-            second.caps.raster().value_kinds.clone(),
-        ]);
+        self.inputs = Some([first, second].map(|input| CombineInput {
+            value_kinds: input.caps.raster().value_kinds.clone(),
+            extent: input.extent,
+        }));
         Ok(())
     }
 
     fn compute(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
-        let inputs: Vec<&RasterChunk> = inputs.iter().map(Chunk::raster).collect::<Result<_>>()?;
-        let [first_kinds, second_kinds] = self.input_value_kinds.as_ref().expect("configured");
+        let [first, second] = self.inputs.as_ref().expect("configured");
+        let first_chunk = inputs[0].raster()?.cropped_to_extent(first.extent);
+        let second_chunk = inputs[1].raster()?.cropped_to_extent(second.extent);
         let res = out.resolution;
         let cols = (out.bbox.width() / res).round() as usize;
         let rows = (out.bbox.height() / res).round() as usize;
@@ -216,10 +219,13 @@ impl Fanin for Combine {
             }
             Raster::from_vec(cols, rows, data, res, band.nodata).expect("combine dims")
         };
-        let bands: Vec<Raster> = (0..inputs[0].bands.band_count())
+        let bands: Vec<Raster> = (0..first_chunk.bands.band_count())
             .map(|bi| {
-                on_grid(inputs[0], first_kinds.band(bi), bi)
-                    .apply_binary(&on_grid(inputs[1], second_kinds.band(bi), bi), &self.op)
+                on_grid(&first_chunk, first.value_kinds.band(bi), bi)
+                    .apply_binary(
+                        &on_grid(&second_chunk, second.value_kinds.band(bi), bi),
+                        &self.op,
+                    )
                     .expect("equal dims by construction")
             })
             .collect();
@@ -227,7 +233,7 @@ impl Fanin for Combine {
             bands: RasterBands::from_rasters(bands).expect("uniform bands"),
             bbox: out.bbox,
             resolution: res,
-            crs: inputs[0].crs.clone(),
+            crs: first_chunk.crs.clone(),
         }))
     }
 }

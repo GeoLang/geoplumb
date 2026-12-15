@@ -56,10 +56,10 @@ use geoplumb::elements::{
     Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
     OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
     ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex, Texture,
-    TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer,
-    ZarrSrc, ZarrStore, file_stamp, read_esrijson, read_esrijson_url,
+    RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
+    TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression,
+    VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed,
+    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -579,14 +579,19 @@ fn add_ops(
                 graph.add_transform(node, Box::new(math))
             }
             OpConfig::Slope => graph.add_transform(node, Box::new(Slope::default())),
-            OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect)),
-            OpConfig::Ruggedness { algorithm } => {
-                graph.add_transform(node, Box::new(TerrainIndex::Ruggedness(*algorithm)))
-            }
-            OpConfig::TopographicPosition => {
-                graph.add_transform(node, Box::new(TerrainIndex::TopographicPosition))
-            }
-            OpConfig::Roughness => graph.add_transform(node, Box::new(TerrainIndex::Roughness)),
+            OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect::default())),
+            OpConfig::Ruggedness { algorithm } => graph.add_transform(
+                node,
+                Box::new(TerrainIndexBand::new(TerrainIndex::Ruggedness(*algorithm))),
+            ),
+            OpConfig::TopographicPosition => graph.add_transform(
+                node,
+                Box::new(TerrainIndexBand::new(TerrainIndex::TopographicPosition)),
+            ),
+            OpConfig::Roughness => graph.add_transform(
+                node,
+                Box::new(TerrainIndexBand::new(TerrainIndex::Roughness)),
+            ),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
             }
@@ -685,14 +690,10 @@ fn add_ops(
                 graph.add_transform(node, Box::new(idw))
             }
             OpConfig::Grid(grid) => graph.add_transform(node, config::grid_element(*grid)?),
-            OpConfig::Contours { interval, base } => graph.add_transform(
-                node,
-                Box::new(Contours {
-                    interval: *interval,
-                    base: *base,
-                }),
-            ),
-            OpConfig::Polygonize => graph.add_transform(node, Box::new(Polygonize)),
+            OpConfig::Contours { interval, base } => {
+                graph.add_transform(node, Box::new(Contours::new(*interval, *base)))
+            }
+            OpConfig::Polygonize => graph.add_transform(node, Box::new(Polygonize::default())),
             OpConfig::Viewshed {
                 lon,
                 lat,

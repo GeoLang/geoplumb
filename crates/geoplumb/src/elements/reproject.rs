@@ -35,6 +35,7 @@ pub struct GridResampling {
 
 struct ConfiguredReprojection {
     from: Crs,
+    input_extent: Option<Bbox>,
     kind: ReprojectedKind,
     forward: projicio_core::Transform,
     inverse: projicio_core::Transform,
@@ -380,12 +381,7 @@ impl Transform for Reproject {
         reproject_constraint(SetField::one(self.to.clone()))
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        _input_extent: Option<Bbox>,
-        output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, input_extent: Option<Bbox>, output: &Caps) -> Result<()> {
         let from = input.crs();
         let to = output.crs();
         let kind = match input {
@@ -411,6 +407,7 @@ impl Transform for Reproject {
         };
         self.configured = Some(ConfiguredReprojection {
             from: from.clone(),
+            input_extent,
             kind,
             forward: mk(from, to)?,
             inverse: mk(to, from)?,
@@ -523,14 +520,14 @@ impl Transform for Reproject {
         match &configured.kind {
             ReprojectedKind::Raster { value_kinds } => match self.resampling {
                 None => warp_to_grid(
-                    input.raster()?,
+                    &input.raster()?.cropped_to_extent(configured.input_extent),
                     out,
                     &configured.inverse,
                     &self.to,
                     value_kinds,
                 ),
                 Some(resampling) => warp_by_method(
-                    input.raster()?,
+                    &input.raster()?.cropped_to_extent(configured.input_extent),
                     out,
                     &configured.inverse,
                     &self.to,

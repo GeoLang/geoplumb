@@ -6,7 +6,7 @@
 //! halo is exactly enough
 
 use crate::bands::RasterBands;
-use crate::caps::{CapsSet, Constraint, Dtype, ValueKind};
+use crate::caps::{Caps, CapsSet, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
 use crate::error::Result;
@@ -39,11 +39,16 @@ impl From<FocalOp> for FocalStat {
 pub struct Focal {
     pub op: FocalOp,
     pub radius: u32,
+    input_extent: Option<Bbox>,
 }
 
 impl Focal {
     pub fn new(op: FocalOp, radius: u32) -> Focal {
-        Focal { op, radius }
+        Focal {
+            op,
+            radius,
+            input_extent: None,
+        }
     }
 
     fn halo(&self, resolution: f64) -> f64 {
@@ -64,6 +69,16 @@ impl Transform for Focal {
         )
     }
 
+    fn configure(
+        &mut self,
+        _input: &Caps,
+        input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
+        self.input_extent = input_extent;
+        Ok(())
+    }
+
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
         Ok(out.with_window(out.bbox.expand(self.halo(out.resolution)), out.resolution))
     }
@@ -74,19 +89,16 @@ impl Transform for Focal {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let bands = input
-            .bands
-            .bands()
-            .iter()
+        let bands = (0..input.bands.band_count())
             .map(|band| {
-                focal_stats(
-                    &band.to_raster(),
+                Ok(focal_stats(
+                    &*input.band_within(band, self.input_extent)?,
                     self.radius as usize,
                     Neighborhood::Square,
                     self.op.into(),
-                )
+                ))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let full = RasterChunk {
             bands: RasterBands::from_rasters(bands)?,
             bbox: input.bbox,

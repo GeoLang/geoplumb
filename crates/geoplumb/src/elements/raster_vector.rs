@@ -79,8 +79,19 @@ impl TileAxis {
 }
 
 pub struct Contours {
-    pub interval: f64,
-    pub base: f64,
+    interval: f64,
+    base: f64,
+    input_extent: Option<Bbox>,
+}
+
+impl Contours {
+    pub fn new(interval: f64, base: f64) -> Contours {
+        Contours {
+            interval,
+            base,
+            input_extent: None,
+        }
+    }
 }
 
 impl Transform for Contours {
@@ -95,7 +106,7 @@ impl Transform for Contours {
     fn configure(
         &mut self,
         _input: &Caps,
-        _input_extent: Option<Bbox>,
+        input_extent: Option<Bbox>,
         _output: &Caps,
     ) -> Result<()> {
         if !(self.interval.is_finite() && self.interval > 0.0) {
@@ -110,6 +121,7 @@ impl Transform for Contours {
                 self.base
             )));
         }
+        self.input_extent = input_extent;
         Ok(())
     }
 
@@ -123,11 +135,7 @@ impl Transform for Contours {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let band = input
-            .bands
-            .band(0)
-            .ok_or(Error::Source("empty input chunk".into()))?
-            .to_raster();
+        let band = input.band_within(0, self.input_extent)?;
         let (x_axis, y_axis) = (TileAxis::x(out), TileAxis::y(out));
         let halo_columns = ((out.bbox.min_x - input.bbox.min_x) / out.resolution).round() as i64;
         let halo_rows = ((input.bbox.max_y - out.bbox.max_y) / out.resolution).round() as i64;
@@ -182,7 +190,10 @@ fn class_code(value: f64) -> Result<i64> {
     Ok(value as i64)
 }
 
-pub struct Polygonize;
+#[derive(Default)]
+pub struct Polygonize {
+    input_extent: Option<Bbox>,
+}
 
 impl Transform for Polygonize {
     fn identity(&self) -> String {
@@ -193,17 +204,23 @@ impl Transform for Polygonize {
         raster_to_features(ValueKind::Categorical)
     }
 
+    fn configure(
+        &mut self,
+        _input: &Caps,
+        input_extent: Option<Bbox>,
+        _output: &Caps,
+    ) -> Result<()> {
+        self.input_extent = input_extent;
+        Ok(())
+    }
+
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
         Ok(*out)
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?.crop_to(&out.bbox);
-        let band = input
-            .bands
-            .band(0)
-            .ok_or(Error::Source("empty input chunk".into()))?
-            .to_raster();
+        let band = input.band_within(0, self.input_extent)?;
         let (x_axis, y_axis) = (TileAxis::x(out), TileAxis::y(out));
         let mut cells = band.into_owned();
         cells.cell_size = 1.0;

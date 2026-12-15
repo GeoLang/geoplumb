@@ -216,10 +216,7 @@ fn cone_source(hole: impl Fn(usize, usize) -> bool) -> RasterSrc {
 }
 
 fn cone_contours() -> Contours {
-    Contours {
-        interval: 10.0,
-        base: 0.0,
-    }
+    Contours::new(10.0, 0.0)
 }
 
 #[derive(Debug, PartialEq)]
@@ -298,10 +295,7 @@ async fn plane_contours_cross_at_the_exact_cell_edge_and_join_across_seams() {
         let plane = source(cell, columns, rows, ValueKind::Continuous, |column, _| {
             10.0 * column as f64 + 5.0
         });
-        let contours = Contours {
-            interval: 20.0,
-            base: 0.0,
-        };
+        let contours = Contours::new(20.0, 0.0);
         let (engine, node) = engine_over(plane, chunk_px, Box::new(contours));
         let dissolved = pull(&engine, node, bbox, cell)
             .await
@@ -383,10 +377,7 @@ async fn a_contour_along_a_seam_that_turns_into_the_west_tile_appears_once() {
     };
     let mut dissolved = Vec::new();
     for chunk_px in [None, Some(16)] {
-        let contours = Contours {
-            interval: 10.0,
-            base: 5.0,
-        };
+        let contours = Contours::new(10.0, 5.0);
         let (engine, node) = engine_over(
             source(CELL, W, H, ValueKind::Continuous, step),
             chunk_px,
@@ -485,7 +476,7 @@ async fn polygonized_classes_cover_exactly_their_cells() {
         let (engine, node) = engine_over(
             class_source(ValueKind::Categorical),
             chunk_px,
-            Box::new(Polygonize),
+            Box::new(Polygonize::default()),
         );
         let dissolved = pull(&engine, node, window(CELL, 0, 0, W, H), CELL)
             .await
@@ -553,8 +544,10 @@ async fn polygon_edges_on_a_seam_are_the_same_f64_in_both_tiles() {
             along_seam
         };
         let categorical = || class_source(ValueKind::Categorical);
-        let from_first = seam_vertices(&computed(&Polygonize, categorical(), seam.first).await);
-        let from_second = seam_vertices(&computed(&Polygonize, categorical(), seam.second).await);
+        let from_first =
+            seam_vertices(&computed(&Polygonize::default(), categorical(), seam.first).await);
+        let from_second =
+            seam_vertices(&computed(&Polygonize::default(), categorical(), seam.second).await);
         // both tiles put a corner where a class boundary meets the seam
         shared += from_first
             .iter()
@@ -571,7 +564,7 @@ async fn polygon_edges_on_a_seam_are_the_same_f64_in_both_tiles() {
 fn polygonize_refuses_a_continuous_raster_naming_value_kind() {
     let mut g = Graph::new();
     let src = g.add_source(Box::new(class_source(ValueKind::Continuous)));
-    g.add_transform(src, Box::new(Polygonize));
+    g.add_transform(src, Box::new(Polygonize::default()));
     let err = Engine::new(g, 64 << 20)
         .err()
         .expect("polygonize solved over a continuous raster");
@@ -584,7 +577,7 @@ fn polygonize_refuses_a_continuous_raster_naming_value_kind() {
 #[tokio::test]
 async fn polygonize_refuses_a_fractional_class_code() {
     let fractional = source(CELL, 8, 8, ValueKind::Categorical, |_, _| 2.5);
-    let (engine, node) = engine_over(fractional, None, Box::new(Polygonize));
+    let (engine, node) = engine_over(fractional, None, Box::new(Polygonize::default()));
     let err = engine
         .pull(
             node,

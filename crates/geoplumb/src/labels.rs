@@ -107,8 +107,10 @@ pub(crate) async fn for_each_labelled_chunk(
             time,
         };
         let chunk = engine.pull(node, request).await?;
-        let tile = chunk.raster()?;
-        per_chunk(tile, zone_labels(&shapes, tile))?;
+        let tile = chunk.raster()?.cropped_to_extent(engine.extent(node));
+        if tile.width() > 0 && tile.height() > 0 {
+            per_chunk(&tile, zone_labels(&shapes, &tile))?;
+        }
     }
     Ok(())
 }

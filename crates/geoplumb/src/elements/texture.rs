@@ -68,25 +68,13 @@ impl Texture {
         (f64::from(self.radius) + f64::from(offset)) * resolution
     }
 
-    fn cell_bins(&self, input: &RasterChunk, band: &Raster) -> Vec<Option<u16>> {
-        let inside = |index: usize| {
-            let column = (index % band.width()) as f64 + 0.5;
-            let row = (index / band.width()) as f64 + 0.5;
-            self.input_extent.is_none_or(|extent| {
-                let x = input.bbox.min_x + column * input.resolution;
-                let y = input.bbox.max_y - row * input.resolution;
-                (extent.min_x..extent.max_x).contains(&x)
-                    && (extent.min_y..extent.max_y).contains(&y)
-            })
-        };
+    fn cell_bins(&self, band: &Raster) -> Vec<Option<u16>> {
         // otb's HaralickTextureExtraction clamps to min and max and divides min to max + 1 into bins
         let bins_per_unit_range = self.bins as f64 / (self.maximum + 1.0 - self.minimum);
         band.data()
             .iter()
-            .enumerate()
-            .map(|(index, &value)| {
-                // integer bands with no nodata value are 0 outside the raster
-                if value.is_nan() || !inside(index) {
+            .map(|&value| {
+                if value.is_nan() {
                     return None;
                 }
                 let clamped = value.clamp(self.minimum, self.maximum);
@@ -297,13 +285,9 @@ impl Transform for Texture {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let band = input
-            .bands
-            .band(0)
-            .ok_or(Error::Source("empty input chunk".into()))?
-            .to_raster();
+        let band = input.band_within(0, self.input_extent)?;
         let bands = self
-            .features(&self.cell_bins(input, &band), band.width())
+            .features(&self.cell_bins(&band), band.width())
             .into_iter()
             .map(|values| {
                 narrowed(
