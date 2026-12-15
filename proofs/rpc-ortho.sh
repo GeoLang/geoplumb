@@ -9,7 +9,12 @@
 # utm 32n. each runs on the layer's own grid against gdalwarp's default grid with -ovr NONE, and at two and four times
 # that pixel size over the whole scene with -te -tr and -ovr AUTO, the sizes geoplumb computes the layer at, where
 # both widen the kernel, reading the base level at two and the overview at 3 at four. gdalwarp warps each of these
-# outputs as one chunk, so its overview and kernel scale come from the whole scene as geoplumb's do
+# outputs as one chunk, so its overview and kernel scale come from the whole scene as geoplumb's do.
+# gdal's own rpc test files run on the layer's own grid against -r near: byte_rpc.tif with its rpcs in the tiff tag, and
+# its pixels without the tag beside test_rpc.txt and beside md_dg.RPB, at height 0 in EPSG:4326, and
+# unstable_rpc_with_dem_source.tif over its DEM with RPC_DEM_MISSING_VALUE=0 in EPSG:3857, as gdal's warp tests run it.
+# geoplumb reads only square DEM pixels, so that DEM is resampled to its row height for both.
+# geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0
 # thresholds, fixed before the first run: gdalwarp's grid, the same size and each geotransform term within 1e-9 of a
 # pixel, the same cells valid, and on cells valid in both, near values equal and bilinear values within 1e-6 of the
 # scene's value range
@@ -19,7 +24,7 @@ source "$(dirname "$0")/inputs.sh"
 geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-require_inputs "$dem" "$worldcover"
+require_inputs "$dem" "$worldcover" "$gdal_rpc_byte" "$gdal_rpc_text" "$gdal_rpc_unstable" "$gdal_rpc_unstable_dem"
 
 python3 -I - "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg.RPB" "$worldcover" "$work" <<'EOF' \
   || { echo "FAIL: writing the scene"; exit 1; }
@@ -69,13 +74,68 @@ for name, data_type, overview_resampling in [("landcover", gdal.GDT_Byte, "NEARE
     assert gdal.Open(str(path)).GetMetadata("RPC"), name
 EOF
 
+python3 -I - "$gdal_rpc_byte" "$work/byte_text.tif" "$work/byte_rpb.tif" <<'EOF' \
+  || { echo "FAIL: copying byte_rpc.tif without its rpcs"; exit 1; }
+import sys
+
+from osgeo import gdal
+
+gdal.UseExceptions()
+values = gdal.Open(sys.argv[1]).ReadAsArray()
+for path in sys.argv[2:]:
+    copy = gdal.GetDriverByName("GTiff").Create(path, values.shape[1], values.shape[0], 1, gdal.GDT_Byte)
+    copy.GetRasterBand(1).WriteArray(values)
+    copy = None
+    assert not gdal.Open(path).GetMetadata("RPC"), path
+EOF
+cp "$gdal_rpc_byte" "$work/byte_tag.tif"
+cp "$gdal_rpc_text" "$work/byte_text_rpc.txt"
+cp "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg.RPB" "$work/byte_rpb.RPB"
+cp "$gdal_rpc_unstable" "$work/unstable.tif"
+gdalwarp -q -tr 0.005805555555685 0.005805555555685 -r bilinear "$gdal_rpc_unstable_dem" "$work/unstable_dem.tif" \
+  || { echo "FAIL: resampling the unstable DEM"; exit 1; }
+
+for image in landcover byte_tag byte_text byte_rpb unstable; do
+  "$geoplumb" info "$work/$image.tif" >"$work/$image.info.txt" || { echo "FAIL: geoplumb info on $image"; exit 1; }
+  gdalwarp -q -rpc -et 0 -of VRT "$work/$image.tif" "$work/$image.default.vrt" \
+    || { echo "FAIL: gdalwarp $image to the default grid"; exit 1; }
+done
+
+names=""
+for image in byte_tag byte_text byte_rpb; do
+  cat >"$work/$image.toml" <<TOML
+[[layer]]
+name = "scene"
+source = { kind = "cog", path = "$work/$image.tif", value_kind = "categorical", nodata = 0, rpc = { height = 0, crs = "EPSG:4326" } }
+TOML
+  "$geoplumb" run "$work/$image.toml" scene -o "$work/$image.native.run.tif" >"$work/$image.log" 2>&1 \
+    || { cat "$work/$image.log"; echo "FAIL: geoplumb run on $image"; exit 1; }
+  gdalwarp -q -rpc -r near -et 0 -ovr NONE -srcnodata 0 -dstnodata 0 "$work/$image.tif" "$work/$image.native.gdal.tif" \
+    || { echo "FAIL: gdalwarp on $image"; exit 1; }
+  names="$names $image.native:near"
+done
+cat >"$work/unstable.toml" <<TOML
+[[layer]]
+name = "dem"
+source = { kind = "cog", path = "$work/unstable_dem.tif" }
+
+[[layer]]
+name = "scene"
+source = { kind = "cog", path = "$work/unstable.tif", value_kind = "categorical", nodata = 0, rpc = { dem = "dem", dem_crs = "EPSG:4326", dem_missing_value = 0, crs = "EPSG:3857" } }
+TOML
+"$geoplumb" run "$work/unstable.toml" scene -o "$work/unstable.native.run.tif" >"$work/unstable.log" 2>&1 \
+  || { cat "$work/unstable.log"; echo "FAIL: geoplumb run on unstable"; exit 1; }
+gdalwarp -q -rpc -to "RPC_DEM=$work/unstable_dem.tif" -to RPC_DEM_MISSING_VALUE=0 -t_srs EPSG:3857 -r near -et 0 \
+  -ovr NONE -srcnodata 0 -dstnodata 0 "$work/unstable.tif" "$work/unstable.native.gdal.tif" \
+  || { echo "FAIL: gdalwarp on unstable"; exit 1; }
+names="$names unstable.native:near"
+
 # name, image, value kind, gdalwarp resampling
 images="landcover landcover categorical near
 float landcover_float continuous bilinear"
 # name, crs
 crss="geographic EPSG:4326
 utm EPSG:32632"
-names=""
 while read -r image file kind method; do
   while read -r place crs; do
     cat >"$work/$image.$place.toml" <<TOML
@@ -151,6 +211,29 @@ def valid_cells(dataset):
         valid &= values != nodata
     return values, valid
 
+
+for info in sorted(work.glob("*.info.txt")):
+    image = info.name.removesuffix(".info.txt")
+    failures_before = len(failures)
+    info_lines = [line for line in info.read_text().splitlines() if line.startswith("rpc grid: ")]
+    default_dataset = gdal.Open(str(work / f"{image}.default.vrt"))
+    theirs_size = (default_dataset.RasterXSize, default_dataset.RasterYSize)
+    theirs_transform = default_dataset.GetGeoTransform()
+    if len(info_lines) == 1:
+        size_text, transform_text = info_lines[0].removeprefix("rpc grid: ").split(
+            " in EPSG:4326 at height 0, geotransform: "
+        )
+        ours_size = tuple(int(value) for value in size_text.split(" x "))
+        ours_transform = tuple(float(value) for value in transform_text.split(", "))
+        pixel = abs(theirs_transform[1])
+        transform_differs = any(abs(a - b) > 1e-9 * pixel for a, b in zip(ours_transform, theirs_transform))
+        if ours_size != theirs_size or transform_differs:
+            failures.append(f"{image} info: geoplumb {ours_size} {ours_transform}, gdal {theirs_size} "
+                            f"{theirs_transform}")
+    else:
+        failures.append(f"{image} info: {len(info_lines)} rpc grid lines")
+    print(f"RESULT {image}.info: {theirs_size[0]}x{theirs_size[1]} "
+          f"{'PASS' if len(failures) == failures_before else 'FAIL'}")
 
 for entry in sys.argv[2:]:
     name, method = entry.split(":")

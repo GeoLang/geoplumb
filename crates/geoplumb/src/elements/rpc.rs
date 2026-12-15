@@ -33,20 +33,14 @@ use crate::window::{Bbox, ChunkKey, DirtyArea, GridSpec, MAX_LEVEL, MIN_LEVEL, W
 pub fn rpc_coefficients<R: RangeRead>(
     image: &Path,
     reader: &CogReader<R>,
-) -> Result<RpcCoefficients> {
+) -> Result<Option<RpcCoefficients>> {
     if let Some(coefficients) = sidecar_rpc_coefficients(image)? {
-        return Ok(coefficients);
+        return Ok(Some(coefficients));
     }
     let coefficients = reader
         .rpc_coefficients()
-        .map_err(|e| in_file(image, e.to_string()))?
-        .ok_or_else(|| {
-            in_file(
-                image,
-                "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
-            )
-        })?;
-    Ok(rounded_like_gdal_metadata(coefficients))
+        .map_err(|e| in_file(image, e.to_string()))?;
+    Ok(coefficients.map(rounded_like_gdal_metadata))
 }
 
 fn in_file(path: &Path, message: String) -> Error {
@@ -1130,7 +1124,12 @@ const SCENE_READ_MARGIN: f64 = 2.0;
 
 fn open_scene(file: &RpcSceneFile) -> Result<(CogReader<File>, RpcCoefficients)> {
     let (reader, _) = open_local_tiff(&file.path)?;
-    let coefficients = rpc_coefficients(&file.path, &reader)?;
+    let coefficients = rpc_coefficients(&file.path, &reader)?.ok_or_else(|| {
+        in_file(
+            &file.path,
+            "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
+        )
+    })?;
     Ok((reader, coefficients))
 }
 

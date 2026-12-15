@@ -92,7 +92,7 @@ no `dem` builds a source over the same model instead.
 - [x] Grid. `suggested_warp_output` takes the RPC model in place of a
       projicio transform.
 - [x] Pulls and overviews, as under Graph.
-- [ ] `geoplumb info` prints the RPC grid.
+- [x] `geoplumb info` prints the RPC grid.
 
 ## Proofs
 
@@ -100,8 +100,13 @@ no `dem` builds a source over the same model instead.
 `gdalwarp -rpc -et 0 -to RPC_DEM=... -to RPC_DEM_SRS=...` and
 `geoplumb info` with `gdalinfo`. Inputs:
 
-- [ ] GDAL's own RPC test files: `gcore/data/byte_rpc.tif`, `rpc.vrt`,
-  `md_dg.RPB`, `test_rpc.txt`, and `utilities/data/unstable_rpc_with_dem_*.tif`.
+- [x] GDAL's own RPC test files: `gcore/data/byte_rpc.tif` with its RPCs
+  in the tag, and its pixels beside `test_rpc.txt` and `md_dg.RPB`, and
+  `utilities/data/unstable_rpc_with_dem_*.tif` in EPSG:3857 as GDAL's
+  warp tests run it. That DEM has pixels of 0.0059954 by 0.0058056
+  degrees and geoplumb reads only square ones, so the proof resamples it
+  to square pixels for both. `rpc.vrt` is left out, as geoplumb reads
+  RPCs only beside or inside a GeoTIFF.
 - [x] A synthetic scene over the GLO-30 tile `fetch.sh` already downloads:
   WorldCover N45E006 resampled to 3400 by 3248 pixels over Lauterbrunnen
   and the Jungfrau, 900 m to 4158 m, given the coefficients of
@@ -112,8 +117,8 @@ no `dem` builds a source over the same model instead.
   50844. The script runs it at native resolution and over the whole
   scene at two and four times that pixel size, the sizes geoplumb
   computes the layer at. See `docs/gdal-parity.md` for the results.
-- [ ] `geoplumb info` against `gdalinfo`, which waits on `geoplumb info`
-  printing the RPC grid.
+- [x] `geoplumb info` against `gdalinfo` of `gdalwarp -rpc` with no
+  options, which warps to EPSG:4326 at height 0, on each scene above.
 
 Thresholds, fixed before the first run: the grid equal to gdalwarp's,
 pixel values equal for `near`, within 1e-6 of the range for `bilinear`,

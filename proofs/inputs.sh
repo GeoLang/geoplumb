@@ -104,6 +104,11 @@ mapinfo_files=(
   "all_geoms_block_32256.zip|546270e15cb4ae1fd35cd6048825ba89e8895128f65059e3260417ec09b4c865"
   "compr_symb_deleted_records.zip|6727d18c2418ebe7050067638155ab3d2c8a4d91978c3c1cd9db41714d80cada"
 )
+# gdal's rpc test files at gdal 3.13.3
+gdal_rpc_byte=$GEOPLUMB_PROOF_DATA/gdal-byte_rpc.tif
+gdal_rpc_text=$GEOPLUMB_PROOF_DATA/gdal-test_rpc.txt
+gdal_rpc_unstable=$GEOPLUMB_PROOF_DATA/gdal-unstable_rpc_with_dem_source.tif
+gdal_rpc_unstable_dem=$GEOPLUMB_PROOF_DATA/gdal-unstable_rpc_with_dem_elevation.tif
 
 require_inputs() {
   local input

@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::cog::open_local_tiff;
+use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, rpc_coefficients};
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
 use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
 use geoplumb::encode::png_overview;
 use geoplumb::export::{ImageFormat, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::tile::XyzTile;
-use geoplumb::{Caps, Crs, Engine, NodeId, TimeInterval, VectorChunk, WindowReq};
+use geoplumb::{Caps, Crs, Engine, NodeId, Source, TimeInterval, VectorChunk, WindowReq};
 use tempfile::NamedTempFile;
 use terrano_core::{Compression, Georeferencing, Predictor};
 use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
@@ -573,6 +574,27 @@ pub async fn write_pyramid(
     Ok(written)
 }
 
+fn rpc_grid(path: &Path) -> Result<String, String> {
+    let file = RpcSceneFile {
+        path: path.to_path_buf(),
+        value_kinds: ValueKind::Continuous.into(),
+        nodata: None,
+        crs: Crs::wgs84(),
+    };
+    // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326 at height 0
+    let source = RpcSource::open(file, 0.0).map_err(|e| e.to_string())?;
+    let resolution = source.grid().base_resolution;
+    let extent = source.extent().expect("rpc sources have an extent");
+    Ok(format!(
+        "rpc grid: {} x {} in EPSG:4326 at height 0, geotransform: {}, {resolution}, 0, {}, 0, {}",
+        (extent.width() / resolution).round(),
+        (extent.height() / resolution).round(),
+        extent.min_x,
+        extent.max_y,
+        -resolution
+    ))
+}
+
 pub fn cog_info(path: &Path) -> Result<String, String> {
     let in_file = |message: String| format!("{}: {message}", path.display());
     let (reader, pam) = open_local_tiff(path).map_err(|e| in_file(e.to_string()))?;
@@ -612,8 +634,19 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
             "geotransform: none".to_string(),
             format!("ground control points: {}", tiepoints.len()),
         ],
-        Georeferencing::Rpc => vec!["geotransform: none".to_string(), "rpc: yes".to_string()],
-        Georeferencing::Missing => vec!["geotransform: none".to_string()],
+        Georeferencing::Rpc | Georeferencing::Missing => {
+            let has_rpcs = rpc_coefficients(path, &reader)
+                .map_err(|e| e.to_string())?
+                .is_some();
+            match has_rpcs {
+                true => vec![
+                    "geotransform: none".to_string(),
+                    "rpc: yes".to_string(),
+                    rpc_grid(path)?,
+                ],
+                false => vec!["geotransform: none".to_string()],
+            }
+        }
     };
     // tiff compression and predictor tag values
     let compression = match base.compression() {

@@ -127,6 +127,15 @@ for entry in "${mapinfo_files[@]}"; do
   IFS='|' read -r file sha256 <<<"$entry"
   fetch "$gdal_data/mitab/$file" "$mapinfo_data/$file" "$sha256"
 done
+gdal_autotest=https://raw.githubusercontent.com/OSGeo/gdal/v3.13.3/autotest
+fetch "$gdal_autotest/gcore/data/byte_rpc.tif" "$gdal_rpc_byte" \
+  2a5fe896e413a895b98b863c7bc24919fd7afeef732003e7ed922bb79012962a
+fetch "$gdal_autotest/gcore/data/test_rpc.txt" "$gdal_rpc_text" \
+  01c0eae3cb4884649322fae00cfba4759ef57599a3ddf4ee578c6bced1a83eb9
+fetch "$gdal_autotest/utilities/data/unstable_rpc_with_dem_source.tif" "$gdal_rpc_unstable" \
+  810628376626254dad3d976fe5a2100fc22fa43bb61341da32b3feee75887f24
+fetch "$gdal_autotest/utilities/data/unstable_rpc_with_dem_elevation.tif" "$gdal_rpc_unstable_dem" \
+  3b5fe0fbe176014854a86ba4df4a31fa9d1c46dd43207f862f49b7610484d6a5
 # grib2 from the noaa and ecmwf open data buckets on aws: hrrr 2 m temperature and composite reflectivity, hrrr alaska
 # 2 m temperature, gfs and gfs surface flux soil moisture and 2 m temperature, ecmwf 2 m temperature and snow depth
 hrrr=https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261210
