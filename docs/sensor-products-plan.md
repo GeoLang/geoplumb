@@ -71,28 +71,29 @@ overview:
       offers one, and the proof rebuilds that tile with a 10 by 10
       overview so both read the mosaic overview at four times.
 - [x] GDAL's `til` test files, with `md_dg.RPB` beside the `.TIL`.
-- [ ] Real Pleiades, SPOT 6/7 and WorldView sample products, GeoTIFF and
-      JPEG 2000. The tile size of real products is checked here. ESA
-      serves samples over La Crau with no sign-up, © CNES and Airbus, so
-      `fetch.sh` downloads them and none is vendored. Their product level
-      and tile layout are not checked yet. Under
+- [x] Real Pleiades 1B, Pleiades Neo and SPOT 6 sensor products,
+      multispectral and panchromatic. ESA serves samples over La Crau
+      with no sign-up, © CNES and Airbus, so `fetch.sh` downloads them and
+      none is vendored. Each image is one JPEG 2000 file, or an RGB and a
+      NED file, in 2048 pixel codestream tiles with five overviews, so no
+      real product here has several tiles or GeoTIFF files. All are
+      delivered as reflectance. At four times the pixel size GDAL reads a
+      GeoTIFF copy with the JPEG 2000 overviews, because its DIMAP
+      driver's overviews are other pixels where a side is odd. Under
       `https://earth.esa.int/eogateway/ftp/missions/sample-data/third-party-missions/`:
       - `pleiades/Polygon1_SO24012539-2-01_DS_PHR1B_202404231033373_FR1_PX_E005N43_0118_03298.zip`,
         Pleiades 1B Primary, 505 MB
       - `pleiades-neo/WO_000194880_1_1_SAL24178541-1_ACQ_PNEO4_03432708887687.zip`,
         Pleiades Neo Primary subset, 149 MB
-      - `pleiades-neo/WO_000194893_1_1_SAL24178558-1_ACQ_PNEO4_03900110291627.zip`,
-        Pleiades Neo Primary, 2 GB
-      - `spot-6/LaCrauFrance_SO24012488-2-01_DS_SPOT6_202404211020526_FR1_FR1_FR1_FR1_E005N44_01263.zip`,
-        SPOT 6, 184 MB
       - `spot-6/LaCrauFrance_SO24012490-2-01_DS_SPOT6_202404211020526_FR1_FR1_FR1_FR1_E005N44_01263.zip`,
         SPOT 6, 152 MB
-
-      No free WorldView or QuickBird sensor product was found.
+- [ ] A WorldView or QuickBird sensor product. No free one was found.
 
 Against OTB 10.0.0's `OrthoRectification` on the same products, after
 the GDAL proofs pass.
 
 Thresholds, fixed before the first run: gdalwarp's grid, near values
 equal, bilinear values within 1e-6 of the range, nodata on the same
-pixels.
+pixels. Added after the first run on the real products: a bilinear
+integer value may differ by 1 where gdalwarp's unrounded value is within
+1e-6 of a half.

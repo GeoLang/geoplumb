@@ -15,9 +15,9 @@ use projicio_core::operation_factory::{
     CandidateOperation, CrsToCrsOptions, GridAvailabilityUse, crs_to_crs_operations,
     operations_with_known_grids_available,
 };
-use terrano_core::{CogReader, RangeRead, RpcCoefficients};
+use terrano_core::{CogReader, RangeRead, Raster, RpcCoefficients, TypedBand};
 
-use crate::bands::RasterBands;
+use crate::bands::{RasterBands, narrowed_raster};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, FieldMask, RasterPattern,
     ResRange, SetField, ValueKind,
@@ -1231,6 +1231,57 @@ fn pixel_bounds(pixels: &[Option<(f64, f64)>]) -> Bbox {
     covered
 }
 
+fn with_partial_nodata_as_values(bands: &[TypedBand], nodata: f64) -> Vec<TypedBand> {
+    let mut rasters: Vec<Raster> = bands
+        .iter()
+        .map(|band| band.to_raster().into_owned())
+        .collect();
+    for index in 0..rasters[0].data().len() {
+        // gdalwarp -srcnodata leaves out a pixel only where every band is nodata
+        if rasters.iter().all(|raster| raster.data()[index].is_nan()) {
+            continue;
+        }
+        for raster in &mut rasters {
+            let value = &mut raster.data_mut()[index];
+            if value.is_nan() {
+                *value = nodata;
+            }
+        }
+    }
+    rasters.into_iter().map(TypedBand::F64).collect()
+}
+
+fn narrowed_with_partial_nodata(
+    bands: Vec<TypedBand>,
+    dtype: Dtype,
+    nodata: f64,
+) -> Vec<TypedBand> {
+    let mut rasters: Vec<Raster> = bands
+        .into_iter()
+        .map(|band| band.to_raster().into_owned())
+        .collect();
+    let rounds_to_nodata = |value: f64| (value + 0.5).floor() == nodata;
+    for index in 0..rasters[0].data().len() {
+        // gdal's GWKAvoidNoDataMultiBand moves values off the nodata only where every band rounds to it
+        if rasters
+            .iter()
+            .all(|raster| rounds_to_nodata(raster.data()[index]))
+        {
+            continue;
+        }
+        for raster in &mut rasters {
+            let value = &mut raster.data_mut()[index];
+            if rounds_to_nodata(*value) {
+                *value = f64::NAN;
+            }
+        }
+    }
+    rasters
+        .iter()
+        .map(|raster| narrowed_raster(dtype, raster))
+        .collect()
+}
+
 impl RpcScene {
     fn new(
         file: RpcSceneFile,
@@ -1496,6 +1547,14 @@ impl RpcScene {
             (window.columns, window.rows),
             self.nodata,
         )?;
+        let shared_nodata = self
+            .dtype
+            .integer_nodata()
+            .filter(|_| scene_bands.len() > 1);
+        let scene_bands = match shared_nodata {
+            Some(nodata) => with_partial_nodata_as_values(&scene_bands, nodata),
+            None => scene_bands,
+        };
         // resampled_bands calls this at pixel centres only when it is given the kernel scale
         let to_input_pixel = |column: f64, row: f64| {
             centres[row as usize * columns + column as usize].map(|(pixel, line)| {
@@ -1505,7 +1564,7 @@ impl RpcScene {
                 )
             })
         };
-        let bands = scene_bands
+        let bands: Vec<TypedBand> = scene_bands
             .iter()
             .enumerate()
             .flat_map(|(index, band)| {
@@ -1523,6 +1582,10 @@ impl RpcScene {
                 )
             })
             .collect();
+        let bands = match shared_nodata {
+            Some(nodata) => narrowed_with_partial_nodata(bands, self.dtype, nodata),
+            None => bands,
+        };
         Ok(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: out.bbox,
@@ -2447,6 +2510,44 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn a_pixel_is_nodata_only_where_every_band_is() {
+        let dtype = Dtype::U16 { nodata: Some(0) };
+        let raster =
+            |values: &[f64]| Raster::from_vec(values.len(), 1, values.to_vec(), 1.0, f64::NAN);
+        let narrowed_samples = |bands: Vec<TypedBand>| -> Vec<Vec<u16>> {
+            narrowed_with_partial_nodata(bands, dtype, 0.0)
+                .iter()
+                .map(|band| match band {
+                    TypedBand::U16 { samples, .. } => samples.values().to_vec(),
+                    other => panic!("{:?}", other.format()),
+                })
+                .collect()
+        };
+
+        let scene = [[f64::NAN, f64::NAN, 8.0], [f64::NAN, 40.0, 9.0]]
+            .map(|values| narrowed_raster(dtype, &raster(&values).unwrap()));
+        let resampled = resampled_bands(
+            Resampling::Kernel(Kernel::Bilinear),
+            &with_partial_nodata_as_values(&scene, 0.0),
+            (3, 1),
+            1.0,
+            || (1.0, 1.0),
+            |column, row| Some((if column < 2.0 { column + 0.25 } else { column }, row)),
+        );
+        assert_eq!(narrowed_samples(resampled), [[0, 2, 8], [0, 32, 9]]);
+
+        let one_cell = |value: f64| TypedBand::F64(raster(&[value]).unwrap());
+        assert_eq!(
+            narrowed_samples(vec![one_cell(0.2), one_cell(3.0)]),
+            [[0], [3]]
+        );
+        assert_eq!(
+            narrowed_samples(vec![one_cell(0.2), one_cell(0.3)]),
+            [[1], [1]]
+        );
     }
 
     #[test]

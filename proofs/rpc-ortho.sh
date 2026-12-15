@@ -22,12 +22,16 @@
 # esa's pleiades neo, spot 6 and pleiades 1b sensor products, multispectral and panchromatic, each one JPEG 2000 file
 # or two in 2048 pixel codestream tiles with five overviews, run at height 0 in EPSG:4326 declared categorical against
 # -r near and continuous against -r bilinear, on the layer's own grid and at two and four times that pixel size, with
-# gdalwarp's -wm 9000 so it warps each output as one chunk.
+# gdalwarp's -wm 9000 so it warps each output as one chunk. at four times, where both read the overview at 2, gdalwarp
+# reads the product's pixels and JPEG 2000 overviews from a GeoTIFF copy, as gdal's DIMAP driver gives other pixels than
+# the JPEG 2000 overview of an image with an odd width or height.
 # geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0 or
 # a DIM's Center.H, on all fifteen scenes
 # thresholds, fixed before the first run: gdalwarp's grid, the same size and each geotransform term within 1e-9 of a
 # pixel, the same cells valid, and on cells valid in both, near values equal and bilinear values within 1e-6 of the
-# scene's value range, which is equality on the integer outputs
+# scene's value range, which is equality on the integer outputs. added after the first run on esa's products: a bilinear
+# integer value may differ by 1 where gdalwarp's unrounded float64 value is within 1e-6 of a half, as the two round it
+# to different sides
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -246,8 +250,44 @@ TOML
   done
 done <<<"$products"
 
+# copies a DIMAP's pixels, its JPEG 2000 files' overviews and its rpcs into a geotiff
+copy_with_overviews() {
+  python3 -I - "$1" "$2" <<'EOF'
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from osgeo import gdal
+
+gdal.UseExceptions()
+dimap = gdal.Open(sys.argv[1])
+files = [gdal.Open(path) for path in dimap.GetFileList() if path.endswith(".JP2")]
+source_bands = [file.GetRasterBand(index + 1) for file in files for index in range(file.RasterCount)]
+assert len(source_bands) == dimap.RasterCount
+copy = gdal.GetDriverByName("GTiff").Create(
+    sys.argv[2], dimap.RasterXSize, dimap.RasterYSize, dimap.RasterCount, gdal.GDT_UInt16,
+    ["TILED=YES", "BIGTIFF=YES", "INTERLEAVE=BAND"],
+)
+copy.BuildOverviews("NONE", [2 ** (level + 1) for level in range(source_bands[0].GetOverviewCount())])
+for index, source in enumerate(source_bands):
+    band = copy.GetRasterBand(index + 1)
+    band.WriteArray(source.ReadAsArray())
+    for level in range(source.GetOverviewCount()):
+        overview, source_overview = band.GetOverview(level), source.GetOverview(level)
+        assert (overview.XSize, overview.YSize) == (source_overview.XSize, source_overview.YSize)
+        overview.WriteArray(source_overview.ReadAsArray())
+copy = None
+rpc = dimap.GetMetadata("RPC")
+items = "".join(f'<MDI key="{key}">{escape(value)}</MDI>' for key, value in rpc.items())
+Path(sys.argv[2] + ".aux.xml").write_text(f'<PAMDataset><Metadata domain="RPC">{items}</Metadata></PAMDataset>')
+copied = gdal.Open(sys.argv[2]).GetMetadata("RPC")
+assert all(copied[key].strip() == value.strip() for key, value in rpc.items()), copied
+EOF
+}
+
 for entry in "${esa_dimaps[@]}"; do
   IFS='|' read -r product image <<<"$entry"
+  copy_with_overviews "$image" "$work/$product.copy.tif" || { echo "FAIL: copying $product"; exit 1; }
   "$geoplumb" info "$image" >"$work/$product.info.txt" || { echo "FAIL: geoplumb info on $product"; exit 1; }
   gdalwarp -q -rpc -et 0 -of VRT "$image" "$work/$product.default.vrt" \
     || { echo "FAIL: gdalwarp $product to the default grid"; exit 1; }
@@ -264,17 +304,25 @@ source = { kind = "dimap", path = "$image", value_kind = "$kind", nodata = 0, rp
 TOML
     "$geoplumb" run "$work/$name.toml" scene -o "$work/$name.native.run.tif" >"$work/$name.log" 2>&1 \
       || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
-    gdalwarp -q -rpc -to RPC_HEIGHT=0 -r "$method" -et 0 -ovr NONE -wm 9000 -srcnodata 0 -dstnodata 0 "$image" \
-      "$work/$name.native.gdal.tif" || { echo "FAIL: gdalwarp on $name"; exit 1; }
+    gdal_command=(gdalwarp -q -rpc -to RPC_HEIGHT=0 -r "$method" -et 0 -ovr NONE -wm 9000 -srcnodata 0 -dstnodata 0
+      "$image")
+    "${gdal_command[@]}" "$work/$name.native.gdal.tif" || { echo "FAIL: gdalwarp on $name"; exit 1; }
+    printf '%s\n' "${gdal_command[@]}" >"$work/$name.native.gdal.command"
     names="$names $name.native:$method"
     for coarsening in 2 4; do
       read -r bbox pixel < <(coarse_grid "$work/$name.native.run.tif" "$coarsening")
       "$geoplumb" run "$work/$name.toml" scene --bbox "$bbox" --crs EPSG:4326 --resolution "$pixel" \
         -o "$work/$name.coarse$coarsening.run.tif" >"$work/$name.log" 2>&1 \
         || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name at $pixel"; exit 1; }
-      gdalwarp -q -rpc -to RPC_HEIGHT=0 -te ${bbox//,/ } -tr "$pixel" "$pixel" -r "$method" -et 0 -ovr AUTO -wm 9000 \
-        -srcnodata 0 -dstnodata 0 "$image" "$work/$name.coarse$coarsening.gdal.tif" \
+      case $coarsening in
+        2) gdal_image=$image ;;
+        4) gdal_image=$work/$product.copy.tif ;;
+      esac
+      gdal_command=(gdalwarp -q -rpc -to RPC_HEIGHT=0 -te ${bbox//,/ } -tr "$pixel" "$pixel" -r "$method" -et 0
+        -ovr AUTO -wm 9000 -srcnodata 0 -dstnodata 0 "$gdal_image")
+      "${gdal_command[@]}" "$work/$name.coarse$coarsening.gdal.tif" \
         || { echo "FAIL: gdalwarp on $name at $pixel"; exit 1; }
+      printf '%s\n' "${gdal_command[@]}" >"$work/$name.coarse$coarsening.gdal.command"
       names="$names $name.coarse$coarsening:$method"
     done
   done
@@ -327,6 +375,7 @@ done <<<"$images"
 
 # shellcheck disable=SC2086
 python3 -I - "$work" $names <<'EOF'
+import subprocess
 import sys
 from pathlib import Path
 
@@ -349,6 +398,15 @@ def valid_cells(dataset):
     if nodata is not None:
         valid &= values != nodata
     return values, valid
+
+
+def unrounded_values(name):
+    program, *arguments = (work / f"{name}.gdal.command").read_text().splitlines()
+    output = work / f"{name}.unrounded.tif"
+    subprocess.run([program, "-ot", "Float64", "-wt", "Float64", *arguments, str(output)], check=True)
+    values = gdal.Open(str(output)).ReadAsArray()
+    output.unlink()
+    return values
 
 
 for info in sorted(work.glob("*.info.txt")):
@@ -397,6 +455,12 @@ for entry in sys.argv[2:]:
     difference = numpy.abs(ours - theirs)[both]
     tolerance = 0.0 if method == "near" else 1e-6 * scene_range
     outside = int((difference > tolerance).sum())
+    ties = 0
+    if outside and method == "bilinear" and (work / f"{name}.gdal.command").exists():
+        unrounded = unrounded_values(name)[both]
+        from_half = numpy.abs(unrounded - numpy.floor(unrounded) - 0.5)
+        ties = int(((difference == 1) & (from_half <= 1e-6)).sum())
+        outside -= ties
     largest = float(difference.max()) if difference.size else float("nan")
     if validity_differs:
         failures.append(f"{name}: {validity_differs} cells valid in one output only")
@@ -405,7 +469,7 @@ for entry in sys.argv[2:]:
     if not both.any():
         failures.append(f"{name}: no cell valid in both")
     print(f"RESULT {name}: {ours_size[0]}x{ours_size[1]}, {both.sum()} cells valid in both, {validity_differs} valid "
-          f"in one only, {outside} past {tolerance:.3g}, largest difference {largest:.4g} "
+          f"in one only, {outside} past {tolerance:.3g}, {ties} rounding ties, largest difference {largest:.4g} "
           f"{'PASS' if len(failures) == failures_before else 'FAIL'}")
 
 for failure in failures:
