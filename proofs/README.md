@@ -36,6 +36,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |
 | `resampling.sh` | `geoplumb run --resampling` against `gdalwarp -r` for all ten methods, in EPSG:4326 at 2.5 arcseconds and in UTM 32N, on float32, int16 and float32 with nodata |
 | `hillshade.sh` | `hillshade` against `gdaldem hillshade` in EPSG:4326 and UTM 32N |
+| `texture.sh` | `texture` against OTB 10.0.0's `HaralickTextureExtraction -texture simple` on a SPOT 6 band as byte and uint16 and Copernicus heights as float32, at OTB's defaults and at other ranges, bins, radii and offsets |
 | `terrain-indices.sh` | `tri` with `riley` and `wilson`, `tpi` and `roughness` against `gdaldem TRI`, `TRI -alg Wilson`, `TPI` and `roughness` |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
 | `slope-aspect.sh` | `slope` and `aspect` against `gdaldem slope` and `gdaldem aspect` in EPSG:4326 and UTM 32N |

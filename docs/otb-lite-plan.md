@@ -43,7 +43,7 @@ a random forest.
 - [ ] Dimensionality reduction, as `DimensionalityReduction` with method
       `pca`. The statistics need a pass over the whole layer before any
       tile computes, as `classifier` trains before it serves.
-- [ ] Texture, as `HaralickTextureExtraction` with its `simple` set of
+- [x] Texture, as `HaralickTextureExtraction` with its `simple` set of
       eight features, a focal op over a grey-level co-occurrence matrix.
 - [ ] Unsupervised classification, as `KMeansClassification`, next to
       `classifier`, trained on a sample of the layer when it starts.

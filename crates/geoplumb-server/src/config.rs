@@ -626,6 +626,14 @@ pub enum OpConfig {
         /// the window is the square of side `2 * radius + 1` cells
         radius: u32,
     },
+    // otb's HaralickTextureExtraction with its simple set of features, `offset` in columns and rows
+    Texture {
+        min: f64,
+        max: f64,
+        bins: u16,
+        radius: u32,
+        offset: [i32; 2],
+    },
     Mask {
         /// index of the band the quality codes are read from
         band: usize,
@@ -1577,6 +1585,7 @@ impl LayerConfig {
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness
+                | OpConfig::Texture { .. }
                 | OpConfig::Proximity { .. }
                 | OpConfig::ColorRelief { .. } => None,
                 OpConfig::Hillshade { .. }

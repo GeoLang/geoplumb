@@ -53,7 +53,7 @@ use geoplumb::elements::{
     Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
     OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
     ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex,
+    RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv, TerrainIndex, Texture,
     TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
     VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer,
     ZarrSrc, ZarrStore, file_stamp, read_esrijson, read_esrijson_url,
@@ -534,6 +534,17 @@ fn add_ops(
             OpConfig::Roughness => graph.add_transform(node, Box::new(TerrainIndex::Roughness)),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
+            }
+            OpConfig::Texture {
+                min,
+                max,
+                bins,
+                radius,
+                offset,
+            } => {
+                let texture =
+                    Texture::new(*min, *max, *bins, *radius, *offset).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(texture))
             }
             OpConfig::Mask { band, valid_values } => graph.add_transform(
                 node,
