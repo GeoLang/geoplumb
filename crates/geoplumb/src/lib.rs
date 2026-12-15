@@ -22,12 +22,15 @@ pub mod export;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod graph;
+pub mod kmeans;
 pub mod labels;
+pub mod pca;
 pub mod random;
 pub mod resample;
 pub mod solver;
 mod spill;
 pub mod tile;
+pub mod training;
 pub mod window;
 pub mod zonal;
 

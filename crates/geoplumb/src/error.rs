@@ -23,6 +23,10 @@ pub enum Error {
     Classifier(String),
     #[error("labels: {0}")]
     Labels(String),
+    #[error("pca: {0}")]
+    PrincipalComponents(String),
+    #[error("kmeans: {0}")]
+    KMeans(String),
     #[error("write failed: {0}")]
     Write(String),
     #[error("compute failed at node {node:?}: {detail}")]

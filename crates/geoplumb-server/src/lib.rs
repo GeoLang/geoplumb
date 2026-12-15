@@ -19,9 +19,12 @@ pub mod cli;
 pub mod config;
 mod export;
 pub mod info;
+mod kmeans;
 mod mvt;
+mod pca;
 pub mod pixel_info;
 pub mod tile_index;
+mod training;
 pub mod translate;
 mod zonal;
 
@@ -68,6 +71,7 @@ use config::{
     Config, DemInterpolationConfig, FaninConfig, InputConfig, LayerConfig, LayerShape, OpConfig,
     PngEncoding, RpcConfig, RpcResamplingConfig, SourceConfig,
 };
+use training::{Trained, TrainingChain, TrainingGrid};
 
 pub use export::ExportQuery;
 
@@ -296,7 +300,7 @@ pub struct LayerGraph {
 pub fn build_layer_graph(
     layer: &LayerConfig,
     layer_file: &[LayerConfig],
-    forest_dir: Option<&Path>,
+    trained_dir: Option<&Path>,
     cuda_graphs: Option<&CudaGraphs>,
 ) -> Result<LayerGraph, String> {
     let mut graph = new_graph(cuda_graphs);
@@ -309,7 +313,7 @@ pub fn build_layer_graph(
         layer,
         ChainFiles {
             layer_file,
-            forest_dir,
+            trained_dir,
         },
     )?;
     Ok(LayerGraph {
@@ -393,7 +397,7 @@ struct LayerChain {
 #[derive(Clone, Copy)]
 pub(crate) struct ChainFiles<'a> {
     pub(crate) layer_file: &'a [LayerConfig],
-    pub(crate) forest_dir: Option<&'a Path>,
+    pub(crate) trained_dir: Option<&'a Path>,
 }
 
 fn add_layer_chain(
@@ -457,6 +461,16 @@ fn region_bbox([min_x, min_y, max_x, max_y]: [f64; 4]) -> Bbox {
     Bbox::new(min_x, min_y, max_x, max_y)
 }
 
+fn add_trained<Element: geoplumb::Transform + 'static>(
+    graph: &mut Graph,
+    node: NodeId,
+    chain: &TrainingChain,
+    trained: Trained<Element>,
+) -> NodeId {
+    eprintln!("layer {}: {}", chain.layer_name, trained.report);
+    graph.add_transform(node, Box::new(trained.element))
+}
+
 enum OpChain<'a> {
     Layer(&'a LayerConfig),
     Input(&'a InputConfig),
@@ -478,6 +492,16 @@ fn add_ops(
     let mut node = node;
     let mut crs = crs;
     for (index, op) in ops.iter().enumerate() {
+        let training_chain = |grid: TrainingGrid| {
+            let OpChain::Layer(layer) = chain else {
+                return Err(config::TRAINED_OP_IN_INPUT.to_string());
+            };
+            let image_layer = LayerConfig {
+                ops: ops[..index].to_vec(),
+                ..layer.clone()
+            };
+            TrainingChain::new(graph_on_the_same_device(graph), &image_layer, grid, files)
+        };
         node = match op {
             OpConfig::Classifier {
                 labels,
@@ -488,30 +512,60 @@ fn add_ops(
                 trees,
                 seed,
             } => {
-                let OpChain::Layer(layer) = chain else {
-                    return Err(config::CLASSIFIER_IN_INPUT.into());
-                };
-                let image_layer = LayerConfig {
-                    ops: ops[..index].to_vec(),
-                    ..layer.clone()
-                };
+                let chain = training_chain(TrainingGrid {
+                    crs: training_crs.0.clone(),
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    resolution: *resolution,
+                })?;
                 let training = classifier::ClassifierTraining {
                     labels,
                     property,
                     crs: training_crs.0.clone(),
-                    resolution: *resolution,
                     max_samples_per_class: *max_samples_per_class,
                     trees: *trees,
                     seed: *seed,
                 };
-                let trained = classifier::train_classifier(
-                    graph_on_the_same_device(graph),
-                    &image_layer,
-                    &training,
-                    files,
-                )?;
-                eprintln!("layer {}: {}", layer.name, trained.report);
-                graph.add_transform(node, Box::new(trained.classifier))
+                let trained = classifier::train_classifier(&chain, &training)?;
+                add_trained(graph, node, &chain, trained)
+            }
+            OpConfig::PrincipalComponents {
+                crs: training_crs,
+                region,
+                resolution,
+                components,
+            } => {
+                let region = region_bbox(*region);
+                let chain = training_chain(TrainingGrid::of_region(
+                    &training_crs.0,
+                    region,
+                    *resolution,
+                ))?;
+                let trained = pca::train_pca(&chain, region, *components)?;
+                add_trained(graph, node, &chain, trained)
+            }
+            OpConfig::KMeans {
+                crs: training_crs,
+                region,
+                resolution,
+                clusters,
+                max_samples,
+                seed,
+            } => {
+                let region = region_bbox(*region);
+                let chain = training_chain(TrainingGrid::of_region(
+                    &training_crs.0,
+                    region,
+                    *resolution,
+                ))?;
+                let training = kmeans::KMeansTraining {
+                    region,
+                    clusters: *clusters,
+                    max_samples: *max_samples,
+                    seed: *seed,
+                };
+                let trained = kmeans::train_kmeans_classifier(&chain, &training)?;
+                add_trained(graph, node, &chain, trained)
             }
             #[cfg(feature = "onnx")]
             OpConfig::Onnx(onnx) => add_onnx(graph, onnx, &[node])?,

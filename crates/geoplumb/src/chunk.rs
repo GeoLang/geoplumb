@@ -5,7 +5,7 @@ use std::collections::HashMap;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
-use crate::bands::{RasterBands, picked};
+use crate::bands::{RasterBands, finite_value, picked};
 use crate::caps::{Crs, Domain};
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
@@ -612,6 +612,11 @@ fn merge_collection(parts: &[&FeatureGeometry]) -> Option<FeatureGeometry> {
     (!merged.is_empty()).then_some(FeatureGeometry::GeometryCollection(merged))
 }
 
+pub(crate) struct ValidPixels {
+    pub(crate) pixels: Vec<usize>,
+    pub(crate) values_by_pixel: Vec<f64>,
+}
+
 impl RasterChunk {
     pub fn width(&self) -> usize {
         self.bands.width()
@@ -623,6 +628,26 @@ impl RasterChunk {
 
     pub fn byte_size(&self) -> usize {
         self.bands.byte_size()
+    }
+
+    pub(crate) fn valid_pixels(&self) -> ValidPixels {
+        let bands = self.bands.bands();
+        let mut valid = ValidPixels {
+            pixels: Vec::new(),
+            values_by_pixel: Vec::new(),
+        };
+        for pixel in 0..self.width() * self.height() {
+            let first_value = valid.values_by_pixel.len();
+            valid
+                .values_by_pixel
+                .extend(bands.iter().map_while(|band| finite_value(band, pixel)));
+            if valid.values_by_pixel.len() == first_value + bands.len() {
+                valid.pixels.push(pixel);
+            } else {
+                valid.values_by_pixel.truncate(first_value);
+            }
+        }
+        valid
     }
 
     pub fn crop_to(&self, bbox: &Bbox) -> RasterChunk {

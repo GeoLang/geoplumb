@@ -46,12 +46,12 @@ a random forest.
       `rcs` method. `lmvm` and `bayes` by demand. GDAL's pansharpened VRT
       uses a weighted Brovey method, a second proof target if geoplumb
       offers it too.
-- [ ] Dimensionality reduction, as `DimensionalityReduction` with method
+- [x] Dimensionality reduction, as `DimensionalityReduction` with method
       `pca`. The statistics need a pass over the whole layer before any
       tile computes, as `classifier` trains before it serves.
 - [x] Texture, as `HaralickTextureExtraction` with its `simple` set of
       eight features, a focal op over a grey-level co-occurrence matrix.
-- [ ] Unsupervised classification, as `KMeansClassification`, next to
+- [x] Unsupervised classification, as `KMeansClassification`, next to
       `classifier`, trained on a sample of the layer when it starts.
 - [x] Accuracy, as `ComputeConfusionMatrix`: a classified layer against
       validation points or polygons.

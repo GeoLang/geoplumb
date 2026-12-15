@@ -1,31 +1,22 @@
-use std::path::Path;
-
+use geoplumb::Crs;
 use geoplumb::classifier::{
-    ForestClassifier, OutOfBagAccuracy, TRAINING_CLASS_CODES, train_forest, training_key,
-    training_samples,
+    ForestClassifier, OutOfBagAccuracy, TRAINING_CLASS_CODES, train_forest, training_samples,
 };
-use geoplumb::elements::{GpkgSrc, Reproject, read_csv, read_shapefile};
+use geoplumb::elements::{GpkgSrc, read_csv, read_shapefile};
 use geoplumb::labels::labels_from_features;
-use geoplumb::{Crs, Engine, Graph};
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
-use crate::config::{LayerConfig, SourceConfig};
-use crate::{ChainFiles, DEFAULT_CACHE_BYTES, add_layer_chain, source_crs};
+use crate::config::SourceConfig;
+use crate::source_crs;
+use crate::training::{Trained, TrainingChain};
 
 pub(crate) struct ClassifierTraining<'a> {
     pub labels: &'a SourceConfig,
     pub property: &'a str,
     pub crs: Crs,
-    pub resolution: f64,
     pub max_samples_per_class: usize,
     pub trees: u16,
     pub seed: u64,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct TrainedClassifier {
-    pub classifier: ForestClassifier,
-    pub report: String,
 }
 
 pub(crate) fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String> {
@@ -80,38 +71,10 @@ fn accuracy_report(out_of_bag: &OutOfBagAccuracy, polygon_labels: bool) -> Strin
     )
 }
 
-fn read_saved_forest(path: &Path) -> Result<Option<TrainedClassifier>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let saved: TrainedClassifier =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Some(TrainedClassifier {
-        report: format!("{}, read from {}", saved.report, path.display()),
-        classifier: saved.classifier,
-    }))
-}
-
-fn save_forest(path: &Path, trained: &TrainedClassifier) -> Result<(), String> {
-    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let directory = path
-        .parent()
-        .expect("forest files sit in the disk cache directory");
-    std::fs::create_dir_all(directory).map_err(|e| named(&e))?;
-    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| named(&e))?;
-    serde_json::to_writer(&mut file, trained).map_err(|e| named(&e))?;
-    file.persist(path).map_err(|e| named(&e.error))?;
-    Ok(())
-}
-
 pub(crate) fn train_classifier(
-    graph: Graph,
-    image_layer: &LayerConfig,
+    chain: &TrainingChain,
     training: &ClassifierTraining<'_>,
-    files: ChainFiles<'_>,
-) -> Result<TrainedClassifier, String> {
+) -> Result<Trained<ForestClassifier>, String> {
     let (collection, labels_crs) = read_labels(training.labels)?;
     let labels = labels_from_features(
         &collection,
@@ -127,57 +90,22 @@ pub(crate) fn train_classifier(
             FeatureGeometry::Polygon(_) | FeatureGeometry::MultiPolygon(_)
         )
     });
-    let mut graph = graph;
-    let image = add_layer_chain(&mut graph, image_layer, files)?;
-    let onto_grid = Reproject::onto_grid(training.crs.clone(), 0.0, 0.0, training.resolution, None);
-    let node = graph.add_transform(image.node, Box::new(onto_grid));
-    let engine = Engine::new(graph, DEFAULT_CACHE_BYTES).map_err(|e| e.to_string())?;
-    let forest_path = files
-        .forest_dir
-        .filter(|_| !engine.time_varying(node))
-        .map(|dir| {
-            let key = training_key(
-                engine.graph_identity(),
-                &labels,
-                training.max_samples_per_class,
-                training.trees,
-                training.seed,
-            );
-            dir.join(format!("classifier-{key:016x}.json"))
-        });
-    if let Some(path) = &forest_path
-        && let Some(saved) = read_saved_forest(path)?
-    {
-        return Ok(saved);
-    }
-    // engine region ops spawn tokio tasks, which a blocked single-threaded runtime never runs
-    let samples = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                runtime
-                    .block_on(training_samples(
-                        &engine,
-                        node,
-                        &labels,
-                        training.max_samples_per_class,
-                        training.seed,
-                    ))
-                    .map_err(|e| e.to_string())
+    let (max_samples_per_class, trees, seed) = (
+        training.max_samples_per_class,
+        training.trees,
+        training.seed,
+    );
+    chain.read_or_train(
+        "classifier",
+        format_args!("{max_samples_per_class} {trees} {seed} {labels:?}"),
+        async |engine, node| {
+            let samples =
+                training_samples(engine, node, &labels, max_samples_per_class, seed).await?;
+            let forest = train_forest(samples, trees, seed)?;
+            Ok(Trained {
+                report: accuracy_report(&forest.out_of_bag, polygon_labels),
+                element: forest.classifier,
             })
-            .join()
-            .expect("classifier training thread panicked")
-    })?;
-    let forest = train_forest(samples, training.trees, training.seed).map_err(|e| e.to_string())?;
-    let trained = TrainedClassifier {
-        report: accuracy_report(&forest.out_of_bag, polygon_labels),
-        classifier: forest.classifier,
-    };
-    if let Some(path) = &forest_path {
-        save_forest(path, &trained)?;
-    }
-    Ok(trained)
+        },
+    )
 }

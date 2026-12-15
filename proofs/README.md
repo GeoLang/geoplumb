@@ -70,6 +70,8 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `tile-sources.sh` | the `xyz_tiles`, `wmts` and `wms` sources against GDAL's WMS and WMTS drivers reading the same local tile, WMTS and WMS server, every cell and the urls each fetched |
 | `confusion-matrix.sh` | `geoplumb accuracy` against Orfeo ToolBox 10.0.0's `ComputeConfusionMatrix` on a WorldCover window in EPSG:4326 and UTM 32N with random triangles and points as GeoJSON and a shapefile: every cell of the matrix and every measure |
 | `pansharpen.sh` | a `pansharpen` fan-in against Orfeo ToolBox 10.0.0's `BundleToPerfectSensor` and `Pansharpening` with method `rcs` on ESA's Pleiades Neo and SPOT 6 products orthorectified by gdalwarp: aligned and shifted grids, a multispectral image ending inside the panchromatic one, and a scene edge with nodata |
+| `pca.sh` | `pca` against OTB 10.0.0's `DimensionalityReduction -method pca` on crops of a Pleiades Neo and a SPOT 6 product, with every component and with two, and with nodata: eigenvalues, and every cell of each component up to one sign per band |
+| `kmeans.sh` | `kmeans` against OTB 10.0.0's `KMeansClassification` on the same two products: OTB started from geoplumb's centroids has to stay on them and give every pixel the same id, and geoplumb's sum of squared distances is compared with five OTB runs from random pixels |
 | `sentinel2-median.sh` | `examples/sentinel2-median.toml` against the closest GDAL 3.12 pipeline, output and wall clock |
 | `bench.sh` | wall clock and peak memory of hillshade, warp, contours and COG export against GDAL, median of three runs, as a markdown table |
 

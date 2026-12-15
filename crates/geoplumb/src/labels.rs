@@ -13,6 +13,7 @@ use crate::graph::NodeId;
 use crate::window::{Bbox, ChunkKey, TimeInterval, WindowReq};
 use crate::zonal::zone_labels;
 
+#[derive(Debug)]
 pub struct Label {
     pub geometry: FeatureGeometry,
     pub class: i32,

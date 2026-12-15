@@ -618,6 +618,26 @@ pub enum OpConfig {
         #[serde(default)]
         seed: u64,
     },
+    // otb's DimensionalityReduction with method pca
+    #[serde(rename = "pca")]
+    PrincipalComponents {
+        crs: CrsConfig,
+        region: [f64; 4],
+        resolution: f64,
+        components: usize,
+    },
+    // otb's KMeansClassification
+    #[serde(rename = "kmeans")]
+    KMeans {
+        crs: CrsConfig,
+        region: [f64; 4],
+        resolution: f64,
+        clusters: usize,
+        #[serde(default = "default_max_samples")]
+        max_samples: usize,
+        #[serde(default)]
+        seed: u64,
+    },
     Hillshade {
         azimuth: f64,
         altitude: f64,
@@ -920,6 +940,10 @@ fn default_trees() -> u16 {
     100
 }
 
+fn default_max_samples() -> usize {
+    10_000
+}
+
 fn default_fill_maximum_distance() -> f64 {
     100.0
 }
@@ -1039,14 +1063,18 @@ impl Config {
                     if let FaninConfig::Onnx(onnx) = fanin {
                         check_onnx(onnx).map_err(named)?;
                     }
-                    let input_classifies = inputs.iter().any(|input| {
-                        input
-                            .ops
-                            .iter()
-                            .any(|op| matches!(op, OpConfig::Classifier { .. }))
+                    let input_trains = inputs.iter().any(|input| {
+                        input.ops.iter().any(|op| {
+                            matches!(
+                                op,
+                                OpConfig::Classifier { .. }
+                                    | OpConfig::PrincipalComponents { .. }
+                                    | OpConfig::KMeans { .. }
+                            )
+                        })
                     });
-                    if input_classifies {
-                        return Err(named(CLASSIFIER_IN_INPUT.into()));
+                    if input_trains {
+                        return Err(named(TRAINED_OP_IN_INPUT.into()));
                     }
                     for (i, input) in inputs.iter().enumerate() {
                         check_branch(&input.source, &input.ops)
@@ -1119,8 +1147,7 @@ pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
 pub(crate) const JP2_NOT_BUILT: &str =
     "the jp2 source needs a geoplumb built with the jp2 feature, this one was built without it";
 
-pub(crate) const CLASSIFIER_IN_INPUT: &str =
-    "a classifier trains on the layer's chain, so it goes in the layer's own ops, after the fanin";
+pub(crate) const TRAINED_OP_IN_INPUT: &str = "classifier, pca and kmeans train on the layer's chain, so they go in the layer's own ops, after the fanin";
 
 pub(crate) const ONNX_NOT_BUILT: &str =
     "an onnx model needs a server built with the onnx feature, this one was built without it";
@@ -1300,10 +1327,12 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
         match op {
             OpConfig::Onnx(onnx) => check_onnx(onnx)?,
             OpConfig::Classifier { resolution, .. }
+            | OpConfig::PrincipalComponents { resolution, .. }
+            | OpConfig::KMeans { resolution, .. }
                 if !(resolution.is_finite() && *resolution > 0.0) =>
             {
                 return Err(format!(
-                    "classifier needs a positive resolution, got {resolution}"
+                    "classifier, pca and kmeans need a positive resolution, got {resolution}"
                 ));
             }
             OpConfig::Classifier {
@@ -1314,6 +1343,21 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             }
             OpConfig::Classifier { trees: 0, .. } => {
                 return Err("classifier needs at least one tree".into());
+            }
+            OpConfig::PrincipalComponents { components: 0, .. } => {
+                return Err("pca needs at least one component".into());
+            }
+            OpConfig::KMeans { clusters, .. } if !(2..=255).contains(clusters) => {
+                return Err(format!("kmeans takes 2 to 255 clusters, got {clusters}"));
+            }
+            OpConfig::KMeans {
+                clusters,
+                max_samples,
+                ..
+            } if max_samples < clusters => {
+                return Err(format!(
+                    "kmeans needs a max_samples of at least its {clusters} clusters, got {max_samples}"
+                ));
             }
             OpConfig::Convolve {
                 scales, offsets, ..
@@ -1600,6 +1644,8 @@ impl LayerConfig {
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
                 | OpConfig::Classifier { .. }
+                | OpConfig::PrincipalComponents { .. }
+                | OpConfig::KMeans { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
                 | OpConfig::Grid(_)

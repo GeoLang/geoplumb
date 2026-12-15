@@ -1,7 +1,4 @@
-use std::borrow::Cow;
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
-use std::io::Write;
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use smartcore::ensemble::random_forest_classifier::{
@@ -22,8 +19,8 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::graph::NodeId;
 use crate::labels::{Label, for_each_labelled_chunk};
-use crate::random::cell_hash;
 use crate::spill::Fnv1a;
+use crate::training::PixelSample;
 use crate::window::WindowReq;
 
 type Forest = RandomForestClassifier<f64, u8, DenseMatrix<f64>, Vec<u8>>;
@@ -41,31 +38,6 @@ pub struct TrainingSamples {
     pub resolution: f64,
 }
 
-struct Candidate {
-    priority: u64,
-    values: Vec<f64>,
-}
-
-impl PartialEq for Candidate {
-    fn eq(&self, other: &Candidate) -> bool {
-        self.priority == other.priority
-    }
-}
-
-impl Eq for Candidate {}
-
-impl PartialOrd for Candidate {
-    fn partial_cmp(&self, other: &Candidate) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Candidate {
-    fn cmp(&self, other: &Candidate) -> Ordering {
-        self.priority.cmp(&other.priority)
-    }
-}
-
 pub async fn training_samples(
     engine: &Engine,
     node: NodeId,
@@ -75,47 +47,23 @@ pub async fn training_samples(
 ) -> Result<TrainingSamples> {
     let grid = *engine.grid(node);
     let resolution = grid.base_resolution;
-    let mut kept: BTreeMap<i32, BinaryHeap<Candidate>> = BTreeMap::new();
+    let mut kept: BTreeMap<i32, PixelSample> = BTreeMap::new();
     let mut bands = 0;
-    for_each_labelled_chunk(engine, node, labels, None, |tile, tile_classes| {
-        let rasters: Vec<Cow<'_, Raster>> = tile
-            .bands
-            .bands()
+    for_each_labelled_chunk(engine, node, labels, None, |tile, pixel_classes| {
+        bands = tile.bands.band_count();
+        let valid = tile.valid_pixels();
+        for (pixel, values) in valid
+            .pixels
             .iter()
-            .map(|band| band.to_raster())
-            .collect();
-        bands = rasters.len();
-        let first_column = ((tile.bbox.min_x - grid.origin_x) / resolution).round() as i64;
-        let first_row = ((grid.origin_y - tile.bbox.max_y) / resolution).round() as i64;
-        let columns = tile.width();
-        for (pixel, class) in tile_classes.into_iter().enumerate() {
+            .zip(valid.values_by_pixel.chunks_exact(bands))
+        {
+            let class = pixel_classes[*pixel];
             if class.is_nan() {
                 continue;
             }
-            let values: Vec<f64> = rasters.iter().map(|raster| raster.data()[pixel]).collect();
-            if values
-                .iter()
-                .zip(&rasters)
-                .any(|(value, raster)| raster.is_nodata(*value))
-            {
-                continue;
-            }
-            let column = first_column + (pixel % columns) as i64;
-            let row = first_row + (pixel / columns) as i64;
-            // a priority hashed from the cell keeps the sample independent of tile order
-            let candidate = Candidate {
-                priority: cell_hash(seed, column as u64, row as u64),
-                values,
-            };
-            let heap = kept.entry(class as i32).or_default();
-            if heap.len() < max_samples_per_class {
-                heap.push(candidate);
-                continue;
-            }
-            let mut highest = heap.peek_mut().expect("a full heap has a top");
-            if candidate.priority < highest.priority {
-                *highest = candidate;
-            }
+            kept.entry(class as i32)
+                .or_insert_with(|| PixelSample::new(max_samples_per_class, seed))
+                .offer(&grid, tile, *pixel, values);
         }
         Ok(())
     })
@@ -133,14 +81,12 @@ pub async fn training_samples(
     }
     let mut values = Vec::new();
     let mut classes = Vec::new();
-    for (class, heap) in kept {
+    for (class, sample) in kept {
         let class = u8::try_from(class).map_err(|_| {
             classifier_error(format!("class {class} is not a class code from 0 to 254"))
         })?;
-        for candidate in heap.into_sorted_vec() {
-            values.extend(candidate.values);
-            classes.push(class);
-        }
+        classes.extend(std::iter::repeat_n(class, sample.len()));
+        values.extend(sample.into_values());
     }
     Ok(TrainingSamples {
         values,
@@ -187,22 +133,6 @@ fn out_of_bag_accuracy(classes: &[u8], predicted: &[u8]) -> OutOfBagAccuracy {
     }
 }
 
-pub fn training_key(
-    chain_identity: u64,
-    labels: &[Label],
-    max_samples_per_class: usize,
-    trees: u16,
-    seed: u64,
-) -> u64 {
-    let mut key = Fnv1a::new();
-    let settings = format!("{chain_identity:016x} {max_samples_per_class} {trees} {seed}\n");
-    key.update(settings.as_bytes());
-    for label in labels {
-        writeln!(key, "{} {:?}", label.class, label.geometry).expect("hashing never fails");
-    }
-    key.finish()
-}
-
 pub fn train_forest(samples: TrainingSamples, trees: u16, seed: u64) -> Result<TrainedForest> {
     let mut digest = Fnv1a::new();
     for value in &samples.values {
@@ -242,6 +172,57 @@ pub struct ForestClassifier {
     training_digest: u64,
 }
 
+pub(crate) fn class_constraint(bands: usize) -> Constraint {
+    Constraint::Derived {
+        input: CapsSet::one(CapsPattern::Raster(RasterPattern {
+            bands: SetField::one(bands as u16),
+            ..RasterPattern::default()
+        })),
+        passthrough: FieldMask {
+            bands: false,
+            dtypes: false,
+            value_kinds: false,
+            ..FieldMask::ALL
+        },
+        output: CapsPattern::Raster(RasterPattern {
+            bands: SetField::one(1),
+            dtypes: SetField::one(BandDtypes::from(CLASS_DTYPE)),
+            value_kinds: SetField::one(BandKinds::from(ValueKind::Categorical)),
+            ..RasterPattern::default()
+        }),
+    }
+}
+
+pub(crate) fn classified(
+    out: &WindowReq,
+    input: &Chunk,
+    training_resolution: f64,
+    predict: impl FnOnce(Vec<f64>) -> Result<Vec<u8>>,
+) -> Result<Chunk> {
+    let input = input.raster()?.crop_to(&out.bbox);
+    let (columns, rows) = (input.width(), input.height());
+    let mut classes = vec![f64::NAN; columns * rows];
+    if out.resolution <= 2.0 * training_resolution {
+        let valid = input.valid_pixels();
+        if !valid.pixels.is_empty() {
+            for (pixel, class) in valid
+                .pixels
+                .into_iter()
+                .zip(predict(valid.values_by_pixel)?)
+            {
+                classes[pixel] = f64::from(class);
+            }
+        }
+    }
+    let classes = Raster::from_vec(columns, rows, classes, input.resolution, f64::NAN)?;
+    Ok(Chunk::Raster(RasterChunk {
+        bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
+        bbox: input.bbox,
+        resolution: input.resolution,
+        crs: input.crs.clone(),
+    }))
+}
+
 impl Transform for ForestClassifier {
     fn identity(&self) -> String {
         format!(
@@ -251,24 +232,7 @@ impl Transform for ForestClassifier {
     }
 
     fn constraint(&self) -> Constraint {
-        Constraint::Derived {
-            input: CapsSet::one(CapsPattern::Raster(RasterPattern {
-                bands: SetField::one(self.bands as u16),
-                ..RasterPattern::default()
-            })),
-            passthrough: FieldMask {
-                bands: false,
-                dtypes: false,
-                value_kinds: false,
-                ..FieldMask::ALL
-            },
-            output: CapsPattern::Raster(RasterPattern {
-                bands: SetField::one(1),
-                dtypes: SetField::one(BandDtypes::from(CLASS_DTYPE)),
-                value_kinds: SetField::one(BandKinds::from(ValueKind::Categorical)),
-                ..RasterPattern::default()
-            }),
-        }
+        class_constraint(self.bands)
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
@@ -276,45 +240,10 @@ impl Transform for ForestClassifier {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let input = input.raster()?.crop_to(&out.bbox);
-        let (columns, rows) = (input.width(), input.height());
-        let mut classes = vec![f64::NAN; columns * rows];
-        if out.resolution <= 2.0 * self.resolution {
-            let rasters: Vec<Cow<'_, Raster>> = input
-                .bands
-                .bands()
-                .iter()
-                .map(|band| band.to_raster())
-                .collect();
-            let mut valid = Vec::new();
-            let mut values = Vec::new();
-            for pixel in 0..columns * rows {
-                let row: Vec<f64> = rasters.iter().map(|raster| raster.data()[pixel]).collect();
-                if row
-                    .iter()
-                    .zip(&rasters)
-                    .any(|(value, raster)| raster.is_nodata(*value))
-                {
-                    continue;
-                }
-                valid.push(pixel);
-                values.extend(row);
-            }
-            if !valid.is_empty() {
-                let matrix = DenseMatrix::new(valid.len(), self.bands, values, false)
-                    .map_err(classifier_error)?;
-                let predicted = self.forest.predict(&matrix).map_err(classifier_error)?;
-                for (pixel, class) in valid.into_iter().zip(predicted) {
-                    classes[pixel] = f64::from(class);
-                }
-            }
-        }
-        let classes = Raster::from_vec(columns, rows, classes, input.resolution, f64::NAN)?;
-        Ok(Chunk::Raster(RasterChunk {
-            bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
-            bbox: input.bbox,
-            resolution: input.resolution,
-            crs: input.crs.clone(),
-        }))
+        classified(out, input, self.resolution, |values| {
+            let matrix = DenseMatrix::new(values.len() / self.bands, self.bands, values, false)
+                .map_err(classifier_error)?;
+            self.forest.predict(&matrix).map_err(classifier_error)
+        })
     }
 }

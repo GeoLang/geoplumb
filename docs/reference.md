@@ -26,7 +26,7 @@ A served layer file can name these:
 - Vector ops: `vec_filter`, `vec_schema`, `vec_expression` and `vec_clip`, and `rasterize`, which burns a constant or a numeric property per feature into a raster. See below.
 - Raster clip: `clip_raster`, which turns every pixel whose centre lies outside the polygons of another layer of the file into nodata, as `gdalwarp -cutline` does without `-crop_to_cutline`. See below.
 - Point ops: `idw`, which grids LAS or COPC points into one raster band, and `grid`, which grids them with one of `gdal_grid`'s algorithms. See below.
-- Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, and `classifier`, a random forest trained on labelled points or polygons when the layer starts. See below.
+- Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed` and `stream_order`, each over a one-band DEM. See below.
 - Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine`, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
 
@@ -190,6 +190,28 @@ labels = { kind = "gpkg", path = "/data/labels.gpkg" }
 property = "class"
 crs = "EPSG:32632"
 resolution = 10.0
+```
+
+`pca` replaces the bands of the chain before it with their first `components` principal components, as OTB's `DimensionalityReduction` does with method `pca` at its defaults. When the layer starts, the chain is pulled in `crs` at `resolution` over `region`, `[min_x, min_y, max_x, max_y]` in that CRS, one chunk at a time, for the mean and covariance of the bands. Each output band is float32 with mean 0 and variance 1 over the region, the component of largest variance first, and its sign makes the band with the largest weight count positively. The eigenvalue of every component and its share of the variance go to stderr when the layer starts, which is what to pick `components` by. A pixel with any band nodata is left out of the statistics and is NaN in every component. A component with no variance, such as the second of two equal bands, fails the layer.
+
+`kmeans` groups the pixels of the chain before it into `clusters` clusters, from 2 to 255, as OTB's `KMeansClassification` does, and writes each pixel's cluster id, from 0, into one categorical band. When the layer starts, the chain is pulled over `crs`, `region` and `resolution` as for `pca`, and `max_samples` pixels (10000 when absent), chosen by `seed` (0), train the clusters. Distances are in standard deviations of each band. The ids have no order, so each cluster's centroid, in the layer's units, goes to stderr when the layer starts. A pixel with any band nodata is nodata, and so is every pixel of a request coarser than twice `resolution`. A region whose sample fills fewer than `clusters` clusters fails the layer, and so does a band with one value over the sample.
+
+Both follow `classifier` in the rest: the result is saved in `GEOPLUMB_DISK_CACHE` as `pca-<key>.json` or `kmeans-<key>.json`, the op goes in the layer's own chain after any fanin, and the layer names its own `gray` or `ramp`.
+
+```toml
+[[layer.op]]
+kind = "pca"
+crs = "EPSG:32631"
+region = [640000.0, 4820000.0, 650000.0, 4830000.0]
+resolution = 6.0
+components = 3
+
+[[layer.op]]
+kind = "kmeans"
+crs = "EPSG:32631"
+region = [640000.0, 4820000.0, 650000.0, 4830000.0]
+resolution = 6.0
+clusters = 8
 ```
 
 `clip_raster` takes `cutline`, the name of a layer in the same file whose chain ends in polygons, such as a `geojson` or `gpkg` layer or one ending in `polygonize`. The output keeps the raster's grid, bands, sample format and value kind. A pixel stays when its centre lies inside a polygon of the cutline layer and outside its holes, the rule `rasterize` burns by, and every other pixel of every band becomes nodata. The cutline layer is reprojected into the raster's CRS, and each tile reads only the features that reach it. At zoom levels coarser than the cutline's vertex spacing its polygons are simplified first, as they are for `rasterize`. Its features have to be polygons or multipolygons, and it cannot have a `clip_raster` of its own. Nodata is the band's own, NaN in a float band and the sentinel in an integer band that has one. An integer band without a sentinel needs `nodata`, which becomes its sentinel, and a kept pixel equal to it moves one step off it, as in `cast`. `nodata` on a band that already marks absent cells fails at startup. A clipped layer carries no colour table into exports.

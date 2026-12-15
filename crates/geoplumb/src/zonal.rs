@@ -245,7 +245,7 @@ pub(crate) fn zone_labels(shapes: &[(FeatureGeometry, f64)], tile: &RasterChunk)
 /// memory is one tile however wide the window is. the chunks partition the
 /// window snapped outward onto the node's pixel grid, so every pixel of it
 /// reaches `per_tile` exactly once
-async fn for_each_tile(
+pub(crate) async fn for_each_tile(
     engine: &Engine,
     node: NodeId,
     window: &WindowReq,
