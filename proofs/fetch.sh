@@ -136,6 +136,28 @@ fetch "$gdal_autotest/utilities/data/unstable_rpc_with_dem_source.tif" "$gdal_rp
   810628376626254dad3d976fe5a2100fc22fa43bb61341da32b3feee75887f24
 fetch "$gdal_autotest/utilities/data/unstable_rpc_with_dem_elevation.tif" "$gdal_rpc_unstable_dem" \
   3b5fe0fbe176014854a86ba4df4a31fa9d1c46dd43207f862f49b7610484d6a5
+fetch "$gdal_autotest/gcore/data/md_dg_2.tif" "$gdal_rpc_isd" \
+  526158dc544dbee2378c8e096ff32d3f8a3b4e6dc8b0d841688535d71611cbe2
+mkdir -p "$gdal_dimap" "$gdal_til"
+dimap_sha256=(
+  c6c9d1a90940143808c68fd13aac4b20c5c7bd98341a42ff08347cccfee7aef5
+  c5fa79ad4947575d5f0ca7b41d60e6c814e8292a409079f8931b8852473f0d80
+  51e0234e8f90bc9d3da81a8beaecae0a187fd75e964457869372ea97519eed8e
+  32c06564dc97a1af9658295ebba28f2003eca64cb65b081010a8f8a9dc2bd145
+)
+for index in "${!gdal_dimap_files[@]}"; do
+  file=${gdal_dimap_files[$index]}
+  fetch "$gdal_autotest/gdrivers/data/dimap2/single_component/$file" "$gdal_dimap/$file" "${dimap_sha256[$index]}"
+done
+til_sha256=(
+  8e05fcbe6ce9221a0024f5d3beb3d1033a72df471b3e4182d6a9b223a04e518c
+  07acc956b408940d8654e01c39818006a927cd922deefc5729393917c2c4a95c
+  59ed6e9dd19291bbdc230092ab7f6bc46fb0537ee4c9eec15dd58021cd9c12be
+)
+for index in "${!gdal_til_files[@]}"; do
+  file=${gdal_til_files[$index]}
+  fetch "$gdal_autotest/gdrivers/data/til/$file" "$gdal_til/$file" "${til_sha256[$index]}"
+done
 # grib2 from the noaa and ecmwf open data buckets on aws: hrrr 2 m temperature and composite reflectivity, hrrr alaska
 # 2 m temperature, gfs and gfs surface flux soil moisture and 2 m temperature, ecmwf 2 m temperature and snow depth
 hrrr=https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261210

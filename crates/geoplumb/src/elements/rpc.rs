@@ -24,8 +24,12 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Source, Transform};
-use crate::elements::cog::{band_count, cog_dtype, open_local_tiff, read_window};
+use crate::elements::cog::open_local_tiff;
+use crate::elements::dimap::dimap_scene;
 use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
+use crate::elements::scene_image::SceneImage;
+use crate::elements::til::til_scene;
+use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
 use crate::resample::{Kernel, Resampling, ScaleWindow, kernel_scale, resampled_bands};
 use crate::window::{Bbox, ChunkKey, DirtyArea, GridSpec, MAX_LEVEL, MIN_LEVEL, WindowReq};
@@ -43,11 +47,11 @@ pub fn rpc_coefficients<R: RangeRead>(
     Ok(coefficients.map(rounded_like_gdal_metadata))
 }
 
-fn in_file(path: &Path, message: String) -> Error {
+pub(crate) fn in_file(path: &Path, message: String) -> Error {
     Error::Source(format!("{}: {message}", path.display()))
 }
 
-fn sidecar_rpc_coefficients(image: &Path) -> Result<Option<RpcCoefficients>> {
+pub(crate) fn sidecar_rpc_coefficients(image: &Path) -> Result<Option<RpcCoefficients>> {
     let stem = image
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -61,21 +65,78 @@ fn sidecar_rpc_coefficients(image: &Path) -> Result<Option<RpcCoefficients>> {
         Some(xml) => starts_with_text(xml, "<isd>")?,
         None => false,
     };
-    if let (Some(xml), true) = (&xml, digital_globe_xml) {
-        return Err(in_file(
-            xml,
-            "is a DigitalGlobe <isd>, whose RPB node gdal reads as the image's RPCs, and geoplumb reads no RPCs from it"
-                .to_string(),
-        ));
-    }
-    // gdal's DigitalGlobe reader takes an image with an .IMD beside it, and the readers of _rpc.txt never look
-    if sibling(image, &format!("{stem}.IMD"))?.is_some() {
-        return Ok(None);
+    let imd = sibling(image, &format!("{stem}.IMD"))?.is_some();
+    // gdal's DigitalGlobe reader takes an image with an .IMD or an <isd> XML beside it, and the readers of _rpc.txt never look
+    if imd || digital_globe_xml {
+        return match xml {
+            Some(xml) => isd_coefficients(&xml),
+            None => Ok(None),
+        };
     }
     let Some(text) = sibling(image, &format!("{stem}_rpc.txt"))? else {
         return Ok(None);
     };
     sidecar_coefficients(&text, rpc_text_metadata).map(Some)
+}
+
+fn only_child_ignoring_case<'a>(
+    element: &'a Element,
+    name: &str,
+) -> std::result::Result<&'a Element, String> {
+    let mut named = element
+        .children
+        .iter()
+        .filter(|child| child.name.eq_ignore_ascii_case(name));
+    match (named.next(), named.next()) {
+        (Some(child), None) => Ok(child),
+        (None, _) => Err(format!("has no <{name}> in <{}>", element.name)),
+        (Some(_), Some(_)) => Err(format!("has more than one <{name}> in <{}>", element.name)),
+    }
+}
+
+fn isd_coefficients(xml: &Path) -> Result<Option<RpcCoefficients>> {
+    let text = fs::read_to_string(xml).map_err(|e| in_file(xml, e.to_string()))?;
+    let document = parse_xml(&text).map_err(|message| in_file(xml, message))?;
+    // gdal's GDALMDReaderDigitalGlobe takes the first <RPB> under the root, and an XML without one gives no RPCs
+    let Some(rpb) = document
+        .children
+        .first()
+        .and_then(|root| root.descendant_ignoring_case("RPB"))
+    else {
+        return Ok(None);
+    };
+    isd_metadata(rpb)
+        .and_then(|metadata| coefficients_from_metadata(&metadata))
+        .map(Some)
+        .map_err(|message| in_file(xml, message))
+}
+
+fn isd_metadata(rpb: &Element) -> std::result::Result<RpcMetadata, String> {
+    let image = only_child_ignoring_case(rpb, "IMAGE")?;
+    let field = |keyword: &str| {
+        keyword
+            .strip_prefix("IMAGE.")
+            .expect("every .RPB keyword is under IMAGE")
+            .to_string()
+    };
+    let mut metadata = RpcMetadata::new();
+    let (singles, lists) = RPC_METADATA_NAMES.split_at(SINGLE_VALUE_NAMES);
+    for &(name, keyword) in singles {
+        match only_child_ignoring_case(image, &field(keyword)) {
+            Ok(element) => {
+                metadata.insert(name, element.text.clone());
+            }
+            Err(_) if is_error_estimate(name) => {}
+            Err(message) => return Err(message),
+        }
+    }
+    for &(name, keyword) in lists {
+        let field = field(keyword);
+        // gdal's LoadRPBXmlNode reads each coefficient list from <fieldList><field>
+        let list = only_child_ignoring_case(image, &format!("{field}List"))?;
+        metadata.insert(name, only_child_ignoring_case(list, &field)?.text.clone());
+    }
+    Ok(metadata)
 }
 
 fn sidecar_coefficients(
@@ -88,7 +149,7 @@ fn sidecar_coefficients(
         .map_err(|message| in_file(path, message))
 }
 
-fn sibling(image: &Path, name: &str) -> Result<Option<PathBuf>> {
+pub(crate) fn sibling(image: &Path, name: &str) -> Result<Option<PathBuf>> {
     let directory = match image.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -145,7 +206,7 @@ fn is_error_estimate(name: &str) -> bool {
     matches!(name, "ERR_BIAS" | "ERR_RAND")
 }
 
-type RpcMetadata = HashMap<&'static str, String>;
+pub(crate) type RpcMetadata = HashMap<&'static str, String>;
 
 fn rpb_metadata(text: &str) -> std::result::Result<RpcMetadata, String> {
     let keywords = KeywordText::parse(text)?;
@@ -209,7 +270,7 @@ fn rpc_text_metadata(text: &str) -> std::result::Result<RpcMetadata, String> {
     Ok(metadata)
 }
 
-fn coefficients_from_metadata(
+pub(crate) fn coefficients_from_metadata(
     metadata: &RpcMetadata,
 ) -> std::result::Result<RpcCoefficients, String> {
     let single = |name: &str| -> std::result::Result<f64, String> {
@@ -256,7 +317,7 @@ fn coefficients_from_metadata(
     })
 }
 
-fn fifteen_significant_digits(value: f64) -> f64 {
+pub(crate) fn fifteen_significant_digits(value: f64) -> f64 {
     format!("{value:.14e}")
         .parse()
         .expect("rust parses its own exponent format")
@@ -1092,8 +1153,16 @@ impl ImagePixelTransform for RpcImagePixels<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneFormat {
+    GeoTiff,
+    Dimap,
+    Til,
+}
+
 pub struct RpcSceneFile {
     pub path: PathBuf,
+    pub format: SceneFormat,
     pub value_kinds: BandKinds,
     pub nodata: Option<f64>,
     pub crs: Crs,
@@ -1101,7 +1170,7 @@ pub struct RpcSceneFile {
 
 struct RpcScene {
     path: PathBuf,
-    reader: Arc<CogReader<File>>,
+    image: SceneImage,
     nodata: Option<f64>,
     dtype: Dtype,
     bands: u16,
@@ -1122,15 +1191,31 @@ struct WholeSceneWarp {
 // bilinear kernels read the pixel beside the one under a point
 const SCENE_READ_MARGIN: f64 = 2.0;
 
-fn open_scene(file: &RpcSceneFile) -> Result<(CogReader<File>, RpcCoefficients)> {
-    let (reader, _) = open_local_tiff(&file.path)?;
-    let coefficients = rpc_coefficients(&file.path, &reader)?.ok_or_else(|| {
-        in_file(
-            &file.path,
-            "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
-        )
-    })?;
-    Ok((reader, coefficients))
+pub(crate) struct OpenedScene {
+    pub(crate) image: SceneImage,
+    pub(crate) coefficients: RpcCoefficients,
+    pub(crate) center_height: Option<f64>,
+}
+
+fn open_scene(file: &RpcSceneFile) -> Result<OpenedScene> {
+    match file.format {
+        SceneFormat::GeoTiff => {
+            let (reader, _) = open_local_tiff(&file.path)?;
+            let coefficients = rpc_coefficients(&file.path, &reader)?.ok_or_else(|| {
+                in_file(
+                    &file.path,
+                    "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
+                )
+            })?;
+            Ok(OpenedScene {
+                image: SceneImage::single(file.path.clone(), reader)?,
+                coefficients,
+                center_height: None,
+            })
+        }
+        SceneFormat::Dimap => dimap_scene(&file.path),
+        SceneFormat::Til => til_scene(&file.path),
+    }
 }
 
 fn pixel_bounds(pixels: &[Option<(f64, f64)>]) -> Bbox {
@@ -1149,11 +1234,11 @@ fn pixel_bounds(pixels: &[Option<(f64, f64)>]) -> Bbox {
 impl RpcScene {
     fn new(
         file: RpcSceneFile,
-        reader: CogReader<File>,
+        image: SceneImage,
         coefficients: RpcCoefficients,
         heights: &RpcHeights,
     ) -> Result<RpcScene> {
-        let bands = band_count(&reader)?;
+        let bands = image.bands();
         if !file.value_kinds.fits(usize::from(bands)) {
             return Err(Error::Source(format!(
                 "{:?} does not fit the {bands} bands of {}",
@@ -1168,15 +1253,15 @@ impl RpcScene {
                     .to_string(),
             ));
         }
-        let dtype = cog_dtype(&reader, file.nodata)?;
-        if reader.levels()[0].masked() && !dtype.marks_absent_cells() {
+        let dtype = image.dtype(file.nodata)?;
+        if image.masked() && !dtype.marks_absent_cells() {
             return Err(in_file(
                 &file.path,
                 "has a mask and no nodata value, and an rpc layer reads no mask".to_string(),
             ));
         }
-        let base = &reader.levels()[0];
-        let level_models = reader
+        let base = image.levels()[0];
+        let level_models = image
             .levels()
             .iter()
             .map(|level| {
@@ -1216,7 +1301,7 @@ impl RpcScene {
         };
         let mut scene = RpcScene {
             path: file.path,
-            reader: Arc::new(reader),
+            image,
             nodata: file.nodata,
             dtype,
             bands,
@@ -1369,7 +1454,7 @@ impl RpcScene {
         if target_ratio < 1.0 + RATIO_TOLERANCE {
             return Ok(0);
         }
-        let levels = self.reader.levels();
+        let levels = self.image.levels();
         let base = &levels[0];
         let (mut best_level, mut best_ratio) = (0, 1.0);
         for (index, level) in levels.iter().enumerate().skip(1) {
@@ -1403,10 +1488,9 @@ impl RpcScene {
                 .collect();
             centres.extend(self.row_image_pixels(model, &points, heights)?);
         }
-        let scene_level = &self.reader.levels()[level];
+        let scene_level = self.image.levels()[level];
         let window = SceneWindow::covering(&centres, scene_level.width, scene_level.height);
-        let scene_bands = read_window(
-            &self.reader,
+        let scene_bands = self.image.read_window(
             level,
             (window.first_column, window.first_row),
             (window.columns, window.rows),
@@ -1483,13 +1567,24 @@ pub struct RpcSource {
 }
 
 impl RpcSource {
-    pub fn open(file: RpcSceneFile, height: f64) -> Result<RpcSource> {
-        let (reader, coefficients) = open_scene(&file)?;
+    pub fn open(file: RpcSceneFile, height: Option<f64>) -> Result<RpcSource> {
+        let opened = open_scene(&file)?;
+        // gdal's RPC transformer takes the product's HEIGHT_DEFAULT when given no height and no DEM, else 0
+        let height = height.or(opened.center_height).unwrap_or(0.0);
         let heights = RpcHeights::Constant(height);
         Ok(RpcSource {
-            scene: Arc::new(RpcScene::new(file, reader, coefficients, &heights)?),
+            scene: Arc::new(RpcScene::new(
+                file,
+                opened.image,
+                opened.coefficients,
+                &heights,
+            )?),
             height,
         })
+    }
+
+    pub fn height(&self) -> f64 {
+        self.height
     }
 }
 
@@ -1542,19 +1637,19 @@ impl RpcOrtho {
         dem_crs: &iso19111::Crs,
         options: DemOptions,
     ) -> Result<RpcOrtho> {
-        let (reader, coefficients) = open_scene(&file)?;
+        let opened = open_scene(&file)?;
         let dem = Dem::new(
             DemGrid::of_source(dem_source)?,
             dem_crs,
             options,
-            &coefficients,
+            &opened.coefficients,
         )?;
         let cells = SourceDemCells::new(dem_source)?;
         let heights = RpcHeights::Dem {
             dem: &dem,
             cells: &cells,
         };
-        let scene = RpcScene::new(file, reader, coefficients, &heights)?;
+        let scene = RpcScene::new(file, opened.image, opened.coefficients, &heights)?;
         Ok(RpcOrtho {
             scene,
             dem,
@@ -1748,7 +1843,7 @@ fn inverted_geotransform(geotransform: &[f64; 6]) -> Option<[f64; 6]> {
     ])
 }
 
-struct KeywordText<'a> {
+pub(crate) struct KeywordText<'a> {
     text: &'a [u8],
     next: usize,
     keywords: Vec<(String, String)>,
@@ -1758,7 +1853,7 @@ struct KeywordText<'a> {
 const KEYWORD_GROUP_DEPTH_LIMIT: usize = 100;
 
 impl<'a> KeywordText<'a> {
-    fn parse(text: &'a str) -> std::result::Result<Self, String> {
+    pub(crate) fn parse(text: &'a str) -> std::result::Result<Self, String> {
         let mut parsed = KeywordText {
             text: text.as_bytes(),
             next: 0,
@@ -1770,7 +1865,7 @@ impl<'a> KeywordText<'a> {
         Ok(parsed)
     }
 
-    fn get(&self, path: &str) -> Option<&str> {
+    pub(crate) fn get(&self, path: &str) -> Option<&str> {
         self.keywords
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(path))
@@ -2304,13 +2399,14 @@ mod tests {
             };
             let file = RpcSceneFile {
                 path: scene.clone(),
+                format: SceneFormat::GeoTiff,
                 value_kinds: value_kind.into(),
                 nodata: None,
                 crs: Crs::parse(warp["crs"].as_str().unwrap()).unwrap(),
             };
             let chunk = match warp["dem"].as_str() {
                 None => {
-                    let source = RpcSource::open(file, number(&fixture["height"])).unwrap();
+                    let source = RpcSource::open(file, Some(number(&fixture["height"]))).unwrap();
                     block_on(source.read(&out)).unwrap()
                 }
                 Some(_) => {
@@ -2378,6 +2474,29 @@ mod tests {
         fs::write(directory.path().join("scene_RPC.TXT"), "LINE_OFF: 1\n").unwrap();
         let rpc = sidecar_rpc_coefficients(&image).unwrap().unwrap();
         assert_eq!(rpc.line_offset, 812.0);
+    }
+
+    #[test]
+    fn an_isd_xml_beside_the_image_gives_its_rpb_node_over_rpc_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("scene.tif");
+        fs::write(
+            directory.path().join("scene.XML"),
+            include_str!("../../tests/rpc_fixture/md_dg_2.XML"),
+        )
+        .unwrap();
+        fs::write(directory.path().join("scene_rpc.txt"), "LINE_OFF: 1\n").unwrap();
+        let rpc = sidecar_rpc_coefficients(&image).unwrap().unwrap();
+        // gdal 3.13.3's gdalinfo on gdal's md_dg_2.tif beside md_dg_2.XML
+        assert_eq!((rpc.error_bias, rpc.error_random), (1.49, 0.58));
+        assert_eq!((rpc.line_offset, rpc.sample_offset), (812.0, 850.0));
+        assert_eq!(
+            (rpc.latitude_offset, rpc.longitude_offset),
+            (41.8791, 12.5798)
+        );
+        assert_eq!((rpc.line_scale, rpc.height_scale), (938.0, 501.0));
+        assert_eq!(rpc.line_numerator[0], -6.181087e-3);
+        assert_eq!(rpc.line_numerator[19], -9.876_127e-8);
     }
 
     #[test]

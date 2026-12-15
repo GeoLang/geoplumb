@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::cog::open_local_tiff;
-use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, rpc_coefficients};
+use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, SceneFormat, rpc_coefficients};
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
 use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
@@ -577,18 +577,20 @@ pub async fn write_pyramid(
 fn rpc_grid(path: &Path) -> Result<String, String> {
     let file = RpcSceneFile {
         path: path.to_path_buf(),
+        format: SceneFormat::GeoTiff,
         value_kinds: ValueKind::Continuous.into(),
         nodata: None,
         crs: Crs::wgs84(),
     };
-    // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326 at height 0
-    let source = RpcSource::open(file, 0.0).map_err(|e| e.to_string())?;
+    // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326
+    let source = RpcSource::open(file, None).map_err(|e| e.to_string())?;
     let resolution = source.grid().base_resolution;
     let extent = source.extent().expect("rpc sources have an extent");
     Ok(format!(
-        "rpc grid: {} x {} in EPSG:4326 at height 0, geotransform: {}, {resolution}, 0, {}, 0, {}",
+        "rpc grid: {} x {} in EPSG:4326 at height {}, geotransform: {}, {resolution}, 0, {}, 0, {}",
         (extent.width() / resolution).round(),
         (extent.height() / resolution).round(),
+        source.height(),
         extent.min_x,
         extent.max_y,
         -resolution

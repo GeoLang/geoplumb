@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
+use geoplumb::elements::rpc::SceneFormat;
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
     ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
@@ -159,6 +160,20 @@ pub enum SourceConfig {
         nodata: Option<f64>,
         poll_seconds: Option<u64>,
         rpc: Option<RpcConfig>,
+    },
+    Dimap {
+        path: PathBuf,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
+        nodata: Option<f64>,
+        rpc: RpcConfig,
+    },
+    Til {
+        path: PathBuf,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
+        nodata: Option<f64>,
+        rpc: RpcConfig,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
     Geojson {
@@ -387,8 +402,7 @@ pub struct RpcConfig {
     pub dem_crs: Option<String>,
     pub dem_interpolation: Option<DemInterpolationConfig>,
     pub dem_missing_value: Option<f64>,
-    #[serde(default)]
-    pub height: f64,
+    pub height: Option<f64>,
     pub height_scale: Option<f64>,
 }
 
@@ -1032,10 +1046,10 @@ impl Config {
             }
             let input_sources = layer.inputs.iter().map(|input| &input.source);
             for source in layer.source.iter().chain(input_sources) {
-                if let SourceConfig::Cog {
-                    rpc: Some(RpcConfig { dem: Some(dem), .. }),
+                if let Some(RpcSceneConfig {
+                    rpc: RpcConfig { dem: Some(dem), .. },
                     ..
-                } = source
+                }) = source.rpc_scene()
                 {
                     dem_layer(&config.layers, dem).map_err(named)?;
                 }
@@ -1185,7 +1199,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         } => {
             return Err("an rpc cog is not polled, its grid is fixed at startup".into());
         }
-        SourceConfig::Cog { rpc: Some(rpc), .. } => rpc.check()?,
+        SourceConfig::Cog { rpc: Some(rpc), .. }
+        | SourceConfig::Dimap { rpc, .. }
+        | SourceConfig::Til { rpc, .. } => rpc.check()?,
         SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
             return Err("the las source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
@@ -1432,7 +1448,11 @@ pub(crate) fn dem_layer<'a>(
             "the dem layer {name} must be one source with no op, as the rpc grid reads that source"
         ));
     }
-    if let Some(SourceConfig::Cog { rpc: Some(_), .. }) = &dem.source {
+    if dem
+        .source
+        .as_ref()
+        .is_some_and(|source| source.rpc_scene().is_some())
+    {
         return Err(format!("the dem layer {name} is an rpc scene itself"));
     }
     Ok(dem)
@@ -1634,11 +1654,53 @@ impl FaninConfig {
     }
 }
 
+pub struct RpcSceneConfig<'a> {
+    pub path: &'a Path,
+    pub format: SceneFormat,
+    pub value_kind: ValueKindConfig,
+    pub nodata: Option<f64>,
+    pub rpc: &'a RpcConfig,
+}
+
 impl SourceConfig {
+    pub fn rpc_scene(&self) -> Option<RpcSceneConfig<'_>> {
+        let (path, format, value_kind, nodata, rpc) = match self {
+            SourceConfig::Cog {
+                path: Some(path),
+                value_kind,
+                nodata,
+                rpc: Some(rpc),
+                ..
+            } => (path, SceneFormat::GeoTiff, value_kind, nodata, rpc),
+            SourceConfig::Dimap {
+                path,
+                value_kind,
+                nodata,
+                rpc,
+            } => (path, SceneFormat::Dimap, value_kind, nodata, rpc),
+            SourceConfig::Til {
+                path,
+                value_kind,
+                nodata,
+                rpc,
+            } => (path, SceneFormat::Til, value_kind, nodata, rpc),
+            _ => return None,
+        };
+        Some(RpcSceneConfig {
+            path,
+            format,
+            value_kind: *value_kind,
+            nodata: *nodata,
+            rpc,
+        })
+    }
+
     /// the search a stac layer opens with, `None` for any other kind
     pub fn stac_search(&self) -> Option<StacSearch> {
         match self {
             SourceConfig::Cog { .. }
+            | SourceConfig::Dimap { .. }
+            | SourceConfig::Til { .. }
             | SourceConfig::Geojson { .. }
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Geoparquet { .. }

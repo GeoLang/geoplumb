@@ -20,6 +20,7 @@ a random forest.
       and geoid as in `docs/rpc-ortho-plan.md`, then the metadata readers
       that carry RPCs and the facts reflectance needs: DIMAP for Pleiades
       and SPOT 6/7, the `.IMD` and `.RPB` of WorldView 2 and QuickBird.
+      The RPC readers are in `docs/sensor-products-plan.md`.
       OTB's default interpolator is `bco`, bicubic, and its output grid
       modes reduce to geoplumb's `suggested_warp_output` grid or a named
       one. Largest part.

@@ -109,6 +109,12 @@ gdal_rpc_byte=$GEOPLUMB_PROOF_DATA/gdal-byte_rpc.tif
 gdal_rpc_text=$GEOPLUMB_PROOF_DATA/gdal-test_rpc.txt
 gdal_rpc_unstable=$GEOPLUMB_PROOF_DATA/gdal-unstable_rpc_with_dem_source.tif
 gdal_rpc_unstable_dem=$GEOPLUMB_PROOF_DATA/gdal-unstable_rpc_with_dem_elevation.tif
+gdal_rpc_isd=$GEOPLUMB_PROOF_DATA/gdal-md_dg_2.tif
+# gdal's dimap2 single_component product and til files, each in a directory of its own as the files name each other
+gdal_dimap=$GEOPLUMB_PROOF_DATA/gdal-dimap2
+gdal_dimap_files=(DIM_foo.XML IMG_foo_R1C1.TIF IMG_foo_R2C1.TIF RPC_foo.XML)
+gdal_til=$GEOPLUMB_PROOF_DATA/gdal-til
+gdal_til_files=(testtil.til testtil.imd byte.tif)
 
 require_inputs() {
   local input

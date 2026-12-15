@@ -42,7 +42,9 @@ use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
-use geoplumb::elements::rpc::{DemInterpolation, DemOptions, RpcOrtho, RpcSceneFile, RpcSource};
+use geoplumb::elements::rpc::{
+    DemInterpolation, DemOptions, RpcOrtho, RpcSceneFile, RpcSource, SceneFormat,
+};
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
@@ -825,18 +827,13 @@ fn add_source_node(
     source: &SourceConfig,
     files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs, LayerInfo), String> {
-    if let SourceConfig::Cog {
-        path: Some(path),
-        rpc: Some(rpc),
-        value_kind,
-        nodata,
-        ..
-    } = source
-    {
+    if let Some(scene) = source.rpc_scene() {
+        let (path, rpc) = (scene.path, scene.rpc);
         let file = RpcSceneFile {
-            path: path.clone(),
-            value_kinds: ValueKind::from(*value_kind).into(),
-            nodata: *nodata,
+            path: path.to_path_buf(),
+            format: scene.format,
+            value_kinds: ValueKind::from(scene.value_kind).into(),
+            nodata: scene.nodata,
             crs: match &rpc.crs {
                 Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
                 None => Crs::wgs84(),
@@ -847,7 +844,11 @@ fn add_source_node(
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let info = LayerInfo {
             name: layer.to_string(),
-            source: "cog",
+            source: match scene.format {
+                SceneFormat::GeoTiff => "cog",
+                SceneFormat::Dimap => "dimap",
+                SceneFormat::Til => "til",
+            },
             collection: None,
             default_datetime: None,
             temporal_extent: None,
@@ -882,7 +883,7 @@ fn add_rpc_scene(
             Some(DemInterpolationConfig::Cubic) => DemInterpolation::Cubic,
         },
         missing_value: rpc.dem_missing_value,
-        height: rpc.height,
+        height: rpc.height.unwrap_or(0.0),
         height_scale: rpc.height_scale.unwrap_or(1.0),
     };
     let dem_crs = Crs::parse_projicio(dem_crs).map_err(|e| e.to_string())?;
@@ -895,7 +896,9 @@ fn add_rpc_scene(
 fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, LayerInfo), String> {
     let name = layer.to_string();
     match source {
-        SourceConfig::Cog { rpc: Some(_), .. } => {
+        SourceConfig::Cog { rpc: Some(_), .. }
+        | SourceConfig::Dimap { .. }
+        | SourceConfig::Til { .. } => {
             unreachable!("add_source_node opens rpc scenes")
         }
         SourceConfig::Cog {

@@ -14,6 +14,10 @@
 # its pixels without the tag beside test_rpc.txt and beside md_dg.RPB, at height 0 in EPSG:4326, and
 # unstable_rpc_with_dem_source.tif over its DEM with RPC_DEM_MISSING_VALUE=0 in EPSG:3857, as gdal's warp tests run it.
 # geoplumb reads only square DEM pixels, so that DEM is resampled to its row height for both.
+# gdal's sensor product test files run at height 0 in EPSG:4326 against -r near on the layer's own grid: md_dg_2.tif
+# beside its <isd> XML, testtil.til beside md_dg.RPB, and the dimap2 single component product with md_dg.RPB's values
+# written into its placeholder RPC file under PHR_SENSOR and PNEO_SENSOR, the dimap ones also at two and four times
+# that pixel size, where both read the base level at two and the mosaic overview at four.
 # geoplumb info's rpc grid is checked against gdalwarp -rpc with no options, which warps to EPSG:4326 at height 0
 # thresholds, fixed before the first run: gdalwarp's grid, the same size and each geotransform term within 1e-9 of a
 # pixel, the same cells valid, and on cells valid in both, near values equal and bilinear values within 1e-6 of the
@@ -24,7 +28,8 @@ source "$(dirname "$0")/inputs.sh"
 geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-require_inputs "$dem" "$worldcover" "$gdal_rpc_byte" "$gdal_rpc_text" "$gdal_rpc_unstable" "$gdal_rpc_unstable_dem"
+require_inputs "$dem" "$worldcover" "$gdal_rpc_byte" "$gdal_rpc_text" "$gdal_rpc_unstable" "$gdal_rpc_unstable_dem" \
+  "$gdal_rpc_isd" "${gdal_dimap_files[@]/#/$gdal_dimap/}" "${gdal_til_files[@]/#/$gdal_til/}"
 
 python3 -I - "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg.RPB" "$worldcover" "$work" <<'EOF' \
   || { echo "FAIL: writing the scene"; exit 1; }
@@ -130,6 +135,94 @@ gdalwarp -q -rpc -to "RPC_DEM=$work/unstable_dem.tif" -to RPC_DEM_MISSING_VALUE=
   || { echo "FAIL: gdalwarp on unstable"; exit 1; }
 names="$names unstable.native:near"
 
+# prints the bbox and pixel size of a raster's grid coarsened by a factor, its pixel count rounded up
+coarse_grid() {
+  python3 -I - "$1" "$2" <<'EOF'
+import sys
+from osgeo import gdal
+gdal.UseExceptions()
+native = gdal.Open(sys.argv[1])
+coarsening = int(sys.argv[2])
+left, pixel, _, top, _, _ = native.GetGeoTransform()
+pixel *= coarsening
+columns, rows = -(-native.RasterXSize // coarsening), -(-native.RasterYSize // coarsening)
+print(f"{left!r},{top - rows * pixel!r},{left + columns * pixel!r},{top!r} {pixel!r}")
+EOF
+}
+
+# md_dg_2.tif uses the old deflate code 32946, which gdal reads and terrano-core does not
+gdal_translate -q -co COMPRESS=DEFLATE "$gdal_rpc_isd" "$work/isd.tif" || { echo "FAIL: rewriting md_dg_2.tif"; exit 1; }
+cp "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg_2.XML" "$work/isd.XML"
+cp -r "$gdal_til" "$work/til"
+cp "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg.RPB" "$work/til/testtil.RPB"
+# IMG_foo_R1C1.TIF is 20 by 20 with a 10 by 5 overview, so geoplumb offers no mosaic overview where gdal offers one
+gdal_translate -q -co TILED=YES -co COMPRESS=LZW "$gdal_dimap/IMG_foo_R1C1.TIF" "$work/R1C1.tif" \
+  && gdaladdo -q -r nearest "$work/R1C1.tif" 2 || { echo "FAIL: rebuilding IMG_foo_R1C1.TIF's overview"; exit 1; }
+for profile in phr pneo; do
+  cp -r "$gdal_dimap" "$work/dimap_$profile"
+  # gdal deletes DIM_foo.XML and RPC_foo.XML when it writes over a tile they name
+  cp "$work/R1C1.tif" "$work/dimap_$profile/IMG_foo_R1C1.TIF"
+done
+python3 -I - "$(dirname "$0")/../crates/geoplumb/tests/rpc_fixture/md_dg.RPB" "$work" <<'EOF' \
+  || { echo "FAIL: writing md_dg.RPB's values into RPC_foo.XML"; exit 1; }
+import re
+import shutil
+import sys
+from pathlib import Path
+
+from osgeo import gdal
+
+gdal.UseExceptions()
+work = Path(sys.argv[2])
+gdal.GetDriverByName("GTiff").Create(str(work / "rpb.tif"), 1, 1, 1, gdal.GDT_Byte)
+shutil.copy(sys.argv[1], work / "rpb.RPB")
+rpc = gdal.Open(str(work / "rpb.tif")).GetMetadata("RPC")
+# gdal moves the corner pixel of PHR_SENSOR RPCs from 1,1 to 0,0, and PNEO_SENSOR ones are 0,0 already
+for profile, corner in [("PHR_SENSOR", 1), ("PNEO_SENSOR", 0)]:
+    path = work / f"dimap_{profile.split('_')[0].lower()}" / "RPC_foo.XML"
+    text = path.read_text()
+    text = text.replace("<METADATA_PROFILE>PHR_SENSOR</METADATA_PROFILE>", f"<METADATA_PROFILE>{profile}</METADATA_PROFILE>")
+    for key in ["LAT_OFF", "LONG_OFF", "HEIGHT_OFF", "LINE_SCALE", "SAMP_SCALE", "LAT_SCALE", "LONG_SCALE", "HEIGHT_SCALE"]:
+        text = re.sub(rf"<{key}>[^<]*</{key}>", f"<{key}>{rpc[key]}</{key}>", text)
+    for key in ["LINE_OFF", "SAMP_OFF"]:
+        text = re.sub(rf"<{key}>[^<]*</{key}>", f"<{key}>{float(rpc[key]) + corner}</{key}>", text)
+    for key in ["LINE_NUM_COEFF", "LINE_DEN_COEFF", "SAMP_NUM_COEFF", "SAMP_DEN_COEFF"]:
+        values = rpc[key].split()
+        text = re.sub(rf"<{key}_(\d+)>[^<]*</{key}_\d+>",
+                      lambda match: f"<{key}_{match.group(1)}>{values[int(match.group(1)) - 1]}</{key}_{match.group(1)}>",
+                      text)
+    path.write_text(text)
+EOF
+
+# name, source kind, image the source opens
+products="isd cog $work/isd.tif
+til til $work/til/testtil.til
+dimap_phr dimap $work/dimap_phr/DIM_foo.XML
+dimap_pneo dimap $work/dimap_pneo/DIM_foo.XML"
+while read -r name kind image; do
+  cat >"$work/$name.toml" <<TOML
+[[layer]]
+name = "scene"
+source = { kind = "$kind", path = "$image", value_kind = "categorical", nodata = 0, rpc = { height = 0, crs = "EPSG:4326" } }
+TOML
+  "$geoplumb" run "$work/$name.toml" scene -o "$work/$name.native.run.tif" >"$work/$name.log" 2>&1 \
+    || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name"; exit 1; }
+  gdalwarp -q -rpc -to RPC_HEIGHT=0 -r near -et 0 -ovr NONE -srcnodata 0 -dstnodata 0 "$image" \
+    "$work/$name.native.gdal.tif" || { echo "FAIL: gdalwarp on $name"; exit 1; }
+  names="$names $name.native:near"
+  [ "$kind" = dimap ] || continue
+  for coarsening in 2 4; do
+    read -r bbox pixel < <(coarse_grid "$work/$name.native.run.tif" "$coarsening")
+    "$geoplumb" run "$work/$name.toml" scene --bbox "$bbox" --crs EPSG:4326 --resolution "$pixel" \
+      -o "$work/$name.coarse$coarsening.run.tif" >"$work/$name.log" 2>&1 \
+      || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name at $pixel"; exit 1; }
+    gdalwarp -q -rpc -to RPC_HEIGHT=0 -te ${bbox//,/ } -tr "$pixel" "$pixel" -r near -et 0 -ovr AUTO \
+      -srcnodata 0 -dstnodata 0 "$image" "$work/$name.coarse$coarsening.gdal.tif" \
+      || { echo "FAIL: gdalwarp on $name at $pixel"; exit 1; }
+    names="$names $name.coarse$coarsening:near"
+  done
+done <<<"$products"
+
 # name, image, value kind, gdalwarp resampling
 images="landcover landcover categorical near
 float landcover_float continuous bilinear"
@@ -163,18 +256,7 @@ TOML
         "$work/$file.tif" "$work/$name.native.gdal.tif" || { echo "FAIL: gdalwarp on $name"; exit 1; }
       names="$names $name.native:$method"
       for coarsening in 2 4; do
-        read -r bbox pixel < <(python3 -I - "$work/$name.native.run.tif" "$coarsening" <<'EOF'
-import sys
-from osgeo import gdal
-gdal.UseExceptions()
-native = gdal.Open(sys.argv[1])
-coarsening = int(sys.argv[2])
-left, pixel, _, top, _, _ = native.GetGeoTransform()
-pixel *= coarsening
-columns, rows = -(-native.RasterXSize // coarsening), -(-native.RasterYSize // coarsening)
-print(f"{left!r},{top - rows * pixel!r},{left + columns * pixel!r},{top!r} {pixel!r}")
-EOF
-        )
+        read -r bbox pixel < <(coarse_grid "$work/$name.native.run.tif" "$coarsening")
         "$geoplumb" run "$work/$image.$place.toml" "$heights" --bbox "$bbox" --crs "$crs" --resolution "$pixel" \
           -o "$work/$name.coarse$coarsening.run.tif" >"$work/$name.log" 2>&1 \
           || { cat "$work/$name.log"; echo "FAIL: geoplumb run on $name at $pixel"; exit 1; }
@@ -220,9 +302,8 @@ for info in sorted(work.glob("*.info.txt")):
     theirs_size = (default_dataset.RasterXSize, default_dataset.RasterYSize)
     theirs_transform = default_dataset.GetGeoTransform()
     if len(info_lines) == 1:
-        size_text, transform_text = info_lines[0].removeprefix("rpc grid: ").split(
-            " in EPSG:4326 at height 0, geotransform: "
-        )
+        size_text = info_lines[0].removeprefix("rpc grid: ").split(" in EPSG:4326 at height ")[0]
+        transform_text = info_lines[0].split(", geotransform: ")[1]
         ours_size = tuple(int(value) for value in size_text.split(" x "))
         ours_transform = tuple(float(value) for value in transform_text.split(", "))
         pixel = abs(theirs_transform[1])

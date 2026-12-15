@@ -38,6 +38,26 @@ impl Element {
         self.children.iter().filter(move |child| child.name == name)
     }
 
+    pub(crate) fn child_ignoring_case(&self, name: &str) -> Option<&Element> {
+        self.children
+            .iter()
+            .find(|child| child.name.eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn path_ignoring_case(&self, path: &str) -> Option<&Element> {
+        path.split('.')
+            .try_fold(self, |element, name| element.child_ignoring_case(name))
+    }
+
+    pub(crate) fn descendant_ignoring_case(&self, name: &str) -> Option<&Element> {
+        if self.name.eq_ignore_ascii_case(name) {
+            return Some(self);
+        }
+        self.children
+            .iter()
+            .find_map(|child| child.descendant_ignoring_case(name))
+    }
+
     pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
