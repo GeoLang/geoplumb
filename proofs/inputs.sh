@@ -129,6 +129,22 @@ esa_dimaps=(
 )
 # copernicus glo-30 over the esa samples
 crau_dems=("$GEOPLUMB_PROOF_DATA"/Copernicus_DSM_COG_10_N43_00_E00{4,5}_00_DEM.tif)
+# cuts of digital number products from otb's test data repository, each beside the metadata ossim read from the product
+otb_data=$GEOPLUMB_PROOF_DATA/otb-data
+otb_data_files=(
+  "phr_xs.geom|4ce6354d37f16ef69c4f80a1f7b559e0e63579cfe1457dd2a9a1f3567a225e41"
+  "phr_xs.tif|09fc6a71172cce766f1cbbe35c2972cecaa56d024eee715d95a084c62cda6997"
+  "phr_pan.geom|985c55581df586128fceae26e84d300ab10e1be268e0890079e12bb69f415547"
+  "phr_pan.tif|2958d935cccc3d5c83042c8f6134329bfc4fb102c47448b7eb05468dc4c9fb28"
+  "WV2_MUL_ROI_1000_100.geom|4fdacd8929d412803bccf0c02371d90285bc12167281f0c9a76fb4356582297f"
+  "WV2_MUL_ROI_1000_100.tif|b15b51a3eb0a7cda3bb51a73aca20a59f468b2f3986dc5aa3f55c41c19cf7984"
+  "WV2_PAN_ROI_1000_100.geom|df51ca4ae4262ce76e85e3a53a0ae54b5d052855fe06d4b589fb9a51bd298771"
+  "WV2_PAN_ROI_1000_100.tif|cc8cd9fcaa5f74c919add5b710d298dc3e9ad4a4cf3301417547fd60a546a58f"
+  "QB_MUL_ROI_1000_100.geom|b8c5b790426f51dd17088ff3f29e689988837b9184b04244ecb64ad23e3f8500"
+  "QB_MUL_ROI_1000_100.tif|ddbd9479d5996875f2b5ae555a483b3ac324d7ccd485e4952098279bd27fe8dc"
+  "QB_PAN_ROI_1000_100.geom|b37d26a8f8f1f8314cc7eef8b16fae781872af80afc04b28622300295d802c03"
+  "QB_PAN_ROI_1000_100.tif|ea78cd8ed7b78dea1853403caf6c6bc51e4ff7e80f76b11ed9a0297742b9ea8e"
+)
 
 require_inputs() {
   local input

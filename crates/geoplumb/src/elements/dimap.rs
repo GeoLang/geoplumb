@@ -14,7 +14,7 @@ use crate::error::Result;
 // gdal's GDALMDReaderPleiades names these four profiles as sensor products
 const SENSOR_PROFILES: [&str; 4] = ["PHR_SENSOR", "S6_SENSOR", "S7_SENSOR", "PNEO_SENSOR"];
 
-fn parsed_document(path: &Path) -> Result<Element> {
+pub(crate) fn parsed_document(path: &Path) -> Result<Element> {
     let text = fs::read_to_string(path).map_err(|e| in_file(path, e.to_string()))?;
     let mut document = parse_xml(&text).map_err(|message| in_file(path, message))?;
     match document.children.is_empty() {
@@ -23,7 +23,7 @@ fn parsed_document(path: &Path) -> Result<Element> {
     }
 }
 
-fn text_at<'a>(element: &'a Element, file: &Path, path: &str) -> Result<&'a str> {
+pub(crate) fn text_at<'a>(element: &'a Element, file: &Path, path: &str) -> Result<&'a str> {
     element
         .path_ignoring_case(path)
         .map(|found| found.text.trim())

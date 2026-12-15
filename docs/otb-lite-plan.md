@@ -34,11 +34,12 @@ a random forest.
       of the values are left out, those within 3 output pixels of the
       image's edge, where OTB repeats the edge pixels and geoplumb is
       bilinear as gdalwarp is.
-- [ ] Reflectance, as `OpticalCalibration` at level `toa`: digital numbers
+- [x] Reflectance, as `OpticalCalibration` at level `toa`: digital numbers
       to top-of-atmosphere reflectance from the gains, biases, solar
       irradiance, sun elevation and acquisition date in the metadata, for
       Pleiades, SPOT 6/7 and WorldView 2. Sentinel-2 L1C is already
-      reflectance and needs its quantification value and band offset.
+      reflectance, and `bandmath` applies its quantification value and
+      band offset.
       Levels `toatoim` and `toc` need an atmosphere model and stay out.
 - [x] Pansharpening, as `Pansharpening` and `BundleToPerfectSensor`: the
       multispectral bands resampled onto the panchromatic grid, then the

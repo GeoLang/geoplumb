@@ -855,6 +855,7 @@ fn add_source_node(
                 Some(RpcResamplingConfig::Bilinear) | None => Kernel::Bilinear,
                 Some(RpcResamplingConfig::Cubic) => Kernel::Cubic,
             },
+            toa_reflectance: scene.toa_reflectance,
             crs: match &rpc.crs {
                 Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
                 None => Crs::wgs84(),

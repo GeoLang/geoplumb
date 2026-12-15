@@ -17,7 +17,7 @@ use projicio_core::operation_factory::{
 };
 use terrano_core::{CogReader, RangeRead, Raster, RpcCoefficients, TypedBand};
 
-use crate::bands::{RasterBands, narrowed_raster};
+use crate::bands::{RasterBands, narrowed, narrowed_raster};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, FieldMask, RasterPattern,
     ResRange, SetField, ValueKind,
@@ -26,9 +26,11 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Source, Transform};
 use crate::elements::cog::open_local_tiff;
 use crate::elements::dimap::dimap_scene;
+use crate::elements::reflectance::{digital_globe_reflectance_scales, dimap_reflectance_scales};
 use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
 use crate::elements::scene_image::SceneImage;
 use crate::elements::til::til_scene;
+use crate::elements::translate::LinearScale;
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
 use crate::resample::{Kernel, Resampling, ScaleWindow, kernel_scale, resampled_bands};
@@ -1166,6 +1168,7 @@ pub struct RpcSceneFile {
     pub value_kinds: BandKinds,
     pub nodata: Option<f64>,
     pub continuous_kernel: Kernel,
+    pub toa_reflectance: bool,
     pub crs: Crs,
 }
 
@@ -1174,6 +1177,7 @@ struct RpcScene {
     image: SceneImage,
     nodata: Option<f64>,
     continuous_kernel: Kernel,
+    reflectance_scales: Option<Vec<LinearScale>>,
     dtype: Dtype,
     bands: u16,
     value_kinds: BandKinds,
@@ -1285,6 +1289,22 @@ fn narrowed_with_partial_nodata(
         .collect()
 }
 
+fn reflectances(bands: &[TypedBand], scales: &[LinearScale]) -> Vec<TypedBand> {
+    bands
+        .iter()
+        .zip(scales)
+        .map(|(band, scale)| {
+            let values = band
+                .to_raster()
+                .data()
+                .iter()
+                .map(|pixel| pixel * scale.multiply + scale.add)
+                .collect();
+            narrowed(Dtype::F32, band.width(), band.height(), 1.0, values)
+        })
+        .collect()
+}
+
 impl RpcScene {
     fn new(
         file: RpcSceneFile,
@@ -1314,6 +1334,19 @@ impl RpcScene {
                 "has a mask and no nodata value, and an rpc layer reads no mask".to_string(),
             ));
         }
+        let reflectance_scales = match (file.toa_reflectance, file.format) {
+            (false, _) => None,
+            (true, SceneFormat::Dimap) => {
+                Some(dimap_reflectance_scales(&file.path, usize::from(bands))?)
+            }
+            (true, SceneFormat::GeoTiff | SceneFormat::Til) => Some(
+                digital_globe_reflectance_scales(&file.path, usize::from(bands))?,
+            ),
+        };
+        let dtype = match &reflectance_scales {
+            Some(_) => Dtype::F32,
+            None => dtype,
+        };
         let base = image.levels()[0];
         let level_models = image
             .levels()
@@ -1358,6 +1391,7 @@ impl RpcScene {
             image,
             nodata: file.nodata,
             continuous_kernel: file.continuous_kernel,
+            reflectance_scales,
             dtype,
             bands,
             value_kinds: file.value_kinds,
@@ -1436,8 +1470,13 @@ impl RpcScene {
 
     fn identity(&self) -> String {
         format!(
-            "path={:?} nodata={:?} continuous_kernel={:?} value_kinds={:?} crs={:?}",
-            self.path, self.nodata, self.continuous_kernel, self.value_kinds, self.crs
+            "path={:?} nodata={:?} continuous_kernel={:?} reflectance_scales={:?} value_kinds={:?} crs={:?}",
+            self.path,
+            self.nodata,
+            self.continuous_kernel,
+            self.reflectance_scales,
+            self.value_kinds,
+            self.crs
         )
     }
 
@@ -1557,11 +1596,16 @@ impl RpcScene {
             self.nodata,
         )?;
         let shared_nodata = self
-            .dtype
+            .image
+            .dtype(self.nodata)?
             .integer_nodata()
             .filter(|_| scene_bands.len() > 1);
         let scene_bands = match shared_nodata {
             Some(nodata) => with_partial_nodata_as_values(&scene_bands, nodata),
+            None => scene_bands,
+        };
+        let scene_bands = match &self.reflectance_scales {
+            Some(scales) => reflectances(&scene_bands, scales),
             None => scene_bands,
         };
         // resampled_bands calls this at pixel centres only when it is given the kernel scale
@@ -1592,8 +1636,10 @@ impl RpcScene {
             })
             .collect();
         let bands = match shared_nodata {
-            Some(nodata) => narrowed_with_partial_nodata(bands, self.dtype, nodata),
-            None => bands,
+            Some(nodata) if self.reflectance_scales.is_none() => {
+                narrowed_with_partial_nodata(bands, self.dtype, nodata)
+            }
+            _ => bands,
         };
         Ok(RasterChunk {
             bands: RasterBands::new(bands)?,
@@ -1950,6 +1996,10 @@ impl<'a> KeywordText<'a> {
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(path))
             .map(|(_, value)| value.as_str())
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.keywords.iter().map(|(name, _)| name.as_str())
     }
 
     fn peek(&self) -> u8 {
@@ -2485,6 +2535,7 @@ mod tests {
                 value_kinds: value_kind.into(),
                 nodata: None,
                 continuous_kernel,
+                toa_reflectance: false,
                 crs: Crs::parse(warp["crs"].as_str().unwrap()).unwrap(),
             };
             let chunk = match warp["dem"].as_str() {
@@ -2592,6 +2643,7 @@ mod tests {
                 value_kinds: ValueKind::Continuous.into(),
                 nodata: None,
                 continuous_kernel,
+                toa_reflectance: false,
                 crs: Crs::wgs84(),
             };
             let source = RpcSource::open(file, Some(0.0)).unwrap();

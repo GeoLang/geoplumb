@@ -169,6 +169,8 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
         nodata: Option<f64>,
+        #[serde(default)]
+        toa_reflectance: bool,
         rpc: RpcConfig,
     },
     Til {
@@ -176,6 +178,8 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
         nodata: Option<f64>,
+        #[serde(default)]
+        toa_reflectance: bool,
         rpc: RpcConfig,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
@@ -1695,40 +1699,57 @@ pub struct RpcSceneConfig<'a> {
     pub format: SceneFormat,
     pub value_kind: ValueKindConfig,
     pub nodata: Option<f64>,
+    pub toa_reflectance: bool,
     pub rpc: &'a RpcConfig,
 }
 
 impl SourceConfig {
     pub fn rpc_scene(&self) -> Option<RpcSceneConfig<'_>> {
-        let (path, format, value_kind, nodata, rpc) = match self {
+        match self {
             SourceConfig::Cog {
                 path: Some(path),
                 value_kind,
                 nodata,
                 rpc: Some(rpc),
                 ..
-            } => (path, SceneFormat::GeoTiff, value_kind, nodata, rpc),
+            } => Some(RpcSceneConfig {
+                path,
+                format: SceneFormat::GeoTiff,
+                value_kind: *value_kind,
+                nodata: *nodata,
+                toa_reflectance: false,
+                rpc,
+            }),
             SourceConfig::Dimap {
                 path,
                 value_kind,
                 nodata,
+                toa_reflectance,
                 rpc,
-            } => (path, SceneFormat::Dimap, value_kind, nodata, rpc),
+            } => Some(RpcSceneConfig {
+                path,
+                format: SceneFormat::Dimap,
+                value_kind: *value_kind,
+                nodata: *nodata,
+                toa_reflectance: *toa_reflectance,
+                rpc,
+            }),
             SourceConfig::Til {
                 path,
                 value_kind,
                 nodata,
+                toa_reflectance,
                 rpc,
-            } => (path, SceneFormat::Til, value_kind, nodata, rpc),
-            _ => return None,
-        };
-        Some(RpcSceneConfig {
-            path,
-            format,
-            value_kind: *value_kind,
-            nodata: *nodata,
-            rpc,
-        })
+            } => Some(RpcSceneConfig {
+                path,
+                format: SceneFormat::Til,
+                value_kind: *value_kind,
+                nodata: *nodata,
+                toa_reflectance: *toa_reflectance,
+                rpc,
+            }),
+            _ => None,
+        }
     }
 
     /// the search a stac layer opens with, `None` for any other kind

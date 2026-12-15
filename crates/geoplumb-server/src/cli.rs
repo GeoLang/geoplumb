@@ -582,6 +582,7 @@ fn wgs84_rpc_source(path: &Path, format: SceneFormat) -> Result<RpcSource, Strin
         value_kinds: ValueKind::Continuous.into(),
         nodata: None,
         continuous_kernel: Kernel::Bilinear,
+        toa_reflectance: false,
         crs: Crs::wgs84(),
     };
     // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326

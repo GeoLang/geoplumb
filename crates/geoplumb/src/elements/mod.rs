@@ -45,6 +45,7 @@ pub mod postgis_raster;
 pub mod proximity;
 mod raster_file;
 pub mod raster_vector;
+mod reflectance;
 pub mod remote;
 pub mod reproject;
 pub mod rpc;
