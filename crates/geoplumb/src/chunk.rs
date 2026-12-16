@@ -305,10 +305,8 @@ fn polygon_coord_count(p: &Polygon) -> usize {
 
 /// clip one geometry to a tile window. points and lines use the tile
 /// membership convention, lines splitting into parts where they leave the
-/// window, polygon rings clip independently (Sutherland-Hodgman, exact
-/// float math), which keeps even-odd fill correct for pixel centers inside
-/// the window. multi geometries and collections stay one fragment, holding
-/// whatever survived
+/// window and polygons into one multipolygon. multi geometries and
+/// collections stay one fragment, holding whatever survived
 pub fn clip_geometry(geometry: &FeatureGeometry, bbox: &Bbox) -> Vec<FeatureGeometry> {
     match geometry {
         FeatureGeometry::Point(p) => {
@@ -350,15 +348,12 @@ pub fn clip_geometry(geometry: &FeatureGeometry, bbox: &Bbox) -> Vec<FeatureGeom
                 ))]
             }
         }
-        FeatureGeometry::Polygon(p) => clip_polygon_to(p, bbox)
-            .map(FeatureGeometry::Polygon)
-            .into_iter()
-            .collect(),
+        FeatureGeometry::Polygon(p) => polygonal(clip_polygon_to(p, bbox)).into_iter().collect(),
         FeatureGeometry::MultiPolygon(mp) => {
             let polys: Vec<Polygon> = mp
                 .polygons()
                 .iter()
-                .filter_map(|p| clip_polygon_to(p, bbox))
+                .flat_map(|p| clip_polygon_to(p, bbox))
                 .collect();
             if polys.is_empty() {
                 Vec::new()
@@ -413,11 +408,20 @@ fn clip_line_parts(coords: &[Coord], bbox: &Bbox) -> Vec<Vec<Coord>> {
     parts
 }
 
-fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
+fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Vec<Polygon> {
+    let coords = p.exterior().coords();
     // gdal keeps polygons with no area, and sutherland-hodgman clipping leaves them no ring
     if p.exterior().area() == 0.0 {
-        let first = p.exterior().coords().first()?;
-        return tile_contains(bbox, first.x, first.y).then(|| p.clone());
+        return match coords.first() {
+            Some(first) if tile_contains(bbox, first.x, first.y) => vec![p.clone()],
+            _ => Vec::new(),
+        };
+    }
+    let inside = |c: &Coord| {
+        (bbox.min_x..=bbox.max_x).contains(&c.x) && (bbox.min_y..=bbox.max_y).contains(&c.y)
+    };
+    if coords.iter().all(inside) {
+        return vec![p.clone()];
     }
     // sutherland-hodgman leaves a zero-area ring along the window edge for a polygon that only touches it
     let enclosing = |source: &[Coord]| {
@@ -433,13 +437,28 @@ fn clip_polygon_to(p: &Polygon, bbox: &Bbox) -> Option<Polygon> {
         let ring = Ring::new(coords);
         (ring.area() > 0.0).then_some(ring)
     };
-    let exterior = enclosing(p.exterior().coords())?;
+    let Some(exterior) = enclosing(coords) else {
+        return Vec::new();
+    };
     let holes = p
         .interiors()
         .iter()
         .filter_map(|h| enclosing(h.coords()))
         .collect();
-    Some(Polygon::new(exterior, holes))
+    // sutherland-hodgman joins the pieces of a concave polygon by edges along the window, which a union takes out
+    let pieces = topoi_core::union_keeping_collinear_vertices(
+        &Polygon::new(exterior, holes),
+        &[] as &[Polygon],
+    );
+    pieces.polygons().to_vec()
+}
+
+fn polygonal(mut polygons: Vec<Polygon>) -> Option<FeatureGeometry> {
+    match polygons.len() {
+        0 => None,
+        1 => polygons.pop().map(FeatureGeometry::Polygon),
+        _ => Some(FeatureGeometry::MultiPolygon(MultiPolygon::new(polygons))),
+    }
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -489,11 +508,7 @@ fn merge_polygonal(parts: &[&FeatureGeometry]) -> Option<FeatureGeometry> {
     }
     // i_overlay snaps each call's input to an integer grid sized to that call's bounds
     let merged = topoi_core::union(&polys, &[] as &[Polygon]);
-    match merged.polygons() {
-        [] => None,
-        [single] => Some(FeatureGeometry::Polygon(single.clone())),
-        _ => Some(FeatureGeometry::MultiPolygon(merged.clone())),
-    }
+    polygonal(merged.polygons().to_vec())
 }
 
 fn merge_lineal(parts: &[&FeatureGeometry]) -> Option<FeatureGeometry> {

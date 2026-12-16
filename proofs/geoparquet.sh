@@ -8,13 +8,11 @@
 # read: `geoplumb run -o .gpkg` from a geoparquet source over the ogr2ogr .parquet holds every feature ogr reads from
 # it, matched by NAME or adm1_code, with the same field names, equal values and a symmetric difference under 1e-9 of
 # the feature's area;
-# write: ogr reads `geoplumb run -o .parquet` from the countries geojson source with every source feature, the source's
+# write: ogr reads `geoplumb run -o .parquet` from each geojson source with every source feature, the source's
 # field names and ogr field types, equal values, epsg 4326 and a symmetric difference under 1e-9 of the area. the same
 # holds for a utm 32n geopackage ogr2ogr wrote, written with --crs EPSG:32632, with epsg 32632. a .parquet geoplumb
-# wrote from its read of each ogr2ogr .parquet equals ogr's read of that .parquet the same way. the provinces are not
-# written from their geojson: VecSrc cuts antarctica at tile edges and the dissolve leaves an invalid multipolygon
-# 1e-3 of its area off, in a .gpkg output as well ogr finds WKB geometry, a covering
-# bbox column, one row group per 65536 rows and snappy compression in every .parquet geoplumb writes;
+# wrote from its read of each ogr2ogr .parquet equals ogr's read of that .parquet the same way. ogr finds WKB geometry,
+# a covering bbox column, one row group per 65536 rows and snappy compression in every .parquet geoplumb writes;
 # window: over http, from a countries .parquet ogr2ogr wrote with 8 rows per row group sorted by bbox, `geoplumb run
 # --bbox` holds the features ogr2ogr -spat -clipsrc spat_extent writes, matched by NAME with a symmetric difference
 # under 1e-9 of the area, and the byte ranges geoplumb requests fall in exactly the row groups whose rows' bboxes touch
@@ -46,9 +44,7 @@ source = { kind = "geoparquet", path = "$work/$name.parquet" }
 name = "${name}_geojson"
 source = { kind = "geojson", path = "$input" }
 TOML
-  runs=("$name read.gpkg" "$name roundtrip.parquet")
-  [ "$name" = countries ] && runs+=("${name}_geojson write.parquet")
-  for run in "${runs[@]}"; do
+  for run in "$name read.gpkg" "$name roundtrip.parquet" "${name}_geojson write.parquet"; do
     read -r layer output <<<"$run"
     "$geoplumb" run "$work/$name.toml" "$layer" "${world[@]}" -o "$work/$name.$output" >"$work/$name.$output.log" 2>&1 \
       || { cat "$work/$name.$output.log"; echo "FAIL: run $layer -o $output"; exit 1; }
@@ -262,9 +258,8 @@ def check_layout(label, path):
 
 for name, source in sources.items():
     compare(f"read {name}.parquet", work / f"{name}.read.gpkg", work / f"{name}.parquet", keys[name], "4326", False)
-    if name == "countries":
-        compare(f"write {name}", work / f"{name}.write.parquet", source, keys[name], "4326", True)
-        check_layout(f"write {name}", work / f"{name}.write.parquet")
+    compare(f"write {name}", work / f"{name}.write.parquet", source, keys[name], "4326", True)
+    check_layout(f"write {name}", work / f"{name}.write.parquet")
     compare(f"round trip {name}.parquet", work / f"{name}.roundtrip.parquet", work / f"{name}.parquet", keys[name],
             "4326", True)
     check_layout(f"round trip {name}", work / f"{name}.roundtrip.parquet")

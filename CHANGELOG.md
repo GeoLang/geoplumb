@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-16
+
+- A concave polygon cut by `--bbox` or a tile edge is written as the separate pieces inside the window, and a hole on the edge becomes part of the outline, as `ogr2ogr -clipsrc` writes them. The pieces were one ring joined by zero-width edges, which is invalid: 7 of the 1,613 provinces in a window over Europe. `proofs/geoparquet.sh` writes the provinces from GeoJSON, Antarctica included
+
 ## 2026-12-13
 
 - A small polygon far from the origin keeps its area where `geoplumb run` cuts it at tile edges and merges it back. At coordinates near 1e7, topoi's ring area rounded to 1/128, so fragments of a few square centimetres were dropped or merged as holes. A 23 m² polygon of `tab-win1251.TAB` lost 3.7e-3 of its area at 0.001 m per pixel, and now loses 1.6e-11

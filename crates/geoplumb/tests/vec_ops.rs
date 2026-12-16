@@ -1281,6 +1281,74 @@ async fn a_polygon_outside_every_operation_area_projects_through_the_ballpark_op
     );
 }
 
+fn closed_ring(coords: &[(f64, f64)]) -> Ring {
+    let closing = coords.iter().chain(coords.first());
+    Ring::new(closing.map(|&(x, y)| Coord::new(x, y)).collect())
+}
+
+#[test]
+fn a_window_across_the_arms_of_a_u_leaves_two_polygons() {
+    let u = FeatureGeometry::Polygon(Polygon::new(
+        closed_ring(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (7.0, 10.0),
+            (7.0, 3.0),
+            (3.0, 3.0),
+            (3.0, 10.0),
+            (0.0, 10.0),
+        ]),
+        vec![],
+    ));
+    let cut = geoplumb::chunk::clip_geometry(&u, &Bbox::new(-5.0, 5.0, 15.0, 9.0));
+    let [FeatureGeometry::MultiPolygon(arms)] = cut.as_slice() else {
+        panic!("{cut:?}");
+    };
+    let areas: Vec<f64> = arms.polygons().iter().map(Polygon::area).collect();
+    assert_eq!(areas, [12.0, 12.0]);
+}
+
+#[test]
+fn a_cut_polygon_keeps_a_vertex_on_a_straight_border() {
+    // vertices on a parallel are bends once projected
+    let on_the_parallel = Coord::new(4.0, 0.0);
+    let country = FeatureGeometry::Polygon(Polygon::new(
+        closed_ring(&[
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ]),
+        vec![],
+    ));
+    let cut = geoplumb::chunk::clip_geometry(&country, &Bbox::new(-5.0, -5.0, 8.0, 15.0));
+    let [FeatureGeometry::Polygon(piece)] = cut.as_slice() else {
+        panic!("{cut:?}");
+    };
+    assert!(piece.exterior().coords().contains(&on_the_parallel));
+}
+
+#[test]
+fn a_hole_the_window_cuts_becomes_part_of_the_outline() {
+    let holed = FeatureGeometry::Polygon(Polygon::new(
+        closed_ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+        vec![closed_ring(&[
+            (3.0, 3.0),
+            (3.0, 8.0),
+            (7.0, 8.0),
+            (7.0, 3.0),
+        ])],
+    ));
+    let cut = geoplumb::chunk::clip_geometry(&holed, &Bbox::new(-5.0, 5.0, 15.0, 15.0));
+    let [FeatureGeometry::Polygon(outline)] = cut.as_slice() else {
+        panic!("{cut:?}");
+    };
+    assert!(outline.interiors().is_empty());
+    assert_eq!(outline.area(), 38.0);
+}
+
 #[test]
 fn a_polygon_with_no_area_goes_whole_to_the_tile_holding_its_first_vertex() {
     // dwd's Pollenfluggebiete.23, which ogr reads as this polygon
