@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hdf5_reader::error::Error::DecompressionError;
 use hdf5_reader::{DEFAULT_MAX_CHUNK_BYTES, FilterRegistry};
+use netcdf_reader::unpack::SignParams;
 use netcdf_reader::{
     BlockCacheStorage, NcAttrValue, NcFile, NcGroup, NcOpenOptions, NcSliceInfo, NcSliceInfoElem,
     NcType, NcVariable, RangeRequestStorage,
@@ -50,6 +51,7 @@ pub type NetcdfSrc = GridArraySrc<NetcdfBlocks>;
 pub struct NetcdfBlocks {
     file: NcFile,
     variable: String,
+    signedness: Option<SignParams>,
 }
 
 pub(crate) struct TimeSteps {
@@ -296,6 +298,7 @@ impl GridArraySrc<NetcdfBlocks> {
                 Some(time_steps(datetime, instants_ms).map_err(named)?)
             }
         };
+        let signedness = SignParams::from_variable(target);
         let packing = Packing {
             scale_factor: single_number(target, "scale_factor").map_err(named)?,
             add_offset: single_number(target, "add_offset").map_err(named)?,
@@ -306,7 +309,10 @@ impl GridArraySrc<NetcdfBlocks> {
                     .into_iter()
                     .collect(),
             ]
-            .concat(),
+            .concat()
+            .into_iter()
+            .map(|value| declared_value(signedness, value))
+            .collect(),
         };
         let identity = format!(
             "NetcdfSrc file={location:?} version={version:?} variable={variable_path:?} \
@@ -320,6 +326,7 @@ impl GridArraySrc<NetcdfBlocks> {
                 blocks: NetcdfBlocks {
                     file: netcdf,
                     variable: target_path,
+                    signedness,
                 },
                 grid: stored,
                 extent,
@@ -335,6 +342,11 @@ impl GridArraySrc<NetcdfBlocks> {
             stamped_file,
         ))
     }
+}
+
+fn declared_value(signedness: Option<SignParams>, stored: f64) -> f64 {
+    // netcdf's _Unsigned attribute says how the bits of a stored integer are read
+    signedness.map_or(stored, |signedness| signedness.reinterpret(stored))
 }
 
 impl StoredBlocks for NetcdfBlocks {
@@ -353,7 +365,10 @@ impl StoredBlocks for NetcdfBlocks {
             .file
             .read_variable_slice_as_f64(&self.variable, &selection)
             .map_err(|e| e.to_string())?;
-        Ok(values.iter().copied().collect())
+        Ok(values
+            .iter()
+            .map(|&value| declared_value(self.signedness, value))
+            .collect())
     }
 }
 

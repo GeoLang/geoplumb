@@ -268,6 +268,32 @@ async fn south_to_north_rows_flip_and_longitudes_past_180_rotate() {
     assert_values(&chunk, &[12.0, 13.0, 10.0, 11.0, 2.0, 3.0, 0.0, 1.0]);
 }
 
+#[tokio::test]
+async fn an_unsigned_attribute_reads_the_stored_bits_and_the_fill_as_unsigned() {
+    let bytes = classic_netcdf(
+        &[("lat", 2), ("lon", 2)],
+        None,
+        &[
+            coordinate("lat", 0, "degrees_north", vec![45.0, 44.0]),
+            coordinate("lon", 1, "degrees_east", vec![7.0, 8.0]),
+            Variable {
+                name: "classes",
+                dimensions: vec![0, 1],
+                attributes: vec![
+                    ("_Unsigned", Attribute::Text("true")),
+                    ("_FillValue", Attribute::Short(-2)),
+                ],
+                values: Values::Short(vec![1, i16::MIN, -1, -2]),
+            },
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), &bytes);
+    let src = open_netcdf(path, "classes", &BTreeMap::new(), None, None).unwrap();
+    let chunk = read(&src, &request(Bbox::new(6.5, 43.5, 8.5, 45.5), 1.0, None)).await;
+    assert_values(&chunk, &[1.0, 32768.0, 65535.0, f64::NAN]);
+}
+
 const PACKED_FILL: i16 = -32767;
 const PACKED_MISSING: i16 = -1;
 

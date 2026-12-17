@@ -3,6 +3,7 @@
 ## 2026-12-17
 
 - A tile or window that crosses the antimeridian keeps the data beside it. The part of the source it reads ended at a sample up to a twentieth of the window away from 180 degrees, so Fiji and the far east of Russia were missing from vector tiles
+- The `netcdf` source reads an integer variable with `_Unsigned = "true"` as unsigned, its fill and missing values included. A byte over 127 in a classic file GDAL wrote read as negative
 
 ## 2026-12-16
 
