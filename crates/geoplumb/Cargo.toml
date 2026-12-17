@@ -52,7 +52,7 @@ netcdf-reader = { version = "=0.13.0", default-features = false, features = ["ne
 hdf5-reader = { version = "=0.13.0", default-features = false }
 bzip2-rs = "0.1.2"
 inventory = "0.3"
-base64 = "0.22"
+base64 = "0.23"
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
 robust = "1.2"
 spade = "2.15"
