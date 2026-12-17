@@ -151,7 +151,12 @@ fn features_from_the_whole_matrix(column: usize, row: usize) -> Option<[f64; 8]>
 async fn features_match_the_cooccurrence_matrix_of_every_window() {
     let image = whole_image(256).await;
     assert_eq!(image.bands.band_count(), 8);
-    let bands: Vec<_> = image.bands.bands().iter().map(|b| b.to_raster()).collect();
+    let bands: Vec<_> = image
+        .bands
+        .bands()
+        .iter()
+        .map(|b| b.to_raster().unwrap())
+        .collect();
     let mut nodata_cells = 0;
     for row in 0..HEIGHT {
         for column in 0..WIDTH {
@@ -185,6 +190,7 @@ async fn small_chunks_give_the_whole_image_bit_for_bit() {
         bands
             .map(|band| {
                 band.to_raster()
+                    .unwrap()
                     .data()
                     .iter()
                     .map(|v| v.to_bits())

@@ -23,7 +23,14 @@ fn raster_chunk(columns: usize, rows: usize, values: Vec<f64>) -> RasterChunk {
 
 fn band_values(chunk: Chunk) -> Vec<f64> {
     let raster = chunk.into_raster().unwrap();
-    raster.bands.band(0).unwrap().to_raster().data().to_vec()
+    raster
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 fn filled(element: &FillNodata, columns: usize, rows: usize, values: Vec<f64>) -> Vec<f64> {

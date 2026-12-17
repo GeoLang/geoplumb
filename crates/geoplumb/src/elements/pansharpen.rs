@@ -48,10 +48,10 @@ impl Pansharpen {
         CUBIC_MARGIN_CELLS * self.inputs().multispectral_resolution.max(resolution)
     }
 
-    fn sharpening_ratios(&self, grid: &OutputGrid, chunk: &RasterChunk) -> Vec<f32> {
+    fn sharpening_ratios(&self, grid: &OutputGrid, chunk: &RasterChunk) -> Result<Vec<f32>> {
         let extent = &self.inputs().panchromatic_extent;
-        let Some(sharp) = edge_replicated(&chunk.bands.bands()[0], chunk, extent) else {
-            return vec![f32::NAN; grid.columns * grid.rows];
+        let Some(sharp) = edge_replicated(&chunk.bands.bands()[0], chunk, extent)? else {
+            return Ok(vec![f32::NAN; grid.columns * grid.rows]);
         };
         let smooth = focal_stats(
             &sharp,
@@ -62,7 +62,7 @@ impl Pansharpen {
         let halo_columns =
             ((grid.bbox.min_x - chunk.bbox.min_x) / grid.resolution).round() as usize;
         let halo_rows = ((chunk.bbox.max_y - grid.bbox.max_y) / grid.resolution).round() as usize;
-        (0..grid.columns * grid.rows)
+        let ratios = (0..grid.columns * grid.rows)
             .map(|index| {
                 let (column, row) = (index % grid.columns, index / grid.columns);
                 if !is_inside(
@@ -79,22 +79,27 @@ impl Pansharpen {
                 }
                 sharp / smooth
             })
-            .collect()
+            .collect();
+        Ok(ratios)
     }
 
-    fn upsampled_multispectral(&self, grid: &OutputGrid, chunk: &RasterChunk) -> Vec<Vec<f64>> {
+    fn upsampled_multispectral(
+        &self,
+        grid: &OutputGrid,
+        chunk: &RasterChunk,
+    ) -> Result<Vec<Vec<f64>>> {
         let extent = &self.inputs().multispectral_extent;
         let replicated: Option<Vec<TypedBand>> = chunk
             .bands
             .bands()
             .iter()
-            .map(|band| edge_replicated(band, chunk, extent).map(TypedBand::F64))
-            .collect();
+            .map(|band| Ok(edge_replicated(band, chunk, extent)?.map(TypedBand::F64)))
+            .collect::<Result<_>>()?;
         let Some(bands) = replicated else {
-            return vec![
+            return Ok(vec![
                 vec![f64::NAN; grid.columns * grid.rows];
                 usize::from(self.multispectral_bands)
-            ];
+            ]);
         };
         let scale = chunk.resolution / grid.resolution;
         let upsampled = resampled_bands(
@@ -112,17 +117,13 @@ impl Pansharpen {
                     )
                 })
             },
-        );
-        RasterBands::new(upsampled)
-            .expect("resampled bands share the grid")
-            .into_rasters()
-            .into_iter()
-            .map(Raster::into_data)
-            .collect()
+        )?;
+        let rasters = RasterBands::new(upsampled)?.into_rasters()?;
+        Ok(rasters.into_iter().map(Raster::into_data).collect())
     }
 }
 
-fn edge_replicated(band: &TypedBand, chunk: &RasterChunk, extent: &Bbox) -> Option<Raster> {
+fn edge_replicated(band: &TypedBand, chunk: &RasterChunk, extent: &Bbox) -> Result<Option<Raster>> {
     let (width, height) = (chunk.width(), chunk.height());
     let cells_inside = |offset: f64, length: f64, cells: usize| {
         let half_length = length / 2.0;
@@ -135,9 +136,9 @@ fn edge_replicated(band: &TypedBand, chunk: &RasterChunk, extent: &Bbox) -> Opti
     let columns = cells_inside(extent.min_x - chunk.bbox.min_x, extent.width(), width);
     let rows = cells_inside(chunk.bbox.max_y - extent.max_y, extent.height(), height);
     if columns.is_empty() || rows.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let source = band.to_raster();
+    let source = band.to_raster()?;
     let values = (0..width * height)
         .map(|index| {
             let column = (index % width).clamp(columns.start, columns.end - 1);
@@ -150,10 +151,8 @@ fn edge_replicated(band: &TypedBand, chunk: &RasterChunk, extent: &Bbox) -> Opti
             }
         })
         .collect();
-    Some(
-        Raster::from_vec(width, height, values, chunk.resolution, f64::NAN)
-            .expect("one value per cell"),
-    )
+    let replicated = Raster::from_vec(width, height, values, chunk.resolution, f64::NAN)?;
+    Ok(Some(replicated))
 }
 
 struct OutputGrid {
@@ -264,9 +263,9 @@ impl Fanin for Pansharpen {
             columns: (out.bbox.width() / out.resolution).round() as usize,
             rows: (out.bbox.height() / out.resolution).round() as usize,
         };
-        let ratios = self.sharpening_ratios(&grid, panchromatic);
+        let ratios = self.sharpening_ratios(&grid, panchromatic)?;
         let bands = self
-            .upsampled_multispectral(&grid, multispectral)
+            .upsampled_multispectral(&grid, multispectral)?
             .into_iter()
             .map(|band| {
                 let values = band
@@ -276,7 +275,7 @@ impl Fanin for Pansharpen {
                     .collect();
                 narrowed(Dtype::F32, grid.columns, grid.rows, grid.resolution, values)
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: grid.bbox,

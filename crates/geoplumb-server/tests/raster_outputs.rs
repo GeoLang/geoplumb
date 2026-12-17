@@ -40,7 +40,7 @@ fn write_layers(dir: &Path) -> String {
             pixel_height: 0.001,
             compression: Compression::Deflate,
             format: SampleFormat::U8,
-            nodata: Some(6.0),
+            nodata: Some(6.0.into()),
             palette,
             ..CogParams::default()
         };

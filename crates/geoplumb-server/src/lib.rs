@@ -1792,7 +1792,9 @@ fn bad_request(message: String) -> Response {
 
 fn engine_failure(error: &geoplumb::Error) -> Response {
     let status = match error {
-        geoplumb::Error::RegionTooLarge { .. } => StatusCode::BAD_REQUEST,
+        geoplumb::Error::RegionTooLarge { .. } | geoplumb::Error::CopyOnlyBands { .. } => {
+            StatusCode::BAD_REQUEST
+        }
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()

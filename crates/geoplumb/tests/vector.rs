@@ -305,7 +305,7 @@ async fn chunked_rasterize_matches_the_whole_window_reference() {
         },
     );
 
-    let band = got.bands.band(0).unwrap().to_raster();
+    let band = got.bands.band(0).unwrap().to_raster().unwrap();
     for row in 0..rows {
         for col in 0..cols {
             let a = band.data()[row * cols + col];
@@ -759,7 +759,13 @@ async fn the_last_feature_of_the_file_wins_a_pixel_when_ids_fall() {
     };
     let chunk = engine.pull(burned, req).await.unwrap();
     let raster = chunk.into_raster().unwrap();
-    let band = raster.bands.band(0).unwrap().to_raster().into_owned();
+    let band = raster
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .into_owned();
     let row: Vec<f64> = [100, 250, 300, 500]
         .into_iter()
         .map(|column| band.data()[200 * 600 + column])

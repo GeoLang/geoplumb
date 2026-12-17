@@ -161,7 +161,7 @@ pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFil
 pub use vector::{Burn, OgrLayer, Rasterize, VecSrc};
 pub use vector_tile::{VectorTileFormat, VectorTileLayer, VectorTileSrc, vector_tile_layers};
 pub use viewshed::Viewshed;
-pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc};
+pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc, nodata_number};
 pub use where_clause::WhereClause;
 pub use wms::WmsSrc;
 pub use wmts::WmtsLayer;

@@ -45,7 +45,14 @@ fn distances(
         .unwrap()
         .into_raster()
         .unwrap();
-    output.bands.band(0).unwrap().to_raster().data().to_vec()
+    output
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 const ROW: [u8; 7] = [5, 0, 0, 0, 0, 0, 3];

@@ -365,7 +365,7 @@ impl<B: StoredBlocks> GridArray<B> {
             None => vec![f64::NAN; columns * rows],
             Some(step) => self.window_values(req, step, columns, rows)?,
         };
-        let band = narrowed(self.dtype, columns, rows, req.resolution, values);
+        let band = narrowed(self.dtype, columns, rows, req.resolution, values)?;
         Ok(RasterChunk {
             bands: RasterBands::new(vec![band])?,
             bbox: req.bbox,
@@ -454,8 +454,8 @@ impl<B: StoredBlocks> GridArray<B> {
             .into_iter()
             .map(|raw| self.packing.unpack(raw))
             .collect();
-        let band = narrowed(self.dtype, columns.len(), rows.len(), cell_size, unpacked);
-        Ok(band.to_raster().into_owned().into_data())
+        let band = narrowed(self.dtype, columns.len(), rows.len(), cell_size, unpacked)?;
+        Ok(band.to_raster()?.into_owned().into_data())
     }
 
     fn read_block(
@@ -618,7 +618,11 @@ mod tests {
         let chunk = eight_by_eight_cells_of_a_hundredth_degree()
             .read_window(&request, Some(0))
             .unwrap();
-        chunk.bands.bands()[0].to_raster().into_owned().into_data()
+        chunk.bands.bands()[0]
+            .to_raster()
+            .unwrap()
+            .into_owned()
+            .into_data()
     }
 
     #[test]

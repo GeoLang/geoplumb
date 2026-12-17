@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use geoplumb::caps::ValueKind;
+use geoplumb::caps::{ValueKind, format_label};
 use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, SceneFormat, rpc_coefficients};
 #[cfg(feature = "jp2")]
@@ -755,7 +755,7 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
     let mut lines = vec![
         format!("size: {} x {}", base.width, base.height),
         format!("bands: {}", base.samples),
-        format!("sample format: {}", format.name()),
+        format!("sample format: {}", format_label(format)),
         format!("bits: {}", format.bits()),
         format!("crs: {crs}"),
     ];

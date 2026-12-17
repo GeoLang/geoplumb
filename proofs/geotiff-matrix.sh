@@ -26,8 +26,8 @@
 # where gdal reports an overview half the base size, geoplumb run --outsize 50%,50% equals gdal's read of it;
 # a south-up file reads north-up, compared with gdal's read flipped;
 # non-square pixels, which gdal_grid's default 256 by 256 output also has, keep their size;
-# 64 bit integer and complex files fail at info naming the type, files with gcps or rpcs only or no geotransform open in
-# info and fail at run naming the reason, and a rotated file fails at run because geoplumb writes no rotated geotiff
+# files with gcps or rpcs only or no geotransform open in info and fail at run naming the reason, and a rotated file fails
+# at run because geoplumb writes no rotated geotiff
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -434,15 +434,6 @@ def north_up(source):
 
 # the step that refuses each case and the text of its error
 refusals = {
-    "dtype_uint64": ("info", "UInt64 samples are not read"),
-    "predictor2_uint64": ("info", "UInt64 samples are not read"),
-    "dtype_int64": ("info", "layout: Int64 samples are not read"),
-    "predictor2_int64": ("info", "layout: Int64 samples are not read"),
-    "nodata_int64_lowest": ("info", "layout: Int64 samples are not read"),
-    "dtype_cint16": ("info", "CInt16 samples are not read"),
-    "dtype_cint32": ("info", "CInt32 samples are not read"),
-    "dtype_cfloat32": ("info", "CFloat32 samples are not read"),
-    "dtype_cfloat64": ("info", "CFloat64 samples are not read"),
     "geo_rotated": ("run", "rotated"),
     "geo_gcps": ("run", "ground control points"),
     "geo_rpc": ("run", "RPCs"),
@@ -537,6 +528,8 @@ for name in names:
         ours_type = gdal.GetDataTypeName(run.GetRasterBand(1).DataType)
         if ours_type != theirs_type:
             findings.append(f"run writes {ours_type}")
+            # geoplumb reads float16 as float32
+            passed = passed and theirs_type == "Float16"
         if (run.RasterXSize, run.RasterYSize, run.RasterCount) != (source.RasterXSize, source.RasterYSize, source.RasterCount):
             findings.append(f"run is {run.RasterXSize}x{run.RasterYSize}x{run.RasterCount}")
             passed = False

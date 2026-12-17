@@ -4,10 +4,10 @@ use std::iter::repeat_n;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::bands::{RasterBands, narrowed, narrowed_like, picked};
+use crate::bands::{RasterBands, narrowed, narrowed_like, picked, with_nodata};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
-    SetField, ValueKind,
+    SetField, ValueKind, gdal_type_name,
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
@@ -21,7 +21,7 @@ use crate::spill::Fnv1a;
 use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use terrano_core::{
-    CogReader, GeoTiffMetadata, Georeferencing, MaskedBands, RangeRead, Raster, SampleGrid,
+    CogReader, GeoTiffMetadata, Georeferencing, MaskedBands, Nodata, RangeRead, Raster, SampleGrid,
     TypedBand,
 };
 
@@ -52,7 +52,7 @@ pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     crs: Crs,
     value_kinds: BandKinds,
     dtype: Dtype,
-    nodata: Option<f64>,
+    nodata: Option<Nodata>,
     masked: bool,
     file_version: Option<String>,
 }
@@ -115,7 +115,9 @@ pub fn open_local_tiff(path: &Path) -> Result<(CogReader<File>, PamDataset)> {
     {
         reader = reader.with_mask_file(masks)?;
     }
-    let pam = read_pam(path, usize::from(band_count(&reader)?)).map_err(Error::Source)?;
+    let format = reader.levels()[0].sample_format();
+    let bands = usize::from(band_count(&reader)?);
+    let pam = read_pam(path, bands, format).map_err(Error::Source)?;
     Ok((reader, pam))
 }
 
@@ -145,14 +147,11 @@ fn file_geotransform<R: RangeRead>(reader: &CogReader<R>) -> Result<[f64; 6]> {
     ])
 }
 
-fn pam_nodata(pam: &PamDataset) -> Result<Option<f64>> {
+fn pam_nodata(pam: &PamDataset) -> Result<Option<Nodata>> {
     let [first, rest @ ..] = pam.nodata.as_slice() else {
         return Ok(None);
     };
-    if rest
-        .iter()
-        .any(|band| band.map(f64::to_bits) != first.map(f64::to_bits))
-    {
+    if rest.iter().any(|band| band != first) {
         return Err(Error::Source(format!(
             "the .aux.xml gives the bands the nodata values {:?}, and a cog layer takes one",
             pam.nodata
@@ -204,6 +203,15 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
                 "{value_kinds:?} does not fit a cog of {bands} bands"
             )));
         }
+        let format = reader.levels()[0].sample_format();
+        if let (Some(nodata), false) = (nodata, format.fits_f64()) {
+            return Err(Error::Source(format!(
+                "the layer's nodata {nodata} is read as an f64, and a cog of {} cells takes its \
+                 nodata from its GDAL_NODATA tag",
+                gdal_type_name(format)
+            )));
+        }
+        let nodata = nodata.map(Nodata::F64);
         // gdal takes the tiff's GDAL_NODATA before the one in the .aux.xml, and the .aux.xml SRS before the geokeys
         let nodata = match reader.levels()[0].nodata() {
             Some(_) => nodata,
@@ -214,7 +222,11 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             None if reader.geo_keys().keys.is_empty() => Crs::unreferenced(),
             None => Crs::from_geo_keys(reader.geo_keys())?,
         };
-        let dtype = cog_dtype(&reader, nodata)?;
+        let dtype = stored_dtype(&reader, nodata)?;
+        let nodata = match dtype.fits_f64() {
+            true => nodata,
+            false => dtype.declared_nodata(),
+        };
         let base = &reader.levels()[0];
         let masked = base.masked() && !dtype.marks_absent_cells();
         let (grid, base_resolution) = match square_pixel_grid(geotransform) {
@@ -276,13 +288,26 @@ pub(crate) fn band_count<R: RangeRead>(reader: &CogReader<R>) -> Result<u16> {
 }
 
 pub(crate) fn cog_dtype<R: RangeRead>(reader: &CogReader<R>, nodata: Option<f64>) -> Result<Dtype> {
+    let dtype = stored_dtype(reader, nodata.map(Nodata::F64))?;
+    match dtype.fits_f64() {
+        true => Ok(dtype),
+        false => Err(Error::Source(format!(
+            "{} samples are read by the cog and vrt sources, and not by this one",
+            gdal_type_name(dtype.format())
+        ))),
+    }
+}
+
+fn stored_dtype<R: RangeRead>(reader: &CogReader<R>, nodata: Option<Nodata>) -> Result<Dtype> {
     let levels = reader.levels();
     let base = levels
         .first()
         .ok_or_else(|| Error::Source("cog has no levels".into()))?;
     let (format, file_nodata) = (base.sample_format(), base.nodata());
     for (index, level) in levels.iter().enumerate() {
-        let same_nodata = level.nodata().map(f64::to_bits) == file_nodata.map(f64::to_bits);
+        // gdal 3.13 writes no GDAL_NODATA on the overviews of a 64 bit integer cog
+        let same_nodata =
+            level.nodata() == file_nodata || (level.nodata().is_none() && !format.fits_f64());
         if level.sample_format() != format || !same_nodata {
             return Err(Error::Source(format!(
                 "cog level {index} is {} with nodata {:?}, level 0 is {} with nodata {file_nodata:?}",
@@ -376,14 +401,23 @@ pub(crate) fn read_window<R: RangeRead>(
     level: usize,
     (col0, row0): (usize, usize),
     (cols, rows): (usize, usize),
-    nodata: Option<f64>,
+    nodata: Option<Nodata>,
 ) -> Result<Vec<TypedBand>> {
-    let Some(nodata) = nodata else {
-        return Ok(reader.read_window_typed(level, col0, row0, cols, rows)?);
+    let format = reader.levels()[level].sample_format();
+    let (Some(declared), true) = (nodata, format.fits_f64()) else {
+        let stored = reader.read_window_typed(level, col0, row0, cols, rows)?;
+        return Ok(match nodata {
+            None => stored,
+            Some(_) => stored
+                .iter()
+                .map(|band| with_nodata(band, nodata))
+                .collect(),
+        });
     };
-    let dtype = Dtype::from_format(reader.levels()[level].sample_format(), Some(nodata))?;
+    let dtype = Dtype::from_format(format, nodata)?;
+    let sentinel = declared.f64();
     let window = reader.read_window_bands(level, col0, row0, cols, rows)?;
-    Ok(window
+    window
         .into_bands()
         .into_iter()
         .map(|band| {
@@ -391,11 +425,14 @@ pub(crate) fn read_window<R: RangeRead>(
             let values = band
                 .into_data()
                 .into_iter()
-                .map(|value| if value == nodata { f64::NAN } else { value })
+                .map(|value| match Some(value) == sentinel {
+                    true => f64::NAN,
+                    false => value,
+                })
                 .collect();
             narrowed(dtype, cols, rows, cell_size, values)
         })
-        .collect())
+        .collect()
 }
 
 pub(crate) struct LevelAxis {
@@ -488,18 +525,23 @@ impl LevelSampling {
         }
     }
 
-    pub(crate) fn output_band(&self, window_band: &TypedBand, value_kind: ValueKind) -> TypedBand {
+    pub(crate) fn output_band(
+        &self,
+        window_band: &TypedBand,
+        value_kind: ValueKind,
+    ) -> Result<TypedBand> {
         let cols = self.columns.level_pixels.len();
         let rows = self.rows.level_pixels.len();
         let read_cols = self.columns.read_len;
-        if self.factor == 1 {
-            return picked(window_band, cols, rows, self.cell_size, |index| {
+        // gdal's nearest overview takes the upper left cell of each block
+        if self.factor == 1 || !window_band.format().fits_f64() {
+            return Ok(picked(window_band, cols, rows, self.cell_size, |index| {
                 let &(column, _) = self.columns.level_pixels[index % cols].first()?;
                 let &(row, _) = self.rows.level_pixels[index / cols].first()?;
                 Some(row * read_cols + column)
-            });
+            }));
         }
-        let window = window_band.to_raster();
+        let window = window_band.to_raster()?;
         let mut block = Vec::new();
         let mut reduced = Vec::with_capacity(cols * rows);
         for row_pixels in &self.rows.level_pixels {
@@ -527,7 +569,7 @@ impl LevelSampling {
 
 #[derive(Clone, Copy)]
 pub(crate) enum CogRead {
-    Typed(Option<f64>),
+    Typed(Option<Nodata>),
     Masked(Dtype),
 }
 
@@ -559,7 +601,7 @@ pub(crate) fn read_chunk<R: RangeRead>(
                 .iter()
                 .enumerate()
                 .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
-                .collect();
+                .collect::<Result<_>>()?;
             RasterBands::new(bands)?
         }
         CogRead::Masked(dtype) => {
@@ -583,15 +625,16 @@ fn masked_output(
     pixel_width: f64,
 ) -> Result<RasterBands> {
     let (cols, rows) = (sampling.columns.read_len, sampling.rows.read_len);
-    if sampling.factor == 1 {
+    if sampling.factor == 1 || !dtype.fits_f64() {
         let mask = mask_band(&window.valid, cols, rows, pixel_width);
         let bands = window
             .bands
             .iter()
             .enumerate()
             .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
-            .collect();
-        return RasterBands::with_mask(bands, sampling.output_band(&mask, ValueKind::Categorical));
+            .collect::<Result<_>>()?;
+        let mask = sampling.output_band(&mask, ValueKind::Categorical)?;
+        return RasterBands::with_mask(bands, mask);
     }
     // a block reduces only its valid cells, and a block with none is masked
     let reduced: Vec<Raster> = window
@@ -600,7 +643,7 @@ fn masked_output(
         .enumerate()
         .map(|(bi, band)| {
             let values = band
-                .to_raster()
+                .to_raster()?
                 .data()
                 .iter()
                 .zip(&window.valid)
@@ -608,8 +651,8 @@ fn masked_output(
                 .collect();
             let widened = Raster::from_vec(cols, rows, values, pixel_width, f64::NAN)?;
             Ok(sampling
-                .output_band(&TypedBand::F64(widened), value_kinds.band(bi))
-                .to_raster()
+                .output_band(&TypedBand::F64(widened), value_kinds.band(bi))?
+                .to_raster()?
                 .into_owned())
         })
         .collect::<Result<_>>()?;
@@ -622,7 +665,7 @@ fn masked_output(
             let (width, height, cell_size) = (band.width(), band.height(), band.cell_size);
             narrowed(dtype, width, height, cell_size, band.into_data())
         })
-        .collect();
+        .collect::<Result<_>>()?;
     RasterBands::with_mask(bands, mask)
 }
 

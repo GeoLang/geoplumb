@@ -135,7 +135,13 @@ impl Transform for AddOne {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
         self.computes.fetch_add(1, Ordering::SeqCst);
         let mut chunk = input.raster()?.crop_to(&out.bbox);
-        let mut band = chunk.bands.band(0).unwrap().to_raster().into_owned();
+        let mut band = chunk
+            .bands
+            .band(0)
+            .unwrap()
+            .to_raster()
+            .unwrap()
+            .into_owned();
         for v in band.data_mut() {
             *v += 1.0;
         }
@@ -201,7 +207,7 @@ async fn pull_value(rig: &Rig, bbox: Bbox, time: Option<TimeInterval>) -> f64 {
         .unwrap()
         .into_raster()
         .unwrap();
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     let first = band.data()[0];
     assert!(
         band.data().iter().all(|v| *v == first),
@@ -377,7 +383,7 @@ async fn timed_chunks_spill_and_reload_apart() {
     let engine = Engine::with_disk_cache(g, ONE_CHUNK, &base, 64 << 20).unwrap();
     let w = window(0, 0, 224, 224);
 
-    let value = |chunk: RasterChunk| chunk.bands.band(0).unwrap().to_raster().data()[0];
+    let value = |chunk: RasterChunk| chunk.bands.band(0).unwrap().to_raster().unwrap().data()[0];
     let pull = async |time| {
         value(
             engine
@@ -433,7 +439,7 @@ async fn a_time_stack_pulls_each_step_at_its_share_of_the_interval() {
     let step_ms = (june.end_ms - june.start_ms) / 3;
     let starts: Vec<i64> = (0..3).map(|k| june.start_ms + k * step_ms).collect();
     for (k, start) in starts.iter().enumerate() {
-        let band = chunk.bands.band(k).unwrap().to_raster();
+        let band = chunk.bands.band(k).unwrap().to_raster().unwrap();
         // f32 rounds millisecond stamps
         let expected = f64::from(*start as f32);
         assert!(band.data().iter().all(|v| *v == expected), "step {k}");

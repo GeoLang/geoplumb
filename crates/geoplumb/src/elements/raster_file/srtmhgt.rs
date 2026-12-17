@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use terrano_core::SampleFormat;
+use terrano_core::{Nodata, SampleFormat};
 
 use super::{DecodedFile, cell_sides, decoded_sample, typed_band};
 use crate::caps::Crs;
@@ -149,7 +149,7 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
     let values = data
         .chunks_exact(format.bytes() as usize)
         .map(|sample| decoded_sample(sample, format, true))
-        .collect();
+        .collect::<Result<_, _>>()?;
     let band = typed_band(format, nodata, (columns, rows), cell_size, values)?;
     let crs = match configured_crs {
         Some(crs) => crs,
@@ -157,7 +157,7 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
     };
     Ok(DecodedFile {
         bands: vec![band],
-        nodata: vec![nodata],
+        nodata: vec![nodata.map(Nodata::F64)],
         geotransform,
         crs: Some(crs),
     })

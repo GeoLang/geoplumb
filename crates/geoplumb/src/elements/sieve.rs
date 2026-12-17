@@ -250,14 +250,14 @@ impl Transform for Sieve {
             .bands
             .band(0)
             .ok_or(Error::Source("empty input chunk".into()))?;
-        let sieved = gdal_sieve(&band.to_raster(), self.threshold, self.connectedness);
+        let sieved = gdal_sieve(&*band.to_raster()?, self.threshold, self.connectedness);
         let sieved = narrowed_like(
             band,
             input.width(),
             input.height(),
             input.resolution,
             sieved,
-        );
+        )?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(vec![sieved])?,
             bbox: input.bbox,

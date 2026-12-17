@@ -1,9 +1,10 @@
 use std::io::{Seek, SeekFrom, Write};
 
 use projicio_core::iso19111::CfAttributeValue;
-use terrano_core::{SampleFormat, TypedBand};
+use terrano_core::{Nodata, SampleFormat, TypedBand};
 
-use crate::caps::Dtype;
+use crate::bands::nodata_bytes;
+use crate::caps::{Dtype, gdal_type_name};
 use crate::elements::cf_grid::{CF_CONVENTIONS, CfAxis, CfGrid, band_variable_name};
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -28,17 +29,20 @@ enum NcType {
     UByte = 7,
     UShort = 8,
     UInt = 9,
+    Int64 = 10,
+    UInt64 = 11,
 }
 
 struct StoredType {
     nc_type: NcType,
     unsigned_attribute: Option<&'static str>,
-    // netcdf.h NC_FILL_SHORT, NC_FILL_INT, NC_FILL_USHORT and NC_FILL_UINT, and bytes have no default by convention
-    default_fill: Option<f64>,
+    // netcdf.h NC_FILL_SHORT to NC_FILL_UINT64, and bytes have no default by convention
+    default_fill: Option<Nodata>,
 }
 
 impl StoredType {
-    fn of(format: SampleFormat, file_format: ClassicFormat) -> StoredType {
+    fn of(format: SampleFormat, file_format: ClassicFormat) -> Result<StoredType> {
+        let float = |value| Some(Nodata::F64(value));
         let (nc_type, unsigned_attribute, default_fill) = match (format, file_format) {
             (SampleFormat::U8, ClassicFormat::Cdf2) => (NcType::Byte, Some("true"), None),
             (SampleFormat::U8, ClassicFormat::Cdf5) => (NcType::UByte, None, None),
@@ -46,21 +50,38 @@ impl StoredType {
             (SampleFormat::I8, _) => (NcType::Byte, Some("false"), None),
             // NC_FILL_SHORT read as unsigned
             (SampleFormat::U16, ClassicFormat::Cdf2) => {
-                (NcType::Short, Some("true"), Some(32769.0))
+                (NcType::Short, Some("true"), float(32769.0))
             }
-            (SampleFormat::U16, ClassicFormat::Cdf5) => (NcType::UShort, None, Some(65535.0)),
-            (SampleFormat::I16, _) => (NcType::Short, None, Some(-32767.0)),
-            (SampleFormat::U32, _) => (NcType::UInt, None, Some(4294967295.0)),
-            (SampleFormat::I32, _) => (NcType::Int, None, Some(-2147483647.0)),
+            (SampleFormat::U16, ClassicFormat::Cdf5) => (NcType::UShort, None, float(65535.0)),
+            (SampleFormat::I16, _) => (NcType::Short, None, float(-32767.0)),
+            (SampleFormat::U32, _) => (NcType::UInt, None, float(4294967295.0)),
+            (SampleFormat::I32, _) => (NcType::Int, None, float(-2147483647.0)),
             (SampleFormat::F32, _) => (NcType::Float, None, None),
             (SampleFormat::F64, _) => (NcType::Double, None, None),
+            (SampleFormat::I64, _) => (NcType::Int64, None, Some(Nodata::I64(i64::MIN + 2))),
+            (SampleFormat::U64, _) => (NcType::UInt64, None, Some(Nodata::U64(u64::MAX - 1))),
+            (
+                SampleFormat::CI16 | SampleFormat::CI32 | SampleFormat::CF32 | SampleFormat::CF64,
+                _,
+            ) => {
+                return Err(Error::Write(format!(
+                    "netcdf has no {} variables",
+                    gdal_type_name(format)
+                )));
+            }
         };
-        StoredType {
+        Ok(StoredType {
             nc_type,
             unsigned_attribute,
             default_fill,
-        }
+        })
     }
+}
+
+fn big_endian_nodata(format: SampleFormat, nodata: Nodata) -> Vec<u8> {
+    let mut bytes = nodata_bytes(format, nodata).expect("the nodata is a value of the format");
+    bytes.reverse();
+    bytes
 }
 
 struct Attribute {
@@ -81,27 +102,15 @@ impl Attribute {
     }
 
     fn fill_value(dtype: Dtype, nc_type: NcType) -> Option<Attribute> {
-        let value = match dtype {
-            Dtype::F32 | Dtype::F64 => f64::NAN,
-            _ => dtype.integer_nodata()?,
+        let nodata = match dtype.format().is_float() {
+            true => Nodata::F64(f64::NAN),
+            false => dtype.declared_nodata()?,
         };
-        let mut bytes = Vec::new();
-        // an integer nodata value is a value of the band's type, so each cast is exact
-        match dtype.format() {
-            SampleFormat::U8 => bytes.extend((value as u8).to_be_bytes()),
-            SampleFormat::I8 => bytes.extend((value as i8).to_be_bytes()),
-            SampleFormat::U16 => bytes.extend((value as u16).to_be_bytes()),
-            SampleFormat::I16 => bytes.extend((value as i16).to_be_bytes()),
-            SampleFormat::U32 => bytes.extend((value as u32).to_be_bytes()),
-            SampleFormat::I32 => bytes.extend((value as i32).to_be_bytes()),
-            SampleFormat::F32 => bytes.extend((value as f32).to_be_bytes()),
-            SampleFormat::F64 => bytes.extend(value.to_be_bytes()),
-        }
         Some(Attribute {
             name: "_FillValue".into(),
             nc_type,
             length: 1,
-            bytes,
+            bytes: big_endian_nodata(dtype.format(), nodata),
         })
     }
 }
@@ -250,6 +259,14 @@ fn big_endian_bytes(band: &TypedBand) -> Vec<u8> {
         TypedBand::I32 { samples, .. } => bytes_of(samples.values(), |v| v.to_be_bytes()),
         TypedBand::F32(samples) => bytes_of(samples.values(), |v| v.to_be_bytes()),
         TypedBand::F64(raster) => bytes_of(raster.data(), |v| v.to_be_bytes()),
+        TypedBand::I64 { samples, .. } => bytes_of(samples.values(), |v| v.to_be_bytes()),
+        TypedBand::U64 { samples, .. } => bytes_of(samples.values(), |v| v.to_be_bytes()),
+        TypedBand::CI16 { .. }
+        | TypedBand::CI32 { .. }
+        | TypedBand::CF32 { .. }
+        | TypedBand::CF64 { .. } => {
+            unreachable!("StoredType::of refuses complex bands before a strip is read")
+        }
     }
 }
 
@@ -257,15 +274,23 @@ fn bytes_of<T: Copy, const N: usize>(values: &[T], encode: impl Fn(T) -> [u8; N]
     values.iter().flat_map(|&value| encode(value)).collect()
 }
 
-fn refuse_default_fill(band: usize, cells: &TypedBand, file_format: ClassicFormat) -> Result<()> {
-    let dtype = Dtype::of(cells);
+fn refuse_default_fill(
+    band: usize,
+    dtype: Dtype,
+    cell_bytes: &[u8],
+    file_format: ClassicFormat,
+) -> Result<()> {
     let (None, Some(default_fill)) = (
-        dtype.integer_nodata(),
-        StoredType::of(dtype.format(), file_format).default_fill,
+        dtype.declared_nodata(),
+        StoredType::of(dtype.format(), file_format)?.default_fill,
     ) else {
         return Ok(());
     };
-    if cells.to_raster().data().contains(&default_fill) {
+    let fill_bytes = big_endian_nodata(dtype.format(), default_fill);
+    if cell_bytes
+        .chunks_exact(fill_bytes.len())
+        .any(|cell| cell == fill_bytes)
+    {
         return Err(Error::Write(format!(
             "band {} has no nodata value and a cell of {default_fill}, which netcdf readers take \
              as missing in a {} variable without a _FillValue, so give it a nodata value or \
@@ -300,7 +325,10 @@ pub async fn write_netcdf<W: Write + Seek>(
     // gdal 3.13 opens no cdf-5 file by its name, so a file is cdf-5 only where cdf-2 cannot hold it
     let fits_cdf2 = columns.max(rows) <= LARGEST_CDF2_DIMENSION
         && bands.iter().all(|dtype| {
-            dtype.format() != SampleFormat::U32 && byte_count_of(dtype) <= LARGEST_CDF2_VARIABLE
+            !matches!(
+                dtype.format(),
+                SampleFormat::U32 | SampleFormat::I64 | SampleFormat::U64
+            ) && byte_count_of(dtype) <= LARGEST_CDF2_VARIABLE
         });
     let format = match fits_cdf2 {
         true => ClassicFormat::Cdf2,
@@ -312,24 +340,24 @@ pub async fn write_netcdf<W: Write + Seek>(
         Variable::coordinate(&cf_grid.y, y_dimension),
         Variable::coordinate(&cf_grid.x, x_dimension),
     ];
-    variables.extend(bands.iter().enumerate().map(|(band, dtype)| {
+    for (band, dtype) in bands.iter().enumerate() {
         let StoredType {
             nc_type,
             unsigned_attribute,
             ..
-        } = StoredType::of(dtype.format(), format);
+        } = StoredType::of(dtype.format(), format)?;
         let mut attributes = vec![Attribute::text("grid_mapping", &cf_grid.grid_mapping_name)];
         attributes.extend(Attribute::fill_value(*dtype, nc_type));
         attributes.extend(unsigned_attribute.map(|value| Attribute::text("_Unsigned", value)));
-        Variable {
+        variables.push(Variable {
             name: band_variable_name(band),
             dimensions: vec![y_dimension, x_dimension],
             attributes,
             nc_type,
             byte_count: byte_count_of(dtype),
             begin: 0,
-        }
-    }));
+        });
+    }
     let attributes = [Attribute::text("Conventions", CF_CONVENTIONS)];
     let dimensions = [&cf_grid.y, &cf_grid.x];
     let mut next_begin = Header::encode(format, &dimensions, &attributes, &variables).len() as u64;
@@ -363,8 +391,8 @@ pub async fn write_netcdf<W: Write + Seek>(
     cells
         .for_each_strip(|first_row, strip| {
             for (band, band_cells) in strip.bands.bands().iter().enumerate() {
-                refuse_default_fill(band, band_cells, format)?;
                 let bytes = big_endian_bytes(band_cells);
+                refuse_default_fill(band, bands[band], &bytes, format)?;
                 let row_bytes = bytes.len() / strip.height();
                 write_at(
                     band_variables[band].begin + (first_row * row_bytes) as u64,

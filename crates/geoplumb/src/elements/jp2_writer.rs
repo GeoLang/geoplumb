@@ -11,7 +11,7 @@ use grokj2k_sys::{
     grk_image_meta_set_field, grk_image_new, grk_object_unref, grk_palette_data, grk_version,
 };
 use terrano_core::{
-    CogParams, Compression, GeoKeyDirectory, Raster, SampleFormat, TypedBand, write_cog,
+    CogParams, Compression, GeoKeyDirectory, Nodata, Raster, SampleFormat, TypedBand, write_cog,
 };
 
 use crate::caps::{Crs, Dtype};
@@ -411,7 +411,7 @@ pub async fn write_jp2(
     if written == 0 {
         return Err(failed("Grok cannot write the jpeg 2000 file"));
     }
-    let nodata: Vec<Option<f64>> = dtypes.iter().map(Dtype::integer_nodata).collect();
+    let nodata: Vec<Option<Nodata>> = dtypes.iter().map(Dtype::declared_nodata).collect();
     // jpeg 2000 has no box for nodata, and gdal reads it from the .aux.xml
     let needs_aux_xml = !has_geo_keys || nodata.iter().any(Option::is_some);
     Ok(needs_aux_xml.then(|| pam_dataset_xml(&geotransform, &cells.caps.crs, nodata)))

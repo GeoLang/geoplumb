@@ -425,7 +425,7 @@ const SEAM: WindowReq = WindowReq {
 /// every pixel is the 2024 value except in the left item's hole, where the
 /// shifted 2020 value shows through
 fn assert_seam_mosaic(chunk: &RasterChunk) {
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     let res = chunk.resolution;
     for row in 0..band.height() {
         for col in 0..band.width() {
@@ -526,7 +526,7 @@ async fn pull_time_picks_the_items_and_keys_the_block_cache() {
 /// the seam window with a per-pixel shift over the scene, `None` where the
 /// pixel should have no value at all
 fn assert_seam_at(chunk: &RasterChunk, shift: impl Fn(bool) -> f64) {
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     let res = chunk.resolution;
     for row in 0..band.height() {
         for col in 0..band.width() {
@@ -576,7 +576,7 @@ async fn pulls_past_the_open_bbox_search_lazily_and_cache_blocks() {
     assert_eq!(src.item_count(), 3, "the right item was not discovered");
     assert_eq!(mock.searches.load(Ordering::SeqCst), 2);
 
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     for row in 0..band.height() {
         for col in 0..band.width() {
             let x = req.bbox.min_x + (col as f64 + 0.5) * CELL;
@@ -715,7 +715,7 @@ async fn multi_band_mosaic_fills_holes_per_band() {
     let res = chunk.resolution;
     let mut holes_hit = 0;
     for (bi, band) in chunk.bands.bands().iter().enumerate() {
-        let band = band.to_raster();
+        let band = band.to_raster().unwrap();
         for row in 0..band.height() {
             for col in 0..band.width() {
                 let x = chunk.bbox.min_x + (col as f64 + 0.5) * res;
@@ -1011,7 +1011,7 @@ async fn open_composite(base: &str, composite: Composite) -> StacSrc {
 fn each_pixel(chunk: &RasterChunk, mut f: impl FnMut(usize, f64, f64, f64)) {
     let res = chunk.resolution;
     for (bi, band) in chunk.bands.bands().iter().enumerate() {
-        let band = band.to_raster();
+        let band = band.to_raster().unwrap();
         for row in 0..band.height() {
             for col in 0..band.width() {
                 let x = chunk.bbox.min_x + (col as f64 + 0.5) * res;
@@ -1399,7 +1399,7 @@ async fn a_reduction_in_strips_matches_one_in_a_single_piece() {
                 },
             ),
         ];
-        let want = whole.bands.band(0).unwrap().to_raster();
+        let want = whole.bands.band(0).unwrap().to_raster().unwrap();
         let want = want.data();
         for (from, bbox) in halves {
             let part = src
@@ -1408,7 +1408,7 @@ async fn a_reduction_in_strips_matches_one_in_a_single_piece() {
                 .unwrap()
                 .into_raster()
                 .unwrap();
-            let band = part.bands.band(0).unwrap().to_raster();
+            let band = part.bands.band(0).unwrap().to_raster().unwrap();
             assert_eq!(band.height(), WIDE_HALF);
             let at = from * WIDE_COLS;
             assert_eq!(
@@ -2229,9 +2229,9 @@ async fn chunked_pull_equals_the_whole_window_across_crss() {
     });
     assert_eq!(holed, 20 * 512, "the pull missed the holed rows");
 
-    let one = whole.bands.band(0).unwrap().to_raster();
+    let one = whole.bands.band(0).unwrap().to_raster().unwrap();
     let one = one.data();
-    let many = chunked.bands.band(0).unwrap().to_raster();
+    let many = chunked.bands.band(0).unwrap().to_raster().unwrap();
     let many = many.data();
     assert_eq!(one.len(), many.len());
     for (i, (a, b)) in one.iter().zip(many).enumerate() {
@@ -2398,6 +2398,7 @@ fn class_off_codes(chunk: &RasterChunk) -> Vec<f64> {
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .data()
         .iter()
         .copied()
@@ -2485,6 +2486,7 @@ async fn a_categorical_search_decimates_its_items_by_mode() {
             .band(0)
             .unwrap()
             .to_raster()
+            .unwrap()
             .data()
             .iter()
             .all(|v| !v.is_nan()),
@@ -2539,7 +2541,7 @@ async fn a_categorical_item_in_another_crs_warps_to_class_codes() {
 
     let categorical = read(ValueKind::Categorical).await;
     assert_eq!(class_off_codes(&categorical), Vec::<f64>::new());
-    let warped = categorical.bands.band(0).unwrap().to_raster();
+    let warped = categorical.bands.band(0).unwrap().to_raster().unwrap();
     let warped = &warped.data()[50 * 100..70 * 100];
     assert!(
         warped.iter().all(|v| !v.is_nan()),
@@ -2686,7 +2688,14 @@ async fn a_search_reads_each_asset_by_its_own_kind() {
         }
     };
     let band = |chunk: &RasterChunk, index: usize| {
-        chunk.bands.band(index).unwrap().to_raster().data().to_vec()
+        chunk
+            .bands
+            .band(index)
+            .unwrap()
+            .to_raster()
+            .unwrap()
+            .data()
+            .to_vec()
     };
     let off_codes = |values: Vec<f64>| -> Vec<f64> {
         values
@@ -2894,8 +2903,8 @@ async fn a_coarser_categorical_asset_takes_the_code_of_its_pixel_under_each_fine
 
     let (_, red_only) = read_assets(&base, &["red"], req).await;
     assert_eq!(
-        bits(mixed.bands.band(0).unwrap().to_raster().data()),
-        bits(red_only.bands.band(0).unwrap().to_raster().data())
+        bits(mixed.bands.band(0).unwrap().to_raster().unwrap().data()),
+        bits(red_only.bands.band(0).unwrap().to_raster().unwrap().data())
     );
 }
 
@@ -2915,8 +2924,8 @@ async fn a_coarser_categorical_asset_off_the_fine_grid_keeps_its_codes_at_every_
 
         let (_, red_only) = read_assets(&base, &["red"], req).await;
         assert_eq!(
-            bits(mixed.bands.band(1).unwrap().to_raster().data()),
-            bits(red_only.bands.band(0).unwrap().to_raster().data()),
+            bits(mixed.bands.band(1).unwrap().to_raster().unwrap().data()),
+            bits(red_only.bands.band(0).unwrap().to_raster().unwrap().data()),
             "red pulled at {resolution}"
         );
     }
@@ -3055,7 +3064,7 @@ async fn start_masked_mock(format: SampleFormat) -> (String, Arc<Mock>) {
         let fine = CogParams {
             format,
             // no scene value or quality code is 0
-            nodata: format.integer_range().map_or(Some(f64::NAN), |_| Some(0.0)),
+            nodata: Some(format.integer_range().map_or(f64::NAN, |_| 0.0).into()),
             ..class_params()
         };
         let coarse = CogParams {
@@ -3220,7 +3229,7 @@ async fn start_u16_mock(nodata: Option<f64>) -> (String, Arc<Mock>) {
     start_mock_with(move |base| {
         let params = CogParams {
             format: SampleFormat::U16,
-            nodata,
+            nodata: nodata.map(Into::into),
             ..class_params()
         };
         let newer = grid_cog(&params, CLASS_COLS, CLASS_ROWS, |col, row| {
@@ -3302,7 +3311,7 @@ async fn stac_composites_keep_the_asset_dtype_or_widen_to_f64() {
         let chunk = engine.pull(node, req).await.unwrap().into_raster().unwrap();
         let band = chunk.bands.band(0).unwrap();
         assert_eq!(Dtype::of(band), dtype, "{composite:?}");
-        let values = band.to_raster();
+        let values = band.to_raster().unwrap();
         assert_eq!(values.width(), CLASS_COLS);
         for (index, got) in values.data().iter().enumerate() {
             let (col, row) = (index % CLASS_COLS, index / CLASS_COLS);

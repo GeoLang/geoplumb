@@ -98,7 +98,7 @@ async fn smoothed(
     bands
         .bands()
         .iter()
-        .map(|band| band.to_raster().data().to_vec())
+        .map(|band| band.to_raster().unwrap().data().to_vec())
         .collect()
 }
 

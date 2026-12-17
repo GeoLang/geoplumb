@@ -434,7 +434,7 @@ impl Transform for BandMath {
         let input = input.raster()?.crop_to(&out.bbox);
         let planes: Vec<Cow<'_, Raster>> = (0..self.bands)
             .map(|b| input.bands.band(b).expect("negotiated bands").to_raster())
-            .collect();
+            .collect::<core::result::Result<_, _>>()?;
         let (cols, rows) = (input.width(), input.height());
         let mut values = vec![f64::NAN; self.bands];
         let mut data = Vec::with_capacity(cols * rows);

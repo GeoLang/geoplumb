@@ -15,8 +15,8 @@ use projicio_core::iso19111::authority_factory::create_coordinate_reference_syst
 use projicio_core::iso19111::coordinate_system::AxisDirection;
 use projicio_core::registry::{self, CrsCode};
 use terrano_core::{
-    GT_RASTER_TYPE_KEY, GeoKey, GeoKeyDirectory, GeoKeyValue, RASTER_PIXEL_IS_AREA, SampleFormat,
-    TypedBand,
+    Complex, GT_RASTER_TYPE_KEY, GeoKey, GeoKeyDirectory, GeoKeyValue, Nodata,
+    RASTER_PIXEL_IS_AREA, SampleFormat, TypedBand,
 };
 
 use crate::error::Error;
@@ -372,60 +372,120 @@ pub enum Dtype {
     I32 { nodata: Option<i32> },
     F32,
     F64,
+    I64 { nodata: Option<i64> },
+    U64 { nodata: Option<u64> },
+    CI16 { nodata_bits: Option<u64> },
+    CI32 { nodata_bits: Option<u64> },
+    CF32 { nodata_bits: Option<u64> },
+    CF64 { nodata_bits: Option<u64> },
+}
+
+pub(crate) const GDAL_TYPE_NAMES: [(SampleFormat, &str); 14] = [
+    (SampleFormat::U8, "Byte"),
+    (SampleFormat::I8, "Int8"),
+    (SampleFormat::U16, "UInt16"),
+    (SampleFormat::I16, "Int16"),
+    (SampleFormat::U32, "UInt32"),
+    (SampleFormat::I32, "Int32"),
+    (SampleFormat::F32, "Float32"),
+    (SampleFormat::F64, "Float64"),
+    (SampleFormat::I64, "Int64"),
+    (SampleFormat::U64, "UInt64"),
+    (SampleFormat::CI16, "CInt16"),
+    (SampleFormat::CI32, "CInt32"),
+    (SampleFormat::CF32, "CFloat32"),
+    (SampleFormat::CF64, "CFloat64"),
+];
+
+pub fn gdal_type_name(format: SampleFormat) -> &'static str {
+    let (_, name) = GDAL_TYPE_NAMES
+        .iter()
+        .find(|(known, _)| *known == format)
+        .expect("the table lists every sample format");
+    name
+}
+
+pub fn format_label(format: SampleFormat) -> &'static str {
+    match format.fits_f64() {
+        true => format.name(),
+        false => gdal_type_name(format),
+    }
+}
+
+pub(crate) fn gdal_type(name: &str) -> Option<SampleFormat> {
+    // gdal names Byte UInt8 too
+    let name = if name == "UInt8" { "Byte" } else { name };
+    GDAL_TYPE_NAMES
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map(|&(format, _)| format)
+}
+
+fn checked_nodata<T: terrano_core::Sample>(
+    nodata: Option<Nodata>,
+) -> crate::error::Result<Option<T::Nodata>> {
+    nodata
+        .map(|declared| {
+            T::nodata(declared).ok_or_else(|| {
+                Error::Terrano(terrano_core::Error::InvalidInput(format!(
+                    "nodata {declared} is not a {} value",
+                    T::FORMAT.name()
+                )))
+            })
+        })
+        .transpose()
 }
 
 impl Dtype {
     pub fn of(band: &TypedBand) -> Dtype {
-        match band {
-            TypedBand::U8 { nodata, .. } => Dtype::U8 { nodata: *nodata },
-            TypedBand::I8 { nodata, .. } => Dtype::I8 { nodata: *nodata },
-            TypedBand::U16 { nodata, .. } => Dtype::U16 { nodata: *nodata },
-            TypedBand::I16 { nodata, .. } => Dtype::I16 { nodata: *nodata },
-            TypedBand::U32 { nodata, .. } => Dtype::U32 { nodata: *nodata },
-            TypedBand::I32 { nodata, .. } => Dtype::I32 { nodata: *nodata },
-            TypedBand::F32(_) => Dtype::F32,
-            TypedBand::F64(_) => Dtype::F64,
-        }
+        Dtype::from_format(band.format(), band.declared_nodata())
+            .expect("the nodata of a band is a value of its type")
     }
 
-    pub fn from_format(format: SampleFormat, nodata: Option<f64>) -> crate::error::Result<Dtype> {
-        let sentinel = match (format.integer_range(), nodata) {
-            (Some((low, high)), Some(value))
-                if value.fract() == 0.0 && (low..=high).contains(&value) =>
-            {
-                Some(value)
-            }
-            (Some(_), Some(value)) => {
-                return Err(terrano_core::Error::InvalidInput(format!(
-                    "nodata {value} is not a {} value",
-                    format.name()
-                ))
-                .into());
-            }
-            (Some(_), None) | (None, _) => None,
-        };
-        // float casts of a whole value inside the type's range are exact
+    pub fn from_format(
+        format: SampleFormat,
+        nodata: Option<impl Into<Nodata>>,
+    ) -> crate::error::Result<Dtype> {
+        let nodata = nodata.map(Into::into);
         Ok(match format {
             SampleFormat::U8 => Dtype::U8 {
-                nodata: sentinel.map(|value| value as u8),
+                nodata: checked_nodata::<u8>(nodata)?,
             },
             SampleFormat::I8 => Dtype::I8 {
-                nodata: sentinel.map(|value| value as i8),
+                nodata: checked_nodata::<i8>(nodata)?,
             },
             SampleFormat::U16 => Dtype::U16 {
-                nodata: sentinel.map(|value| value as u16),
+                nodata: checked_nodata::<u16>(nodata)?,
             },
             SampleFormat::I16 => Dtype::I16 {
-                nodata: sentinel.map(|value| value as i16),
+                nodata: checked_nodata::<i16>(nodata)?,
             },
             SampleFormat::U32 => Dtype::U32 {
-                nodata: sentinel.map(|value| value as u32),
+                nodata: checked_nodata::<u32>(nodata)?,
             },
             SampleFormat::I32 => Dtype::I32 {
-                nodata: sentinel.map(|value| value as i32),
+                nodata: checked_nodata::<i32>(nodata)?,
             },
             SampleFormat::F32 => Dtype::F32,
             SampleFormat::F64 => Dtype::F64,
+            SampleFormat::I64 => Dtype::I64 {
+                nodata: checked_nodata::<i64>(nodata)?,
+            },
+            SampleFormat::U64 => Dtype::U64 {
+                nodata: checked_nodata::<u64>(nodata)?,
+            },
+            SampleFormat::CI16 => Dtype::CI16 {
+                nodata_bits: checked_nodata::<Complex<i16>>(nodata)?.map(f64::to_bits),
+            },
+            SampleFormat::CI32 => Dtype::CI32 {
+                nodata_bits: checked_nodata::<Complex<i32>>(nodata)?.map(f64::to_bits),
+            },
+            SampleFormat::CF32 => Dtype::CF32 {
+                nodata_bits: checked_nodata::<Complex<f32>>(nodata)?.map(f64::to_bits),
+            },
+            SampleFormat::CF64 => Dtype::CF64 {
+                nodata_bits: checked_nodata::<Complex<f64>>(nodata)?.map(f64::to_bits),
+            },
         })
     }
 
@@ -439,23 +499,39 @@ impl Dtype {
             Dtype::I32 { .. } => SampleFormat::I32,
             Dtype::F32 => SampleFormat::F32,
             Dtype::F64 => SampleFormat::F64,
+            Dtype::I64 { .. } => SampleFormat::I64,
+            Dtype::U64 { .. } => SampleFormat::U64,
+            Dtype::CI16 { .. } => SampleFormat::CI16,
+            Dtype::CI32 { .. } => SampleFormat::CI32,
+            Dtype::CF32 { .. } => SampleFormat::CF32,
+            Dtype::CF64 { .. } => SampleFormat::CF64,
         }
     }
 
-    pub fn integer_nodata(&self) -> Option<f64> {
+    pub fn fits_f64(&self) -> bool {
+        self.format().fits_f64()
+    }
+
+    pub fn declared_nodata(&self) -> Option<Nodata> {
         match *self {
-            Dtype::U8 { nodata } => nodata.map(f64::from),
-            Dtype::I8 { nodata } => nodata.map(f64::from),
-            Dtype::U16 { nodata } => nodata.map(f64::from),
-            Dtype::I16 { nodata } => nodata.map(f64::from),
-            Dtype::U32 { nodata } => nodata.map(f64::from),
-            Dtype::I32 { nodata } => nodata.map(f64::from),
+            Dtype::U8 { nodata } => nodata.map(Nodata::from),
+            Dtype::I8 { nodata } => nodata.map(Nodata::from),
+            Dtype::U16 { nodata } => nodata.map(Nodata::from),
+            Dtype::I16 { nodata } => nodata.map(Nodata::from),
+            Dtype::U32 { nodata } => nodata.map(Nodata::from),
+            Dtype::I32 { nodata } => nodata.map(Nodata::from),
             Dtype::F32 | Dtype::F64 => None,
+            Dtype::I64 { nodata } => nodata.map(Nodata::from),
+            Dtype::U64 { nodata } => nodata.map(Nodata::from),
+            Dtype::CI16 { nodata_bits }
+            | Dtype::CI32 { nodata_bits }
+            | Dtype::CF32 { nodata_bits }
+            | Dtype::CF64 { nodata_bits } => nodata_bits.map(f64::from_bits).map(Nodata::from),
         }
     }
 
     pub fn marks_absent_cells(&self) -> bool {
-        self.format().integer_range().is_none() || self.integer_nodata().is_some()
+        self.format().is_float() || self.declared_nodata().is_some()
     }
 
     pub fn widens_losslessly_to(&self, wider: Dtype) -> bool {
@@ -469,7 +545,7 @@ impl Dtype {
             formats,
             (U8 | I8 | U16 | I16, F32) | (U8 | I8 | U16 | I16 | U32 | I32 | F32, F64)
         );
-        float_target || (integer_pair && self.integer_nodata() == wider.integer_nodata())
+        float_target || (integer_pair && self.declared_nodata() == wider.declared_nodata())
     }
 }
 
@@ -485,6 +561,12 @@ pub struct PerBand<T>(Vec<T>);
 
 pub type BandKinds = PerBand<ValueKind>;
 pub type BandDtypes = PerBand<Dtype>;
+
+impl BandDtypes {
+    pub fn copy_only(&self) -> Option<Dtype> {
+        self.0.iter().copied().find(|dtype| !dtype.fits_f64())
+    }
+}
 
 impl<T> From<T> for PerBand<T> {
     fn from(every_band: T) -> PerBand<T> {
@@ -1311,6 +1393,23 @@ pub fn meet(onto: &CapsSet, from: &CapsSet, coupling: Option<FieldMask>) -> Caps
         }
     }
     CapsSet { alternatives }
+}
+
+pub(crate) fn copy_only_dtype_not_listed(offer: &CapsSet, demand: &CapsSet) -> Option<Dtype> {
+    let raster_dtypes = |pattern: &CapsPattern| match pattern {
+        CapsPattern::Raster(RasterPattern {
+            dtypes: SetField::OneOf(dtypes),
+            ..
+        }) => dtypes.clone(),
+        _ => Vec::new(),
+    };
+    let listed: Vec<BandDtypes> = demand.alternatives.iter().flat_map(raster_dtypes).collect();
+    offer
+        .alternatives
+        .iter()
+        .flat_map(raster_dtypes)
+        .filter(|dtypes| !listed.contains(dtypes))
+        .find_map(|dtypes| dtypes.copy_only())
 }
 
 pub fn conflicting_fields(

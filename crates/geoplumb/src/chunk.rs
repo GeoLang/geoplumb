@@ -7,7 +7,7 @@ use std::ops::Range;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
-use crate::bands::{RasterBands, finite_value, picked};
+use crate::bands::{RasterBands, f64_cells, picked};
 use crate::caps::{Crs, Domain};
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
@@ -668,7 +668,7 @@ impl RasterChunk {
             .bands
             .band(band)
             .ok_or(Error::Kind("raster with a band"))?
-            .to_raster();
+            .to_raster()?;
         let Some(extent) = extent else {
             return Ok(raster);
         };
@@ -731,8 +731,13 @@ impl RasterChunk {
         self.bands.byte_size()
     }
 
-    pub(crate) fn valid_pixels(&self) -> ValidPixels {
-        let bands = self.bands.bands();
+    pub(crate) fn valid_pixels(&self) -> Result<ValidPixels> {
+        let bands: Vec<_> = self
+            .bands
+            .bands()
+            .iter()
+            .map(f64_cells)
+            .collect::<Result<_>>()?;
         let mut valid = ValidPixels {
             pixels: Vec::new(),
             values_by_pixel: Vec::new(),
@@ -741,14 +746,14 @@ impl RasterChunk {
             let first_value = valid.values_by_pixel.len();
             valid
                 .values_by_pixel
-                .extend(bands.iter().map_while(|band| finite_value(band, pixel)));
+                .extend(bands.iter().map_while(|band| band.finite_value(pixel)));
             if valid.values_by_pixel.len() == first_value + bands.len() {
                 valid.pixels.push(pixel);
             } else {
                 valid.values_by_pixel.truncate(first_value);
             }
         }
-        valid
+        Ok(valid)
     }
 
     pub fn crop_to(&self, bbox: &Bbox) -> RasterChunk {

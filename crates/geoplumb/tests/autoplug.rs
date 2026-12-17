@@ -93,7 +93,7 @@ fn assert_matches_analytic(
     to_lonlat: impl Fn(f64, f64) -> (f64, f64),
     tol: f64,
 ) {
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     let res = chunk.resolution;
     let mut checked = 0;
     for row in 0..band.height() {
@@ -350,8 +350,8 @@ async fn registered_adapter_bridges_a_bands_mismatch() {
         .into_raster()
         .unwrap();
     let (ba, bb) = (
-        a.bands.band(0).unwrap().to_raster(),
-        b.bands.band(0).unwrap().to_raster(),
+        a.bands.band(0).unwrap().to_raster().unwrap(),
+        b.bands.band(0).unwrap().to_raster().unwrap(),
     );
     for (i, (x, y)) in ba.data().iter().zip(bb.data()).enumerate() {
         assert!((x - y).abs() < 1e-12, "pixel {i}: {x} vs {y}");

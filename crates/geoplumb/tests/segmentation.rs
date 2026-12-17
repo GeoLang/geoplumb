@@ -72,7 +72,7 @@ async fn pixel_values(source: Box<dyn Source>) -> Vec<f64> {
     };
     let chunk = engine.pull(node, request).await.unwrap();
     let raster = chunk.raster().unwrap().crop_to(&request.bbox);
-    raster.bands.bands()[0].to_raster().data().to_vec()
+    raster.bands.bands()[0].to_raster().unwrap().data().to_vec()
 }
 
 fn rings(column: usize, row: usize) -> f64 {

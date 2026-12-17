@@ -258,7 +258,7 @@ impl Transform for MeanShift {
         let bands = smoothed
             .into_iter()
             .map(|values| narrowed(Dtype::F32, columns, rows, out.resolution, values))
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: out.bbox,

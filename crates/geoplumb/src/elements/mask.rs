@@ -3,7 +3,7 @@
 //! equality. window-local on an identity plan, so chunked output equals
 //! whole-window output
 
-use crate::bands::{RasterBands, finite_value, masked};
+use crate::bands::{RasterBands, f64_cells, masked};
 use crate::caps::{Caps, CapsPattern, CapsSet, Constraint, RasterPattern, SetField};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{InputArea, Transform};
@@ -28,9 +28,12 @@ pub(crate) fn mask_by_quality(
     valid_values: &[f64],
     resolution: f64,
 ) -> Result<Vec<TypedBand>> {
+    let cells = f64_cells(quality)?;
     let keep: Vec<bool> = (0..quality.width() * quality.height())
         .map(|index| {
-            finite_value(quality, index).is_some_and(|value| valid_values.contains(&value))
+            cells
+                .finite_value(index)
+                .is_some_and(|value| valid_values.contains(&value))
         })
         .collect();
     bands

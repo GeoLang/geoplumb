@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::bands::{RasterBands, finite_value, gathered, narrowed_like};
+use crate::bands::{RasterBands, f64_cells, gathered, narrowed_like};
 use crate::caps::{BandKinds, Caps, CapsSet, Constraint, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Fanin, FaninInput};
@@ -54,24 +54,30 @@ impl Fanin for Mosaic {
                     .iter()
                     .map(|c| c.bands.band(bi).expect("negotiated bands"))
                     .collect();
+                let cells: Vec<_> = band
+                    .iter()
+                    .map(|band| f64_cells(band))
+                    .collect::<Result<_>>()?;
                 match value_kinds.band(bi) {
                     ValueKind::Categorical => gathered(&band, cols, rows, res, |index| {
                         let (x, y) = center(index);
                         inputs.iter().enumerate().find_map(|(k, c)| {
                             let at = nearest_index(c, x, y)?;
-                            finite_value(band[k], at).map(|_| (k, at))
+                            cells[k].finite_value(at).map(|_| (k, at))
                         })
                     }),
                     ValueKind::Peak => gathered(&band, cols, rows, res, |index| {
                         let (x, y) = center(index);
                         inputs.iter().enumerate().find_map(|(k, c)| {
-                            peak_index(c, x, y, res, |at| finite_value(band[k], at))
+                            peak_index(c, x, y, res, |at| cells[k].finite_value(at))
                                 .map(|at| (k, at))
                         })
                     }),
                     ValueKind::Continuous => {
-                        let rasters: Vec<Cow<'_, Raster>> =
-                            band.iter().map(|band| band.to_raster()).collect();
+                        let rasters: Vec<Cow<'_, Raster>> = band
+                            .iter()
+                            .map(|band| band.to_raster())
+                            .collect::<core::result::Result<_, _>>()?;
                         let nodata = rasters[0].nodata;
                         let data = (0..cols * rows)
                             .map(|index| {
@@ -85,7 +91,7 @@ impl Fanin for Mosaic {
                                     .unwrap_or(nodata)
                             })
                             .collect();
-                        Ok(narrowed_like(band[0], cols, rows, res, data))
+                        narrowed_like(band[0], cols, rows, res, data)
                     }
                 }
             })

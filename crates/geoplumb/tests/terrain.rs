@@ -79,7 +79,13 @@ async fn pull(source: RasterSrc, transform: Box<dyn Transform>, bbox: Bbox) -> R
         .unwrap()
         .into_raster()
         .unwrap();
-    chunk.bands.band(0).unwrap().to_raster().into_owned()
+    chunk
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .into_owned()
 }
 
 async fn pull_aspect(source: RasterSrc) -> Vec<f64> {

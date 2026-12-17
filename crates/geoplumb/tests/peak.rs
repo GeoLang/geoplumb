@@ -90,6 +90,7 @@ async fn pull(engine: &Engine, node: NodeId, bbox: Bbox, resolution: f64) -> Ras
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .into_owned()
 }
 
@@ -281,10 +282,12 @@ fn a_peak_line_keeps_its_value_through_a_resample_sampling_down() {
             out_side,
             &BandKinds::from(value_kind),
         )
+        .unwrap()
         .bands
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .into_owned()
     };
 

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use topoi_core::geojson::FeatureGeometry;
 
 use super::{Segments, segmentation_error};
-use crate::bands::finite_value;
+use crate::bands::f64_cells;
 use crate::classifier::{OutOfBagAccuracy, TrainingSamples, train_forest};
 use crate::engine::Engine;
 use crate::error::Result;
@@ -29,9 +29,9 @@ async fn labelled_pixels(
 ) -> Result<BTreeMap<LabelledSegment, u64>> {
     let mut pixels = BTreeMap::new();
     for_each_labelled_chunk(engine, segment_numbers, labels, None, |tile, classes| {
-        let numbers = &tile.bands.bands()[0];
+        let numbers = f64_cells(&tile.bands.bands()[0])?;
         for (pixel, class) in classes.iter().enumerate() {
-            let Some(segment) = finite_value(numbers, pixel) else {
+            let Some(segment) = numbers.finite_value(pixel) else {
                 continue;
             };
             if class.is_nan() {

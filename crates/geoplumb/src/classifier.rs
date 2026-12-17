@@ -51,7 +51,7 @@ pub async fn training_samples(
     let mut bands = 0;
     for_each_labelled_chunk(engine, node, labels, None, |tile, pixel_classes| {
         bands = tile.bands.band_count();
-        let valid = tile.valid_pixels();
+        let valid = tile.valid_pixels()?;
         for (pixel, values) in valid
             .pixels
             .iter()
@@ -211,7 +211,7 @@ pub(crate) fn classified(
     let (columns, rows) = (input.width(), input.height());
     let mut classes = vec![f64::NAN; columns * rows];
     if out.resolution <= 2.0 * training_resolution {
-        let valid = input.valid_pixels();
+        let valid = input.valid_pixels()?;
         if !valid.pixels.is_empty() {
             for (pixel, class) in valid
                 .pixels
@@ -224,7 +224,7 @@ pub(crate) fn classified(
     }
     let classes = Raster::from_vec(columns, rows, classes, input.resolution, f64::NAN)?;
     Ok(Chunk::Raster(RasterChunk {
-        bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
+        bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)?])?,
         bbox: input.bbox,
         resolution: input.resolution,
         crs: input.crs.clone(),

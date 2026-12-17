@@ -36,8 +36,8 @@ pub fn request(first_column: usize, first_row: usize) -> WindowReq {
 }
 
 pub fn assert_matches_gdalwarp(chunk: &RasterChunk, first_column: usize, first_row: usize) {
-    let columns = chunk.bands.band(0).unwrap().to_raster();
-    let rows = chunk.bands.band(1).unwrap().to_raster();
+    let columns = chunk.bands.band(0).unwrap().to_raster().unwrap();
+    let rows = chunk.bands.band(1).unwrap().to_raster().unwrap();
     for row in first_row..6 {
         for column in first_column..5 {
             let at = (row - first_row) * (5 - first_column) + column - first_column;

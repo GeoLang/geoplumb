@@ -421,8 +421,8 @@ that opens the user's file and writes it back in its own dtype.
       full height, south-up rows, no GeoKeyDirectory, and the CRS, nodata
       and GeoTransform of a local `.aux.xml`, PROFILE=BASELINE included, and
       the overviews of a local `.ovr` and mask of a local `.msk` when the
-      tiff has none of its own. Refused at startup, naming the reason: Int64,
-      UInt64 and complex samples, GCP-only, RPC-only and ungeoreferenced
+      tiff has none of its own. Refused at startup, naming the reason:
+      GCP-only, RPC-only and ungeoreferenced
       files, which `geoplumb info` still opens.
       Proof: `gdal_translate` on Copernicus GLO-30 and an ESA WorldCover
       window, where `geoplumb run` over each file's own grid equals GDAL's
@@ -895,9 +895,17 @@ section 12, and drivers past 12.13 are not read.
       and `proofs/tileset-write.sh`. NetCDF and Zarr refuse a CRS CF has no
       grid mapping for, EPSG:2056 among them. Left by demand: NetCDF-4, lossy
       JPEG 2000 and sharded Zarr.
-- [ ] 13.6 Int64, UInt64 and complex samples as band kinds of their own.
+- [x] 13.6 Int64, UInt64 and complex samples as band kinds of their own.
       Read, windows, `translate` and export keep them bit for bit, and
       every other element refuses them naming the kind.
+      Built: `cog`, `vrt`, `envi` and complex `hfa` read them, GeoTIFF, COG,
+      NetCDF (64 bit integers) and Zarr (64 bit integers and complex floats)
+      are written, and the solver refuses every other use. Proof:
+      `proofs/wide-bands.sh`, 429 of 429 comparisons and 74 refusals
+      against GDAL 3.13.3. Limit: the `netcdf` and `zarr` sources read 64
+      bit integers as f64, so a value past 2^53 is rounded. Read as Int64
+      or UInt64 bands, those arrays get no tiles and no ops. Left: CFloat16
+      is refused, and `cast` takes none of these types.
 - [ ] 13.7 Rotated geotransforms and non-square pixels: the source warps
       onto a square north-up grid at open, as gdalwarp does. GCP-only and
       RPC-only files read through gdalwarp's transformers: polynomials of

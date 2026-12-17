@@ -109,7 +109,7 @@ impl Transform for ToTensor {
         let mut data = vec![f32::NAN; channels * plane];
         for (c, band) in input.bands.bands().iter().enumerate() {
             let (scale, offset) = (self.scales[c], self.offsets[c]);
-            let band = band.to_raster();
+            let band = band.to_raster()?;
             for (i, v) in band.data().iter().enumerate() {
                 data[c * plane + i] = *v as f32 * scale + offset;
             }
@@ -389,7 +389,7 @@ impl Transform for ToClasses {
         };
         let classes = Raster::from_vec(cols, rows, classes, input.resolution, f64::NAN)?;
         Ok(Chunk::Raster(RasterChunk {
-            bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)])?,
+            bands: RasterBands::new(vec![narrowed_raster(CLASS_DTYPE, &classes)?])?,
             bbox: input.bbox,
             resolution: input.resolution,
             crs: input.crs.clone(),

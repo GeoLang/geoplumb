@@ -34,10 +34,11 @@ fn dtype_pattern(dtype: Dtype) -> CapsPattern {
 fn sentinel_members(nodata: f64) -> impl Iterator<Item = Constraint> {
     SampleFormat::ALL
         .into_iter()
-        .filter(|format| format.integer_range().is_some())
+        .filter(|format| format.fits_f64() && format.integer_range().is_some())
         .filter_map(move |format| {
             let with_sentinel = Dtype::from_format(format, Some(nodata)).ok()?;
-            let without = Dtype::from_format(format, None).expect("a format without nodata builds");
+            let without =
+                Dtype::from_format(format, None::<f64>).expect("a format without nodata builds");
             Some(Constraint::Derived {
                 input: CapsSet::one(dtype_pattern(without)),
                 passthrough: FieldMask {
@@ -158,13 +159,13 @@ impl Fanin for ClipRaster {
                     return masked(band, &keep, res);
                 }
                 let values = band
-                    .to_raster()
+                    .to_raster()?
                     .data()
                     .iter()
                     .zip(&keep)
                     .map(|(&value, &inside)| if inside { value } else { f64::NAN })
                     .collect();
-                Ok(narrowed(to, cols, rows, res, values))
+                narrowed(to, cols, rows, res, values)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Chunk::Raster(RasterChunk {

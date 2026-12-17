@@ -31,7 +31,14 @@ async fn serve(app: axum::Router) -> String {
 }
 
 fn band_values(chunk: &RasterChunk, band: usize) -> Vec<f64> {
-    chunk.bands.band(band).unwrap().to_raster().data().to_vec()
+    chunk
+        .bands
+        .band(band)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 async fn xyz_tile(Path((z, x, file)): Path<(u8, u8, String)>) -> (StatusCode, Vec<u8>) {

@@ -817,7 +817,8 @@ pub enum OpConfig {
 }
 
 pub(crate) fn cast_dtype(dtype: &str, nodata: Option<f64>) -> Result<Dtype, String> {
-    let format = SampleFormat::from_name(dtype).ok_or_else(|| {
+    let format = SampleFormat::from_name(dtype).filter(|format| format.fits_f64());
+    let format = format.ok_or_else(|| {
         format!("cast dtype {dtype:?} is not one of u8, i8, u16, i16, u32, i32, f32, f64")
     })?;
     if format.integer_range().is_none() && nodata.is_some() {

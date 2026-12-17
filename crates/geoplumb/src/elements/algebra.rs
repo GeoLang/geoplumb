@@ -55,11 +55,11 @@ fn class_dtype(classes: &[(f64, f64, f64)]) -> Dtype {
     CLASS_DTYPES
         .into_iter()
         .find(|dtype| {
-            let (min, max) = dtype
+            let range = dtype
                 .format()
                 .integer_range()
                 .expect("class dtypes are integers");
-            lowest >= min && highest < max
+            lowest >= *range.start() as f64 && highest < *range.end() as f64
         })
         .unwrap_or(Dtype::F64)
 }
@@ -128,17 +128,17 @@ impl Transform for MapAlgebra {
             .bands()
             .iter()
             .map(|band| {
-                let band = band.to_raster();
+                let band = band.to_raster()?;
                 let computed = match &self.op {
                     AlgebraOp::Unary(op) => band.apply_unary(op),
                     AlgebraOp::Reclassify(classes) => reclassify(&band, classes),
                 };
                 match self.output_dtype {
-                    Dtype::F64 => TypedBand::F64(computed),
+                    Dtype::F64 => Ok(TypedBand::F64(computed)),
                     narrow => narrowed_raster(narrow, &computed),
                 }
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let full = RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
@@ -207,8 +207,12 @@ impl Fanin for Combine {
         let res = out.resolution;
         let cols = (out.bbox.width() / res).round() as usize;
         let rows = (out.bbox.height() / res).round() as usize;
-        let on_grid = |chunk: &RasterChunk, value_kind: ValueKind, bi: usize| -> Raster {
-            let band = chunk.bands.band(bi).expect("negotiated bands").to_raster();
+        let on_grid = |chunk: &RasterChunk, value_kind: ValueKind, bi: usize| -> Result<Raster> {
+            let band = chunk
+                .bands
+                .band(bi)
+                .expect("negotiated bands")
+                .to_raster()?;
             let mut data = Vec::with_capacity(cols * rows);
             for row in 0..rows {
                 let y = out.bbox.max_y - (row as f64 + 0.5) * res;
@@ -217,18 +221,17 @@ impl Fanin for Combine {
                     data.push(sample_point(value_kind, &band, chunk, x, y).unwrap_or(band.nodata));
                 }
             }
-            Raster::from_vec(cols, rows, data, res, band.nodata).expect("combine dims")
+            Ok(Raster::from_vec(cols, rows, data, res, band.nodata).expect("combine dims"))
         };
         let bands: Vec<Raster> = (0..first_chunk.bands.band_count())
             .map(|bi| {
-                on_grid(&first_chunk, first.value_kinds.band(bi), bi)
-                    .apply_binary(
-                        &on_grid(&second_chunk, second.value_kinds.band(bi), bi),
-                        &self.op,
-                    )
-                    .expect("equal dims by construction")
+                let first_band = on_grid(&first_chunk, first.value_kinds.band(bi), bi)?;
+                let second_band = on_grid(&second_chunk, second.value_kinds.band(bi), bi)?;
+                Ok(first_band
+                    .apply_binary(&second_band, &self.op)
+                    .expect("equal dims by construction"))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::from_rasters(bands).expect("uniform bands"),
             bbox: out.bbox,

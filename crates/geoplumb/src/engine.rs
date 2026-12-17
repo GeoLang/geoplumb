@@ -13,7 +13,7 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use tokio::sync::{broadcast, oneshot};
 
-use crate::bands::{PixelOffset, RasterBands, mosaicked, narrowed};
+use crate::bands::{PixelOffset, RasterBands, absent_band, mosaicked};
 use crate::caps::{Caps, Domain, Dtype, TensorCaps};
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use crate::chunk::WindowCopy;
@@ -400,15 +400,21 @@ impl Engine {
     /// pull a window from a node: snap to the node's ladder, pull the
     /// covering chunks concurrently, mosaic, crop to the aligned window
     pub async fn pull(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
-        if let Caps::Raster(caps) = &self.nodes[node.0].caps
-            && caps.masked
-        {
-            return Err(Error::MaskedPull { node });
+        if let Caps::Raster(caps) = &self.nodes[node.0].caps {
+            if caps.masked {
+                return Err(Error::MaskedPull { node });
+            }
+            if let Some(copy_only) = caps.dtypes.copy_only() {
+                return Err(Error::CopyOnlyBands {
+                    node,
+                    format: copy_only.format(),
+                });
+            }
         }
         self.pull_assembled(node.0, req).await
     }
 
-    pub async fn pull_with_mask(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
+    pub async fn pull_as_stored(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
         self.pull_assembled(node.0, req).await
     }
 
@@ -1329,14 +1335,7 @@ fn assemble_raster(
     let bands = (0..band_count)
         .map(|bi| {
             if chunks.is_empty() {
-                let absent = vec![f64::NAN; cols * rows];
-                return Ok(narrowed(
-                    raster_caps.dtypes.band(bi),
-                    cols,
-                    rows,
-                    res,
-                    absent,
-                ));
+                return Ok(absent_band(raster_caps.dtypes.band(bi), cols, rows, res));
             }
             let placed: Vec<_> = chunks
                 .iter()
@@ -1357,13 +1356,7 @@ fn assemble_raster(
                 })
                 .collect();
             let mask = match placed.is_empty() {
-                true => narrowed(
-                    Dtype::U8 { nodata: None },
-                    cols,
-                    rows,
-                    res,
-                    vec![0.0; cols * rows],
-                ),
+                true => absent_band(Dtype::U8 { nodata: None }, cols, rows, res),
                 false => mosaicked(&placed, cols, rows, res)?,
             };
             RasterBands::with_mask(bands, mask)?
@@ -1569,6 +1562,7 @@ mod tests {
             .band(0)
             .unwrap()
             .to_raster()
+            .unwrap()
             .data()[0]
     }
 

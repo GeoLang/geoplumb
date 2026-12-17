@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 #[cfg(feature = "geoparquet")]
+use geoplumb::caps::format_label;
 use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Dataset;
@@ -274,7 +275,7 @@ fn vrt_info(path: &Path) -> Result<String, String> {
         format!(
             "- band {}: {}, nodata {nodata}, {} sources",
             index + 1,
-            band.format.name(),
+            format_label(band.format),
             band.sources.len()
         )
     }));
@@ -296,7 +297,7 @@ fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, Str
     let formats = file
         .bands
         .iter()
-        .map(|band| band.format().name().to_string())
+        .map(|band| format_label(band.format()).to_string())
         .collect();
     let nodata = file
         .nodata

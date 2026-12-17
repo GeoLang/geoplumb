@@ -186,7 +186,7 @@ fn band_zero(tile: &RasterChunk) -> Result<Cow<'_, Raster>> {
         .bands
         .band(0)
         .ok_or(Error::Kind("raster with a band"))?;
-    Ok(band.to_raster())
+    Ok(band.to_raster()?)
 }
 
 fn reduce_band(band: &Raster) -> PixelStatistics {

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use terrano_core::SampleFormat;
+use terrano_core::{Nodata, SampleFormat};
 
 use super::{DecodedFile, cell_count, cell_sides, number, prj_crs, reserved_values, typed_band};
 use crate::caps::Crs;
@@ -197,7 +197,7 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
             served_grid(geotransform).pixel_size,
             values,
         )?],
-        nodata: vec![nodata],
+        nodata: vec![nodata.map(Nodata::F64)],
         geotransform,
         crs: match configured_crs {
             Some(crs) => Some(crs),

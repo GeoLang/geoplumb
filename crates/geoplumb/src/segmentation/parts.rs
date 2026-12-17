@@ -108,7 +108,7 @@ fn connected_parts(
     window: PixelWindow,
     modes: &[f32],
     similarity: &Similarity,
-) -> TileParts {
+) -> Result<TileParts> {
     let (width, height) = (window.width, window.height);
     let length = similarity.mode_length();
     let mode = |pixel: usize| &modes[pixel * length..(pixel + 1) * length];
@@ -127,7 +127,7 @@ fn connected_parts(
         .bands()
         .iter()
         .map(|band| band.to_raster())
-        .collect();
+        .collect::<core::result::Result<_, _>>()?;
     let mut sums = PixelSums::new(bands.len(), 1);
     let mut numbers = vec![0u32; width * height];
     for pixel in 0..width * height {
@@ -159,14 +159,14 @@ fn connected_parts(
         }
         edge
     };
-    TileParts {
+    Ok(TileParts {
         top: edge(&mut (0..width)),
         bottom: edge(&mut ((height - 1) * width..height * width)),
         left: edge(&mut (0..height).map(|row| row * width)),
         right: edge(&mut (0..height).map(|row| (row + 1) * width - 1)),
         numbers,
         sums,
-    }
+    })
 }
 
 pub(super) struct TileSearch {
@@ -206,7 +206,7 @@ impl TileSearch {
         if read_past_the_margin {
             return Ok(None);
         }
-        let parts = connected_parts(chunk, &self.tiles, window, &modes, &self.similarity);
+        let parts = connected_parts(chunk, &self.tiles, window, &modes, &self.similarity)?;
         Ok(Some(parts))
     }
 }

@@ -69,7 +69,7 @@ async fn each_third_of_the_image_is_one_cluster_at_its_mean() {
     assert_eq!(trained.cluster_samples.iter().sum::<usize>(), 2000);
     let centroids = trained.classifier.centroids.clone();
     let classes = classify(trained, 1.0).await;
-    let band = classes.bands.band(0).unwrap().to_raster();
+    let band = classes.bands.band(0).unwrap().to_raster().unwrap();
     for (pixel, cluster) in band.data().iter().enumerate() {
         if pixel == NODATA_PIXEL {
             assert!(band.is_nodata(*cluster), "nodata pixel in {cluster}");
@@ -85,7 +85,7 @@ async fn each_third_of_the_image_is_one_cluster_at_its_mean() {
 #[tokio::test]
 async fn pulls_coarser_than_twice_the_training_resolution_are_nodata() {
     let classes = classify(trained(3, 2000).await.unwrap(), 4.0).await;
-    let band = classes.bands.band(0).unwrap().to_raster();
+    let band = classes.bands.band(0).unwrap().to_raster().unwrap();
     assert!(band.data().iter().all(|value| band.is_nodata(*value)));
 }
 

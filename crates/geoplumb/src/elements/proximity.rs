@@ -6,7 +6,7 @@ use crate::elements::sieve::{check_integer_band, region_within_input_extent};
 use crate::elements::terrain::single_band;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
-use terrano_core::Raster;
+use terrano_core::{Nodata, Raster};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DistanceUnits {
@@ -207,8 +207,8 @@ impl Transform for Proximity {
             .band(0)
             .ok_or(Error::Source("empty input chunk".into()))?;
         let distances = gdal_proximity(
-            &band.to_raster(),
-            band.integer_nodata(),
+            &*band.to_raster()?,
+            band.declared_nodata().and_then(Nodata::f64),
             &self.options,
             input.resolution,
         );
@@ -218,7 +218,7 @@ impl Transform for Proximity {
             input.height(),
             input.resolution,
             distances,
-        );
+        )?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(vec![distances])?,
             bbox: input.bbox,

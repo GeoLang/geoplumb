@@ -131,7 +131,7 @@ async fn classify(resolution: f64) -> RasterChunk {
 #[tokio::test]
 async fn the_forest_classifies_each_half_as_its_labels() {
     let classes = classify(1.0).await;
-    let band = classes.bands.band(0).unwrap().to_raster();
+    let band = classes.bands.band(0).unwrap().to_raster().unwrap();
     assert_eq!(band.width(), SIZE);
     for row in 0..SIZE {
         for column in 0..SIZE {
@@ -149,7 +149,7 @@ async fn the_forest_classifies_each_half_as_its_labels() {
 #[tokio::test]
 async fn pulls_coarser_than_twice_the_training_resolution_are_nodata() {
     let classes = classify(4.0).await;
-    let band = classes.bands.band(0).unwrap().to_raster();
+    let band = classes.bands.band(0).unwrap().to_raster().unwrap();
     assert!(band.data().iter().all(|value| band.is_nodata(*value)));
 }
 

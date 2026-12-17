@@ -138,6 +138,14 @@ impl<'a> WkbCursor<'a> {
             SampleFormat::I32 => f64::from(i32::from_le_bytes(self.take()?)),
             SampleFormat::F32 => f64::from(f32::from_le_bytes(self.take()?)),
             SampleFormat::F64 => self.f64()?,
+            SampleFormat::I64
+            | SampleFormat::U64
+            | SampleFormat::CI16
+            | SampleFormat::CI32
+            | SampleFormat::CF32
+            | SampleFormat::CF64 => {
+                return Err(format!("postgis has no {} pixel type", format.name()));
+            }
         })
     }
 }
@@ -320,21 +328,19 @@ impl TileTable {
                 self.place(&tile, (column, row), (columns, rows), &mut values)?;
             }
         }
-        Ok(self
-            .bands
+        self.bands
             .iter()
             .zip(values)
             .map(|(band, mut values)| {
                 // geoplumb marks absent float cells with nan
-                if let (None, Some(nodata)) = (band.pixel_type.format.integer_range(), band.nodata)
-                {
+                if let (true, Some(nodata)) = (band.pixel_type.format.is_float(), band.nodata) {
                     for value in values.iter_mut().filter(|value| **value == nodata) {
                         *value = f64::NAN;
                     }
                 }
                 saturated(band.dtype, columns, rows, self.pixel_size, values)
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -520,7 +526,7 @@ fn read_chunk(
         .iter()
         .enumerate()
         .map(|(index, band)| sampling.output_band(band, value_kinds.band(index)))
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(RasterChunk {
         bands: RasterBands::new(bands)?,
         bbox: req.bbox,

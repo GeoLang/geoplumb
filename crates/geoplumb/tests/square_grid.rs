@@ -116,7 +116,7 @@ fn pixel_centers(chunk: &RasterChunk) -> Vec<(f64, f64)> {
 }
 
 fn assert_holds_the_plane(chunk: &RasterChunk, interior: &Bbox) {
-    let band = chunk.bands.bands()[0].to_raster();
+    let band = chunk.bands.bands()[0].to_raster().unwrap();
     let mut compared = 0;
     for ((x, y), value) in pixel_centers(chunk).into_iter().zip(band.data()) {
         let inside =
@@ -177,7 +177,7 @@ async fn a_rotated_geotiff_reads_the_cell_under_each_square_pixel() {
         .unwrap();
     let (engine, node) = engine_over(source);
     let chunk = pulled(&engine, node, engine.extent(node).unwrap(), 0).await;
-    let band = chunk.bands.bands()[0].to_raster();
+    let band = chunk.bands.bands()[0].to_raster().unwrap();
     let (mut inside, mut outside) = (0, 0);
     for (center, value) in pixel_centers(&chunk).into_iter().zip(band.data()) {
         match cell_holding(&ROTATED, center) {
@@ -217,7 +217,7 @@ async fn a_one_cell_wide_peak_keeps_its_value_on_the_square_grid() {
     let (engine, node) = engine_over(Box::new(SquareGridSrc::new(stored).unwrap()));
     for level in [0, 2] {
         let chunk = pulled(&engine, node, engine.extent(node).unwrap(), level).await;
-        let band = chunk.bands.bands()[0].to_raster();
+        let band = chunk.bands.bands()[0].to_raster().unwrap();
         let (width, rows) = (band.width(), band.data().chunks(band.width()));
         let full_rows = rows
             .filter(|row| row[..width - 4].iter().all(|&value| value == 900.0))
@@ -274,13 +274,18 @@ async fn masked_cells_stay_masked_and_out_of_their_neighbours() {
         time: None,
     };
     let chunk = engine
-        .pull_with_mask(node, request)
+        .pull_as_stored(node, request)
         .await
         .unwrap()
         .into_raster()
         .unwrap();
-    let band = chunk.bands.bands()[0].to_raster();
-    let mask = chunk.bands.mask().expect("a masked chunk").to_raster();
+    let band = chunk.bands.bands()[0].to_raster().unwrap();
+    let mask = chunk
+        .bands
+        .mask()
+        .expect("a masked chunk")
+        .to_raster()
+        .unwrap();
     let cells = pixel_centers(&chunk);
     for ((center, value), valid) in cells.into_iter().zip(band.data()).zip(mask.data()) {
         let Some((column, row)) = cell_holding(&TALL_TILE, center) else {
@@ -325,7 +330,7 @@ async fn a_south_up_vrt_of_wide_cells_reads_north_up() {
     assert_eq!(stored.geotransform, south_up);
     let (engine, node) = engine_over(stored.on_square_grid().unwrap());
     let chunk = pulled(&engine, node, engine.extent(node).unwrap(), 0).await;
-    let band = chunk.bands.bands()[0].to_raster();
+    let band = chunk.bands.bands()[0].to_raster().unwrap();
     let mut compared = 0;
     for (center, value) in pixel_centers(&chunk).into_iter().zip(band.data()) {
         if let Some((column, row)) = cell_holding(&south_up, center) {

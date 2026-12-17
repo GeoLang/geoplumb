@@ -69,14 +69,14 @@ impl Transform for Viewshed {
             .bands
             .band(0)
             .ok_or(Error::Source("empty input chunk".into()))?
-            .to_raster();
+            .to_raster()?;
         let columns = (out.bbox.width() / out.resolution).round() as usize;
         let rows = (out.bbox.height() / out.resolution).round() as usize;
         let column = ((self.observer_x - input.bbox.min_x) / input.resolution).floor() as usize;
         let row = ((input.bbox.max_y - self.observer_y) / input.resolution).floor() as usize;
         let seen = viewshed(&dem, row, column, self.observer_height, self.radius);
         let disc = RasterChunk {
-            bands: RasterBands::new(vec![narrowed_raster(VIEWSHED_DTYPE, &seen)])?,
+            bands: RasterBands::new(vec![narrowed_raster(VIEWSHED_DTYPE, &seen)?])?,
             bbox: input.bbox,
             resolution: input.resolution,
             crs: input.crs.clone(),
@@ -87,6 +87,6 @@ impl Transform for Viewshed {
             columns,
             rows,
             &BandKinds::from(ValueKind::Categorical),
-        )))
+        )?))
     }
 }

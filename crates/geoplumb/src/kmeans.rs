@@ -41,7 +41,7 @@ pub async fn region_sample(
     let mut bands = 0;
     for_each_tile(engine, node, &window, |tile| {
         bands = tile.bands.band_count();
-        let valid = tile.valid_pixels();
+        let valid = tile.valid_pixels()?;
         for (pixel, values) in valid
             .pixels
             .iter()

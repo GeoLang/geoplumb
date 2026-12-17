@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use geoplumb::caps::Dtype;
-use geoplumb::elements::{PixelRect, VrtBand, VrtDataset, VrtSource};
+use geoplumb::elements::{PixelRect, VrtBand, VrtDataset, VrtSource, nodata_number};
 use geoplumb::{Bbox, Crs};
-use terrano_core::{CogReader, SampleFormat};
+use terrano_core::{CogReader, Nodata, SampleFormat};
 
 use crate::export::parse_bbox;
 
@@ -26,7 +26,7 @@ pub struct BuildVrtQuery {
 enum NodataChoice {
     FromFiles,
     Disabled,
-    Values(Vec<f64>),
+    Values(Vec<String>),
 }
 
 impl NodataChoice {
@@ -42,21 +42,26 @@ impl NodataChoice {
             .filter(|part| !part.is_empty())
             .map(|part| {
                 part.parse::<f64>()
+                    .map(|_| part.to_string())
                     .map_err(|_| format!("{option} {part:?} is not a number"))
             })
-            .collect::<Result<Vec<f64>, String>>()?;
+            .collect::<Result<Vec<String>, String>>()?;
         if values.is_empty() {
             return Err(format!("{option} {text:?} names no value"));
         }
         Ok(NodataChoice::Values(values))
     }
 
-    fn band(&self, band: usize, file_nodata: Option<f64>) -> Option<f64> {
+    fn band(&self, band: usize, file: &InputFile) -> Result<Option<Nodata>, String> {
         match self {
-            NodataChoice::FromFiles => file_nodata,
-            NodataChoice::Disabled => None,
+            NodataChoice::FromFiles => Ok(file.nodata),
+            NodataChoice::Disabled => Ok(None),
             // gdalbuildvrt gives the bands past the list the list's last value
-            NodataChoice::Values(values) => values.get(band).or(values.last()).copied(),
+            NodataChoice::Values(values) => values
+                .get(band)
+                .or(values.last())
+                .map(|text| nodata_number(text, "nodata", file.format))
+                .transpose(),
         }
     }
 }
@@ -71,7 +76,7 @@ struct InputFile {
     crs: Crs,
     bands: usize,
     format: SampleFormat,
-    nodata: Option<f64>,
+    nodata: Option<Nodata>,
 }
 
 impl InputFile {
@@ -212,7 +217,7 @@ fn placement(
         .then_some((source, destination))
 }
 
-fn checked_nodata(format: SampleFormat, nodata: Option<f64>) -> Result<Option<f64>, String> {
+fn checked_nodata(format: SampleFormat, nodata: Option<Nodata>) -> Result<Option<Nodata>, String> {
     Dtype::from_format(format, nodata).map_err(|e| e.to_string())?;
     Ok(nodata)
 }
@@ -297,12 +302,12 @@ pub fn build_vrt(files: &[PathBuf], output: &Path, query: BuildVrtQuery) -> Resu
             .map(|(index, (input, band, from, to))| {
                 Ok(VrtBand {
                     format: input.format,
-                    nodata: checked_nodata(input.format, vrt_nodata.band(index, input.nodata))?,
+                    nodata: checked_nodata(input.format, vrt_nodata.band(index, input)?)?,
                     sources: vec![source(
                         input,
                         band,
                         (from, to),
-                        source_nodata.band(index, input.nodata),
+                        source_nodata.band(index, input)?,
                     )],
                 })
             })
@@ -311,18 +316,14 @@ pub fn build_vrt(files: &[PathBuf], output: &Path, query: BuildVrtQuery) -> Resu
             .map(|band| {
                 Ok(VrtBand {
                     format: first.format,
-                    nodata: checked_nodata(first.format, vrt_nodata.band(band, first.nodata))?,
+                    nodata: checked_nodata(first.format, vrt_nodata.band(band, first)?)?,
                     sources: placed
                         .iter()
                         .map(|&(input, from, to)| {
-                            source(
-                                input,
-                                band,
-                                (from, to),
-                                source_nodata.band(band, input.nodata),
-                            )
+                            let nodata = source_nodata.band(band, input)?;
+                            Ok(source(input, band, (from, to), nodata))
                         })
-                        .collect(),
+                        .collect::<Result<_, String>>()?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,

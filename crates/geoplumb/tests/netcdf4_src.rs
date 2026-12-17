@@ -121,7 +121,7 @@ async fn read(src: &NetcdfSrc, bbox: Bbox, time: Option<TimeInterval>) -> Raster
 }
 
 fn values(chunk: &RasterChunk) -> Vec<f64> {
-    chunk.bands.bands()[0].to_raster().data().to_vec()
+    chunk.bands.bands()[0].to_raster().unwrap().data().to_vec()
 }
 
 fn unpacked(step: usize, level: usize, row: usize, column: usize) -> f64 {

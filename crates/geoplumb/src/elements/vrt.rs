@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use projicio_core::iso19111::{WktDialect, WktLayout};
-use terrano_core::{CogReader, SampleFormat, TypedBand};
+use terrano_core::{CogReader, Nodata, SampleFormat, TypedBand};
 
-use crate::bands::{RasterBands, saturated};
+use crate::bands::{NearestSource, RasterBands, absent_band, overlaid, saturated};
 use crate::caps::{
-    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
-    SetField,
+    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, GDAL_TYPE_NAMES,
+    RasterPattern, ResRange, SetField, gdal_type, gdal_type_name,
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
@@ -37,14 +37,14 @@ pub struct VrtSource {
     pub band: usize,
     pub source_rect: PixelRect,
     pub destination_rect: PixelRect,
-    pub nodata: Option<f64>,
+    pub nodata: Option<Nodata>,
     pub scale: Option<LinearScale>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VrtBand {
     pub format: SampleFormat,
-    pub nodata: Option<f64>,
+    pub nodata: Option<Nodata>,
     pub sources: Vec<VrtSource>,
 }
 
@@ -57,39 +57,39 @@ pub struct VrtDataset {
     pub bands: Vec<VrtBand>,
 }
 
-const GDAL_TYPE_NAMES: [(SampleFormat, &str); 8] = [
-    (SampleFormat::U8, "Byte"),
-    (SampleFormat::I8, "Int8"),
-    (SampleFormat::U16, "UInt16"),
-    (SampleFormat::I16, "Int16"),
-    (SampleFormat::U32, "UInt32"),
-    (SampleFormat::I32, "Int32"),
-    (SampleFormat::F32, "Float32"),
-    (SampleFormat::F64, "Float64"),
-];
-
-fn gdal_type_name(format: SampleFormat) -> &'static str {
-    GDAL_TYPE_NAMES
-        .iter()
-        .find(|(listed, _)| *listed == format)
-        .map(|(_, name)| *name)
-        .expect("every sample format has a gdal name")
-}
-
 fn format_of_gdal_type(name: &str) -> std::result::Result<SampleFormat, String> {
-    // gdal 3.13 reads UInt8 as another name for Byte
-    let name = if name == "UInt8" { "Byte" } else { name };
-    GDAL_TYPE_NAMES
-        .iter()
-        .find(|(_, listed)| *listed == name)
-        .map(|(format, _)| *format)
-        .ok_or_else(|| format!("dataType {name} is not read, only Byte, Int8, UInt16, Int16, UInt32, Int32, Float32 and Float64"))
+    gdal_type(name).ok_or_else(|| {
+        let names = GDAL_TYPE_NAMES.map(|(_, name)| name).join(", ");
+        format!("dataType {name} is not read, only {names}")
+    })
 }
 
 pub(crate) fn number(text: &str, what: &str) -> std::result::Result<f64, String> {
     text.trim()
         .parse()
         .map_err(|_| format!("{what} {text:?} is not a number"))
+}
+
+pub fn nodata_number(
+    text: &str,
+    what: &str,
+    format: SampleFormat,
+) -> std::result::Result<Nodata, String> {
+    match format {
+        SampleFormat::I64 | SampleFormat::U64 => Nodata::parse(format, text)
+            .ok_or_else(|| format!("{what} {text:?} is not an {}", gdal_type_name(format))),
+        _ => number(text, what).map(Nodata::F64),
+    }
+}
+
+fn child_nodata(
+    node: &Element,
+    tag: &str,
+    format: SampleFormat,
+) -> std::result::Result<Option<Nodata>, String> {
+    node.child(tag)
+        .map(|found| nodata_number(&found.text, tag, format))
+        .transpose()
 }
 
 fn child_number(node: &Element, tag: &str) -> std::result::Result<Option<f64>, String> {
@@ -150,6 +150,7 @@ fn copies_whole_pixels(source: &PixelRect, destination: &PixelRect) -> bool {
 fn parse_source(
     node: &Element,
     vrt_directory: &Path,
+    band_format: SampleFormat,
     complex: bool,
 ) -> std::result::Result<VrtSource, String> {
     let file = node
@@ -212,7 +213,7 @@ fn parse_source(
         band,
         source_rect,
         destination_rect,
-        nodata: child_number(node, "NODATA")?,
+        nodata: child_nodata(node, "NODATA", band_format)?,
         scale,
     })
 }
@@ -226,11 +227,12 @@ fn parse_band(node: &Element, vrt_directory: &Path) -> std::result::Result<VrtBa
     let data_type = node
         .attribute("dataType")
         .ok_or("a VRTRasterBand has no dataType")?;
+    let format = format_of_gdal_type(data_type)?;
     let mut sources = Vec::new();
     for element in &node.children {
         match element.name.as_str() {
-            "SimpleSource" => sources.push(parse_source(element, vrt_directory, false)?),
-            "ComplexSource" => sources.push(parse_source(element, vrt_directory, true)?),
+            "SimpleSource" => sources.push(parse_source(element, vrt_directory, format, false)?),
+            "ComplexSource" => sources.push(parse_source(element, vrt_directory, format, true)?),
             "MaskBand" => return Err("mask bands are not read".into()),
             name if name.ends_with("Source") => {
                 return Err(format!(
@@ -241,8 +243,8 @@ fn parse_band(node: &Element, vrt_directory: &Path) -> std::result::Result<VrtBa
         }
     }
     Ok(VrtBand {
-        format: format_of_gdal_type(data_type)?,
-        nodata: child_number(node, "NoDataValue")?,
+        format,
+        nodata: child_nodata(node, "NoDataValue", format)?,
         sources,
     })
 }
@@ -305,14 +307,6 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn nodata_text(value: f64) -> String {
-    // gdal reads nan from a nodata element, not rust's NaN
-    match value.is_nan() {
-        true => "nan".into(),
-        false => value.to_string(),
-    }
-}
-
 fn rect_number(value: f64) -> f64 {
     // gdal writes SrcRect and DstRect with printf %.15g
     format!("{value:.14e}")
@@ -350,7 +344,7 @@ fn source_xml(source: &VrtSource, vrt_directory: &Path) -> Result<String> {
     xml += &rect_xml("SrcRect", &source.source_rect);
     xml += &rect_xml("DstRect", &source.destination_rect);
     if let Some(nodata) = source.nodata {
-        xml += &format!("      <NODATA>{}</NODATA>\n", nodata_text(nodata));
+        xml += &format!("      <NODATA>{}</NODATA>\n", nodata);
     }
     if let Some(scale) = source.scale {
         xml += &format!(
@@ -391,7 +385,7 @@ impl VrtDataset {
                 index + 1
             );
             if let Some(nodata) = band.nodata {
-                xml += &format!("    <NoDataValue>{}</NoDataValue>\n", nodata_text(nodata));
+                xml += &format!("    <NoDataValue>{}</NoDataValue>\n", nodata);
             }
             for source in &band.sources {
                 xml += &source_xml(source, vrt_directory)?;
@@ -490,7 +484,8 @@ struct SourceFile {
     columns: usize,
     rows: usize,
     bands: usize,
-    nodata: Option<f64>,
+    nodata: Option<Nodata>,
+    masked: bool,
 }
 
 impl SourceFile {
@@ -508,6 +503,7 @@ impl SourceFile {
             rows: base.height,
             bands: base.samples,
             nodata: base.nodata(),
+            masked: base.masked(),
             reader,
         })
     }
@@ -526,7 +522,7 @@ impl SourceFile {
             .map(|band| {
                 let mut values = band.into_data();
                 // terrano reads the file's nodata cells as nan, where gdal's vrt reads the value stored
-                if let Some(nodata) = self.nodata {
+                if let Some(nodata) = self.nodata.and_then(Nodata::f64) {
                     for value in values.iter_mut().filter(|value| value.is_nan()) {
                         *value = nodata;
                     }
@@ -542,13 +538,13 @@ struct PlacedSource {
     band: usize,
     columns: SourceAxis,
     rows: SourceAxis,
-    nodata: Option<f64>,
+    nodata: Option<Nodata>,
     translation: BandTranslation,
 }
 
 struct CompositeBand {
     dtype: Dtype,
-    nodata: Option<f64>,
+    nodata: Option<Nodata>,
     sources: Vec<PlacedSource>,
 }
 
@@ -572,7 +568,8 @@ impl VrtRaster {
     ) -> Result<TypedBand> {
         let format = band.dtype.format();
         // gdal fills a vrt band with its nodata value, or zero without one, before the sources
-        let mut values = vec![band.nodata.unwrap_or(0.0); columns * rows];
+        let band_nodata = band.nodata.and_then(Nodata::f64);
+        let mut values = vec![band_nodata.unwrap_or(0.0); columns * rows];
         for source in &band.sources {
             let file = &self.files[source.file];
             let source_columns = source.columns.window_pixels(column, columns);
@@ -599,15 +596,16 @@ impl VrtRaster {
             };
             let stored = &window[source.band];
             let stored_band = saturated(
-                Dtype::from_format(file.format, None)?,
+                Dtype::from_format(file.format, None::<f64>)?,
                 column_span.len(),
                 row_span.len(),
                 self.pixel_size,
                 stored.to_vec(),
-            );
-            let translated = translated_band(&stored_band, &source.translation)
-                .to_raster()
+            )?;
+            let translated = translated_band(&stored_band, &source.translation)?
+                .to_raster()?
                 .into_owned();
+            let source_nodata = source.nodata.and_then(Nodata::f64);
             let scaled = source.translation.scale.is_some();
             for (out_row, source_row) in source_rows.iter().enumerate() {
                 let Some(source_row) = source_row else {
@@ -619,7 +617,7 @@ impl VrtRaster {
                     };
                     let at = (source_row - row_span.start) * column_span.len()
                         + (source_column - column_span.start);
-                    let masked = source.nodata.is_some_and(|nodata| {
+                    let masked = source_nodata.is_some_and(|nodata| {
                         masked_by_nodata(stored[at], nodata, file.format, format, scaled)
                     });
                     if !masked {
@@ -629,25 +627,63 @@ impl VrtRaster {
             }
         }
         // geoplumb marks absent float cells with nan
-        if let (true, Some(nodata)) = (format.integer_range().is_none(), band.nodata) {
+        if let (true, Some(nodata)) = (format.is_float(), band_nodata) {
             for value in values.iter_mut().filter(|value| **value == nodata) {
                 *value = f64::NAN;
             }
         }
-        Ok(saturated(
-            band.dtype,
-            columns,
-            rows,
-            self.pixel_size,
-            values,
-        ))
+        saturated(band.dtype, columns, rows, self.pixel_size, values)
+    }
+
+    fn copied_band(
+        &self,
+        band: &CompositeBand,
+        (column, row): (usize, usize),
+        (columns, rows): (usize, usize),
+    ) -> Result<TypedBand> {
+        let mut composite = absent_band(band.dtype, columns, rows, self.pixel_size);
+        for source in &band.sources {
+            let source_columns = source.columns.window_pixels(column, columns);
+            let source_rows = source.rows.window_pixels(row, rows);
+            let (Some(column_span), Some(row_span)) =
+                (pixel_span(&source_columns), pixel_span(&source_rows))
+            else {
+                continue;
+            };
+            let window = self.files[source.file].reader.read_window_typed(
+                0,
+                column_span.start,
+                row_span.start,
+                column_span.len(),
+                row_span.len(),
+            )?;
+            let in_window = |pixels: Vec<Option<usize>>, start: usize| {
+                let pixels = pixels.into_iter();
+                pixels
+                    .map(|pixel| pixel.map(|pixel| pixel - start))
+                    .collect()
+            };
+            composite = overlaid(
+                &composite,
+                &NearestSource {
+                    band: &window[source.band],
+                    nodata: source.nodata,
+                    columns: in_window(source_columns, column_span.start),
+                    rows: in_window(source_rows, row_span.start),
+                },
+            );
+        }
+        Ok(composite)
     }
 
     fn window(&self, origin: (usize, usize), size: (usize, usize)) -> Result<Vec<TypedBand>> {
         let mut source_windows = HashMap::new();
         self.bands
             .iter()
-            .map(|band| self.composite_band(band, origin, size, &mut source_windows))
+            .map(|band| match band.dtype.fits_f64() {
+                true => self.composite_band(band, origin, size, &mut source_windows),
+                false => self.copied_band(band, origin, size),
+            })
             .collect()
     }
 }
@@ -697,6 +733,18 @@ impl VrtSrc {
                         opened.bands
                     )));
                 }
+                let copy_only = !(band.format.fits_f64() && opened.format.fits_f64());
+                if copy_only
+                    && (opened.format != band.format || source.scale.is_some() || opened.masked)
+                {
+                    return Err(Error::Source(format!(
+                        "{}: a vrt copies {} cells into an {} band only unscaled, from a file of \
+                         the same type without a mask",
+                        source.path.display(),
+                        gdal_type_name(opened.format),
+                        gdal_type_name(band.format)
+                    )));
+                }
                 let (from, to) = (&source.source_rect, &source.destination_rect);
                 sources.push(PlacedSource {
                     file,
@@ -719,7 +767,7 @@ impl VrtSrc {
                     translation: BandTranslation {
                         source: 0,
                         scale: source.scale,
-                        output: Dtype::from_format(band.format, None)?,
+                        output: Dtype::from_format(band.format, None::<f64>)?,
                     },
                 });
             }
@@ -779,7 +827,7 @@ fn read_chunk(
         .iter()
         .enumerate()
         .map(|(index, band)| sampling.output_band(band, value_kinds.band(index)))
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(RasterChunk {
         bands: RasterBands::new(bands)?,
         bbox: req.bbox,

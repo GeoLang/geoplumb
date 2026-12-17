@@ -1233,7 +1233,7 @@ fn geoplumb_info_prints_what_the_cog_declares() {
         pixel_height: 20.0,
         compression: Compression::Deflate,
         format: SampleFormat::U16,
-        nodata: Some(0.0),
+        nodata: Some(0.0.into()),
         palette: None,
         ..CogParams::default()
     };

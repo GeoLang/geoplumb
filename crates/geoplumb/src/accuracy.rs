@@ -43,7 +43,7 @@ pub async fn confusion_matrix(
         let [band] = tile.bands.bands() else {
             return Err(Error::Kind("raster with one band of class codes"));
         };
-        let classified = band.to_raster();
+        let classified = band.to_raster()?;
         for (&class, &reference) in classified.data().iter().zip(&reference_classes) {
             if reference.is_nan() || classified.is_nodata(class) {
                 continue;

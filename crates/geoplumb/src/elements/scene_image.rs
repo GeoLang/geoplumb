@@ -1,9 +1,9 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use terrano_core::{CogReader, SampleFormat, TypedBand};
+use terrano_core::{CogReader, Nodata, SampleFormat, TypedBand};
 
-use crate::bands::{PixelOffset, mosaicked, narrowed};
+use crate::bands::{PixelOffset, absent_band, mosaicked};
 use crate::caps::Dtype;
 use crate::elements::cog::{
     band_count, cog_dtype, in_stored_row_order, open_local_tiff, read_window,
@@ -106,7 +106,9 @@ impl TileReader {
         nodata: Option<f64>,
     ) -> Result<Vec<TypedBand>> {
         match self {
-            TileReader::GeoTiff(reader) => read_window(reader, level, first, size, nodata),
+            TileReader::GeoTiff(reader) => {
+                read_window(reader, level, first, size, nodata.map(Nodata::F64))
+            }
             #[cfg(feature = "jp2")]
             TileReader::Jp2(tile) => tile.read_window(level, first, size, nodata),
         }
@@ -298,13 +300,7 @@ impl SceneImage {
         placed
             .into_iter()
             .map(|sources| match sources.is_empty() {
-                true => Ok(narrowed(
-                    dtype,
-                    columns,
-                    rows,
-                    1.0,
-                    vec![f64::NAN; columns * rows],
-                )),
+                true => Ok(absent_band(dtype, columns, rows, 1.0)),
                 false => {
                     let sources: Vec<(&TypedBand, PixelOffset)> = sources
                         .iter()
@@ -329,7 +325,7 @@ mod tests {
             let reader = reader.with_geotransform([0.0, 1.0, 0.0, 0.0, 0.0, row_step]);
             let image = SceneImage::single(path.clone(), reader).unwrap();
             let bands = image.read_window(0, (100, 200), (6, 4), None).unwrap();
-            bands[0].to_raster().data().to_vec()
+            bands[0].to_raster().unwrap().data().to_vec()
         };
         let stored: Vec<f64> = (0..24)
             .map(|index| ((100 + index % 6) * 3 + (200 + index / 6) * 5) % 251)

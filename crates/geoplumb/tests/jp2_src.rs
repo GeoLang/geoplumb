@@ -34,7 +34,14 @@ async fn read_whole(source: &Jp2Src, resolution: f64) -> RasterChunk {
 
 fn assert_same_cells(chunk: &RasterChunk, expected: &[Raster]) {
     assert_eq!(chunk.bands.band_count(), expected.len());
-    for (ours, theirs) in chunk.bands.clone().into_rasters().iter().zip(expected) {
+    for (ours, theirs) in chunk
+        .bands
+        .clone()
+        .into_rasters()
+        .unwrap()
+        .iter()
+        .zip(expected)
+    {
         assert_eq!(
             (ours.width(), ours.height()),
             (theirs.width(), theirs.height())
@@ -146,7 +153,7 @@ async fn engine_pulls_of_a_window_read_as_the_geotiff_with_and_without_cached_ch
             .unwrap()
             .into_raster()
             .unwrap();
-        let ours = &chunk.bands.clone().into_rasters()[0];
+        let ours = &chunk.bands.clone().into_rasters().unwrap()[0];
         assert_eq!(
             (ours.width(), ours.height()),
             (columns, rows),

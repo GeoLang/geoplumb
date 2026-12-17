@@ -90,6 +90,7 @@ async fn first_value(engine: &Engine, node: NodeId) -> f64 {
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .data()[0]
 }
 
@@ -204,7 +205,7 @@ async fn value_through_disk_cache(
     };
     let chunk = engine.pull(node, window).await.unwrap();
     let first_band = chunk.raster().unwrap().bands.band(0).unwrap();
-    first_band.to_raster().data()[0]
+    first_band.to_raster().unwrap().data()[0]
 }
 
 fn write_modified_at(path: &Path, bytes: Vec<u8>, seconds: u64) {

@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use terrano_core::{SampleFormat, TypedBand};
+use terrano_core::{Complex, Nodata, SampleFormat, TypedBand};
 
 use super::{DecodedFile, cell_count, cell_sides, decoded_sample, reserved_values, typed_band};
-use crate::caps::Crs;
+use crate::bands::Cell;
+use crate::caps::{Crs, gdal_type_name};
 use crate::elements::square_grid::served_grid;
 
 pub(super) const HEADER_TAG: &[u8] = b"EHFA_HEADER_TAG";
@@ -57,7 +58,8 @@ fn pixel_format(pixel_type: f64) -> Result<SampleFormat, String> {
         0 => Err("1-bit values are not read".into()),
         1 => Err("2-bit values are not read".into()),
         2 => Err("4-bit values are not read".into()),
-        11 | 12 => Err("complex values are not read".into()),
+        11 => Ok(SampleFormat::CF32),
+        12 => Ok(SampleFormat::CF64),
         other => Err(format!("pixel type {other} is not an Imagine pixel type")),
     }
 }
@@ -396,7 +398,7 @@ impl Dictionary {
                 .ok_or_else(|| format!("{type_name} data ends in {path}"))
         };
         let little = |bytes: usize, format: SampleFormat| -> Result<f64, String> {
-            Ok(decoded_sample(item(bytes)?, format, false))
+            decoded_sample(item(bytes)?, format, false)
         };
         match field.item_type {
             b'c' | b'C' => Ok(f64::from(item(1)?[0])),
@@ -412,9 +414,10 @@ impl Dictionary {
                     pixel_format(f64::from(base_type)).map_err(|e| format!("{path}: {e}"))?;
                 let bytes = format.bytes() as usize;
                 let at = 12 + index * bytes;
-                data.get(at..at + bytes)
-                    .map(|sample| decoded_sample(sample, format, false))
-                    .ok_or_else(|| format!("{type_name} data ends in {path}"))
+                let sample = data
+                    .get(at..at + bytes)
+                    .ok_or_else(|| format!("{type_name} data ends in {path}"))?;
+                decoded_sample(sample, format, false)
             }
             other => Err(format!(
                 "{type_name}.{path} is of item type {:?}, not a number",
@@ -494,6 +497,15 @@ fn stored_value(value: i32, format: SampleFormat) -> Result<f64, String> {
         SampleFormat::F64 => {
             Err("run-length compressed float64 blocks are not read, gdal refuses them too".into())
         }
+        other @ (SampleFormat::I64
+        | SampleFormat::U64
+        | SampleFormat::CI16
+        | SampleFormat::CI32
+        | SampleFormat::CF32
+        | SampleFormat::CF64) => Err(format!(
+            "run-length compressed {} blocks are not read, gdal refuses them too",
+            gdal_type_name(other)
+        )),
     }
 }
 
@@ -547,7 +559,11 @@ fn run_length_block(
     Ok(values)
 }
 
-fn raw_block(stored: &[u8], format: SampleFormat, pixels: usize) -> Result<Vec<f64>, String> {
+fn raw_samples(
+    stored: &[u8],
+    format: SampleFormat,
+    pixels: usize,
+) -> Result<impl Iterator<Item = &[u8]>, String> {
     let bytes = format.bytes() as usize;
     if stored.len() / bytes < pixels {
         return Err(format!(
@@ -555,11 +571,7 @@ fn raw_block(stored: &[u8], format: SampleFormat, pixels: usize) -> Result<Vec<f
             stored.len()
         ));
     }
-    Ok(stored
-        .chunks_exact(bytes)
-        .take(pixels)
-        .map(|sample| decoded_sample(sample, format, false))
-        .collect())
+    Ok(stored.chunks_exact(bytes).take(pixels))
 }
 
 struct Georeference {
@@ -720,11 +732,65 @@ impl ImagineFile {
     fn layer_band(
         &self,
         layer: &Entry,
-        (width, height): (usize, usize),
+        size: (usize, usize),
         cell_size: f64,
-    ) -> Result<(TypedBand, Option<f64>), String> {
+    ) -> Result<(TypedBand, Option<Nodata>), String> {
         let named = |detail: String| format!("layer {}: {detail}", layer.name);
         let format = pixel_format(self.number(layer, "pixelType")?).map_err(named)?;
+        let nodata = match self.named_child(layer, "Eimg_NonInitializedValue")? {
+            Some(entry) => Some(self.number(&entry, "valueBD")?),
+            None => None,
+        };
+        let band = match format {
+            SampleFormat::CF32 => {
+                self.complex_band::<Complex<f32>>(layer, size, cell_size, nodata)?
+            }
+            SampleFormat::CF64 => {
+                self.complex_band::<Complex<f64>>(layer, size, cell_size, nodata)?
+            }
+            _ => {
+                let absent = nodata.unwrap_or(0.0);
+                let decoded = |stored: &[u8], compressed: bool, pixels: usize| match compressed {
+                    true => run_length_block(stored, format, pixels),
+                    false => raw_samples(stored, format, pixels)?
+                        .map(|sample| decoded_sample(sample, format, false))
+                        .collect(),
+                };
+                let values = self.layer_cells(layer, size, absent, decoded)?;
+                typed_band(format, nodata, size, cell_size, values).map_err(named)?
+            }
+        };
+        Ok((band, nodata.map(Nodata::F64)))
+    }
+
+    fn complex_band<T: Cell<Nodata = f64>>(
+        &self,
+        layer: &Entry,
+        size: (usize, usize),
+        cell_size: f64,
+        nodata: Option<f64>,
+    ) -> Result<TypedBand, String> {
+        let decoded = |stored: &[u8], compressed: bool, pixels: usize| match compressed {
+            true => Err(format!(
+                "run-length compressed {} blocks are not read, gdal refuses them too",
+                gdal_type_name(T::FORMAT)
+            )),
+            false => Ok(raw_samples(stored, T::FORMAT, pixels)?
+                .map(T::from_le_slice)
+                .collect()),
+        };
+        let values = self.layer_cells(layer, size, T::fill(nodata), decoded)?;
+        Ok(T::build(size.0, size.1, cell_size, values, nodata))
+    }
+
+    fn layer_cells<T: Copy>(
+        &self,
+        layer: &Entry,
+        (width, height): (usize, usize),
+        absent: T,
+        decoded: impl Fn(&[u8], bool, usize) -> Result<Vec<T>, String>,
+    ) -> Result<Vec<T>, String> {
+        let named = |detail: String| format!("layer {}: {detail}", layer.name);
         let block_width = self.number(layer, "blockWidth")? as usize;
         let block_height = self.number(layer, "blockHeight")? as usize;
         if block_width == 0 || block_height == 0 {
@@ -732,10 +798,6 @@ impl ImagineFile {
         }
         let block_pixels = cell_count(block_width, block_height).map_err(named)?;
         let cells = cell_count(width, height).map_err(named)?;
-        let nodata = match self.named_child(layer, "Eimg_NonInitializedValue")? {
-            Some(entry) => Some(self.number(&entry, "valueBD")?),
-            None => None,
-        };
         let children = self.children(layer)?;
         let Some(directory) = children
             .iter()
@@ -752,7 +814,7 @@ impl ImagineFile {
         let directory_data = self.data(directory)?;
         let blocks_across = width.div_ceil(block_width);
         let mut values = reserved_values(cells).map_err(named)?;
-        values.resize(cells, 0.0);
+        values.resize(cells, absent);
         for block in 0..blocks_across * height.div_ceil(block_height) {
             let info = |field: &str| {
                 let path = format!("blockinfo[{block}].{field}");
@@ -762,7 +824,7 @@ impl ImagineFile {
             let block_values = match info("logvalid")? == 0.0 {
                 true => {
                     let mut fill = reserved_values(block_pixels).map_err(named)?;
-                    fill.resize(block_pixels, nodata.unwrap_or(0.0));
+                    fill.resize(block_pixels, absent);
                     fill
                 }
                 false => {
@@ -775,11 +837,9 @@ impl ImagineFile {
                     let stored = stored.ok_or_else(|| {
                         named(format!("block {block} lies past the end of the file"))
                     })?;
-                    let decoded = match info("compressionType")? == 0.0 {
-                        true => raw_block(stored, format, block_pixels),
-                        false => run_length_block(stored, format, block_pixels),
-                    };
-                    decoded.map_err(|e| named(format!("block {block}: {e}")))?
+                    let compressed = info("compressionType")? != 0.0;
+                    decoded(stored, compressed, block_pixels)
+                        .map_err(|e| named(format!("block {block}: {e}")))?
                 }
             };
             let first_column = (block % blocks_across) * block_width;
@@ -791,8 +851,7 @@ impl ImagineFile {
                     .copy_from_slice(&block_values[row * block_width..row * block_width + columns]);
             }
         }
-        let band = typed_band(format, nodata, (width, height), cell_size, values).map_err(named)?;
-        Ok((band, nodata))
+        Ok(values)
     }
 }
 
@@ -854,7 +913,7 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
     }
     let georeference = file.georeference(first)?;
     let cell_size = served_grid(georeference.geotransform).pixel_size;
-    let (bands, nodata): (Vec<TypedBand>, Vec<Option<f64>>) = layers
+    let (bands, nodata): (Vec<TypedBand>, Vec<Option<Nodata>>) = layers
         .iter()
         .map(|layer| file.layer_band(layer, first_size, cell_size))
         .collect::<Result<Vec<_>, String>>()?

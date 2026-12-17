@@ -92,7 +92,7 @@ impl Transform for Cast {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?.crop_to(&out.bbox);
-        let mask = input.bands.mask().map(TypedBand::to_raster);
+        let mask = input.bands.mask().map(TypedBand::to_raster).transpose()?;
         let bands = input
             .bands
             .bands()
@@ -104,9 +104,9 @@ impl Transform for Cast {
                     if Dtype::of(band) == to {
                         return Ok(band.clone());
                     }
-                    return Ok(narrowed_raster(to, &band.to_raster()));
+                    return narrowed_raster(to, &*band.to_raster()?);
                 };
-                let widened = band.to_raster();
+                let widened = band.to_raster()?;
                 let values = widened
                     .data()
                     .iter()
@@ -120,7 +120,7 @@ impl Transform for Cast {
                     widened.cell_size,
                     f64::NAN,
                 )?;
-                Ok(narrowed_raster(to, &unmasked))
+                narrowed_raster(to, &unmasked)
             })
             .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {

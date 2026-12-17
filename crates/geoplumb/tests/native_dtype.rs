@@ -287,7 +287,13 @@ fn categorical_resampling_picks_codes_and_continuous_rounds_into_the_band_format
     let chunk = chunk_of(vec![i16_band()]);
     let wide = RasterChunk {
         bands: RasterBands::from_rasters(vec![
-            chunk.bands.band(0).unwrap().to_raster().into_owned(),
+            chunk
+                .bands
+                .band(0)
+                .unwrap()
+                .to_raster()
+                .unwrap()
+                .into_owned(),
         ])
         .unwrap(),
         ..chunk.clone()
@@ -300,17 +306,19 @@ fn categorical_resampling_picks_codes_and_continuous_rounds_into_the_band_format
         64,
         64,
         &BandKinds::from(ValueKind::Continuous),
-    );
+    )
+    .unwrap();
     let reference = resample_to_grid(
         &wide,
         &off_grid,
         64,
         64,
         &BandKinds::from(ValueKind::Continuous),
-    );
+    )
+    .unwrap();
     let (heights, nodata) = i16s(continuous.bands.band(0).unwrap());
     assert_eq!(nodata, Some(I16_NODATA));
-    let reference = reference.bands.band(0).unwrap().to_raster();
+    let reference = reference.bands.band(0).unwrap().to_raster().unwrap();
     let mut fractional = 0;
     for (got, want) in heights.iter().zip(reference.data()) {
         if want.is_nan() {
@@ -333,7 +341,8 @@ fn categorical_resampling_picks_codes_and_continuous_rounds_into_the_band_format
         64,
         64,
         &BandKinds::from(ValueKind::Categorical),
-    );
+    )
+    .unwrap();
     let (picked, nodata) = u8s(categorical.bands.band(0).unwrap());
     assert_eq!(nodata, Some(0));
     for (index, got) in picked.iter().enumerate() {
@@ -467,7 +476,7 @@ fn widened(chunk: &RasterChunk) -> RasterChunk {
         .bands
         .bands()
         .iter()
-        .map(|band| band.to_raster().into_owned())
+        .map(|band| band.to_raster().unwrap().into_owned())
         .collect();
     RasterChunk {
         bands: RasterBands::from_rasters(rasters).unwrap(),
@@ -510,7 +519,7 @@ fn a_geotiff_tile_keeps_the_band_format_and_writes_sentinels() {
         let reader = CogReader::open(tif.as_slice()).unwrap();
         let base = &reader.levels()[0];
         assert_eq!(base.sample_format(), band.format());
-        assert_eq!(base.nodata(), band.integer_nodata());
+        assert_eq!(base.nodata(), band.declared_nodata());
         assert_eq!(base.palette(), None);
         let read = reader.read_window_typed(0, 0, 0, 64, 48).unwrap();
         assert_same_samples(&read[0], band);
@@ -551,7 +560,7 @@ async fn an_export_writes_the_link_dtype_and_its_nodata() {
     let reader = CogReader::open(bytes.as_slice()).unwrap();
     let base = &reader.levels()[0];
     assert_eq!(base.sample_format(), SampleFormat::U8);
-    assert_eq!(base.nodata(), Some(0.0));
+    assert_eq!(base.nodata(), Some(0.0.into()));
     let read = reader.read_window_typed(0, 0, 0, SIDE, SIDE).unwrap();
     let (codes, nodata) = u8s(&read[0]);
     assert_eq!(nodata, Some(0));
@@ -565,7 +574,7 @@ async fn an_export_writes_the_link_dtype_and_its_nodata() {
     .await;
     let reader = CogReader::open(bytes.as_slice()).unwrap();
     assert_eq!(reader.levels()[0].sample_format(), SampleFormat::I16);
-    assert_eq!(reader.levels()[0].nodata(), Some(f64::from(I16_NODATA)));
+    assert_eq!(reader.levels()[0].nodata(), Some(I16_NODATA.into()));
     let read = reader.read_window_typed(0, 0, 0, SIDE, SIDE).unwrap();
     assert_eq!(i16s(&read[0]).0, grid(elevation).values());
 
@@ -667,7 +676,7 @@ fn cog_of(band: &TypedBand, palette: Option<Vec<[u16; 3]>>) -> CogBytes {
         pixel_width: CELL,
         pixel_height: CELL,
         compression: Compression::Deflate,
-        nodata: band.integer_nodata(),
+        nodata: band.declared_nodata(),
         format: band.format(),
         palette,
         ..CogParams::default()
@@ -745,7 +754,7 @@ async fn a_cog_source_serves_each_file_in_its_own_dtype() {
             .unwrap();
         let edge = edge.bands.band(0).unwrap();
         assert_eq!(Dtype::of(edge), Dtype::of(&band), "{name}");
-        let (got, want) = (edge.to_raster(), band.to_raster());
+        let (got, want) = (edge.to_raster().unwrap(), band.to_raster().unwrap());
         for (index, value) in got.data().iter().enumerate() {
             let (col, row) = (index % 32, index / 32);
             if col < 16 || row < 16 {
@@ -763,7 +772,7 @@ async fn a_cog_source_serves_each_file_in_its_own_dtype() {
         }
 
         // the reference file holds the same samples widened to f64
-        let wide = TypedBand::F64(band.to_raster().into_owned());
+        let wide = TypedBand::F64(band.to_raster().unwrap().into_owned());
         let (reference, reference_node) = engine_over_cog(open(cog_of(&wide, None)));
         let bbox = window(0, 0, 256, 256);
         let native = pull_at(&engine, node, bbox, 2.0 * CELL).await;
@@ -776,8 +785,8 @@ async fn a_cog_source_serves_each_file_in_its_own_dtype() {
             _ => value,
         };
         let (native, widened) = (
-            native.to_raster(),
-            widened.bands.band(0).unwrap().to_raster(),
+            native.to_raster().unwrap(),
+            widened.bands.band(0).unwrap().to_raster().unwrap(),
         );
         let mut averaged = 0;
         for (got, reference) in native.data().iter().zip(widened.data()) {
@@ -896,7 +905,7 @@ async fn a_paletted_cog_exports_its_palette_and_a_computed_layer_does_not() {
     let reader = CogReader::open(bytes.as_slice()).unwrap();
     let base = &reader.levels()[0];
     assert_eq!(base.sample_format(), SampleFormat::U8);
-    assert_eq!(base.nodata(), Some(0.0));
+    assert_eq!(base.nodata(), Some(0.0.into()));
     assert_eq!(base.palette(), Some(palette.as_slice()));
     let read = reader.read_window_typed(0, 0, 0, SIDE, SIDE).unwrap();
     assert_same_samples(&read[0], &classes);

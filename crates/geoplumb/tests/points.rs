@@ -191,7 +191,7 @@ async fn chunked_idw_matches_the_whole_window_reference() {
     )
     .unwrap();
 
-    let band = got.bands.band(0).unwrap().to_raster();
+    let band = got.bands.band(0).unwrap().to_raster().unwrap();
     for row in 0..rows {
         for col in 0..cols {
             let a = band.data()[row * cols + col];
@@ -232,7 +232,14 @@ fn grid_at_unit_resolution(algorithm: GridAlgorithm, points: Vec<Point3>, bbox: 
         .unwrap()
         .into_raster()
         .unwrap();
-    raster.bands.band(0).unwrap().to_raster().data().to_vec()
+    raster
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 fn assert_cells(got: &[f64], expected: &[f64]) {
@@ -461,8 +468,8 @@ async fn chunked_point_grids_match_the_whole_window_reference() {
             .into_raster()
             .unwrap();
 
-        let chunked = got.bands.band(0).unwrap().to_raster();
-        let reference = reference.bands.band(0).unwrap().to_raster();
+        let chunked = got.bands.band(0).unwrap().to_raster().unwrap();
+        let reference = reference.bands.band(0).unwrap().to_raster().unwrap();
         assert_eq!(chunked.data().len(), reference.data().len());
         for (index, (a, r)) in chunked.data().iter().zip(reference.data()).enumerate() {
             assert!(
@@ -501,7 +508,7 @@ async fn constant_cloud_hillshades_flat() {
         .unwrap()
         .into_raster()
         .unwrap();
-    let band = got.bands.band(0).unwrap().to_raster();
+    let band = got.bands.band(0).unwrap().to_raster().unwrap();
     let flat: Vec<f64> = band
         .data()
         .iter()

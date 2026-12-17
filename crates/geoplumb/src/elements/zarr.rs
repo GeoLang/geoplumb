@@ -237,10 +237,10 @@ impl GridArraySrc<ZarrBlocks> {
             scaled,
             packing.missing_values.as_slice(),
         ) {
-            (Some(format), false, _) if format.integer_range().is_none() => {
-                Dtype::from_format(format, None)?
+            (Some(format), false, _) if format.is_float() => {
+                Dtype::from_format(format, None::<f64>)?
             }
-            (Some(format), false, []) => Dtype::from_format(format, None)?,
+            (Some(format), false, []) => Dtype::from_format(format, None::<f64>)?,
             (Some(format), false, [missing]) => {
                 Dtype::from_format(format, Some(*missing)).map_err(|e| named(e.to_string()))?
             }

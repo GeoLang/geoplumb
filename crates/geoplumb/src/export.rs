@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use futures::{FutureExt, StreamExt};
 use terrano_core::{
-    CogParams, CogTile, Compression, EncodedTile, Predictor, SampleFormat, TypedBand,
+    CogParams, CogTile, Compression, EncodedTile, Nodata, Predictor, SampleFormat, TypedBand,
     cog_tile_order, encoded_mask_tile, encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
 };
 
-use crate::caps::{BandKinds, Caps, Crs, Dtype, RasterCaps};
+use crate::caps::{BandKinds, Caps, Crs, Dtype, RasterCaps, gdal_type_name};
 use crate::chunk::RasterChunk;
 use crate::elements::rpc::apply_geotransform;
 use crate::encode::{jpeg_image, png_image, webp_image};
@@ -164,13 +164,14 @@ fn tile_from_chunk(
                 .into(),
         ));
     }
-    Ok(resample_to_grid(
+    chunk.bands.refuse_resampling_copy_only_cells()?;
+    resample_to_grid(
         &chunk.cropped_to_extent(data_bounds),
         &bbox,
         tile.cols,
         tile.rows,
         value_kinds,
-    ))
+    )
 }
 
 async fn pull_onto_grid(
@@ -185,7 +186,7 @@ async fn pull_onto_grid(
         resolution: grid.pixel_size,
         time,
     };
-    let chunk = engine.pull_with_mask(node, request).await?.into_raster()?;
+    let chunk = engine.pull_as_stored(node, request).await?.into_raster()?;
     let on_grid = chunk.width() == grid.cols
         && chunk.height() == grid.rows
         && (chunk.bbox.min_x - grid.origin_x).abs() < chunk.resolution / 2.0
@@ -319,6 +320,13 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     let value_kinds = caps.value_kinds.clone();
     let first = caps.dtypes.band(0);
     let one_dtype = (1..bands).all(|band| caps.dtypes.band(band) == first);
+    if let (false, Some(copy_only)) = (one_dtype, caps.dtypes.copy_only()) {
+        return Err(Error::Write(format!(
+            "the bands have different sample types or nodata values, a geotiff has one of each, and \
+             {} cells are not converted to f64 to share one, so pick bands of one type",
+            gdal_type_name(copy_only.format())
+        )));
+    }
     // a cog level has one sample format and one nodata value for every band
     let dtype = if one_dtype { first } else { Dtype::F64 };
     let (block_width, block_height, levels) = match options.layout {
@@ -354,7 +362,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         predictor: options.predictor,
         striped: options.layout == TiffLayout::Striped,
         format: dtype.format(),
-        nodata: dtype.integer_nodata(),
+        nodata: dtype.declared_nodata(),
         palette,
         mask: caps.masked,
     };
@@ -391,12 +399,10 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
                 ..level_grid
             };
             let exact = pull_onto_grid(engine, node, &strip_grid, time, value_kinds).await?;
-            let valid = exact.bands.mask().map(|mask| {
-                let mask = mask.to_raster();
-                mask.data().iter().map(|&value| value != 0.0).collect()
-            });
+            let mask = exact.bands.mask().map(TypedBand::to_raster).transpose()?;
+            let valid = mask.map(|mask| mask.data().iter().map(|&value| value != 0.0).collect());
             let strip_bands = StripBands {
-                bands: typed_bands(exact, dtype),
+                bands: typed_bands(exact, dtype)?,
                 valid,
             };
             Ok::<_, Error>((strip, Arc::new(strip_bands)))
@@ -468,16 +474,16 @@ struct StripBands {
     valid: Option<Vec<bool>>,
 }
 
-fn typed_bands(exact: RasterChunk, dtype: Dtype) -> Vec<TypedBand> {
-    match dtype {
+fn typed_bands(exact: RasterChunk, dtype: Dtype) -> Result<Vec<TypedBand>> {
+    Ok(match dtype {
         Dtype::F64 => exact
             .bands
-            .into_rasters()
+            .into_rasters()?
             .into_iter()
             .map(TypedBand::F64)
             .collect(),
         _ => exact.bands.into_bands(),
-    }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,7 +531,7 @@ pub async fn encoded_image(
         aux_xml: pam_dataset_xml(
             &geotransform,
             &caps.crs,
-            chunk.bands.bands().iter().map(TypedBand::integer_nodata),
+            chunk.bands.bands().iter().map(TypedBand::declared_nodata),
         ),
     })
 }
@@ -533,7 +539,7 @@ pub async fn encoded_image(
 pub(crate) fn pam_dataset_xml(
     geotransform: &[f64; 6],
     crs: &Crs,
-    band_nodata: impl IntoIterator<Item = Option<f64>>,
+    band_nodata: impl IntoIterator<Item = Option<Nodata>>,
 ) -> String {
     let srs = crs
         .transform_input()

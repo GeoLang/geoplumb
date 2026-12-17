@@ -1,4 +1,4 @@
-use crate::bands::{RasterBands, finite_value};
+use crate::bands::{RasterBands, f64_cells};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Dtype, FieldMask, RasterPattern,
     SetField, ValueKind,
@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::window::WindowReq;
 use jung_core::classification::ValueRamp;
 pub use jung_core::classification::{ColorFile, ColorSelection, ValueRange};
-use terrano_core::{SampleGrid, TypedBand};
+use terrano_core::{Nodata, SampleGrid, TypedBand};
 
 pub struct ColorRelief {
     color_file: ColorFile,
@@ -21,7 +21,7 @@ fn nodata_value(band: &TypedBand) -> Option<f64> {
     match band {
         TypedBand::F64(raster) => Some(raster.nodata),
         TypedBand::F32(_) => Some(f64::NAN),
-        integer => integer.integer_nodata(),
+        integer => integer.declared_nodata().and_then(Nodata::f64),
     }
 }
 
@@ -51,9 +51,10 @@ impl ColorRelief {
             self.range,
         )
         .map_err(|e| Error::InvalidGraph(e.to_string()))?;
+        let cells = f64_cells(band)?;
         let pixels = (0..band.width() * band.height())
             .map(|index| {
-                let color = match finite_value(band, index) {
+                let color = match cells.finite_value(index) {
                     Some(value) => ramp.color(value),
                     None => ramp.nodata_color(),
                 };

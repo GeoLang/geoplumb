@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use projicio_core::iso19111::CfAttributeValue;
 use serde_json::{Map, Value, json};
-use terrano_core::TypedBand;
+use terrano_core::{Nodata, TypedBand};
 use zarrs::array::codec::GzipCodec;
-use zarrs::array::{Array, ArrayBuilder, ArrayError, FillValue, data_type};
+use zarrs::array::{Array, ArrayBuilder, ArrayBytes, ArrayError, FillValue, data_type};
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::GroupBuilder;
 
-use crate::caps::Dtype;
+use crate::bands::{nodata_bytes, sample_bytes};
+use crate::caps::{Dtype, gdal_type_name};
 use crate::elements::cf_grid::{CF_CONVENTIONS, CfAxis, CfGrid, band_variable_name};
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -63,6 +64,12 @@ fn store_grid_mapping(store: &Arc<FilesystemStore>, cf_grid: &CfGrid) -> Result<
         .map_err(failed)
 }
 
+fn complex_fill_value(dtype: Dtype) -> FillValue {
+    let nodata = dtype.declared_nodata().unwrap_or(Nodata::F64(0.0));
+    let bytes = nodata_bytes(dtype.format(), nodata).expect("a complex band has an f64 nodata");
+    FillValue::new(bytes)
+}
+
 fn band_array(
     store: &Arc<FilesystemStore>,
     band: usize,
@@ -97,12 +104,34 @@ fn band_array(
         ),
         Dtype::F32 => (data_type::float32(), FillValue::from(f32::NAN)),
         Dtype::F64 => (data_type::float64(), FillValue::from(f64::NAN)),
+        Dtype::I64 { nodata } => (
+            data_type::int64(),
+            FillValue::from(nodata.unwrap_or_default()),
+        ),
+        Dtype::U64 { nodata } => (
+            data_type::uint64(),
+            FillValue::from(nodata.unwrap_or_default()),
+        ),
+        Dtype::CF32 { .. } => (data_type::complex64(), complex_fill_value(dtype)),
+        Dtype::CF64 { .. } => (data_type::complex128(), complex_fill_value(dtype)),
+        Dtype::CI16 { .. } | Dtype::CI32 { .. } => {
+            return Err(Error::Write(format!(
+                "zarr has no {} arrays",
+                gdal_type_name(dtype.format())
+            )));
+        }
     };
     let mut attributes =
         Map::from_iter([("grid_mapping".to_string(), json!(cf_grid.grid_mapping_name))]);
     // xarray and geoplumb read the nodata value of a v3 array from this attribute and not from fill_value
-    if let Some(nodata) = dtype.integer_nodata() {
-        attributes.insert("_FillValue".into(), json!(nodata as i64));
+    if let Some(nodata) = dtype.declared_nodata() {
+        let nodata = match nodata {
+            Nodata::F64(value) if dtype.format().integer_range().is_some() => json!(value as i64),
+            Nodata::F64(value) => json!(value),
+            Nodata::I64(value) => json!(value),
+            Nodata::U64(value) => json!(value),
+        };
+        attributes.insert("_FillValue".into(), nodata);
     }
     let chunk_px = COG_TILE_PX as u64;
     let array = ArrayBuilder::new(
@@ -137,6 +166,14 @@ fn store_rows(
         TypedBand::I32 { samples, .. } => array.store_array_subset(&subset, samples.values()),
         TypedBand::F32(samples) => array.store_array_subset(&subset, samples.values()),
         TypedBand::F64(raster) => array.store_array_subset(&subset, raster.data()),
+        TypedBand::I64 { samples, .. } => array.store_array_subset(&subset, samples.values()),
+        TypedBand::U64 { samples, .. } => array.store_array_subset(&subset, samples.values()),
+        TypedBand::CF32 { .. } | TypedBand::CF64 { .. } => {
+            array.store_array_subset(&subset, ArrayBytes::new_flen(sample_bytes(band)))
+        }
+        TypedBand::CI16 { .. } | TypedBand::CI32 { .. } => {
+            unreachable!("band_array refuses complex integers before a strip is read")
+        }
     }
 }
 

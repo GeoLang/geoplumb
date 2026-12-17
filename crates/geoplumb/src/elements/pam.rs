@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use terrano_core::{CogReader, RangeRead};
+use terrano_core::{CogReader, Nodata, RangeRead, SampleFormat};
 
 use crate::caps::Crs;
-use crate::elements::vrt::{geotransform_numbers, number};
+use crate::elements::vrt::{geotransform_numbers, nodata_number};
 use crate::elements::xml::parse_xml;
 
 pub(crate) fn sidecar_path(path: &Path, extension: &str) -> PathBuf {
@@ -15,7 +15,7 @@ pub(crate) fn sidecar_path(path: &Path, extension: &str) -> PathBuf {
 pub struct PamDataset {
     pub crs: Option<Crs>,
     pub(crate) geotransform: Option<[f64; 6]>,
-    pub nodata: Vec<Option<f64>>,
+    pub nodata: Vec<Option<Nodata>>,
 }
 
 impl PamDataset {
@@ -28,7 +28,11 @@ impl PamDataset {
     }
 }
 
-pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, String> {
+pub fn read_pam(
+    path: &Path,
+    bands: usize,
+    format: SampleFormat,
+) -> std::result::Result<PamDataset, String> {
     let pam = sidecar_path(path, ".aux.xml");
     let text = match std::fs::read_to_string(&pam) {
         Ok(text) => text,
@@ -65,7 +69,7 @@ pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, St
             .ok_or_else(|| in_pam(format!("a PAMRasterBand is not one of bands 1 to {bands}")))?;
         nodata[index - 1] = band
             .child("NoDataValue")
-            .map(|value| number(&value.text, "NoDataValue"))
+            .map(|value| nodata_number(&value.text, "NoDataValue", format))
             .transpose()
             .map_err(in_pam)?;
     }

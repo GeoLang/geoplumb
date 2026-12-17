@@ -88,7 +88,13 @@ async fn components_are_the_whitened_factors_of_the_region() {
         time: None,
     };
     let chunk = engine.pull(node, window).await.unwrap();
-    let components = chunk.raster().unwrap().bands.clone().into_rasters();
+    let components = chunk
+        .raster()
+        .unwrap()
+        .bands
+        .clone()
+        .into_rasters()
+        .unwrap();
     assert_eq!(components.len(), 2);
     let scale = unbiased.sqrt();
     for row in 0..SIZE {

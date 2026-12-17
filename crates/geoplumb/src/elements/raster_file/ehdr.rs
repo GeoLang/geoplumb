@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use terrano_core::SampleFormat;
+use terrano_core::{Nodata, SampleFormat};
 
 use super::{
     DecodedFile, arc_info_crs, cell_count, cell_sides, decoded_sample, leading_integer, number,
@@ -270,12 +270,12 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
                     let at = skip_bytes + band * band_step + row * line_step + column * pixel_step;
                     decoded_sample(&data[at..at + size], format, !header.little_endian)
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             typed_band(format, header.nodata, (columns, rows), cell_size, values)
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(DecodedFile {
-        nodata: vec![header.nodata; bands.len()],
+        nodata: vec![header.nodata.map(Nodata::F64); bands.len()],
         bands,
         geotransform,
         crs,

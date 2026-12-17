@@ -138,7 +138,7 @@ async fn every_pixel_equals_the_unchunked_formula_to_the_image_edge() {
     let sharp = whole_image(&engine, node, 1.0).await;
     assert_eq!(sharp.bands.band_count(), BANDS);
     for (band, values) in sharp.bands.bands().iter().enumerate() {
-        for (index, &value) in values.to_raster().data().iter().enumerate() {
+        for (index, &value) in values.to_raster().unwrap().data().iter().enumerate() {
             let (column, row) = (index % COLUMNS, index / COLUMNS);
             let expected = reference(band, column, row);
             assert!(
@@ -164,7 +164,7 @@ async fn cells_without_either_input_are_nodata_and_stay_out_of_the_mean() {
     let extent = engine.extent(node).unwrap();
     assert_eq!(extent.width(), COLUMNS as f64);
     let sharp = whole_image(&engine, node, 1.0).await;
-    let band = sharp.bands.band(0).unwrap().to_raster();
+    let band = sharp.bands.band(0).unwrap().to_raster().unwrap();
     for (index, value) in band.data().iter().enumerate() {
         let cell = (index % COLUMNS, index / COLUMNS);
         let absent = cell == hole || cell.0 >= covered_columns;
@@ -174,7 +174,7 @@ async fn cells_without_either_input_are_nodata_and_stay_out_of_the_mean() {
     let flat = source((COLUMNS, ROWS), 1.0, 1, |_, _, _| 500.0);
     let (flat_engine, flat_node) = engine_of(flat, multispectral(covered_columns / RATIO)).unwrap();
     let without_hole = whole_image(&flat_engine, flat_node, 1.0).await;
-    let without_hole = without_hole.bands.band(0).unwrap().to_raster();
+    let without_hole = without_hole.bands.band(0).unwrap().to_raster().unwrap();
     let beside = 102 * COLUMNS + 101;
     assert_eq!(band.data()[beside], without_hole.data()[beside]);
 }
@@ -183,7 +183,7 @@ async fn cells_without_either_input_are_nodata_and_stay_out_of_the_mean() {
 async fn a_pull_coarser_than_the_smoothing_window_is_the_multispectral_input() {
     let (engine, node) = engine_of(whole_panchromatic(), multispectral(COLUMNS / RATIO)).unwrap();
     let coarse = whole_image(&engine, node, 16.0).await;
-    let value = coarse.bands.band(0).unwrap().to_raster().data()[2 * coarse.width() + 3];
+    let value = coarse.bands.band(0).unwrap().to_raster().unwrap().data()[2 * coarse.width() + 3];
     let block: f64 = (0..16)
         .map(|index| multispectral_value(0, 12 + index % 4, 8 + index / 4))
         .sum();

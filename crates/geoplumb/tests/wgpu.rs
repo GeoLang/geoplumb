@@ -232,8 +232,8 @@ async fn wgpu_convolve_matches_the_cpu_convolve() {
     let mut nan_cells = 0;
     for c in 0..CHANNELS {
         let (a, b) = (
-            got.bands.band(c).unwrap().to_raster(),
-            want.bands.band(c).unwrap().to_raster(),
+            got.bands.band(c).unwrap().to_raster().unwrap(),
+            want.bands.band(c).unwrap().to_raster().unwrap(),
         );
         for (i, (x, y)) in a.data().iter().zip(b.data()).enumerate() {
             assert!(
@@ -284,8 +284,8 @@ async fn a_raster_wired_into_a_wgpu_convolve_gets_a_to_tensor_and_upload_chain()
         .unwrap();
     for c in 0..CHANNELS {
         let (a, b) = (
-            got.bands.band(c).unwrap().to_raster(),
-            want.bands.band(c).unwrap().to_raster(),
+            got.bands.band(c).unwrap().to_raster().unwrap(),
+            want.bands.band(c).unwrap().to_raster().unwrap(),
         );
         for (i, (x, y)) in a.data().iter().zip(b.data()).enumerate() {
             assert!(
@@ -395,8 +395,8 @@ async fn an_oversized_dispatch_fails_its_own_pull() {
         .unwrap();
     for c in 0..CHANNELS {
         let (a, b) = (
-            got.bands.band(c).unwrap().to_raster(),
-            want.bands.band(c).unwrap().to_raster(),
+            got.bands.band(c).unwrap().to_raster().unwrap(),
+            want.bands.band(c).unwrap().to_raster().unwrap(),
         );
         for (i, (x, y)) in a.data().iter().zip(b.data()).enumerate() {
             assert!(

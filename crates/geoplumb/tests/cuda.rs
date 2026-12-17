@@ -125,7 +125,16 @@ async fn pulled_bands(engine: &Engine, node: NodeId) -> Vec<Vec<f64>> {
         .into_raster()
         .unwrap();
     (0..CHANNELS)
-        .map(|c| raster.bands.band(c).unwrap().to_raster().data().to_vec())
+        .map(|c| {
+            raster
+                .bands
+                .band(c)
+                .unwrap()
+                .to_raster()
+                .unwrap()
+                .data()
+                .to_vec()
+        })
         .collect()
 }
 
@@ -194,7 +203,14 @@ async fn pulled_classes(engine: &Engine, node: NodeId) -> Vec<f64> {
         .unwrap()
         .into_raster()
         .unwrap();
-    raster.bands.band(0).unwrap().to_raster().data().to_vec()
+    raster
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 #[tokio::test]

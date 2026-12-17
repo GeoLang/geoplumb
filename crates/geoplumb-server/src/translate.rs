@@ -243,14 +243,16 @@ pub(crate) fn parse_nodata(text: Option<&str>) -> Result<OutputNodata, String> {
         Some(value) => value
             .trim()
             .parse::<f64>()
-            .map(OutputNodata::Value)
+            .map(|_| OutputNodata::Value(value.trim().to_string()))
             .map_err(|_| format!("nodata {value:?} is neither a number nor none")),
     }
 }
 
 pub(crate) fn parse_dtype(text: &str) -> Result<SampleFormat, String> {
-    SampleFormat::from_name(text)
-        .ok_or_else(|| format!("dtype {text:?} is not one of u8, i8, u16, i16, u32, i32, f32, f64"))
+    SampleFormat::from_name(text).ok_or_else(|| {
+        let names = SampleFormat::ALL.map(SampleFormat::name).join(", ");
+        format!("dtype {text:?} is not one of {names}")
+    })
 }
 
 fn selected_bands(query: &TranslateQuery, caps: &RasterCaps) -> Result<Vec<usize>, String> {
@@ -302,6 +304,7 @@ async fn band_ranges(
         let strip = chunk.raster().map_err(|e| e.to_string())?;
         for (range, &band) in ranges.iter_mut().zip(bands) {
             let raster = strip.bands.band(band).expect("bands checked").to_raster();
+            let raster = raster.map_err(|e| e.to_string())?;
             for &value in raster
                 .data()
                 .iter()

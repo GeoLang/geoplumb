@@ -3642,7 +3642,7 @@ async fn a_cast_op_narrows_rounds_and_saturates_into_its_dtype() {
     let reader = CogReader::open(tif.as_slice()).unwrap();
     let base = &reader.levels()[0];
     assert_eq!(base.sample_format(), terrano_core::SampleFormat::U8);
-    assert_eq!(base.nodata(), Some(0.0));
+    assert_eq!(base.nodata(), Some(0.0.into()));
     let read = reader
         .read_window_typed(0, 0, 0, base.width, base.height)
         .unwrap();
@@ -3690,6 +3690,43 @@ fn a_cast_to_an_integer_without_nodata_refuses_a_band_with_absent_cells() {
     assert!(error.contains("no nodata to mark absent cells"), "{error}");
 }
 
+#[test]
+fn a_served_layer_of_64_bit_integers_is_refused_when_it_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let params = CogParams {
+        overview_levels: 0,
+        format: terrano_core::SampleFormat::I64,
+        nodata: None,
+        ..cog_params()
+    };
+    let band = terrano_core::TypedBand::I64 {
+        samples: terrano_core::SampleGrid::new(W, H, CELL, vec![i64::MAX; W * H]).unwrap(),
+        nodata: None,
+    };
+    let path = dir.path().join("counts.tif");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let band = std::slice::from_ref(&band);
+    let tile = |_, column, row| terrano_core::typed_tile_bytes(band, column, row, &params);
+    terrano_core::write_cog_tiles(W, H, 1, &params, tile, &mut file).unwrap();
+    let config = format!(
+        r#"
+[[layer]]
+name = "counts"
+source = {{ kind = "cog", path = "{}" }}
+gray = {{ min = 0.0, max = 3.0 }}
+"#,
+        path.display().to_string().replace('\\', "/")
+    );
+    let config = Config::parse(&config).expect("the layer file parses");
+    let Err(error) = Layer::build_all(config, 64 << 20, None, None) else {
+        panic!("a layer of 64 bit integers was built for tiles");
+    };
+    assert!(
+        error.contains("counts") && error.contains("Int64"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn a_cog_layer_nodata_becomes_the_sentinel_of_a_file_without_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -3721,7 +3758,7 @@ gray = {{ min = 0.0, max = 3.0 }}
     let reader = CogReader::open(tif.as_slice()).unwrap();
     let base = &reader.levels()[0];
     assert_eq!(base.sample_format(), terrano_core::SampleFormat::U8);
-    assert_eq!(base.nodata(), Some(2.0));
+    assert_eq!(base.nodata(), Some(2.0.into()));
     let read = reader
         .read_window_typed(0, 0, 0, base.width, base.height)
         .unwrap();

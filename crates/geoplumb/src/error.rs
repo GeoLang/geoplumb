@@ -1,4 +1,6 @@
-use crate::caps::CapsSet;
+use terrano_core::SampleFormat;
+
+use crate::caps::{CapsSet, gdal_type_name};
 use crate::graph::NodeId;
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +49,11 @@ pub enum Error {
         "node {node:?} carries a transparency mask and no nodata, which this output cannot hold, so name a nodata for the source"
     )]
     MaskedPull { node: NodeId },
+    #[error(
+        "node {node:?}: {} bands are only read, cut to a window, translated band by band and exported, with every cell unchanged, and no other step takes them",
+        gdal_type_name(*.format)
+    )]
+    CopyOnlyBands { node: NodeId, format: SampleFormat },
     #[error("pull covers {tiles} tiles, over the {cap} cap")]
     PullTooLarge { tiles: i128, cap: i128 },
     #[error(

@@ -155,9 +155,10 @@ fn assert_same(a: &geoplumb::RasterChunk, b: &geoplumb::RasterChunk) {
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .data()
         .iter()
-        .zip(b.bands.band(0).unwrap().to_raster().data())
+        .zip(b.bands.band(0).unwrap().to_raster().unwrap().data())
     {
         assert!(
             (x.is_nan() && y.is_nan()) || x == y,

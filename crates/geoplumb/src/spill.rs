@@ -401,7 +401,11 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
                     .ok_or(bad("sample format"))?;
                 let sample_bytes = format.bytes() as usize;
                 let has_nodata = rd::<1>(&mut f).map_err(io)?[0] != 0;
-                let mut nodata = vec![0u8; sample_bytes];
+                let nodata_bytes = match format.is_complex() {
+                    true => size_of::<f64>(),
+                    false => sample_bytes,
+                };
+                let mut nodata = vec![0u8; nodata_bytes];
                 f.read_exact(&mut nodata).map_err(io)?;
                 let mut samples = vec![0u8; cols * rows * sample_bytes];
                 f.read_exact(&mut samples).map_err(io)?;
@@ -585,8 +589,9 @@ fn read_geometry(f: &mut impl Read) -> std::io::Result<Option<FeatureGeometry>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bands::sample_bytes;
     use crate::caps::Dtype;
-    use terrano_core::TypedBand;
+    use terrano_core::{Complex, TypedBand};
 
     #[test]
     fn fnv1a_matches_the_reference_vectors() {
@@ -657,7 +662,7 @@ mod tests {
         assert_eq!(back.byte_size(), chunk.byte_size());
         for (written, read) in chunk.bands.bands().iter().zip(back.bands.bands()) {
             assert_eq!(Dtype::of(read), Dtype::of(written));
-            let (written, read) = (written.to_raster(), read.to_raster());
+            let (written, read) = (written.to_raster().unwrap(), read.to_raster().unwrap());
             assert_eq!(read.nodata.to_bits(), written.nodata.to_bits());
             for (got, want) in read.data().iter().zip(written.data()) {
                 assert!(got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()));
@@ -667,6 +672,59 @@ mod tests {
             panic!("the u8 band came back as another format");
         };
         assert_eq!(samples.values(), &[0, 1, 2, 3, 4, 255]);
+    }
+
+    #[test]
+    fn copy_only_bands_round_trip_through_a_spill_file() {
+        let bits = [
+            0u64,
+            1 << 63,
+            u64::MAX,
+            (1 << 53) + 1,
+            0x7FF8_0000_0000_0001,
+            7,
+        ];
+        let complex = |bits: u64| Complex {
+            real: f64::from_bits(bits),
+            imaginary: -1.5,
+        };
+        let bands = vec![
+            TypedBand::I64 {
+                samples: grid(bits.map(|bits| bits as i64).to_vec()),
+                nodata: Some(i64::MIN + 1),
+            },
+            TypedBand::U64 {
+                samples: grid(bits.to_vec()),
+                nodata: None,
+            },
+            TypedBand::CF64 {
+                samples: grid(bits.map(complex).to_vec()),
+                nodata: Some(0.1),
+            },
+            TypedBand::CI16 {
+                samples: grid(vec![
+                    Complex {
+                        real: -3i16,
+                        imaginary: 4
+                    };
+                    6
+                ]),
+                nodata: Some(f64::NAN),
+            },
+        ];
+        let chunk = RasterChunk {
+            bands: RasterBands::new(bands).unwrap(),
+            ..typed_chunk()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0_0_0_0.bin");
+        let written = write_temporary_chunk(&path, &Chunk::Raster(chunk.clone())).unwrap();
+        let back = read_chunk(&written).unwrap().into_raster().unwrap();
+        assert_eq!(back.bands.band_count(), 4);
+        for (read, written) in back.bands.bands().iter().zip(chunk.bands.bands()) {
+            assert_eq!(Dtype::of(read), Dtype::of(written));
+            assert_eq!(sample_bytes(read), sample_bytes(written));
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
-use crate::bands::{RasterBands, gathered, narrowed};
+use crate::bands::{RasterBands, absent_band, gathered, narrowed};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
     SetField, ValueKind,
@@ -1079,10 +1079,7 @@ impl Inner {
         let cols = (req.bbox.width() / req.resolution).round() as usize;
         let rows = (req.bbox.height() / req.resolution).round() as usize;
         let bands = (0..usize::from(self.bands))
-            .map(|bi| {
-                let absent = vec![f64::NAN; cols * rows];
-                narrowed(dtypes.band(bi), cols, rows, req.resolution, absent)
-            })
+            .map(|bi| absent_band(dtypes.band(bi), cols, rows, req.resolution))
             .collect();
         Ok(RasterChunk {
             bands: RasterBands::new(bands)?,
@@ -1153,7 +1150,7 @@ fn read_resampled(
     )?;
     let cols = (req.bbox.width() / req.resolution).round() as usize;
     let rows = (req.bbox.height() / req.resolution).round() as usize;
-    Ok(resample_to_grid(&chunk, &req.bbox, cols, rows, value_kinds))
+    resample_to_grid(&chunk, &req.bbox, cols, rows, value_kinds)
 }
 
 /// one asset of an item whose crs is not the anchor's: read the region
@@ -1354,7 +1351,7 @@ fn reduce_chunks(
         let widened: Vec<_> = chunks
             .iter()
             .map(|c| c.bands.band(bi).expect("equal band counts").to_raster())
-            .collect();
+            .collect::<core::result::Result<_, _>>()?;
         let stack: Vec<&[f64]> = widened.iter().map(|raster| raster.data()).collect();
         let mut values = Vec::with_capacity(stack.len());
         let mut data = Vec::with_capacity(cols * rows);
@@ -1599,15 +1596,16 @@ impl WindowFold {
 
     /// only finite values fold in, so min and max cannot take a NaN and a
     /// pixel no item had a value at stays nodata, count included
-    fn absorb(&mut self, chunk: &RasterChunk) {
+    fn absorb(&mut self, chunk: &RasterChunk) -> Result<()> {
         for (plane, band) in self.planes.iter_mut().zip(chunk.bands.bands()) {
-            let band = band.to_raster();
+            let band = band.to_raster()?;
             for (pixel, value) in plane.iter_mut().zip(band.data()) {
                 if value.is_finite() {
                     pixel.absorb(*value, self.op);
                 }
             }
         }
+        Ok(())
     }
 
     fn finish(self, req: &WindowReq, crs: Crs, dtypes: &BandDtypes) -> Result<RasterChunk> {
@@ -1619,7 +1617,7 @@ impl WindowFold {
                 let data = plane.iter().map(|pixel| pixel.finish(self.op)).collect();
                 narrowed(dtypes.band(bi), self.cols, self.rows, req.resolution, data)
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(RasterChunk {
             bands: RasterBands::new(planes)?,
             bbox: req.bbox,
@@ -1635,12 +1633,12 @@ fn fold_wave(
     chunks: Vec<RasterChunk>,
     bands: u16,
     op: FoldOp,
-) -> Option<WindowFold> {
+) -> Result<Option<WindowFold>> {
     for chunk in chunks {
         fold.get_or_insert_with(|| WindowFold::new(op, bands, chunk.width(), chunk.height()))
-            .absorb(&chunk);
+            .absorb(&chunk)?;
     }
-    fold
+    Ok(fold)
 }
 
 /// the folding twin of `reduce_window`: items are read in waves and each
@@ -1656,7 +1654,7 @@ async fn fold_window(
     for wave in items.chunks(MAX_PARALLEL_ITEM_READS) {
         let chunks = read_items(inner, wave, req, &req.bbox).await?;
         let bands = inner.bands;
-        fold = crate::engine::offload(move || fold_wave(fold, chunks, bands, op)).await;
+        fold = crate::engine::offload(move || fold_wave(fold, chunks, bands, op)).await?;
     }
     let Some(fold) = fold else {
         return Ok(None);
@@ -1972,7 +1970,7 @@ mod fold_tests {
     fn fold_in_waves(chunks: &[RasterChunk], op: FoldOp) -> RasterChunk {
         let mut fold = None;
         for wave in chunks.chunks(FOLD_WAVE) {
-            fold = fold_wave(fold, wave.to_vec(), FOLD_BANDS, op);
+            fold = fold_wave(fold, wave.to_vec(), FOLD_BANDS, op).unwrap();
         }
         fold.unwrap()
             .finish(&FOLD_REQ, Crs::wgs84(), &BandDtypes::from(Dtype::F64))
@@ -1982,9 +1980,9 @@ mod fold_tests {
     fn assert_matches(stacked: &RasterChunk, folded: &RasterChunk, tolerance: f64, what: &str) {
         let (mut covered, mut bare) = (0, 0);
         for (bi, band) in stacked.bands.bands().iter().enumerate() {
-            let got = folded.bands.band(bi).unwrap().to_raster();
+            let got = folded.bands.band(bi).unwrap().to_raster().unwrap();
             let got = got.data();
-            let band = band.to_raster();
+            let band = band.to_raster().unwrap();
             for (pixel, want) in band.data().iter().enumerate() {
                 let got = got[pixel];
                 if want.is_nan() {

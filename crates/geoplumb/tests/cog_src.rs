@@ -176,7 +176,7 @@ fn assert_bands_close(a: &geoplumb::RasterChunk, b: &geoplumb::RasterChunk, tol:
     assert_eq!(a.height(), b.height());
     assert_eq!(a.bands.band_count(), b.bands.band_count());
     for (bi, (ba, bb)) in a.bands.bands().iter().zip(b.bands.bands()).enumerate() {
-        let (ba, bb) = (ba.to_raster(), bb.to_raster());
+        let (ba, bb) = (ba.to_raster().unwrap(), bb.to_raster().unwrap());
         for (i, (x, y)) in ba.data().iter().zip(bb.data()).enumerate() {
             if x.is_nan() && y.is_nan() {
                 continue;
@@ -324,7 +324,7 @@ async fn pull_far_coarser_than_pyramid_reduces_the_coarsest_overview() {
     };
     let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
     assert_eq!((chunk.width(), chunk.height()), (12, 6));
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
 
     // the file lies in the pixel from 0 to 30 east and 30 to 60 north
     let holding_the_file = 12 + 6;
@@ -354,7 +354,7 @@ async fn window_outside_the_file_pads_nan() {
         time: None,
     };
     let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     assert_eq!(band.width(), 80);
     assert!(band.data()[0].is_nan(), "outside pixel not nan");
     assert!(band.data()[45 * 80 + 45].is_finite(), "inside pixel nan");
@@ -602,7 +602,7 @@ async fn multi_band_window_outside_the_file_pads_every_band() {
     let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
     assert_eq!(chunk.bands.band_count(), BANDS);
     for (bi, band) in chunk.bands.bands().iter().enumerate() {
-        let band = band.to_raster();
+        let band = band.to_raster().unwrap();
         assert_eq!(band.width(), 80);
         assert!(band.data()[0].is_nan(), "band {bi} outside pixel not nan");
         let got = band.data()[45 * 80 + 45];
@@ -671,10 +671,10 @@ async fn reproject_keeps_every_band() {
     };
     let chunk = engine.pull(rp, req).await.unwrap().into_raster().unwrap();
     assert_eq!(chunk.bands.band_count(), BANDS);
-    let b0 = chunk.bands.band(0).unwrap().to_raster();
+    let b0 = chunk.bands.band(0).unwrap().to_raster().unwrap();
     let b0 = b0.data();
     for (bi, band) in chunk.bands.bands().iter().enumerate().skip(1) {
-        let band = band.to_raster();
+        let band = band.to_raster().unwrap();
         let mut compared = 0;
         for (a, b) in b0.iter().zip(band.data()) {
             if a.is_finite() && b.is_finite() {
@@ -742,7 +742,7 @@ async fn a_local_cog_takes_its_crs_and_nodata_from_the_aux_xml_beside_it() {
         .into_raster()
         .unwrap();
     assert_eq!(chunk.crs, Crs::parse("EPSG:4258").unwrap());
-    let values = chunk.bands.bands()[0].to_raster();
+    let values = chunk.bands.bands()[0].to_raster().unwrap();
     assert!(values.data()[0].is_nan(), "{:?}", values.data());
     assert_eq!(values.data()[1], dem().data()[1]);
 }

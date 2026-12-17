@@ -180,6 +180,7 @@ fn first_band(chunk: Chunk) -> Vec<f64> {
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .data()
         .to_vec()
 }
@@ -727,7 +728,13 @@ impl Source for PullDayOffsetSrc {
         Box::pin(async move {
             let day = req.time.expect("a dated pull has a time").start_ms / DAY_MS;
             let chunk = self.0.read(req).await?.into_raster()?;
-            let mut band = chunk.bands.band(0).unwrap().to_raster().into_owned();
+            let mut band = chunk
+                .bands
+                .band(0)
+                .unwrap()
+                .to_raster()
+                .unwrap()
+                .into_owned();
             for v in band.data_mut() {
                 *v += 0.25 * day as f64;
             }

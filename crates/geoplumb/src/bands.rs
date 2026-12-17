@@ -2,9 +2,9 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
-use terrano_core::{Raster, SampleFormat, SampleGrid, TypedBand};
+use terrano_core::{Complex, Nodata, Raster, Sample as _, SampleFormat, SampleGrid, TypedBand};
 
-use crate::caps::Dtype;
+use crate::caps::{Dtype, gdal_type_name};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -88,14 +88,26 @@ impl RasterBands {
         self.bands
     }
 
-    pub fn into_rasters(self) -> Vec<Raster> {
+    pub fn into_rasters(self) -> Result<Vec<Raster>> {
         self.bands
             .into_iter()
             .map(|band| match band {
-                TypedBand::F64(raster) => raster,
-                narrow => narrow.to_raster().into_owned(),
+                TypedBand::F64(raster) => Ok(raster),
+                narrow => Ok(narrow.to_raster()?.into_owned()),
             })
             .collect()
+    }
+
+    pub(crate) fn refuse_resampling_copy_only_cells(&self) -> Result<()> {
+        let mut formats = self.bands.iter().map(TypedBand::format);
+        match formats.find(|format| !format.fits_f64()) {
+            None => Ok(()),
+            Some(copy_only) => Err(Error::InvalidGraph(format!(
+                "{} cells are copied and not resampled, so the output needs the file's own pixel \
+                 grid or a whole multiple of it",
+                gdal_type_name(copy_only)
+            ))),
+        }
     }
 
     pub fn byte_size(&self) -> usize {
@@ -107,40 +119,39 @@ impl RasterBands {
     }
 }
 
-pub(crate) trait Sample: Copy + PartialEq + Send + Sync + 'static {
-    const FLOAT: bool;
-
-    fn view(band: &TypedBand) -> Option<(&[Self], Option<Self>)>;
+pub(crate) trait Cell: terrano_core::Sample + Send + Sync + 'static {
+    fn view(band: &TypedBand) -> Option<(&[Self], Option<Self::Nodata>)>;
 
     fn build(
         width: usize,
         height: usize,
         cell_size: f64,
         values: Vec<Self>,
-        nodata: Option<Self>,
+        nodata: Option<Self::Nodata>,
     ) -> TypedBand;
 
-    fn is_absent(self, nodata: Option<Self>) -> bool;
+    fn is_absent(self, nodata: Option<Self::Nodata>) -> bool {
+        nodata.is_some_and(|nodata| self.is_nodata(nodata))
+    }
 
-    fn fill(nodata: Option<Self>) -> Self;
+    fn fill(nodata: Option<Self::Nodata>) -> Self {
+        // gdal fills integer cells outside the image with nodata, or zero without one
+        nodata.map_or(Self::ABSENT_WITHOUT_NODATA, Self::of_nodata)
+    }
+}
 
+pub(crate) trait Sample: Cell<Nodata = Self> {
     fn widen(self) -> f64;
 
     fn narrow(value: f64, nodata: Option<Self>) -> Self;
 
     fn saturate(value: f64) -> Self;
-
-    fn push_le(self, out: &mut Vec<u8>);
-
-    fn from_le(bytes: &[u8]) -> Self;
 }
 
-macro_rules! integer_sample {
+macro_rules! sentinel_cell {
     ($($sample:ty => $variant:ident),*) => {$(
-        impl Sample for $sample {
-            const FLOAT: bool = false;
-
-            fn view(band: &TypedBand) -> Option<(&[Self], Option<Self>)> {
+        impl Cell for $sample {
+            fn view(band: &TypedBand) -> Option<(&[Self], Option<Self::Nodata>)> {
                 match band {
                     TypedBand::$variant { samples, nodata } => Some((samples.values(), *nodata)),
                     _ => None,
@@ -152,22 +163,24 @@ macro_rules! integer_sample {
                 height: usize,
                 cell_size: f64,
                 values: Vec<Self>,
-                nodata: Option<Self>,
+                nodata: Option<Self::Nodata>,
             ) -> TypedBand {
                 let samples = SampleGrid::new(width, height, cell_size, values)
                     .expect("callers size the values to width times height");
                 TypedBand::$variant { samples, nodata }
             }
+        }
+    )*};
+}
 
-            fn is_absent(self, nodata: Option<Self>) -> bool {
-                Some(self) == nodata
-            }
+sentinel_cell!(
+    u8 => U8, i8 => I8, u16 => U16, i16 => I16, u32 => U32, i32 => I32, i64 => I64, u64 => U64,
+    Complex<i16> => CI16, Complex<i32> => CI32, Complex<f32> => CF32, Complex<f64> => CF64
+);
 
-            fn fill(nodata: Option<Self>) -> Self {
-                // gdal fills integer cells outside the image with nodata, or zero without one
-                nodata.unwrap_or(0)
-            }
-
+macro_rules! integer_sample {
+    ($($sample:ty),*) => {$(
+        impl Sample for $sample {
             fn widen(self) -> f64 {
                 f64::from(self)
             }
@@ -190,23 +203,13 @@ macro_rules! integer_sample {
                 // rust float to integer casts truncate, saturate at the type's range and turn nan into zero
                 value as Self
             }
-
-            fn push_le(self, out: &mut Vec<u8>) {
-                out.extend_from_slice(&self.to_le_bytes());
-            }
-
-            fn from_le(bytes: &[u8]) -> Self {
-                Self::from_le_bytes(bytes.try_into().expect("callers pass one sample's bytes"))
-            }
         }
     )*};
 }
 
-integer_sample!(u8 => U8, i8 => I8, u16 => U16, i16 => I16, u32 => U32, i32 => I32);
+integer_sample!(u8, i8, u16, i16, u32, i32);
 
-impl Sample for f32 {
-    const FLOAT: bool = true;
-
+impl Cell for f32 {
     fn view(band: &TypedBand) -> Option<(&[Self], Option<Self>)> {
         match band {
             TypedBand::F32(samples) => Some((samples.values(), None)),
@@ -230,11 +233,9 @@ impl Sample for f32 {
     fn is_absent(self, _nodata: Option<Self>) -> bool {
         self.is_nan()
     }
+}
 
-    fn fill(_nodata: Option<Self>) -> Self {
-        f32::NAN
-    }
-
+impl Sample for f32 {
     fn widen(self) -> f64 {
         f64::from(self)
     }
@@ -246,19 +247,9 @@ impl Sample for f32 {
     fn saturate(value: f64) -> Self {
         value as f32
     }
-
-    fn push_le(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
-    }
-
-    fn from_le(bytes: &[u8]) -> Self {
-        Self::from_le_bytes(bytes.try_into().expect("callers pass one sample's bytes"))
-    }
 }
 
-impl Sample for f64 {
-    const FLOAT: bool = true;
-
+impl Cell for f64 {
     fn view(band: &TypedBand) -> Option<(&[Self], Option<Self>)> {
         match band {
             TypedBand::F64(raster) => Some((raster.data(), Some(raster.nodata))),
@@ -282,11 +273,9 @@ impl Sample for f64 {
     fn is_absent(self, nodata: Option<Self>) -> bool {
         self.is_nan() || Some(self) == nodata
     }
+}
 
-    fn fill(nodata: Option<Self>) -> Self {
-        nodata.unwrap_or(f64::NAN)
-    }
-
+impl Sample for f64 {
     fn widen(self) -> f64 {
         self
     }
@@ -297,14 +286,6 @@ impl Sample for f64 {
 
     fn saturate(value: f64) -> Self {
         value
-    }
-
-    fn push_le(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.to_le_bytes());
-    }
-
-    fn from_le(bytes: &[u8]) -> Self {
-        Self::from_le_bytes(bytes.try_into().expect("callers pass one sample's bytes"))
     }
 }
 
@@ -319,18 +300,52 @@ macro_rules! by_format {
             SampleFormat::I32 => $function::<i32>($($argument),*),
             SampleFormat::F32 => $function::<f32>($($argument),*),
             SampleFormat::F64 => $function::<f64>($($argument),*),
+            SampleFormat::I64 => $function::<i64>($($argument),*),
+            SampleFormat::U64 => $function::<u64>($($argument),*),
+            SampleFormat::CI16 => $function::<Complex<i16>>($($argument),*),
+            SampleFormat::CI32 => $function::<Complex<i32>>($($argument),*),
+            SampleFormat::CF32 => $function::<Complex<f32>>($($argument),*),
+            SampleFormat::CF64 => $function::<Complex<f64>>($($argument),*),
         }
     };
 }
 
-fn gathered_samples<T: Sample>(
+fn no_f64_path(format: SampleFormat) -> Error {
+    Error::InvalidGraph(format!(
+        "{} cells do not fit an f64, which this step computes in",
+        gdal_type_name(format)
+    ))
+}
+
+macro_rules! by_f64_format {
+    ($format:expr, $function:ident($($argument:expr),* $(,)?)) => {
+        match $format {
+            SampleFormat::U8 => Ok($function::<u8>($($argument),*)),
+            SampleFormat::I8 => Ok($function::<i8>($($argument),*)),
+            SampleFormat::U16 => Ok($function::<u16>($($argument),*)),
+            SampleFormat::I16 => Ok($function::<i16>($($argument),*)),
+            SampleFormat::U32 => Ok($function::<u32>($($argument),*)),
+            SampleFormat::I32 => Ok($function::<i32>($($argument),*)),
+            SampleFormat::F32 => Ok($function::<f32>($($argument),*)),
+            SampleFormat::F64 => Ok($function::<f64>($($argument),*)),
+            other @ (SampleFormat::I64
+            | SampleFormat::U64
+            | SampleFormat::CI16
+            | SampleFormat::CI32
+            | SampleFormat::CF32
+            | SampleFormat::CF64) => Err(no_f64_path(other)),
+        }
+    };
+}
+
+fn gathered_samples<T: Cell>(
     sources: &[&TypedBand],
     width: usize,
     height: usize,
     cell_size: f64,
     pick: &impl Fn(usize) -> Option<(usize, usize)>,
 ) -> TypedBand {
-    let views: Vec<(&[T], Option<T>)> = sources
+    let views: Vec<(&[T], Option<T::Nodata>)> = sources
         .iter()
         .map(|band| T::view(band).expect("callers pass bands of one format"))
         .collect();
@@ -401,7 +416,7 @@ struct PlacedRows<'a, T> {
 
 static ROW_COPY_POOL: OnceLock<(u32, rayon::ThreadPool)> = OnceLock::new();
 
-fn mosaicked_samples<T: Sample>(
+fn mosaicked_samples<T: Cell>(
     sources: &[(&TypedBand, PixelOffset)],
     width: usize,
     height: usize,
@@ -471,6 +486,40 @@ pub(crate) fn mosaicked(
     ))
 }
 
+pub(crate) struct NearestSource<'a> {
+    pub(crate) band: &'a TypedBand,
+    pub(crate) nodata: Option<Nodata>,
+    pub(crate) columns: Vec<Option<usize>>,
+    pub(crate) rows: Vec<Option<usize>>,
+}
+
+fn overlaid_samples<T: Cell>(under: &TypedBand, source: &NearestSource<'_>) -> TypedBand {
+    let (under_values, nodata) = T::view(under).expect("dispatched on the band's own format");
+    let (cells, _) = T::view(source.band).expect("callers pass a source of the band's format");
+    let source_nodata = source.nodata.and_then(T::nodata);
+    let mut values = under_values.to_vec();
+    for (out_row, row) in values.chunks_exact_mut(under.width()).zip(&source.rows) {
+        let Some(row) = row else {
+            continue;
+        };
+        for (out, column) in out_row.iter_mut().zip(&source.columns) {
+            let Some(column) = column else {
+                continue;
+            };
+            let cell = cells[row * source.band.width() + column];
+            if !cell.is_absent(source_nodata) {
+                *out = cell;
+            }
+        }
+    }
+    let (width, height) = (under.width(), under.height());
+    T::build(width, height, under.cell_size(), values, nodata)
+}
+
+pub(crate) fn overlaid(under: &TypedBand, source: &NearestSource<'_>) -> TypedBand {
+    by_format!(under.format(), overlaid_samples(under, source))
+}
+
 fn narrowed_to<T: Sample>(
     nodata: Option<T>,
     width: usize,
@@ -491,8 +540,8 @@ pub(crate) fn narrowed(
     height: usize,
     cell_size: f64,
     values: Vec<f64>,
-) -> TypedBand {
-    match dtype {
+) -> Result<TypedBand> {
+    Ok(match dtype {
         Dtype::U8 { nodata } => narrowed_to(nodata, width, height, cell_size, values),
         Dtype::I8 { nodata } => narrowed_to(nodata, width, height, cell_size, values),
         Dtype::U16 { nodata } => narrowed_to(nodata, width, height, cell_size, values),
@@ -501,7 +550,13 @@ pub(crate) fn narrowed(
         Dtype::I32 { nodata } => narrowed_to(nodata, width, height, cell_size, values),
         Dtype::F32 => narrowed_to::<f32>(None, width, height, cell_size, values),
         Dtype::F64 => narrowed_to::<f64>(None, width, height, cell_size, values),
-    }
+        Dtype::I64 { .. }
+        | Dtype::U64 { .. }
+        | Dtype::CI16 { .. }
+        | Dtype::CI32 { .. }
+        | Dtype::CF32 { .. }
+        | Dtype::CF64 { .. } => return Err(no_f64_path(dtype.format())),
+    })
 }
 
 fn saturated_to<T: Sample>(
@@ -521,8 +576,8 @@ pub(crate) fn saturated(
     height: usize,
     cell_size: f64,
     values: Vec<f64>,
-) -> TypedBand {
-    match dtype {
+) -> Result<TypedBand> {
+    Ok(match dtype {
         Dtype::U8 { nodata } => saturated_to(nodata, width, height, cell_size, values),
         Dtype::I8 { nodata } => saturated_to(nodata, width, height, cell_size, values),
         Dtype::U16 { nodata } => saturated_to(nodata, width, height, cell_size, values),
@@ -531,10 +586,16 @@ pub(crate) fn saturated(
         Dtype::I32 { nodata } => saturated_to(nodata, width, height, cell_size, values),
         Dtype::F32 => saturated_to::<f32>(None, width, height, cell_size, values),
         Dtype::F64 => saturated_to::<f64>(None, width, height, cell_size, values),
-    }
+        Dtype::I64 { .. }
+        | Dtype::U64 { .. }
+        | Dtype::CI16 { .. }
+        | Dtype::CI32 { .. }
+        | Dtype::CF32 { .. }
+        | Dtype::CF64 { .. } => return Err(no_f64_path(dtype.format())),
+    })
 }
 
-pub(crate) fn narrowed_raster(dtype: Dtype, raster: &Raster) -> TypedBand {
+pub(crate) fn narrowed_raster(dtype: Dtype, raster: &Raster) -> Result<TypedBand> {
     let values = raster
         .data()
         .iter()
@@ -572,17 +633,18 @@ pub(crate) fn narrowed_like(
     height: usize,
     cell_size: f64,
     values: Vec<f64>,
-) -> TypedBand {
-    by_format!(
+) -> Result<TypedBand> {
+    by_f64_format!(
         like.format(),
         narrowed_like_samples(like, width, height, cell_size, values)
     )
 }
 
-fn masked_samples<T: Sample>(band: &TypedBand, keep: &[bool], cell_size: f64) -> Result<TypedBand> {
+fn masked_samples<T: Cell>(band: &TypedBand, keep: &[bool], cell_size: f64) -> Result<TypedBand> {
     let (values, nodata) = T::view(band).expect("dispatched on the band's own format");
-    let masked_nodata = if T::FLOAT { None } else { nodata };
-    if !T::FLOAT && masked_nodata.is_none() && keep.contains(&false) {
+    let float = T::FORMAT.is_float();
+    let masked_nodata = if float { None } else { nodata };
+    if !float && masked_nodata.is_none() && keep.contains(&false) {
         return Err(Error::InvalidGraph(format!(
             "a {} band with no nodata value has no way to mark a masked cell",
             band.format().name()
@@ -613,35 +675,107 @@ pub(crate) fn masked(band: &TypedBand, keep: &[bool], cell_size: f64) -> Result<
     by_format!(band.format(), masked_samples(band, keep, cell_size))
 }
 
-fn finite_sample<T: Sample>(band: &TypedBand, index: usize) -> Option<f64> {
-    let (values, nodata) = T::view(band).expect("dispatched on the band's own format");
-    let value = values[index];
-    if value.is_absent(nodata) {
-        return None;
+macro_rules! f64_cells {
+    ($($variant:ident => $sample:ty),*) => {
+        #[derive(Clone, Copy)]
+        pub(crate) enum F64Cells<'a> {
+            $($variant(&'a [$sample], Option<$sample>)),*
+        }
+
+        impl F64Cells<'_> {
+            pub(crate) fn finite_value(&self, index: usize) -> Option<f64> {
+                match *self {
+                    $(F64Cells::$variant(values, nodata) => {
+                        let value = values[index];
+                        (!value.is_absent(nodata))
+                            .then(|| Sample::widen(value))
+                            .filter(|value| value.is_finite())
+                    })*
+                }
+            }
+        }
+
+        pub(crate) fn f64_cells(band: &TypedBand) -> Result<F64Cells<'_>> {
+            $(if let Some((values, nodata)) = <$sample>::view(band) {
+                return Ok(F64Cells::$variant(values, nodata));
+            })*
+            Err(no_f64_path(band.format()))
+        }
+    };
+}
+
+f64_cells!(
+    U8 => u8, I8 => i8, U16 => u16, I16 => i16, U32 => u32, I32 => i32, F32 => f32, F64 => f64
+);
+
+pub(crate) fn absent_band(dtype: Dtype, width: usize, height: usize, cell_size: f64) -> TypedBand {
+    fn filled<T: Cell>(
+        nodata: Option<Nodata>,
+        width: usize,
+        height: usize,
+        cell_size: f64,
+    ) -> TypedBand {
+        let nodata = nodata.and_then(T::nodata);
+        let values = vec![T::fill(nodata); width * height];
+        T::build(width, height, cell_size, values, nodata)
     }
-    Some(value.widen()).filter(|value| value.is_finite())
+    by_format!(
+        dtype.format(),
+        filled(dtype.declared_nodata(), width, height, cell_size)
+    )
 }
 
-pub(crate) fn finite_value(band: &TypedBand, index: usize) -> Option<f64> {
-    by_format!(band.format(), finite_sample(band, index))
+fn relabelled<T: Cell>(band: &TypedBand, nodata: Option<Nodata>) -> TypedBand {
+    let (values, _) = T::view(band).expect("dispatched on the band's own format");
+    T::build(
+        band.width(),
+        band.height(),
+        band.cell_size(),
+        values.to_vec(),
+        nodata.and_then(T::nodata),
+    )
 }
 
-fn encoded_samples<T: Sample>(band: &TypedBand) -> Vec<u8> {
-    let (values, nodata) = T::view(band).expect("dispatched on the band's own format");
-    let mut out = Vec::with_capacity(1 + size_of::<T>() * (values.len() + 1));
-    out.push(u8::from(nodata.is_some()));
-    nodata.unwrap_or(T::fill(None)).push_le(&mut out);
+pub(crate) fn with_nodata(band: &TypedBand, nodata: Option<Nodata>) -> TypedBand {
+    by_format!(band.format(), relabelled(band, nodata))
+}
+
+fn pushed_samples<T: Cell>(band: &TypedBand, out: &mut Vec<u8>) {
+    let (values, _) = T::view(band).expect("dispatched on the band's own format");
+    out.reserve(size_of_val(values));
     for value in values {
-        value.push_le(&mut out);
+        value.push_le(out);
     }
+}
+
+pub(crate) fn sample_bytes(band: &TypedBand) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    by_format!(band.format(), pushed_samples(band, &mut bytes));
+    bytes
+}
+
+fn encoded_samples<T: Cell>(band: &TypedBand) -> Vec<u8> {
+    let (_, nodata) = T::view(band).expect("dispatched on the band's own format");
+    let mut out = vec![u8::from(nodata.is_some())];
+    nodata.unwrap_or(T::Nodata::ZERO).push_le(&mut out);
+    pushed_samples::<T>(band, &mut out);
     out
+}
+
+pub(crate) fn nodata_bytes(format: SampleFormat, nodata: Nodata) -> Option<Vec<u8>> {
+    fn sample_bytes<T: Cell>(nodata: Nodata) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        T::of_nodata(T::nodata(nodata)?).push_le(&mut bytes);
+        Some(bytes)
+    }
+    by_format!(format, sample_bytes(nodata))
 }
 
 pub(crate) fn encoded_band(band: &TypedBand) -> Vec<u8> {
     by_format!(band.format(), encoded_samples(band))
 }
 
-fn decoded_samples<T: Sample>(
+fn decoded_samples<T: Cell>(
     nodata: Option<&[u8]>,
     samples: &[u8],
     width: usize,
@@ -650,9 +784,10 @@ fn decoded_samples<T: Sample>(
 ) -> TypedBand {
     let values = samples
         .chunks_exact(size_of::<T>())
-        .map(T::from_le)
+        .map(T::from_le_slice)
         .collect();
-    T::build(width, height, cell_size, values, nodata.map(T::from_le))
+    let nodata = nodata.map(T::Nodata::from_le_slice);
+    T::build(width, height, cell_size, values, nodata)
 }
 
 pub(crate) fn decoded_band(
@@ -674,7 +809,7 @@ mod tests {
     use super::*;
 
     fn row(dtype: Dtype, values: &[f64]) -> TypedBand {
-        narrowed(dtype, values.len(), 1, 1.0, values.to_vec())
+        narrowed(dtype, values.len(), 1, 1.0, values.to_vec()).unwrap()
     }
 
     fn u8_values(band: &TypedBand) -> &[u8] {
@@ -720,8 +855,8 @@ mod tests {
     #[test]
     fn mosaicking_clips_each_source_and_lets_later_sources_overwrite() {
         let dtype = Dtype::U8 { nodata: Some(0) };
-        let first = narrowed(dtype, 3, 2, 1.0, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-        let second = narrowed(dtype, 2, 2, 1.0, vec![7.0, 8.0, 9.0, 10.0]);
+        let first = narrowed(dtype, 3, 2, 1.0, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let second = narrowed(dtype, 2, 2, 1.0, vec![7.0, 8.0, 9.0, 10.0]).unwrap();
         let third = row(dtype, &[11.0, 12.0]);
         let sources = [
             (&first, PixelOffset { col: -1, row: -1 }),

@@ -21,7 +21,7 @@ fn read(path: &Path, format: RasterFileFormat) -> RasterFile {
 }
 
 fn values(band: &TypedBand) -> Vec<f64> {
-    band.to_raster().data().to_vec()
+    band.to_raster().unwrap().data().to_vec()
 }
 
 fn assert_values(band: &TypedBand, expected: &[f64]) {
@@ -60,7 +60,7 @@ fn aaigrid_reads_an_integer_grid_with_nodata_and_its_prj() {
             nodata: Some(-9999)
         }
     );
-    assert_eq!(file.nodata, vec![Some(-9999.0)]);
+    assert_eq!(file.nodata, vec![Some((-9999.0).into())]);
     assert_values(&file.bands[0], &[1.0, 2.0, 3.0, 4.0, f64::NAN, 6.0]);
     assert_grid(&file, (10.0, 51.0), 0.5);
     assert_eq!(epsg(&file), Some(4326));
@@ -126,7 +126,7 @@ fn xyz_fills_missing_points_with_gdals_nodata_and_serves_rows_north_up() {
             nodata: Some(-32768)
         }
     );
-    assert_eq!(file.nodata, vec![Some(-32768.0)]);
+    assert_eq!(file.nodata, vec![Some((-32768.0).into())]);
     assert_values(&file.bands[0], &[1.0, f64::NAN, 3.0, 4.0, -5.0, 300.0]);
     assert_grid(&file, (10.0, 51.0), 0.5);
 }
@@ -521,7 +521,7 @@ fn hfa_reads_raw_and_run_length_blocks_cropped_to_the_image() {
     let path = write(&dir, "image.img", hfa_file(5));
     let file = read(&path, RasterFileFormat::Hfa);
     assert_eq!(Dtype::of(&file.bands[0]), Dtype::U16 { nodata: Some(9) });
-    assert_eq!(file.nodata, vec![Some(9.0)]);
+    assert_eq!(file.nodata, vec![Some((9.0).into())]);
     assert_values(&file.bands[0], &[1.0, 2.0, 3.0, 4.0, 5.0, f64::NAN]);
     assert_grid(&file, (10.0, 51.0), 0.5);
     assert_eq!(epsg(&file), Some(4326));

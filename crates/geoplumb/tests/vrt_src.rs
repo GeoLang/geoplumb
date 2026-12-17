@@ -111,7 +111,10 @@ async fn a_vrt_of_a_south_up_file_counts_rows_as_the_file_stores_them() {
         5.0, 6.0, 7.0, 8.0,
         1.0, 2.0, 3.0, 4.0,
     ];
-    assert_eq!(chunk.bands.band(0).unwrap().to_raster().data(), north_up);
+    assert_eq!(
+        chunk.bands.band(0).unwrap().to_raster().unwrap().data(),
+        north_up
+    );
 }
 
 #[test]

@@ -55,7 +55,7 @@ fn window(px0: usize, py0: usize, px1: usize, py1: usize) -> Bbox {
 }
 
 fn assert_close(chunk: &RasterChunk, reference: &Raster, tol: f64) {
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     assert_eq!(band.width(), reference.width());
     assert_eq!(band.height(), reference.height());
     for (i, (a, b)) in band.data().iter().zip(reference.data()).enumerate() {
@@ -96,7 +96,7 @@ async fn combine_subtracts_per_cell() {
         time: None,
     };
     let got = engine.pull(c, req).await.unwrap().into_raster().unwrap();
-    let band = got.bands.band(0).unwrap().to_raster();
+    let band = got.bands.band(0).unwrap().to_raster().unwrap();
     for (i, v) in band.data().iter().enumerate() {
         assert!(v.abs() < 1e-12, "pixel {i}: {v} should be zero");
     }
@@ -120,9 +120,9 @@ async fn diamond_pull_combines_branches() {
     let h = engine.pull(hs, req).await.unwrap().into_raster().unwrap();
     let s = engine.pull(sl, req).await.unwrap().into_raster().unwrap();
     let (sb, hb, slb) = (
-        sum.bands.band(0).unwrap().to_raster(),
-        h.bands.band(0).unwrap().to_raster(),
-        s.bands.band(0).unwrap().to_raster(),
+        sum.bands.band(0).unwrap().to_raster().unwrap(),
+        h.bands.band(0).unwrap().to_raster().unwrap(),
+        s.bands.band(0).unwrap().to_raster().unwrap(),
     );
     for i in 0..sb.data().len() {
         let expected = hb.data()[i] + slb.data()[i];

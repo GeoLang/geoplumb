@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use geoplumb::caps::{Dtype, RasterCaps, ValueKind};
+use geoplumb::caps::{RasterCaps, ValueKind};
 use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::random::{cell_hash, splitmix64};
 use geoplumb::resample::resample_to_grid;
@@ -197,7 +197,7 @@ fn layer_engine(
 }
 
 pub(crate) fn check_class_band(name: &str, caps: &RasterCaps) -> Result<(), String> {
-    let integer = !matches!(caps.dtypes.band(0), Dtype::F32 | Dtype::F64);
+    let integer = !caps.dtypes.band(0).format().is_float();
     let categorical = caps.value_kinds.band(0) == ValueKind::Categorical;
     if caps.bands != 1 || !integer || !categorical {
         return Err(format!(
@@ -233,7 +233,9 @@ async fn exact_bands(
         grid.rows,
         &layer.caps.value_kinds,
     );
-    Ok(exact.bands.into_rasters())
+    exact
+        .and_then(|exact| exact.bands.into_rasters())
+        .map_err(|e| e.to_string())
 }
 
 pub struct ChipLayers {

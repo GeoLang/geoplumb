@@ -4,12 +4,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use terrano_core::{SampleFormat, TypedBand};
+use terrano_core::{Nodata, SampleFormat, TypedBand};
 
 use crate::bands::{RasterBands, narrowed, picked};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
-    SetField,
+    SetField, gdal_type_name,
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
@@ -82,7 +82,7 @@ impl RasterFileFormat {
 
 pub struct RasterFile {
     pub bands: Vec<TypedBand>,
-    pub nodata: Vec<Option<f64>>,
+    pub nodata: Vec<Option<Nodata>>,
     pub origin_x: f64,
     pub origin_y: f64,
     pub cell_size: f64,
@@ -150,7 +150,7 @@ impl RasterFile {
                 });
                 sampling.output_band(&window, value_kinds.band(index))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: req.bbox,
@@ -172,7 +172,7 @@ fn cell_sides(width: f64, height: f64) -> core::result::Result<(f64, f64), Strin
 
 struct DecodedFile {
     bands: Vec<TypedBand>,
-    nodata: Vec<Option<f64>>,
+    nodata: Vec<Option<Nodata>>,
     geotransform: [f64; 6],
     crs: Option<Crs>,
 }
@@ -207,7 +207,7 @@ fn cell_count(width: usize, height: usize) -> core::result::Result<usize, String
         .ok_or_else(|| format!("{width} by {height} cells overflow the address space"))
 }
 
-fn reserved_values(cells: usize) -> core::result::Result<Vec<f64>, String> {
+fn reserved_values<T>(cells: usize) -> core::result::Result<Vec<T>, String> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(cells)
@@ -232,7 +232,7 @@ fn typed_band(
             *value = f64::NAN;
         }
     }
-    Ok(narrowed(dtype, width, height, cell_size, values))
+    narrowed(dtype, width, height, cell_size, values).map_err(|e| e.to_string())
 }
 
 fn little_endian<const N: usize>(bytes: &[u8], big_endian: bool) -> [u8; N] {
@@ -243,8 +243,12 @@ fn little_endian<const N: usize>(bytes: &[u8], big_endian: bool) -> [u8; N] {
     sample
 }
 
-fn decoded_sample(bytes: &[u8], format: SampleFormat, big_endian: bool) -> f64 {
-    match format {
+fn decoded_sample(
+    bytes: &[u8],
+    format: SampleFormat,
+    big_endian: bool,
+) -> core::result::Result<f64, String> {
+    Ok(match format {
         SampleFormat::U8 => f64::from(bytes[0]),
         SampleFormat::I8 => f64::from(bytes[0] as i8),
         SampleFormat::U16 => f64::from(u16::from_le_bytes(little_endian(bytes, big_endian))),
@@ -253,7 +257,15 @@ fn decoded_sample(bytes: &[u8], format: SampleFormat, big_endian: bool) -> f64 {
         SampleFormat::I32 => f64::from(i32::from_le_bytes(little_endian(bytes, big_endian))),
         SampleFormat::F32 => f64::from(f32::from_le_bytes(little_endian(bytes, big_endian))),
         SampleFormat::F64 => f64::from_le_bytes(little_endian(bytes, big_endian)),
-    }
+        SampleFormat::I64
+        | SampleFormat::U64
+        | SampleFormat::CI16
+        | SampleFormat::CI32
+        | SampleFormat::CF32
+        | SampleFormat::CF64 => {
+            return Err(format!("{} does not fit an f64", gdal_type_name(format)));
+        }
+    })
 }
 
 fn number(text: &str) -> core::result::Result<f64, String> {

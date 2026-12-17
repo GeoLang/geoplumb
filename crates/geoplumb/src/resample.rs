@@ -4,9 +4,10 @@ use std::str::FromStr;
 
 use terrano_core::{Raster, TypedBand};
 
-use crate::bands::{RasterBands, finite_value, narrowed_like, picked};
+use crate::bands::{RasterBands, f64_cells, narrowed_like, picked};
 use crate::caps::{BandKinds, ValueKind};
 use crate::chunk::RasterChunk;
+use crate::error::Result;
 use crate::window::Bbox;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +50,7 @@ const RESAMPLING_NAMES: [(&str, Resampling); 10] = [
 impl FromStr for Resampling {
     type Err = String;
 
-    fn from_str(name: &str) -> Result<Resampling, String> {
+    fn from_str(name: &str) -> std::result::Result<Resampling, String> {
         RESAMPLING_NAMES
             .iter()
             .find(|(known, _)| *known == name)
@@ -486,7 +487,7 @@ pub(crate) fn resampled_bands(
     cell_size: f64,
     scale: impl FnOnce() -> (f64, f64),
     to_input_pixel: impl Fn(f64, f64) -> Option<(f64, f64)> + Sync,
-) -> Vec<TypedBand> {
+) -> Result<Vec<TypedBand>> {
     let centers = || -> Vec<Option<(f64, f64)>> {
         mapped_in_parallel(
             cols * rows,
@@ -500,10 +501,10 @@ pub(crate) fn resampled_bands(
             let centers = centers();
             bands
                 .map(|band| {
-                    let cells = band.to_raster();
-                    picked(band, cols, rows, cell_size, |index| {
+                    let cells = band.to_raster()?;
+                    Ok(picked(band, cols, rows, cell_size, |index| {
                         center_value(&cells, centers[index]?).map(|(at, _)| at)
-                    })
+                    }))
                 })
                 .collect()
         }
@@ -512,7 +513,7 @@ pub(crate) fn resampled_bands(
             let scale = scale();
             bands
                 .map(|band| {
-                    let cells = band.to_raster();
+                    let cells = band.to_raster()?;
                     let values = mapped_in_parallel(
                         centers.len(),
                         || (Vec::new(), Vec::new()),
@@ -544,7 +545,7 @@ pub(crate) fn resampled_bands(
                         | TypedBand::I16 { .. } => ModeCounting::Histogram,
                         _ => ModeCounting::List,
                     };
-                    let cells = band.to_raster();
+                    let cells = band.to_raster()?;
                     let values = mapped_in_parallel(
                         cols * rows,
                         || (),
@@ -579,11 +580,12 @@ pub(crate) fn highest_covered_band(
     cell_size: f64,
     to_input_pixel: impl Fn(f64, f64) -> Option<(f64, f64)>,
     to_output_pixel: impl Fn(f64, f64) -> (f64, f64),
-) -> TypedBand {
-    let cells = band.to_raster();
+) -> Result<TypedBand> {
+    let cells = band.to_raster()?;
+    let finite_cells = f64_cells(band)?;
     let mut highest: Vec<Option<(usize, f64)>> = vec![None; cols * rows];
     for at in 0..cells.data().len() {
-        let Some(value) = finite_value(band, at) else {
+        let Some(value) = finite_cells.finite_value(at) else {
             continue;
         };
         let (column, row) = (at % cells.width(), at / cells.width());
@@ -596,12 +598,12 @@ pub(crate) fn highest_covered_band(
             *covering = Some((at, value));
         }
     }
-    picked(band, cols, rows, cell_size, |index| {
+    Ok(picked(band, cols, rows, cell_size, |index| {
         let center = || to_input_pixel((index % cols) as f64 + 0.5, (index / cols) as f64 + 0.5);
         highest[index]
             .or_else(|| center_value(&cells, center()?))
             .map(|(at, _)| at)
-    })
+    }))
 }
 
 pub fn resample_to_grid(
@@ -610,7 +612,7 @@ pub fn resample_to_grid(
     cols: usize,
     rows: usize,
     value_kinds: &BandKinds,
-) -> RasterChunk {
+) -> Result<RasterChunk> {
     let out_res_x = bbox.width() / cols as f64;
     let out_res_y = bbox.height() / rows as f64;
     let center = |index: usize| {
@@ -632,13 +634,13 @@ pub fn resample_to_grid(
         .iter()
         .enumerate()
         .map(|(bi, band)| resampled_band(band, value_kinds.band(bi), src, &grid, center))
-        .collect();
-    RasterChunk {
-        bands: RasterBands::new(bands).expect("uniform bands"),
+        .collect::<Result<_>>()?;
+    Ok(RasterChunk {
+        bands: RasterBands::new(bands)?,
         bbox: *bbox,
         resolution: out_res_x,
         crs: src.crs.clone(),
-    }
+    })
 }
 
 pub(crate) struct OutputGrid {
@@ -654,20 +656,33 @@ pub(crate) fn resampled_band(
     chunk: &RasterChunk,
     grid: &OutputGrid,
     point: impl Fn(usize) -> Option<(f64, f64)> + Sync,
-) -> TypedBand {
+) -> Result<TypedBand> {
+    let cells = f64_cells(band)?;
     match value_kind {
-        ValueKind::Categorical => picked(band, grid.cols, grid.rows, grid.cell_size, |index| {
-            let (x, y) = point(index)?;
-            nearest_index(chunk, x, y).filter(|&at| finite_value(band, at).is_some())
-        }),
-        ValueKind::Peak => picked(band, grid.cols, grid.rows, grid.cell_size, |index| {
-            let (x, y) = point(index)?;
-            peak_index(chunk, x, y, grid.cell_size_in_input_crs, |at| {
-                finite_value(band, at)
-            })
-        }),
+        ValueKind::Categorical => Ok(picked(
+            band,
+            grid.cols,
+            grid.rows,
+            grid.cell_size,
+            |index| {
+                let (x, y) = point(index)?;
+                nearest_index(chunk, x, y).filter(|&at| cells.finite_value(at).is_some())
+            },
+        )),
+        ValueKind::Peak => Ok(picked(
+            band,
+            grid.cols,
+            grid.rows,
+            grid.cell_size,
+            |index| {
+                let (x, y) = point(index)?;
+                peak_index(chunk, x, y, grid.cell_size_in_input_crs, |at| {
+                    cells.finite_value(at)
+                })
+            },
+        )),
         ValueKind::Continuous => {
-            let raster = band.to_raster();
+            let raster = band.to_raster()?;
             let values = mapped_in_parallel(
                 grid.cols * grid.rows,
                 || (),
@@ -859,7 +874,7 @@ mod tests {
             || kernel_scale(to_input_pixel, &whole_output),
             to_input_pixel,
         );
-        bands[0].to_raster().data().to_vec()
+        bands.unwrap()[0].to_raster().unwrap().data().to_vec()
     }
 
     #[test]

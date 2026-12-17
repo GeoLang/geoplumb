@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use crate::bands::finite_value;
+use crate::bands::f64_cells;
 use crate::caps::{Dtype, ValueKind};
 use crate::chunk::RasterChunk;
 use crate::elements::ColorRelief;
@@ -44,12 +44,12 @@ fn first_band(chunk: &RasterChunk) -> Result<&TypedBand> {
 }
 
 pub fn png_gray(chunk: &RasterChunk, min: f64, max: f64) -> Result<Vec<u8>> {
-    let band = first_band(chunk)?;
+    let cells = f64_cells(first_band(chunk)?)?;
     let (w, h) = (chunk.width(), chunk.height());
     let mut pixels = Vec::with_capacity(w * h * 2);
     let span = (max - min).max(f64::EPSILON);
     for index in 0..w * h {
-        match finite_value(band, index) {
+        match cells.finite_value(index) {
             None => pixels.extend_from_slice(&[0, 0]),
             Some(v) => {
                 let g = (((v - min) / span).clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -365,7 +365,7 @@ pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<
         Dtype::F64 => chunk
             .bands
             .clone()
-            .into_rasters()
+            .into_rasters()?
             .into_iter()
             .map(TypedBand::F64)
             .collect(),
@@ -391,7 +391,7 @@ pub fn geotiff(chunk: &RasterChunk, palette: Option<&[[u16; 3]]>) -> Result<Vec<
         predictor: Predictor::None,
         striped: false,
         format: dtype.format(),
-        nodata: dtype.integer_nodata(),
+        nodata: dtype.declared_nodata(),
         palette: palette.map(<[[u16; 3]]>::to_vec),
         mask: false,
     };

@@ -29,7 +29,14 @@ fn sieved(sieve: &Sieve, columns: usize, rows: usize, values: Vec<f64>) -> Vec<f
         .unwrap()
         .into_raster()
         .unwrap();
-    output.bands.band(0).unwrap().to_raster().data().to_vec()
+    output
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 fn same_cells(left: &[f64], right: &[f64]) -> bool {

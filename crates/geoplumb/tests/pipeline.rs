@@ -161,7 +161,7 @@ async fn hillshade_is_seam_free_across_chunks() {
     let ground = GroundMetres::of(&Crs::wgs84(), dem_src().extent()).unwrap();
     let reference = gdaldem_hillshade(&patch, ground, CELL, 315.0, 45.0);
 
-    let band = got.bands.band(0).unwrap().to_raster();
+    let band = got.bands.band(0).unwrap().to_raster().unwrap();
     assert_eq!(band.width(), 320);
     assert_eq!(band.height(), 210);
     for r in 0..210 {
@@ -331,7 +331,7 @@ async fn reprojected_tile_matches_source_values() {
     assert_eq!(chunk.width(), geoplumb::tile::TILE_PX);
 
     // center pixel against the analytic elevation at the tile center
-    let band = chunk.bands.band(0).unwrap().to_raster();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
     let center = band.data()[128 * 256 + 128];
     let b = tile.bbox();
     let (cx, cy) = ((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0);

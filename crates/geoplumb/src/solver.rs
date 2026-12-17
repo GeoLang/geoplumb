@@ -18,7 +18,9 @@
 //! re-solving, the rest of the chain on the next round. the solver never knows which
 //! caps field an adapter fixes, the element's constraint declares it
 
-use crate::caps::{Caps, CapsSet, Constraint, FieldMask, conflicting_fields, meet};
+use crate::caps::{
+    Caps, CapsSet, Constraint, FieldMask, conflicting_fields, copy_only_dtype_not_listed, meet,
+};
 use crate::element::{Adapter, Transform};
 use crate::error::{Error, Result};
 use crate::graph::{Graph, Node, NodeId};
@@ -105,6 +107,14 @@ fn try_solve(graph: &Graph) -> Result<Outcome> {
                 ps => {
                     let coupling = constraints[i].coupled_fields();
                     let input_set = constraints[i].input_set();
+                    for &p in ps {
+                        if let Some(copy_only) = copy_only_dtype_not_listed(&links[p], &input_set) {
+                            return Err(Error::CopyOnlyBands {
+                                node: NodeId(i),
+                                format: copy_only.format(),
+                            });
+                        }
+                    }
                     // meet projects only the coupled fields of later inputs
                     for &p in &ps[1..] {
                         if links[p].intersect(&input_set).is_empty() {

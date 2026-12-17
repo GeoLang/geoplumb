@@ -422,7 +422,13 @@ fn classes_of(rule: ClassRule, channels: &[[f32; 4]]) -> geoplumb::Result<Vec<f6
         time: None,
     };
     let classes = ToClasses { rule }.compute(&req, &tensor)?;
-    let band = classes.raster()?.bands.band(0).unwrap().to_raster();
+    let band = classes
+        .raster()?
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap();
     Ok(band.data().to_vec())
 }
 

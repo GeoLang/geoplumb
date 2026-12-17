@@ -71,6 +71,7 @@ async fn values(engine: &Engine, node: NodeId, bbox: Bbox) -> Vec<f64> {
         .band(0)
         .unwrap()
         .to_raster()
+        .unwrap()
         .into_owned();
     band.data()
         .iter()

@@ -55,7 +55,7 @@ fn filled_flow_directions(out: &WindowReq, input: &Chunk) -> Result<RasterChunk>
         .bands
         .band(0)
         .ok_or(Error::Source("empty input chunk".into()))?
-        .to_raster();
+        .to_raster()?;
     let directions = flow_direction(&fill_sinks(&band));
     Ok(RasterChunk {
         bands: RasterBands::from_rasters(vec![directions]).expect("one band"),
@@ -157,7 +157,7 @@ impl Transform for FlowAccumulation {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let directions = filled_flow_directions(out, input)?;
-        let codes = directions.bands.band(0).expect("one band").to_raster();
+        let codes = directions.bands.band(0).expect("one band").to_raster()?;
         let area = contributing_area(&codes, directions.resolution);
         Ok(with_band(directions, area))
     }
@@ -191,7 +191,7 @@ impl Transform for Watershed {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let directions = filled_flow_directions(out, input)?;
-        let basins = watershed(&directions.bands.band(0).expect("one band").to_raster());
+        let basins = watershed(&*directions.bands.band(0).expect("one band").to_raster()?);
         Ok(with_band(directions, basins))
     }
 }
@@ -234,7 +234,7 @@ impl Transform for StreamOrder {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let directions = filled_flow_directions(out, input)?;
-        let codes = directions.bands.band(0).expect("one band").to_raster();
+        let codes = directions.bands.band(0).expect("one band").to_raster()?;
         let area = contributing_area(&codes, directions.resolution);
         let orders = stream_order(&area, &codes, self.threshold);
         Ok(with_band(directions, orders))

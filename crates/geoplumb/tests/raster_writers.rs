@@ -136,7 +136,7 @@ async fn whole_grid(source: &dyn Source) -> RasterChunk {
 }
 
 fn assert_same_cells(read: &TypedBand, written: &TypedBand, what: &str) {
-    let (read, written) = (read.to_raster(), written.to_raster());
+    let (read, written) = (read.to_raster().unwrap(), written.to_raster().unwrap());
     let differing = read
         .data()
         .iter()

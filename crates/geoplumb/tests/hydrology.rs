@@ -53,7 +53,14 @@ fn computed(element: &dyn Transform, dem: Vec<f64>, columns: usize, rows: usize)
         .into_raster()
         .unwrap();
     assert_eq!(output.bbox, bbox);
-    output.bands.band(0).unwrap().to_raster().data().to_vec()
+    output
+        .bands
+        .band(0)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 const PLANE_SIDE: usize = 4;
@@ -378,7 +385,7 @@ async fn a_pull_cuts_its_window_out_of_the_one_region_compute() {
         .unwrap()
         .into_raster()
         .unwrap();
-    let area = pulled.bands.band(0).unwrap().to_raster();
+    let area = pulled.bands.band(0).unwrap().to_raster().unwrap();
     let area = area.data();
     assert_eq!(area.len(), side * side);
     for row in 0..side {

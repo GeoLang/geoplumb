@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use terrano_core::SampleFormat;
+use terrano_core::{Nodata, SampleFormat};
 
 use super::{DecodedFile, cell_count, cell_sides, decoded_sample, leading_integer, typed_band};
+use crate::bands::{decoded_band, with_nodata};
 use crate::caps::Crs;
 use crate::elements::square_grid::served_grid;
+use crate::elements::vrt::nodata_number;
 
 pub(super) fn header_path(path: &Path) -> Option<PathBuf> {
     let added = |extension: &str| {
@@ -104,12 +106,10 @@ fn sample_format(data_type: i64) -> Result<SampleFormat, String> {
         5 => Ok(SampleFormat::F64),
         12 => Ok(SampleFormat::U16),
         13 => Ok(SampleFormat::U32),
-        6 | 9 => Err(format!(
-            "data type {data_type} is complex, which is not read"
-        )),
-        14 | 15 => Err(format!(
-            "data type {data_type} is a 64-bit integer, which is not read"
-        )),
+        6 => Ok(SampleFormat::CF32),
+        9 => Ok(SampleFormat::CF64),
+        14 => Ok(SampleFormat::I64),
+        15 => Ok(SampleFormat::U64),
         other => Err(format!("data type {other} is not an ENVI data type")),
     }
 }
@@ -243,7 +243,9 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
         Some("bip") => Interleave::Bip,
         _ => Interleave::Bsq,
     };
-    let nodata = value("data_ignore_value").map(number).transpose()?;
+    let nodata = value("data_ignore_value")
+        .map(|text| nodata_number(text, "data ignore value", format))
+        .transpose()?;
     let map_info_text = value("map_info")
         .ok_or("the header has no map info, so the image has no georeferencing")?;
     let geotransform = map_info_geotransform(map_info_text)?;
@@ -276,15 +278,30 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFi
     };
     let bands = (0..bands)
         .map(|band| {
-            let values = (0..lines)
+            let cells = (0..lines)
                 .flat_map(|line| (0..samples).map(move |sample| (line, sample)))
                 .map(|(line, sample)| {
                     let at =
                         header_offset + band * band_step + line * line_step + sample * pixel_step;
-                    decoded_sample(&data[at..at + size], format, big_endian)
-                })
-                .collect();
-            typed_band(format, nodata, (samples, lines), cell_size, values)
+                    &data[at..at + size]
+                });
+            if format.fits_f64() {
+                let values = cells
+                    .map(|cell| decoded_sample(cell, format, big_endian))
+                    .collect::<Result<_, _>>()?;
+                let nodata = nodata.and_then(Nodata::f64);
+                return typed_band(format, nodata, (samples, lines), cell_size, values);
+            }
+            let mut stored = Vec::with_capacity(samples * lines * size);
+            cells.for_each(|cell| stored.extend_from_slice(cell));
+            if big_endian {
+                let part_bytes = if format.is_complex() { size / 2 } else { size };
+                stored
+                    .chunks_exact_mut(part_bytes)
+                    .for_each(<[u8]>::reverse);
+            }
+            let band = decoded_band(format, None, &stored, samples, lines, cell_size);
+            Ok(with_nodata(&band, nodata))
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(DecodedFile {

@@ -293,7 +293,7 @@ impl Transform for Texture {
                     values,
                 )
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let full = RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,

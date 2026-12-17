@@ -89,7 +89,14 @@ async fn pull(engine: &Engine, node: NodeId, bbox: Bbox, resolution: f64) -> Ras
 }
 
 fn band(chunk: &RasterChunk, index: usize) -> Vec<f64> {
-    chunk.bands.band(index).unwrap().to_raster().data().to_vec()
+    chunk
+        .bands
+        .band(index)
+        .unwrap()
+        .to_raster()
+        .unwrap()
+        .data()
+        .to_vec()
 }
 
 fn values(chunk: &RasterChunk) -> Vec<f64> {

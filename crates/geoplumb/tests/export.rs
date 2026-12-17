@@ -134,6 +134,7 @@ async fn engine_at(
         grid.rows,
         &BandKinds::from(value_kind),
     )
+    .unwrap()
 }
 
 fn written_level(bytes: &[u8], level: usize) -> BandedRaster {
@@ -199,7 +200,7 @@ async fn the_base_level_is_the_engine_pull_resampled_onto_the_grid() {
     let expected = engine_at(&engine, node, export_grid(), ValueKind::Continuous).await;
     assert_same_pixels(
         &written_level(&bytes, 0).bands()[0],
-        &expected.bands.bands()[0].to_raster(),
+        &expected.bands.bands()[0].to_raster().unwrap(),
         "base level",
     );
 }
@@ -235,7 +236,7 @@ async fn a_plain_geotiff_holds_the_base_level_in_strips_and_in_tiles() {
         for band in 0..2 {
             assert_same_pixels(
                 &written.bands()[band],
-                &expected.bands.bands()[band].to_raster(),
+                &expected.bands.bands()[band].to_raster().unwrap(),
                 &format!("{layout:?} band {band}"),
             );
         }
@@ -297,7 +298,7 @@ async fn every_overview_is_pulled_from_the_engine_at_its_own_resolution() {
         .await;
         assert_same_pixels(
             &written_level(&bytes, level).bands()[0],
-            &expected.bands.bands()[0].to_raster(),
+            &expected.bands.bands()[0].to_raster().unwrap(),
             &format!("level {level}"),
         );
     }
@@ -348,7 +349,7 @@ async fn a_categorical_export_holds_only_codes_at_every_level() {
         .await;
         assert_same_pixels(
             &written.bands()[0],
-            &expected.bands.bands()[0].to_raster(),
+            &expected.bands.bands()[0].to_raster().unwrap(),
             &format!("level {level}"),
         );
     }
@@ -557,7 +558,7 @@ async fn a_grid_off_the_tile_size_keeps_the_pixels_of_its_edge_tiles() {
     let expected = engine_at(&engine, node, corner, ValueKind::Categorical).await;
     assert_same_pixels(
         &written.bands()[0],
-        &expected.bands.bands()[0].to_raster(),
+        &expected.bands.bands()[0].to_raster().unwrap(),
         "corner tile",
     );
 }

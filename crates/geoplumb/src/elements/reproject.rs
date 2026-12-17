@@ -363,7 +363,7 @@ pub(crate) fn warp_to_grid(
         .iter()
         .enumerate()
         .map(|(bi, band)| resampled_band(band, value_kinds.band(bi), input, &grid, source_point))
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(RasterChunk {
         bands: RasterBands::new(bands)?,
         bbox: out.bbox,
@@ -407,7 +407,7 @@ fn warp_by_method(
         res,
         || kernel_scale(to_input_pixel, &scale_window),
         to_input_pixel,
-    );
+    )?;
     Ok(RasterChunk {
         bands: RasterBands::new(bands)?,
         bbox: out.bbox,
@@ -1468,7 +1468,14 @@ mod tests {
             &BandKinds::from(ValueKind::Continuous),
         )
         .unwrap();
-        warped.bands.band(0).unwrap().to_raster().data().to_vec()
+        warped
+            .bands
+            .band(0)
+            .unwrap()
+            .to_raster()
+            .unwrap()
+            .data()
+            .to_vec()
     }
 
     #[test]
@@ -1564,8 +1571,8 @@ mod tests {
             &BandKinds::from(ValueKind::Continuous),
         )
         .unwrap();
-        let pulled = pulled.bands.band(0).unwrap().to_raster();
-        let warped = warped.bands.band(0).unwrap().to_raster();
+        let pulled = pulled.bands.band(0).unwrap().to_raster().unwrap();
+        let warped = warped.bands.band(0).unwrap().to_raster().unwrap();
         assert_eq!(pulled.data().len(), 256 * 256);
         for (index, (got, expected)) in pulled.data().iter().zip(warped.data()).enumerate() {
             assert!(

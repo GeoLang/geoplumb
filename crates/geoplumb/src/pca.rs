@@ -98,7 +98,7 @@ pub async fn principal_components(
     };
     let mut sums: Option<CovarianceSums> = None;
     for_each_tile(engine, node, &window, |tile| {
-        let valid = tile.valid_pixels();
+        let valid = tile.valid_pixels()?;
         for values in valid.values_by_pixel.chunks_exact(tile.bands.band_count()) {
             sums.get_or_insert_with(|| CovarianceSums::new(values))
                 .add(values);
@@ -189,7 +189,7 @@ impl Transform for PrincipalComponents {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?.crop_to(&out.bbox);
         let (columns, rows) = (input.width(), input.height());
-        let valid = input.valid_pixels();
+        let valid = input.valid_pixels()?;
         let component_band = |loadings: &Vec<f64>| {
             let mut component = vec![f64::NAN; columns * rows];
             let pixel_values = valid.values_by_pixel.chunks_exact(self.means.len());
@@ -202,7 +202,7 @@ impl Transform for PrincipalComponents {
                     .sum();
             }
             let component = Raster::from_vec(columns, rows, component, input.resolution, f64::NAN)?;
-            Ok(narrowed_raster(Dtype::F32, &component))
+            narrowed_raster(Dtype::F32, &component)
         };
         let bands = self
             .loadings

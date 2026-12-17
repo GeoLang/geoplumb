@@ -22,6 +22,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 |---|---|
 | `geotiff-read.sh` | `geoplumb info` and `geoplumb run` against GDAL's read of 31 GeoTIFFs `gdal_translate` writes: LZW, striped, multi-band, ZSTD, BigTIFF, JPEG and WebP |
 | `geotiff-matrix.sh` | `geoplumb info` and `geoplumb run` against GDAL's read of 220 GeoTIFFs GDAL 3.13 writes: the default output of 15 GDAL tools in 20 runs and 23 `gdal raster` and `gdal vector` subcommands, every data type, every codec, NBITS, odd tiles and strips, BigTIFF, interleaves, palettes, alpha bands, masks, sparse files, nodata, sidecars, 36 georeferencing variants, overviews and COGs. Files geoplumb refuses by design pass when they fail with the expected error |
+| `wide-bands.sh` | Int64, UInt64, CInt16, CInt32, CFloat32 and CFloat64 bands GDAL 3.13 writes in every layout, their windows, overviews, `--bands` and `--nodata`, and their GeoTIFF, COG, NetCDF, Zarr, VRT, ENVI and HFA files, bit for bit against GDAL, and every op and output that refuses them. Needs `uv` for zarr-python |
 | `cli.sh` | `geoplumb info` against `gdalinfo`, `geoplumb run` to UTM 32N against `gdalwarp -r bilinear -et 0` |
 | `geotiff-write.sh` | `geoplumb run --format gtiff` and a ZSTD COG against `gdal_translate -co` with LZW, deflate, ZSTD, predictors 2 and 3, strips and tiles, both ways |
 | `image-write.sh` | `.png`, `.jpg` and `.webp` outputs against `gdal_translate -of PNG`, `JPEG` and `WEBP` |

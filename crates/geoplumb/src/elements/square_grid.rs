@@ -245,6 +245,7 @@ impl SquareGrid {
     }
 
     fn resampled(&self, req: &WindowReq, stored: &RasterChunk) -> Result<RasterBands> {
+        stored.bands.refuse_resampling_copy_only_cells()?;
         let (first_column, first_row) = self.first_pixel(req);
         let (columns, rows) = window_size(req);
         let cells_per_stored_pixel = stored.resolution;
@@ -281,36 +282,36 @@ impl SquareGrid {
                     );
                 }
             };
-            resampled_bands(
+            let warped = resampled_bands(
                 resampling,
                 std::slice::from_ref(band),
                 (columns, rows),
                 req.resolution,
                 || self.kernel_scale,
                 to_stored_pixel,
-            )
-            .remove(0)
+            )?;
+            Ok(warped.into_iter().next().expect("one band per input band"))
         };
         let bands = stored.bands.bands().iter().enumerate();
         let Some(mask) = stored.bands.mask() else {
             return RasterBands::new(
                 bands
                     .map(|(index, band)| warped(band, self.value_kinds.band(index)))
-                    .collect(),
+                    .collect::<Result<_>>()?,
             );
         };
-        let mask = mask.to_raster();
+        let mask = mask.to_raster()?;
         let unmasked: Vec<Raster> = bands
             .map(|(index, band)| {
-                let raster = band.to_raster();
+                let raster = band.to_raster()?;
                 let values = raster.data().iter().zip(mask.data());
                 let valid_values = values
                     .map(|(&value, &valid)| if valid == 0.0 { f64::NAN } else { value })
                     .collect();
                 let (width, height) = (raster.width(), raster.height());
                 let valid = Raster::from_vec(width, height, valid_values, 1.0, f64::NAN)?;
-                let warped = warped(&TypedBand::F64(valid), self.value_kinds.band(index));
-                Ok(warped.to_raster().into_owned())
+                let warped = warped(&TypedBand::F64(valid), self.value_kinds.band(index))?;
+                Ok(warped.to_raster()?.into_owned())
             })
             .collect::<Result<_>>()?;
         let valid: Vec<bool> = unmasked[0]
@@ -322,7 +323,7 @@ impl SquareGrid {
         let bands = unmasked
             .into_iter()
             .map(|band| narrowed(dtype, columns, rows, req.resolution, band.into_data()))
-            .collect();
+            .collect::<Result<_>>()?;
         RasterBands::with_mask(bands, mask_band(&valid, columns, rows, req.resolution))
     }
 }

@@ -1,12 +1,13 @@
-use terrano_core::{SampleFormat, TypedBand};
+use terrano_core::{Nodata, SampleFormat, TypedBand};
 
-use crate::bands::{RasterBands, saturated};
+use crate::bands::{RasterBands, saturated, with_nodata};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Dtype, FieldMask, RasterCaps,
-    RasterPattern, SetField,
+    RasterPattern, SetField, gdal_type_name,
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Transform;
+use crate::elements::vrt::nodata_number;
 use crate::error::{Error, Result};
 use crate::window::WindowReq;
 
@@ -33,8 +34,11 @@ impl LinearScale {
             )));
         }
         // gdal_translate scales onto the integer type's range, or 0 to 1 for floats
+        let integer_range = output
+            .integer_range()
+            .map(|range| (*range.start() as f64, *range.end() as f64));
         let (destination_min, destination_max) =
-            destination.or(output.integer_range()).unwrap_or((0.0, 1.0));
+            destination.or(integer_range).unwrap_or((0.0, 1.0));
         let multiply = (destination_max - destination_min) / (source_max - source_min);
         Ok(LinearScale {
             multiply,
@@ -43,10 +47,10 @@ impl LinearScale {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutputNodata {
     Source,
-    Value(f64),
+    Value(String),
     Unset,
 }
 
@@ -70,22 +74,22 @@ pub struct Translate {
     band_count: u16,
 }
 
-fn output_nodata(source: Dtype, format: SampleFormat, nodata: OutputNodata) -> Result<Dtype> {
+fn output_nodata(source: Dtype, format: SampleFormat, nodata: &OutputNodata) -> Result<Dtype> {
     let label = match nodata {
         OutputNodata::Unset => None,
-        OutputNodata::Value(_) if format.integer_range().is_none() => {
+        OutputNodata::Value(_) if format.is_float() => {
             return Err(Error::InvalidGraph(format!(
                 "a {} band marks absent cells with NaN and takes no nodata",
                 format.name()
             )));
         }
-        OutputNodata::Value(value) => Some(value),
+        OutputNodata::Value(text) => {
+            Some(nodata_number(text, "nodata", format).map_err(Error::InvalidGraph)?)
+        }
         // gdal_translate drops a source nodata the output type cannot hold
-        OutputNodata::Source => source.integer_nodata().filter(|&value| {
-            format
-                .integer_range()
-                .is_some_and(|(low, high)| (low..=high).contains(&value))
-        }),
+        OutputNodata::Source => source
+            .declared_nodata()
+            .filter(|&value| Dtype::from_format(format, Some(value)).is_ok()),
     };
     Dtype::from_format(format, label)
 }
@@ -126,10 +130,23 @@ impl Translate {
             .map(|(&source, scale)| {
                 let from = input.dtypes.band(source);
                 let format = options.format.unwrap_or(from.format());
+                let copy_only = !(from.fits_f64() && format.fits_f64());
+                if copy_only && (format != from.format() || scale.is_some()) {
+                    return Err(Error::InvalidGraph(format!(
+                        "band {} is {}, and an {} band is only copied, not scaled or converted",
+                        source + 1,
+                        gdal_type_name(from.format()),
+                        gdal_type_name(if from.fits_f64() {
+                            format
+                        } else {
+                            from.format()
+                        })
+                    )));
+                }
                 Ok(BandTranslation {
                     source,
                     scale,
-                    output: output_nodata(from, format, options.nodata)?,
+                    output: output_nodata(from, format, &options.nodata)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -176,10 +193,16 @@ fn is_integer(format: SampleFormat) -> bool {
     format.integer_range().is_some()
 }
 
-pub(crate) fn translated_band(band: &TypedBand, translation: &BandTranslation) -> TypedBand {
+pub(crate) fn translated_band(
+    band: &TypedBand,
+    translation: &BandTranslation,
+) -> Result<TypedBand> {
+    if !band.format().fits_f64() {
+        return Ok(with_nodata(band, translation.output.declared_nodata()));
+    }
     let source = Dtype::of(band).format();
     let output = translation.output.format();
-    let raster = band.to_raster();
+    let raster = band.to_raster()?;
     let precision = match translation.scale {
         // the vrt complex source gdal_translate scales through computes in float64 only for these types
         Some(_)
@@ -195,12 +218,12 @@ pub(crate) fn translated_band(band: &TypedBand, translation: &BandTranslation) -
         None => Precision::Double,
     };
     // gdal_translate leaves absent cells it scales at the output nodata, or zero without one
-    let scaled_absent = match translation.output.integer_nodata() {
+    let scaled_absent = match translation.output.declared_nodata().and_then(Nodata::f64) {
         Some(nodata) => nodata,
         None if is_integer(output) => 0.0,
         None => f64::NAN,
     };
-    let sentinel = band.integer_nodata();
+    let sentinel = band.declared_nodata().and_then(Nodata::f64);
     let values = raster
         .data()
         .iter()
@@ -280,7 +303,7 @@ impl Transform for Translate {
                     .expect("negotiated bands");
                 translated_band(band, translation)
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: input.bbox,
@@ -332,7 +355,8 @@ mod tests {
     fn unscaled_conversion_rounds_half_away_from_zero_and_saturates() {
         let heights = row_f32(&[2.5, -2.5, 0.4, -0.6, 40_000.0, -40_000.0, f32::NAN]);
         let output = Dtype::I16 { nodata: None };
-        let (values, nodata) = i16_values(&translated_band(&heights, &translation(output, None)));
+        let (values, nodata) =
+            i16_values(&translated_band(&heights, &translation(output, None)).unwrap());
         assert_eq!(values, [3, -3, 0, -1, i16::MAX, i16::MIN, 0]);
         assert_eq!(nodata, None);
     }
@@ -340,13 +364,14 @@ mod tests {
     #[test]
     fn unscaled_nodata_cells_keep_their_sentinel_in_integers_and_turn_nan_in_floats() {
         let codes = row_u8(&[255, 7, 0], Some(255));
-        let output = output_nodata(Dtype::of(&codes), SampleFormat::I16, OutputNodata::Source)
+        let output = output_nodata(Dtype::of(&codes), SampleFormat::I16, &OutputNodata::Source)
             .expect("255 is an i16 value");
-        let (values, nodata) = i16_values(&translated_band(&codes, &translation(output, None)));
+        let (values, nodata) =
+            i16_values(&translated_band(&codes, &translation(output, None)).unwrap());
         assert_eq!(values, [255, 7, 0]);
         assert_eq!(nodata, Some(255));
 
-        let floats = translated_band(&codes, &translation(Dtype::F32, None));
+        let floats = translated_band(&codes, &translation(Dtype::F32, None)).unwrap();
         let TypedBand::F32(samples) = floats else {
             panic!("not an f32 band");
         };
@@ -361,7 +386,7 @@ mod tests {
             .expect("a range");
         let output = Dtype::U8 { nodata: Some(80) };
         let (values, nodata) =
-            u8_values(&translated_band(&codes, &translation(output, Some(scale))));
+            u8_values(&translated_band(&codes, &translation(output, Some(scale))).unwrap());
         // 55 scales to exactly 100 and 200 to 422, past the byte range
         assert_eq!(values, [80, 0, 100, 200, 255]);
         assert_eq!(nodata, Some(80));
@@ -382,14 +407,32 @@ mod tests {
         let sentinel = Dtype::I16 {
             nodata: Some(i16::MIN),
         };
-        let dropped = output_nodata(sentinel, SampleFormat::U8, OutputNodata::Source);
+        let dropped = output_nodata(sentinel, SampleFormat::U8, &OutputNodata::Source);
         assert_eq!(dropped.expect("a dtype"), Dtype::U8 { nodata: None });
-        let assigned = output_nodata(sentinel, SampleFormat::U8, OutputNodata::Value(255.0));
+        let assigned = output_nodata(
+            sentinel,
+            SampleFormat::U8,
+            &OutputNodata::Value("255".into()),
+        );
         assert_eq!(assigned.expect("a dtype"), Dtype::U8 { nodata: Some(255) });
-        let unset = output_nodata(sentinel, SampleFormat::I16, OutputNodata::Unset);
+        let unset = output_nodata(sentinel, SampleFormat::I16, &OutputNodata::Unset);
         assert_eq!(unset.expect("a dtype"), Dtype::I16 { nodata: None });
-        assert!(output_nodata(sentinel, SampleFormat::F32, OutputNodata::Value(0.0)).is_err());
-        assert!(output_nodata(sentinel, SampleFormat::U8, OutputNodata::Value(300.0)).is_err());
+        assert!(
+            output_nodata(
+                sentinel,
+                SampleFormat::F32,
+                &OutputNodata::Value("0".into())
+            )
+            .is_err()
+        );
+        assert!(
+            output_nodata(
+                sentinel,
+                SampleFormat::U8,
+                &OutputNodata::Value("300".into())
+            )
+            .is_err()
+        );
     }
 
     #[test]

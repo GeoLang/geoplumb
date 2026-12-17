@@ -263,12 +263,12 @@ impl Transform for FillNodata {
                 let raster = input.crop_to(&raster_window);
                 let cropped = raster.bands.band(0).expect("one band");
                 let filled = gdal_fill_nodata(
-                    &cropped.to_raster(),
+                    &*cropped.to_raster()?,
                     self.maximum_distance,
                     self.smoothing_iterations,
                 );
                 let filled =
-                    narrowed_like(cropped, raster.width(), raster.height(), resolution, filled);
+                    narrowed_like(cropped, raster.width(), raster.height(), resolution, filled)?;
                 let offset = PixelOffset {
                     col: ((raster.bbox.min_x - out.bbox.min_x) / resolution).round() as isize,
                     row: ((out.bbox.max_y - raster.bbox.max_y) / resolution).round() as isize,

@@ -69,7 +69,7 @@ fn interval(start: &str, end: &str) -> TimeInterval {
 }
 
 fn assert_values(chunk: &RasterChunk, expected: &[f64]) {
-    let actual = chunk.bands.bands()[0].to_raster();
+    let actual = chunk.bands.bands()[0].to_raster().unwrap();
     let actual = actual.data();
     assert_eq!(actual.len(), expected.len());
     for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
@@ -781,7 +781,7 @@ async fn cells_wider_than_high_read_on_a_square_grid() {
         time: None,
     };
     let chunk = source.read(&request).await.unwrap().into_raster().unwrap();
-    let band = chunk.bands.bands()[0].to_raster();
+    let band = chunk.bands.bands()[0].to_raster().unwrap();
     let (columns, rows) = (band.width(), band.height());
     assert_eq!((columns, rows), (6, 6));
     for (index, value) in band.data().iter().enumerate() {

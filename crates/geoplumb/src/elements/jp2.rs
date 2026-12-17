@@ -19,7 +19,7 @@ use grokj2k_sys::{
     grk_palette_data, grk_set_msg_handlers, grk_stream_params, grk_swath_buffer, grk_wait_swath,
 };
 use rayon::prelude::*;
-use terrano_core::{CogReader, SampleFormat, TypedBand};
+use terrano_core::{CogReader, Nodata, SampleFormat, TypedBand};
 
 use crate::bands::{RasterBands, Sample};
 use crate::caps::{
@@ -729,7 +729,7 @@ fn internal_georeferencing(codestream: &Codestream) -> std::result::Result<Geore
 fn read_dataset(path: &Path) -> std::result::Result<(Jp2Dataset, Codec), String> {
     let codestream = read_codestream(path)?;
     let format = sample_format(codestream.precision, codestream.signed)?;
-    let pam = read_pam(path, codestream.bands)?;
+    let pam = read_pam(path, codestream.bands, format)?;
     // gdal's PAM georeferencing in the .aux.xml comes before the file's own
     let pam_grid = pam
         .geotransform
@@ -757,7 +757,11 @@ fn read_dataset(path: &Path) -> std::result::Result<(Jp2Dataset, Codec), String>
         rows: codestream.rows,
         format,
         bits: codestream.precision,
-        nodata: pam.nodata,
+        nodata: pam
+            .nodata
+            .into_iter()
+            .map(|nodata| nodata.and_then(Nodata::f64))
+            .collect(),
         crs,
         origin_x: grid.origin_x,
         origin_y: grid.origin_y,
@@ -914,14 +918,20 @@ fn read_typed_batch<T: SwathSample>(
                 let (width, height) = (window.columns.len(), window.rows.len());
                 let nodata = nodata.map(T::saturate);
                 match window_is_output {
-                    true => T::build(width, height, reqs[index].resolution, samples, nodata),
+                    true => Ok(T::build(
+                        width,
+                        height,
+                        reqs[index].resolution,
+                        samples,
+                        nodata,
+                    )),
                     false => sampling.output_band(
                         &T::build(width, height, grid.pixel_width, samples, nodata),
                         value_kinds.band(band),
                     ),
                 }
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Chunk::Raster(RasterChunk {
             bands: RasterBands::new(bands)?,
             bbox: reqs[index].bbox,
