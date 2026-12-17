@@ -4,7 +4,7 @@ use crate::caps::{
     ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
 use terrano_core::{
@@ -109,12 +109,7 @@ impl Transform for FlowDirection {
         projected_dem(&self.crs, ValueKind::Categorical)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         check_crs_and_region("flow direction", &self.crs, &self.region)
     }
 
@@ -148,12 +143,7 @@ impl Transform for FlowAccumulation {
         projected_dem(&self.crs, ValueKind::Peak)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         check_crs_and_region("flow accumulation", &self.crs, &self.region)
     }
 
@@ -187,12 +177,7 @@ impl Transform for Watershed {
         projected_dem(&self.crs, ValueKind::Categorical)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         check_crs_and_region("watershed", &self.crs, &self.region)
     }
 
@@ -229,12 +214,7 @@ impl Transform for StreamOrder {
         projected_dem(&self.crs, ValueKind::Categorical)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         if !(self.threshold.is_finite() && self.threshold > 0.0) {
             return Err(Error::InvalidGraph(format!(
                 "stream order needs a positive threshold area, got {}",

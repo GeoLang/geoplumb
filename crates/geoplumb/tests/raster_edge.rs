@@ -1,12 +1,13 @@
-use geoplumb::caps::ValueKind;
+use geoplumb::caps::{Constraint, ValueKind};
 use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, Focal, FocalOp, GridResampling, Hillshade, MeanShift,
     Mosaic, Polygonize, Reproject, RuggednessAlgorithm, Slope, TerrainIndex, TerrainIndexBand,
     Texture,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
+use geoplumb::window::GridSpec;
 use geoplumb::zonal::window_statistics;
-use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, Transform, WindowReq};
+use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, WindowReq};
 use terrano_core::{BinaryOp, CogParams, Raster, SampleFormat, write_cog};
 
 const SIDE: usize = 40;
@@ -263,4 +264,81 @@ async fn window_statistics_count_only_the_cells_of_a_byte_raster() {
         .map(|index| f64::from(pattern(index % SIDE, index / SIDE)))
         .sum();
     assert_eq!(statistics.sum, expected);
+}
+
+struct ReadsPastItsExtent {
+    floats: CogSrc<&'static [u8]>,
+    extent: Bbox,
+}
+
+impl Source for ReadsPastItsExtent {
+    fn constraint(&self) -> Constraint {
+        self.floats.constraint()
+    }
+
+    fn identity(&self) -> String {
+        "ReadsPastItsExtent".into()
+    }
+
+    fn grid(&self) -> GridSpec {
+        self.floats.grid()
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.extent)
+    }
+
+    fn data_bounds(&self) -> Option<Bbox> {
+        None
+    }
+
+    fn read<'a>(
+        &'a self,
+        request: &'a WindowReq,
+    ) -> futures::future::BoxFuture<'a, geoplumb::Result<Chunk>> {
+        self.floats.read(request)
+    }
+}
+
+#[tokio::test]
+async fn ops_keep_the_data_a_source_has_past_its_extent() {
+    let floats = || source(SampleFormat::F32, 0, SIDE, pattern, ValueKind::Continuous);
+    let quarter = Bbox::new(WEST, NORTH - 10.0 * CELL, WEST + 10.0 * CELL, NORTH);
+    type Build = fn(&mut Graph, NodeId) -> NodeId;
+    let graphs: [(&str, Build); 5] = [
+        ("focal", |graph, input| {
+            graph.add_transform(input, Box::new(Focal::new(FocalOp::Mean, 2)))
+        }),
+        ("hillshade", |graph, input| {
+            graph.add_transform(input, Box::new(Hillshade::new(315.0, 45.0)))
+        }),
+        ("reproject", |graph, input| {
+            let shifted = Reproject::onto_grid(utm_32n(), WEST + 3.0, NORTH - 3.0, CELL, None);
+            graph.add_transform(input, Box::new(shifted))
+        }),
+        ("slope of a reproject", |graph, input| {
+            let shifted = Reproject::onto_grid(utm_32n(), WEST + 3.0, NORTH - 3.0, CELL, None);
+            let reprojected = graph.add_transform(input, Box::new(shifted));
+            graph.add_transform(reprojected, Box::new(Slope::default()))
+        }),
+        ("combine", |graph, input| {
+            graph.add_fanin(&[input, input], Box::new(Combine::new(BinaryOp::Add)))
+        }),
+    ];
+    for (name, build) in graphs {
+        let pulled = async |source: Box<dyn Source>| {
+            let mut graph = Graph::new();
+            let input = graph.add_source(source);
+            let node = build(&mut graph, input);
+            let engine = Engine::new(graph, 64 << 20).unwrap();
+            values(&engine, node, extent()).await
+        };
+        let past_extent = pulled(Box::new(ReadsPastItsExtent {
+            floats: floats(),
+            extent: quarter,
+        }))
+        .await;
+        let whole = pulled(Box::new(floats())).await;
+        assert_same(&past_extent, &whole, 0.0, name);
+    }
 }

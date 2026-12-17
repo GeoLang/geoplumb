@@ -1,7 +1,7 @@
 use crate::bands::{RasterBands, narrowed_like};
 use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::elements::hydrology::check_region;
 use crate::elements::raster_vector::one_band;
 use crate::error::{Error, Result};
@@ -183,20 +183,20 @@ pub(crate) fn check_integer_band(element: &str, input: &Caps) -> Result<()> {
 pub(crate) fn region_within_input_extent(
     element: &str,
     region: Option<Bbox>,
-    input_extent: Option<Bbox>,
+    area: InputArea,
 ) -> Result<Bbox> {
     if let Some(region) = &region {
         check_region(element, region)?;
     }
-    match (region, input_extent) {
-        (Some(region), Some(extent)) => region.intersection(&extent).ok_or_else(|| {
+    match (region, area.data_bounds, area.extent) {
+        (Some(region), Some(bounds), _) => region.intersection(&bounds).ok_or_else(|| {
             Error::InvalidGraph(format!(
-                "{element} region {region:?} does not overlap its input's extent {extent:?}"
+                "{element} region {region:?} does not overlap its input's extent {bounds:?}"
             ))
         }),
-        (Some(region), None) => Ok(region),
-        (None, Some(extent)) => Ok(extent),
-        (None, None) => Err(Error::InvalidGraph(format!(
+        (Some(region), None, _) => Ok(region),
+        (None, _, Some(extent)) => Ok(extent),
+        (None, _, None) => Err(Error::InvalidGraph(format!(
             "{element} without a region runs over its whole input, which has no extent"
         ))),
     }
@@ -230,18 +230,9 @@ impl Transform for Sieve {
         Constraint::Identity(one_band(ValueKind::Categorical))
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         check_integer_band("sieve", input)?;
-        self.region = Some(region_within_input_extent(
-            "sieve",
-            self.region,
-            input_extent,
-        )?);
+        self.region = Some(region_within_input_extent("sieve", self.region, area)?);
         Ok(())
     }
 

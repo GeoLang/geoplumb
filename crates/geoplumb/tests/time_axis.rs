@@ -15,7 +15,9 @@ use geoplumb::element::{Source, Transform};
 use geoplumb::elements::stac::{format_rfc3339, parse_rfc3339};
 use geoplumb::elements::{Hillshade, Reproject, TimeStack, ToRaster};
 use geoplumb::window::GridSpec;
-use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, RasterChunk, TimeInterval, WindowReq};
+use geoplumb::{
+    Bbox, Chunk, Crs, Engine, Graph, InputArea, NodeId, RasterChunk, TimeInterval, WindowReq,
+};
 use terrano_core::Raster;
 
 const CELL: f64 = 0.001;
@@ -315,7 +317,7 @@ fn halo_and_reproject_plans_carry_the_pull_time() {
     reproject
         .configure(
             &raster_caps(Crs::wgs84()),
-            None,
+            InputArea::default(),
             &raster_caps(Crs::web_mercator()),
         )
         .unwrap();

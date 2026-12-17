@@ -8,7 +8,7 @@
 use crate::bands::RasterBands;
 use crate::caps::{Caps, CapsSet, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::Result;
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use terrano_core::{FocalStat, Neighborhood, focal_stats};
@@ -39,7 +39,7 @@ impl From<FocalOp> for FocalStat {
 pub struct Focal {
     pub op: FocalOp,
     pub radius: u32,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl Focal {
@@ -47,7 +47,7 @@ impl Focal {
         Focal {
             op,
             radius,
-            input_extent: None,
+            data_bounds: None,
         }
     }
 
@@ -69,13 +69,8 @@ impl Transform for Focal {
         )
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
-        self.input_extent = input_extent;
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -92,7 +87,7 @@ impl Transform for Focal {
         let bands = (0..input.bands.band_count())
             .map(|band| {
                 Ok(focal_stats(
-                    &*input.band_within(band, self.input_extent)?,
+                    &*input.band_within(band, self.data_bounds)?,
                     self.radius as usize,
                     Neighborhood::Square,
                     self.op.into(),

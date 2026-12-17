@@ -1,6 +1,8 @@
 use geoplumb::caps::{BandDtypes, BandKinds, Dtype, RasterCaps, ResRange, ValueKind};
 use geoplumb::elements::{DistanceUnits, Proximity, ProximityOptions};
-use geoplumb::{Bbox, Caps, Chunk, Crs, Error, RasterBands, RasterChunk, Transform, WindowReq};
+use geoplumb::{
+    Bbox, Caps, Chunk, Crs, Error, InputArea, RasterBands, RasterChunk, Transform, WindowReq,
+};
 use terrano_core::{SampleGrid, TypedBand};
 
 fn gdal_defaults() -> ProximityOptions {
@@ -153,7 +155,14 @@ fn caps(dtype: Dtype) -> Caps {
 fn configured(region: Option<Bbox>, dtype: Dtype) -> Result<Proximity, Error> {
     let mut proximity = Proximity::new(gdal_defaults(), region);
     let extent = Bbox::new(0.0, 0.0, 10.0, 10.0);
-    proximity.configure(&caps(dtype), Some(extent), &caps(Dtype::F32))?;
+    proximity.configure(
+        &caps(dtype),
+        InputArea {
+            extent: Some(extent),
+            data_bounds: Some(extent),
+        },
+        &caps(Dtype::F32),
+    )?;
     Ok(proximity)
 }
 

@@ -222,7 +222,7 @@ impl Fanin for Pansharpen {
             )));
         }
         let (Some(panchromatic_extent), Some(multispectral_extent)) =
-            (panchromatic.extent, multispectral.extent)
+            (panchromatic.area.extent, multispectral.area.extent)
         else {
             return Err(invalid("both inputs need an extent".into()));
         };
@@ -240,7 +240,7 @@ impl Fanin for Pansharpen {
     }
 
     fn output_extent(&self, inputs: &[FaninInput]) -> Option<Bbox> {
-        inputs[0].extent
+        inputs[0].area.extent
     }
 
     fn plan(&self, out: &WindowReq, k: usize) -> WindowReq {

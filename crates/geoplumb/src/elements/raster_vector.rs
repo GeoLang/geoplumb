@@ -5,7 +5,7 @@ use crate::caps::{
     ValueKind, VectorPattern,
 };
 use crate::chunk::{Chunk, VectorChunk, VectorFeature, clip_geometry};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use serde_json::Value;
@@ -87,7 +87,7 @@ impl TileAxis {
 pub struct Contours {
     interval: f64,
     base: f64,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl Contours {
@@ -95,7 +95,7 @@ impl Contours {
         Contours {
             interval,
             base,
-            input_extent: None,
+            data_bounds: None,
         }
     }
 }
@@ -109,12 +109,7 @@ impl Transform for Contours {
         raster_to_features(ValueKind::Continuous)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         if !(self.interval.is_finite() && self.interval > 0.0) {
             return Err(Error::InvalidGraph(format!(
                 "contours need a positive interval, got {}",
@@ -127,7 +122,7 @@ impl Transform for Contours {
                 self.base
             )));
         }
-        self.input_extent = input_extent;
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -141,7 +136,7 @@ impl Transform for Contours {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let band = input.band_within(0, self.input_extent)?;
+        let band = input.band_within(0, self.data_bounds)?;
         let (x_axis, y_axis) = (TileAxis::x(out), TileAxis::y(out));
         let halo_columns = ((out.bbox.min_x - input.bbox.min_x) / out.resolution).round() as i64;
         let halo_rows = ((input.bbox.max_y - out.bbox.max_y) / out.resolution).round() as i64;
@@ -198,7 +193,7 @@ fn class_code(value: f64) -> Result<i64> {
 
 #[derive(Default)]
 pub struct Polygonize {
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl Transform for Polygonize {
@@ -210,13 +205,8 @@ impl Transform for Polygonize {
         raster_to_features(ValueKind::Categorical)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
-        self.input_extent = input_extent;
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -226,7 +216,7 @@ impl Transform for Polygonize {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?.crop_to(&out.bbox);
-        let band = input.band_within(0, self.input_extent)?;
+        let band = input.band_within(0, self.data_bounds)?;
         let (x_axis, y_axis) = (TileAxis::x(out), TileAxis::y(out));
         let mut cells = band.into_owned();
         cells.cell_size = 1.0;

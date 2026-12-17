@@ -76,6 +76,12 @@ pub trait BatchSource: Send + Sync {
     fn advise_read(&self, window: Option<&WindowReq>);
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InputArea {
+    pub extent: Option<Bbox>,
+    pub data_bounds: Option<Bbox>,
+}
+
 pub trait Transform: Send + Sync {
     fn constraint(&self) -> Constraint;
 
@@ -83,8 +89,8 @@ pub trait Transform: Send + Sync {
     fn identity(&self) -> String;
 
     /// called once after the solve with the fixated link caps
-    fn configure(&mut self, input: &Caps, input_extent: Option<Bbox>, output: &Caps) -> Result<()> {
-        let _ = (input, input_extent, output);
+    fn configure(&mut self, input: &Caps, area: InputArea, output: &Caps) -> Result<()> {
+        let _ = (input, area, output);
         Ok(())
     }
 
@@ -129,7 +135,7 @@ pub trait Transform: Send + Sync {
 pub struct FaninInput {
     pub caps: Caps,
     pub grid: GridSpec,
-    pub extent: Option<Bbox>,
+    pub area: InputArea,
 }
 
 pub trait Fanin: Send + Sync {
@@ -160,7 +166,7 @@ pub trait Fanin: Send + Sync {
     fn output_extent(&self, inputs: &[FaninInput]) -> Option<Bbox> {
         inputs
             .iter()
-            .map(|input| input.extent)
+            .map(|input| input.area.extent)
             .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(&b)))
             .flatten()
     }

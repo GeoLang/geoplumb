@@ -73,7 +73,7 @@ pub async fn render_tile_at(
             },
         )
         .await?;
-    let raster = pulled.raster()?.cropped_to_extent(engine.extent(node));
+    let raster = pulled.raster()?.cropped_to_extent(engine.data_bounds(node));
     let value_kinds = &engine.caps(node).raster().value_kinds;
     Ok(resample_to_grid(
         &raster,

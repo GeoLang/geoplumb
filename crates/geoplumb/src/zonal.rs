@@ -269,7 +269,7 @@ pub(crate) async fn for_each_tile(
                 },
             )
             .await?;
-        let tile = chunk.raster()?.cropped_to_extent(engine.extent(node));
+        let tile = chunk.raster()?.cropped_to_extent(engine.data_bounds(node));
         if tile.width() > 0 && tile.height() > 0 {
             per_tile(&tile)?;
         }

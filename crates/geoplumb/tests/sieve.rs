@@ -1,6 +1,8 @@
 use geoplumb::caps::{BandDtypes, BandKinds, Dtype, RasterCaps, ResRange, ValueKind};
 use geoplumb::elements::{Connectedness, Sieve};
-use geoplumb::{Bbox, Caps, Chunk, Crs, Error, RasterBands, RasterChunk, Transform, WindowReq};
+use geoplumb::{
+    Bbox, Caps, Chunk, Crs, Error, InputArea, RasterBands, RasterChunk, Transform, WindowReq,
+};
 use terrano_core::Raster;
 
 const CELL: f64 = 1.0;
@@ -132,7 +134,14 @@ fn caps(dtype: Dtype) -> Caps {
 fn configured(region: Option<Bbox>, dtype: Dtype) -> Result<Sieve, Error> {
     let mut sieve = Sieve::new(2, Connectedness::Four, region);
     let extent = Bbox::new(0.0, 0.0, 10.0, 10.0);
-    sieve.configure(&caps(dtype), Some(extent), &caps(dtype))?;
+    sieve.configure(
+        &caps(dtype),
+        InputArea {
+            extent: Some(extent),
+            data_bounds: Some(extent),
+        },
+        &caps(dtype),
+    )?;
     Ok(sieve)
 }
 

@@ -227,7 +227,7 @@ async fn exact_bands(
         .map_err(|e| e.to_string())?;
     let raster = pulled.raster().map_err(|e| e.to_string())?;
     let exact = resample_to_grid(
-        &raster.cropped_to_extent(layer.engine.extent(layer.node)),
+        &raster.cropped_to_extent(layer.engine.data_bounds(layer.node)),
         &bbox,
         grid.cols,
         grid.rows,

@@ -38,7 +38,7 @@ pub mod zonal;
 pub use bands::RasterBands;
 pub use caps::{Caps, CapsSet, Constraint, Crs};
 pub use chunk::{Chunk, PointChunk, RasterChunk, TensorChunk, VectorChunk, VectorFeature};
-pub use element::{Adapter, Fanin, Source, Transform};
+pub use element::{Adapter, Fanin, InputArea, Source, Transform};
 pub use engine::{Engine, Invalidation, materialize};
 pub use error::{Error, Result};
 pub use graph::{Graph, NodeId};

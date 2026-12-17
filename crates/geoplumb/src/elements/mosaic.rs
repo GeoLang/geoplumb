@@ -12,7 +12,7 @@ use terrano_core::{Raster, TypedBand};
 #[derive(Default)]
 pub struct Mosaic {
     value_kinds: Option<BandKinds>,
-    input_extents: Vec<Option<Bbox>>,
+    input_data_bounds: Vec<Option<Bbox>>,
 }
 
 impl Fanin for Mosaic {
@@ -25,7 +25,7 @@ impl Fanin for Mosaic {
     }
 
     fn configure(&mut self, inputs: &[FaninInput], output: &Caps) -> Result<()> {
-        self.input_extents = inputs.iter().map(|input| input.extent).collect();
+        self.input_data_bounds = inputs.iter().map(|input| input.area.data_bounds).collect();
         self.value_kinds = Some(output.raster().value_kinds.clone());
         Ok(())
     }
@@ -33,8 +33,8 @@ impl Fanin for Mosaic {
     fn compute(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
         let inputs: Vec<Cow<'_, RasterChunk>> = inputs
             .iter()
-            .zip(&self.input_extents)
-            .map(|(input, extent)| Ok(input.raster()?.cropped_to_extent(*extent)))
+            .zip(&self.input_data_bounds)
+            .map(|(input, data_bounds)| Ok(input.raster()?.cropped_to_extent(*data_bounds)))
             .collect::<Result<_>>()?;
         let value_kinds = self.value_kinds.as_ref().expect("configured");
         let res = out.resolution;

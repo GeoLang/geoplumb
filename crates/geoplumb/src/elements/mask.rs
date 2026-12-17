@@ -6,9 +6,9 @@
 use crate::bands::{RasterBands, finite_value, masked};
 use crate::caps::{Caps, CapsPattern, CapsSet, Constraint, RasterPattern, SetField};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
-use crate::window::{Bbox, WindowReq};
+use crate::window::WindowReq;
 use terrano_core::TypedBand;
 
 pub struct QualityMask {
@@ -55,12 +55,7 @@ impl Transform for QualityMask {
         })))
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         let input = input.raster();
         for band in 0..usize::from(input.bands) {
             let dtype = input.dtypes.band(band);

@@ -11,7 +11,7 @@ use geoplumb::elements::{
     Expression, RasterSrc, Reproject, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
     WhereClause,
 };
-use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Graph, VectorChunk, WindowReq};
+use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Graph, InputArea, VectorChunk, WindowReq};
 use projicio_core::Coord3d;
 use serde_json::json;
 use std::collections::HashMap;
@@ -1035,7 +1035,11 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
         })
     };
     element
-        .configure(&caps(Crs::wgs84()), None, &caps(Crs::web_mercator()))
+        .configure(
+            &caps(Crs::wgs84()),
+            InputArea::default(),
+            &caps(Crs::web_mercator()),
+        )
         .unwrap();
 
     let fwd = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();

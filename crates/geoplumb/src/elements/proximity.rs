@@ -1,7 +1,7 @@
 use crate::bands::{RasterBands, narrowed};
 use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::elements::sieve::{check_integer_band, region_within_input_extent};
 use crate::elements::terrain::single_band;
 use crate::error::{Error, Result};
@@ -179,12 +179,7 @@ impl Transform for Proximity {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F32)
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         check_integer_band("proximity", input)?;
         if let Some(distance) = self.options.maximum_distance
             && !(distance.is_finite() && distance > 0.0)
@@ -193,11 +188,7 @@ impl Transform for Proximity {
                 "proximity needs a positive maximum distance, got {distance}"
             )));
         }
-        self.region = Some(region_within_input_extent(
-            "proximity",
-            self.region,
-            input_extent,
-        )?);
+        self.region = Some(region_within_input_extent("proximity", self.region, area)?);
         Ok(())
     }
 

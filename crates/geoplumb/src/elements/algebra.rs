@@ -151,7 +151,7 @@ impl Transform for MapAlgebra {
 
 struct CombineInput {
     value_kinds: BandKinds,
-    extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 pub struct Combine {
@@ -195,15 +195,15 @@ impl Fanin for Combine {
         };
         self.inputs = Some([first, second].map(|input| CombineInput {
             value_kinds: input.caps.raster().value_kinds.clone(),
-            extent: input.extent,
+            data_bounds: input.area.data_bounds,
         }));
         Ok(())
     }
 
     fn compute(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
         let [first, second] = self.inputs.as_ref().expect("configured");
-        let first_chunk = inputs[0].raster()?.cropped_to_extent(first.extent);
-        let second_chunk = inputs[1].raster()?.cropped_to_extent(second.extent);
+        let first_chunk = inputs[0].raster()?.cropped_to_extent(first.data_bounds);
+        let second_chunk = inputs[1].raster()?.cropped_to_extent(second.data_bounds);
         let res = out.resolution;
         let cols = (out.bbox.width() / res).round() as usize;
         let rows = (out.bbox.height() / res).round() as usize;

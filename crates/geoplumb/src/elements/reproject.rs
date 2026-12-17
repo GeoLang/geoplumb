@@ -6,7 +6,7 @@ use crate::caps::{
     VectorPattern,
 };
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::resample::{
     OutputGrid, Resampling, ScaleWindow, kernel_scale, resampled_band, resampled_bands,
@@ -35,7 +35,7 @@ pub struct GridResampling {
 
 struct ConfiguredReprojection {
     from: Crs,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
     kind: ReprojectedKind,
     forward: projicio_core::Transform,
     inverse: projicio_core::Transform,
@@ -381,7 +381,7 @@ impl Transform for Reproject {
         reproject_constraint(SetField::one(self.to.clone()))
     }
 
-    fn configure(&mut self, input: &Caps, input_extent: Option<Bbox>, output: &Caps) -> Result<()> {
+    fn configure(&mut self, input: &Caps, area: InputArea, output: &Caps) -> Result<()> {
         let from = input.crs();
         let to = output.crs();
         let kind = match input {
@@ -407,7 +407,7 @@ impl Transform for Reproject {
         };
         self.configured = Some(ConfiguredReprojection {
             from: from.clone(),
-            input_extent,
+            data_bounds: area.data_bounds,
             kind,
             forward: mk(from, to)?,
             inverse: mk(to, from)?,
@@ -520,14 +520,14 @@ impl Transform for Reproject {
         match &configured.kind {
             ReprojectedKind::Raster { value_kinds } => match self.resampling {
                 None => warp_to_grid(
-                    &input.raster()?.cropped_to_extent(configured.input_extent),
+                    &input.raster()?.cropped_to_extent(configured.data_bounds),
                     out,
                     &configured.inverse,
                     &self.to,
                     value_kinds,
                 ),
                 Some(resampling) => warp_by_method(
-                    &input.raster()?.cropped_to_extent(configured.input_extent),
+                    &input.raster()?.cropped_to_extent(configured.data_bounds),
                     out,
                     &configured.inverse,
                     &self.to,
@@ -1173,7 +1173,9 @@ mod tests {
             })
         };
         let mut reproject = Reproject::new(to.clone());
-        reproject.configure(&caps(from), None, &caps(to)).unwrap();
+        reproject
+            .configure(&caps(from), InputArea::default(), &caps(to))
+            .unwrap();
         reproject
     }
 
@@ -1241,7 +1243,7 @@ mod tests {
         };
         let mut reproject = Reproject::new(to.clone());
         reproject
-            .configure(&caps(Crs::wgs84()), None, &caps(to))
+            .configure(&caps(Crs::wgs84()), InputArea::default(), &caps(to))
             .unwrap();
         // a 3600 by 1800 pixel globe, as gdal_create -a_ullr -180 90 180 -90 makes it
         let input = GridSpec {

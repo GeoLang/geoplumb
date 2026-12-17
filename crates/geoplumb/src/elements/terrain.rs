@@ -7,7 +7,7 @@ use crate::caps::{
     Caps, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, SetField, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use projicio_core::iso19111;
@@ -40,7 +40,7 @@ pub struct Hillshade {
     pub azimuth: f64,
     pub altitude: f64,
     ground_metres: Option<GroundMetres>,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,7 +55,7 @@ impl Hillshade {
             azimuth,
             altitude,
             ground_metres: None,
-            input_extent: None,
+            data_bounds: None,
         }
     }
 }
@@ -205,17 +205,12 @@ impl Transform for Hillshade {
         )
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         let Caps::Raster(raster) = input else {
             return Err(Error::Kind("raster"));
         };
-        self.ground_metres = Some(GroundMetres::of(&raster.crs, input_extent)?);
-        self.input_extent = input_extent;
+        self.ground_metres = Some(GroundMetres::of(&raster.crs, area.extent)?);
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -232,7 +227,7 @@ impl Transform for Hillshade {
         let ground = self
             .ground_metres
             .expect("the engine configures every transform before it computes");
-        let dem = input.band_within(0, self.input_extent)?;
+        let dem = input.band_within(0, self.data_bounds)?;
         let shade = gdaldem_hillshade(&dem, ground, input.resolution, self.azimuth, self.altitude);
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, shade)?;
         crop(
@@ -291,7 +286,7 @@ fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64) -> Raster 
 #[derive(Default)]
 pub struct Slope {
     ground_metres: Option<GroundMetres>,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl Transform for Slope {
@@ -303,17 +298,12 @@ impl Transform for Slope {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         let Caps::Raster(raster) = input else {
             return Err(Error::Kind("raster"));
         };
-        self.ground_metres = Some(GroundMetres::of(&raster.crs, input_extent)?);
-        self.input_extent = input_extent;
+        self.ground_metres = Some(GroundMetres::of(&raster.crs, area.extent)?);
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -331,7 +321,7 @@ impl Transform for Slope {
             .ground_metres
             .expect("the engine configures every transform before it computes");
         let sloped = gdaldem_slope(
-            &*input.band_within(0, self.input_extent)?,
+            &*input.band_within(0, self.data_bounds)?,
             ground,
             input.resolution,
         );
@@ -369,7 +359,7 @@ pub fn gdaldem_aspect(dem: &Raster) -> Raster {
 /// comes out nodata rather than pointing north
 #[derive(Default)]
 pub struct Aspect {
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl Transform for Aspect {
@@ -381,13 +371,8 @@ impl Transform for Aspect {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F64)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
-        self.input_extent = input_extent;
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -401,7 +386,7 @@ impl Transform for Aspect {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let faced = gdaldem_aspect(&*input.band_within(0, self.input_extent)?);
+        let faced = gdaldem_aspect(&*input.band_within(0, self.data_bounds)?);
         crop(TypedBand::F64(faced), input, out)
     }
 }
@@ -457,14 +442,14 @@ impl TerrainIndex {
 
 pub struct TerrainIndexBand {
     index: TerrainIndex,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl TerrainIndexBand {
     pub fn new(index: TerrainIndex) -> TerrainIndexBand {
         TerrainIndexBand {
             index,
-            input_extent: None,
+            data_bounds: None,
         }
     }
 }
@@ -478,13 +463,8 @@ impl Transform for TerrainIndexBand {
         Constraint::pinned_value_kind_and_dtype(single_band(), ValueKind::Continuous, Dtype::F32)
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
-        self.input_extent = input_extent;
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -498,7 +478,7 @@ impl Transform for TerrainIndexBand {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let dem = input.band_within(0, self.input_extent)?;
+        let dem = input.band_within(0, self.data_bounds)?;
         let values = map_neighborhoods(&dem, f32::NAN, |cells| self.index.of(cells));
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, values)?;
         crop(TypedBand::F32(samples), input, out)

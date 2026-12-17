@@ -1,7 +1,8 @@
 use geoplumb::caps::{BandDtypes, BandKinds, Dtype, RasterCaps, ResRange, ValueKind};
 use geoplumb::elements::{FillNodata, RasterSrc};
 use geoplumb::{
-    Bbox, Caps, Chunk, Crs, Engine, Error, Graph, RasterBands, RasterChunk, Transform, WindowReq,
+    Bbox, Caps, Chunk, Crs, Engine, Error, Graph, InputArea, RasterBands, RasterChunk, Transform,
+    WindowReq,
 };
 use terrano_core::{BandedRaster, Raster};
 
@@ -150,8 +151,9 @@ fn an_integer_band_is_refused() {
             masked: false,
         })
     };
-    let configured =
-        |dtype: Dtype| FillNodata::new(8.0, 0).configure(&caps(dtype), None, &caps(dtype));
+    let configured = |dtype: Dtype| {
+        FillNodata::new(8.0, 0).configure(&caps(dtype), InputArea::default(), &caps(dtype))
+    };
     let heights = Dtype::I16 {
         nodata: Some(-9999),
     };

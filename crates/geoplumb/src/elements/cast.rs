@@ -3,9 +3,9 @@ use crate::caps::{
     BandDtypes, Caps, CapsPattern, CapsSet, Constraint, Dtype, FieldMask, RasterPattern, SetField,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::{Adapter, Transform};
+use crate::element::{Adapter, InputArea, Transform};
 use crate::error::{Error, Result};
-use crate::window::{Bbox, WindowReq};
+use crate::window::WindowReq;
 use terrano_core::{Raster, TypedBand};
 
 pub struct Cast {
@@ -68,12 +68,7 @@ impl Transform for Cast {
         cast_constraint(SetField::one(self.to.clone()))
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         let input = input.raster();
         for band in 0..usize::from(input.bands) {
             let (from, to) = (input.dtypes.band(band), self.to.band(band));

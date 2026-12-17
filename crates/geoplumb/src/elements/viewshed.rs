@@ -1,7 +1,7 @@
 use crate::bands::{RasterBands, narrowed_raster};
 use crate::caps::{BandKinds, Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::elements::raster_vector::one_band;
 use crate::error::{Error, Result};
 use crate::resample::resample_to_grid;
@@ -34,12 +34,7 @@ impl Transform for Viewshed {
         )
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         let observer = [self.observer_x, self.observer_y, self.observer_height];
         if !observer.iter().all(|v| v.is_finite()) {
             return Err(Error::InvalidGraph(format!(

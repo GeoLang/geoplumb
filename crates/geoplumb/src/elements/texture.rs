@@ -4,7 +4,7 @@ use crate::caps::{
     SetField, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::elements::terrain::single_band;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
@@ -22,7 +22,7 @@ pub struct Texture {
     radius: u32,
     offset: [i32; 2],
     count_logarithms: Vec<i64>,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl Texture {
@@ -58,7 +58,7 @@ impl Texture {
             radius,
             offset,
             count_logarithms,
-            input_extent: None,
+            data_bounds: None,
         })
     }
 
@@ -265,13 +265,8 @@ impl Transform for Texture {
         }
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
-        self.input_extent = input_extent;
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -285,7 +280,7 @@ impl Transform for Texture {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let band = input.band_within(0, self.input_extent)?;
+        let band = input.band_within(0, self.data_bounds)?;
         let bands = self
             .features(&self.cell_bins(&band), band.width())
             .into_iter()

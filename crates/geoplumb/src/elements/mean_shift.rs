@@ -1,7 +1,7 @@
 use crate::bands::{RasterBands, narrowed};
 use crate::caps::{Caps, CapsSet, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 
@@ -13,7 +13,7 @@ const MAX_ITERATIONS: u32 = 100;
 pub struct MeanShift {
     pub(crate) radius: u32,
     range: f64,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 pub(crate) struct BandValues {
@@ -76,7 +76,7 @@ impl MeanShift {
         Ok(MeanShift {
             radius,
             range,
-            input_extent: None,
+            data_bounds: None,
         })
     }
 
@@ -224,13 +224,8 @@ impl Transform for MeanShift {
         )
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
-        self.input_extent = input_extent;
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -244,7 +239,7 @@ impl Transform for MeanShift {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let image = BandValues::new(input, self.input_extent)?;
+        let image = BandValues::new(input, self.data_bounds)?;
         let cells = |length: f64| (length / out.resolution).round() as usize;
         let first_column = cells(out.bbox.min_x - input.bbox.min_x);
         let first_row = cells(input.bbox.max_y - out.bbox.max_y);

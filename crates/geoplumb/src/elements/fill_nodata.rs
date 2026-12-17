@@ -1,7 +1,7 @@
 use crate::bands::{PixelOffset, RasterBands, mosaicked, narrowed_like, picked};
 use crate::caps::{Caps, Constraint, Dtype, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Transform;
+use crate::element::{InputArea, Transform};
 use crate::elements::raster_vector::one_band;
 use crate::engine::align_outward;
 use crate::error::{Error, Result};
@@ -182,7 +182,7 @@ fn gdal_fill_nodata(raster: &Raster, maximum_distance: f64, smoothing_iterations
 pub struct FillNodata {
     pub maximum_distance: f64,
     pub smoothing_iterations: u32,
-    input_extent: Option<Bbox>,
+    data_bounds: Option<Bbox>,
 }
 
 impl FillNodata {
@@ -190,7 +190,7 @@ impl FillNodata {
         FillNodata {
             maximum_distance,
             smoothing_iterations,
-            input_extent: None,
+            data_bounds: None,
         }
     }
 
@@ -213,12 +213,7 @@ impl Transform for FillNodata {
         Constraint::Identity(one_band(ValueKind::Continuous))
     }
 
-    fn configure(
-        &mut self,
-        input: &Caps,
-        input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         if !(self.maximum_distance.is_finite() && self.maximum_distance > 0.0) {
             return Err(Error::InvalidGraph(format!(
                 "fill nodata needs a positive maximum distance in pixels, got {}",
@@ -232,7 +227,7 @@ impl Transform for FillNodata {
                 "fill nodata needs a float band to match GDAL's rounding, got {dtype:?}, cast it to f32 first"
             )));
         }
-        self.input_extent = input_extent;
+        self.data_bounds = area.data_bounds;
         Ok(())
     }
 
@@ -254,7 +249,7 @@ impl Transform for FillNodata {
         let columns = (out.bbox.width() / resolution).round() as usize;
         let rows = (out.bbox.height() / resolution).round() as usize;
         // gdal_fillnodata stops the search at the raster edge and leaves its first and last rows unsmoothed
-        let raster_window = match self.input_extent {
+        let raster_window = match self.data_bounds {
             Some(extent) => input.bbox.intersection(&align_outward(
                 &extent,
                 input.bbox.min_x,

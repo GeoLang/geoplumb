@@ -8,7 +8,7 @@ use crate::caps::{
     RasterPattern, SetField, TensorDtype, TensorPattern, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk, TensorChunk, TensorData};
-use crate::element::{Adapter, Transform};
+use crate::element::{Adapter, InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use terrano_core::{Raster, SampleGrid, TypedBand};
@@ -81,12 +81,7 @@ impl Transform for ToTensor {
         raster_to_tensor(SetField::one(self.scales.len() as u16))
     }
 
-    fn configure(
-        &mut self,
-        _input: &Caps,
-        _input_extent: Option<Bbox>,
-        _output: &Caps,
-    ) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
         if self.scales.len() != self.offsets.len() {
             return Err(Error::Source(format!(
                 "to tensor: {} scales against {} offsets",

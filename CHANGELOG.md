@@ -2,6 +2,7 @@
 
 ## 2026-12-16
 
+- Ops, reprojects, tiles, exports and zonal statistics keep the data a source has past its extent. The cells outside the extent were blanked, which lost what a `stac` layer reads outside its bbox and a netCDF grid's longitudes 360 degrees east or west. In the crate, `Transform::configure` takes an `InputArea` with the input's `extent` and `data_bounds`, `FaninInput::area` is in place of `FaninInput::extent`, and `Engine::data_bounds` is new
 - A concave polygon cut by `--bbox` or a tile edge is written as the separate pieces inside the window, and a hole on the edge becomes part of the outline, as `ogr2ogr -clipsrc` writes them. The pieces were one ring joined by zero-width edges, which is invalid: 7 of the 1,613 provinces in a window over Europe. `proofs/geoparquet.sh` writes the provinces from GeoJSON, Antarctica included
 
 ## 2026-12-13
