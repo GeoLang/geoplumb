@@ -81,6 +81,11 @@ impl InputFile {
         let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
         let meta = reader.meta().map_err(|e| in_file(e.to_string()))?;
         let base = &reader.levels()[0];
+        if base.south_up() {
+            return Err(in_file(
+                "rows run from south to north, and a VRT source cannot reverse them".to_string(),
+            ));
+        }
         if meta.pixel_width != meta.pixel_height {
             return Err(in_file(format!(
                 "pixels are {} by {}, and geoplumb writes square pixels",
@@ -343,4 +348,17 @@ pub fn build_vrt(files: &[PathBuf], output: &Path, query: BuildVrtQuery) -> Resu
         .ok_or_else(|| format!("{} has no directory", output.display()))?;
     let xml = dataset.to_xml(directory).map_err(|e| e.to_string())?;
     std::fs::write(output, xml).map_err(|e| format!("{}: {e}", output.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_south_up_file_is_refused() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../geoplumb/tests/vrt_fixture/south_up.tif");
+        let refusal = InputFile::open(&file).err().expect("a refusal");
+        assert!(refusal.contains("from south to north"), "{refusal}");
+    }
 }

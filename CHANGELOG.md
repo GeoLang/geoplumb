@@ -4,6 +4,8 @@
 
 - A tile or window that crosses the antimeridian keeps the data beside it. The part of the source it reads ended at a sample up to a twentieth of the window away from 180 degrees, so Fiji and the far east of Russia were missing from vector tiles
 - The `netcdf` source reads an integer variable with `_Unsigned = "true"` as unsigned, its fill and missing values included. A byte over 127 in a classic file GDAL wrote read as negative
+- A `vrt` layer over a GeoTIFF whose rows run from south to north reads its rows in the file's order, as GDAL does. They came out upside down. `geoplumb build-vrt` refuses such a file, where `gdalbuildvrt` leaves it out with a warning: the VRT it wrote was upside down in GDAL
+- `geoplumb pixel-info` at a pixel and line counts the lines of a GeoTIFF whose rows run from south to north as the file stores them, as `gdallocationinfo` does. It counted them from the other end
 
 ## 2026-12-16
 

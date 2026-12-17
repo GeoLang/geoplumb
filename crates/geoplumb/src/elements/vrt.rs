@@ -15,7 +15,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::LevelSampling;
+use crate::elements::cog::{LevelSampling, in_stored_row_order};
 use crate::elements::file_stamp;
 use crate::elements::square_grid::{StoredRaster, served_grid};
 use crate::elements::translate::{BandTranslation, LinearScale, translated_band};
@@ -498,6 +498,8 @@ impl SourceFile {
         let in_file = |message: String| Error::Source(format!("{}: {message}", path.display()));
         let file = File::open(path).map_err(|e| in_file(e.to_string()))?;
         let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
+        // a vrt's SrcRect counts rows in the file
+        let reader = in_stored_row_order(reader);
         let base = &reader.levels()[0];
         Ok(SourceFile {
             path: path.to_path_buf(),

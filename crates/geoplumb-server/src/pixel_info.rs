@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use geoplumb::Crs;
+use geoplumb::elements::cog::in_stored_row_order;
 use projicio_core::{Coord3d, Transform};
 use terrano_core::{CogReader, SampleFormat};
 
@@ -30,6 +31,11 @@ pub fn pixel_values(
     let in_file = |message: String| format!("{}: {message}", path.display());
     let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
     let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
+    let reader = match coordinates {
+        // gdallocationinfo counts lines in the file
+        PointCoordinates::PixelLine => in_stored_row_order(reader),
+        PointCoordinates::FileCrs | PointCoordinates::Crs(_) => reader,
+    };
     let meta = reader.meta().map_err(|e| in_file(e.to_string()))?;
     let (x, y) = match &coordinates {
         PointCoordinates::Crs(text) => {
@@ -93,6 +99,24 @@ pub fn pixel_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_a_south_up_file_is_counted_as_the_file_stores_it() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../geoplumb/tests/vrt_fixture/south_up.tif");
+        let value = |point, coordinates| {
+            pixel_values(&file, point, coordinates, None)
+                .unwrap()
+                .concat()
+        };
+        // gdallocationinfo -valonly south_up.tif 1 0
+        assert_eq!(value((1.0, 0.0), PointCoordinates::PixelLine), "2");
+        // gdallocationinfo -valonly -geoloc south_up.tif 500015 5000005
+        assert_eq!(
+            value((500_015.0, 5_000_005.0), PointCoordinates::FileCrs),
+            "2"
+        );
+    }
 
     #[test]
     fn a_point_on_the_far_edge_reads_the_last_pixel() {

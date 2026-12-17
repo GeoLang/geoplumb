@@ -3,8 +3,8 @@
 # rasters whose cells are not square or are rotated, against gdal_translate and gdalwarp -tr square:
 # copernicus glo-30 N60E007, 1800 by 3600 cells of 2 by 1 arcseconds, whole; a 516 by 388 window of glo-30 N46E007 at
 # 516 by 194, at 516 by 60, with a nodata border, rotated, and as masked bytes; an esa worldcover window at 516 by 194
-# and rotated; and the first of these written by gdal as a vrt, a south-up vrt, AAIGrid, XYZ, ENVI, HFA, EHdr, NetCDF
-# and Zarr.
+# and rotated; and the first of these written by gdal as a vrt, a south-up vrt, a vrt of a south-up GeoTIFF, AAIGrid, XYZ,
+# ENVI, HFA, EHdr, NetCDF and Zarr.
 # copy: geoplumb run on the layer's own grid against gdal's read of the file, size, geotransform within 1e-9 and every
 # cell equal. rotated and south-up cells are written as png, since geoplumb writes no geotiff of them and run refuses one.
 # square: geoplumb run on the grid of gdalwarp -tr square, -r bilinear for a continuous layer and -r near for a
@@ -46,6 +46,8 @@ dataset = gdal.Open(sys.argv[1], gdal.GA_Update)
 x, width, _, y, _, height = dataset.GetGeoTransform()
 dataset.SetGeoTransform((x, width, 0, y + dataset.RasterYSize * height, 0, -height))
 ' "$work/south-up.vrt"
+prepare gdal_translate -q "$work/south-up.vrt" "$work/south-up.tif"
+prepare gdal_translate -q -of VRT "$work/south-up.tif" "$work/south-up-file.vrt"
 prepare gdal_translate -q -of AAIGrid -co FORCE_CELLSIZE=FALSE "$work/dem.tif" "$work/dem.asc"
 prepare gdal_translate -q -of XYZ "$work/dem.tif" "$work/dem.xyz"
 prepare gdal_translate -q -of ENVI "$work/dem.tif" "$work/envi.dat"
@@ -66,6 +68,7 @@ cases=(
   "landcover-rotated|kind = \"cog\", path = \"$work/landcover-rotated.tif\"|$work/landcover-rotated.tif"
   "vrt|kind = \"vrt\", path = \"$work/dem.vrt\"|$work/dem.vrt"
   "vrt-south-up|kind = \"vrt\", path = \"$work/south-up.vrt\"|$work/south-up.vrt"
+  "vrt-south-up-file|kind = \"vrt\", path = \"$work/south-up-file.vrt\"|$work/south-up-file.vrt"
   "aaigrid|kind = \"aaigrid\", path = \"$work/dem.asc\"|$work/dem.asc"
   "xyz|kind = \"xyz\", path = \"$work/dem.xyz\", crs = \"EPSG:4326\"|$work/dem.xyz"
   "envi|kind = \"envi\", path = \"$work/envi.dat\"|$work/envi.dat"
@@ -89,7 +92,7 @@ for entry in "${cases[@]}"; do
   IFS='|' read -r name _ dataset <<<"$entry"
   output=$work/$name-copy.tif
   case $name in
-    *-rotated | vrt-south-up)
+    *-rotated | vrt-south-up*)
       "$geoplumb" run "$layers" "$name-continuous" --format gtiff -o "$output" 2>"$work/$name-refusal.err" \
         && echo "geoplumb wrote the geotiff" >"$work/$name-refusal.err"
       output=$work/$name-copy.png

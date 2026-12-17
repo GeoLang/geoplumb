@@ -93,6 +93,27 @@ async fn later_sources_cover_earlier_ones_except_where_their_nodata_masks_them()
     assert_eq!(samples.values(), expected);
 }
 
+#[tokio::test]
+async fn a_vrt_of_a_south_up_file_counts_rows_as_the_file_stores_them() {
+    // south_up.tif was written by gdal with a positive row step, and south_up.vrt by gdal_translate -of VRT
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vrt_fixture/south_up.vrt");
+    let stored = VrtSrc::open_cells(&path, ValueKind::Categorical).unwrap();
+    let source = stored.on_square_grid().unwrap();
+    let request = WindowReq {
+        bbox: Bbox::new(500_000.0, 5_000_000.0, 500_040.0, 5_000_030.0),
+        resolution: 10.0,
+        time: None,
+    };
+    let chunk = source.read(&request).await.unwrap().into_raster().unwrap();
+    #[rustfmt::skip]
+    let north_up = [
+        9.0, 10.0, 11.0, 12.0,
+        5.0, 6.0, 7.0, 8.0,
+        1.0, 2.0, 3.0, 4.0,
+    ];
+    assert_eq!(chunk.bands.band(0).unwrap().to_raster().data(), north_up);
+}
+
 #[test]
 fn a_written_vrt_reads_back_as_the_same_dataset() {
     let directory = tempfile::tempdir().unwrap();

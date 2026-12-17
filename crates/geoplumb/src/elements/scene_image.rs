@@ -5,7 +5,9 @@ use terrano_core::{CogReader, SampleFormat, TypedBand};
 
 use crate::bands::{PixelOffset, mosaicked, narrowed};
 use crate::caps::Dtype;
-use crate::elements::cog::{band_count, cog_dtype, open_local_tiff, read_window};
+use crate::elements::cog::{
+    band_count, cog_dtype, in_stored_row_order, open_local_tiff, read_window,
+};
 #[cfg(feature = "jp2")]
 use crate::elements::jp2::Jp2Tile;
 use crate::elements::rpc::in_file;
@@ -19,8 +21,8 @@ pub(crate) enum TileReader {
 
 impl TileReader {
     fn of_tiff(reader: CogReader<File>) -> TileReader {
-        // CogReader reverses the rows of a south-up file, and RPCs give the row in the file
-        TileReader::GeoTiff(reader.with_geotransform([0.0, 1.0, 0.0, 0.0, 0.0, -1.0]))
+        // RPCs give the row in the file
+        TileReader::GeoTiff(in_stored_row_order(reader))
     }
 
     pub(crate) fn open(path: &Path) -> Result<TileReader> {

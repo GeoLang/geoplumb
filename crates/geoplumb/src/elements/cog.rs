@@ -101,6 +101,11 @@ pub fn open_local_tiff(path: &Path) -> Result<(CogReader<File>, PamDataset)> {
     Ok((reader, pam))
 }
 
+pub fn in_stored_row_order<R: RangeRead>(reader: CogReader<R>) -> CogReader<R> {
+    // CogReader reverses the rows of a south-up file
+    reader.with_geotransform([0.0, 1.0, 0.0, 0.0, 0.0, -1.0])
+}
+
 pub(crate) fn pixel_grid<R: RangeRead>(reader: &CogReader<R>) -> Result<GeoTiffMetadata> {
     let meta = reader.meta()?;
     square_pixel_grid(file_geotransform(reader)?).map_err(Error::Source)?;

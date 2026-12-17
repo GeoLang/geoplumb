@@ -1333,9 +1333,9 @@ dependencies = [
 
 [[package]]
 name = "geolang-geotiff-reader"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e50c097c05ecb06fc8a3ed37e9c32162d406dad15c759d55f86c72f2ad169e98"
+checksum = "f5bdec8772ad0d84c003c79799b89e7e934838690ddae0b1fe4f7ee76bddffef"
 dependencies = [
  "flate2",
  "hayro-ccitt",

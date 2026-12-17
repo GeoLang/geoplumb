@@ -175,6 +175,16 @@ point stack-pixel "$work/stack.tif" 100 3000
 point water-nodata "$work/water.tif" --geoloc 6.6 46.4
 point water-land "$work/water.tif" 10 10
 point dem-off "$work/dem.tif" 3601 10
+read -r west north east south < <(python3 -I -c '
+import sys
+from osgeo import gdal
+gdal.UseExceptions()
+x, width, _, y, _, height = gdal.Open(sys.argv[1]).GetGeoTransform()
+print(x, y, x + 3600 * width, y + 3600 * height)
+' "$work/dem.tif")
+gdal_translate -q -a_ullr "$west" "$south" "$east" "$north" "$work/dem.tif" "$work/dem-south-up.tif" || exit 2
+point south-up-pixel "$work/dem-south-up.tif" 1234 2345
+point south-up-geoloc "$work/dem-south-up.tif" --geoloc 7.65 46.645
 
 python3 -I - "$work/points.txt" <<'EOF'
 import sys
