@@ -2664,7 +2664,7 @@ dependencies = [
 [[package]]
 name = "nubis-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/nubis.git?branch=master#1339e313b513f89a184e47d118b6648e06c25dd7"
+source = "git+https://github.com/GeoLang/nubis.git?branch=master#7489595e3f1b9172e358b338818b917ecb6db985"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -4629,7 +4629,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topoi-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/topoi.git?branch=master#70f8ee2817325bb3f4832d191e369f959b6e7cd8"
+source = "git+https://github.com/GeoLang/topoi.git?branch=master#3384f5483d6482cc39df3b1e445ed7bb7cdd4a92"
 dependencies = [
  "i_overlay",
  "serde",
