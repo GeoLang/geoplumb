@@ -1772,9 +1772,9 @@ async fn encode_tile(
                 })
                 .map(|bytes| ("image/tiff", bytes))
         }
-        (LayerOutput::Vector, TileFormat::Mvt) => mvt::vector_tile(layer, tile, time)
+        (LayerOutput::Vector, TileFormat::Mvt) => mvt::tile_layer(layer, tile, time)
             .await
-            .map(|bytes| (jung_mvt::MVT_MEDIA_TYPE, bytes)),
+            .map(|mvt_layer| (jung_mvt::MVT_MEDIA_TYPE, mvt::encoded_tile(mvt_layer, tile))),
         (LayerOutput::Raster { .. }, TileFormat::Mvt) => {
             return Err(TileError::WrongFormat(format!(
                 "layer {name} is a raster layer, its tiles are .png or .tif"

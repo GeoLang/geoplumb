@@ -110,7 +110,7 @@ pub async fn write_segments(
     output: &Path,
 ) -> Result<String, String> {
     let format = output_format(output)?;
-    if let OutputFormat::Image(_) = format {
+    if !matches!(format, OutputFormat::Tiff | OutputFormat::Vector(_)) {
         return Err(format!(
             "{}: segments go to a .tif, .geojson, .gpkg, .fgb, .parquet or .kml",
             output.display()

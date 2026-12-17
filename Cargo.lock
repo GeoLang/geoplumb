@@ -3149,6 +3149,7 @@ dependencies = [
  "futures-util",
  "integer-encoding",
  "thiserror 2.0.21",
+ "twox-hash",
  "zstd",
 ]
 

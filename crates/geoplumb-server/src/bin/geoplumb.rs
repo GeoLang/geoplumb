@@ -26,7 +26,7 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Write one layer of a layer TOML: a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON, a GeoPackage, a shapefile, FlatGeobuf, GeoParquet, KML or a PostGIS table. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
+        about = "Write one layer of a layer TOML: a raster layer as a COG, a plain GeoTIFF, NetCDF, Zarr, JPEG 2000, PNG, JPEG or WebP, a vector layer as GeoJSON, a GeoPackage, a shapefile, FlatGeobuf, GeoParquet, KML or a PostGIS table. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
     )]
     Run {
         #[arg(help = "the layer TOML geoplumb-server reads")]
@@ -102,7 +102,7 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .shp, .fgb, .parquet or .kml path, an existing .gpkg keeps its other layers, or PG:<connection string> for a new PostGIS table named after the layer"
+            help = "a .tif, .nc, .zarr, .jp2, .png, .jpg, .webp, .geojson, .gpkg, .shp, .fgb, .parquet or .kml path, an existing .gpkg keeps its other layers, or PG:<connection string> for a new PostGIS table named after the layer"
         )]
         output: PathBuf,
         #[arg(
@@ -112,7 +112,7 @@ enum Command {
         rfc7946: bool,
     },
     #[command(
-        about = "Write the xyz tiles of one layer over a lon/lat bbox as <output>/z/x/y.png, or .mvt for a vector layer, the top zoom as geoplumb-server serves it and each png zoom below built from the one above as gdal2tiles builds it"
+        about = "Write the xyz tiles of one layer over a lon/lat bbox as <output>/z/x/y.png, or .mvt for a vector layer, or as one .mbtiles or .pmtiles file, the top zoom as geoplumb-server serves it and each png zoom below built from the one above as gdal2tiles builds it"
     )]
     Pyramid {
         #[arg(help = "the layer TOML geoplumb-server reads")]
@@ -137,7 +137,7 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "the directory the tiles go under"
+            help = "the directory the tiles go under, or a .mbtiles or .pmtiles path"
         )]
         output: PathBuf,
     },
@@ -440,7 +440,7 @@ async fn main() {
             };
             write_pyramid(&layers, &layer, query, &output)
                 .await
-                .map(|written| println!("{written} tiles under {}", output.display()))
+                .map(|written| println!("{written} tiles written to {}", output.display()))
         }
         Command::Chips {
             layers,

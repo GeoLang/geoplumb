@@ -2,6 +2,7 @@ pub mod algebra;
 pub mod band_math;
 pub mod cast;
 mod cf_calendar;
+mod cf_grid;
 pub mod clip_raster;
 pub mod cog;
 pub mod color_relief;
@@ -28,6 +29,8 @@ mod grib;
 pub mod hydrology;
 #[cfg(feature = "jp2")]
 pub mod jp2;
+#[cfg(feature = "jp2")]
+mod jp2_writer;
 mod json_c;
 pub mod kml;
 pub mod live;
@@ -36,6 +39,7 @@ pub mod mean_shift;
 pub mod mosaic;
 mod mvt_tile;
 pub mod netcdf;
+mod netcdf_writer;
 mod ogr_text;
 #[cfg(feature = "onnx")]
 pub mod onnx;
@@ -68,6 +72,7 @@ pub mod terrain;
 pub mod texture;
 mod til;
 pub mod tile_service;
+mod tileset_writer;
 pub mod time_stack;
 pub mod translate;
 pub mod vec_ops;
@@ -82,11 +87,14 @@ pub mod wms;
 pub mod wmts;
 mod xml;
 pub mod zarr;
+mod zarr_writer;
 
 #[cfg(feature = "cuda")]
 pub use self::cuda::{CudaDownload, CudaUpload};
 #[cfg(feature = "jp2")]
 pub use self::jp2::{Jp2Dataset, Jp2Level, Jp2Src};
+#[cfg(feature = "jp2")]
+pub use self::jp2_writer::write_jp2;
 #[cfg(feature = "onnx")]
 pub use self::onnx::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider};
 #[cfg(feature = "wgpu")]
@@ -124,6 +132,7 @@ pub use mapinfo::read_mapinfo;
 pub use mean_shift::MeanShift;
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
+pub use netcdf_writer::write_netcdf;
 pub use osm::{OsmFile, OsmLayer, read_osm};
 pub use pansharpen::Pansharpen;
 pub use points::{GridAlgorithm, IdwGrid, LasSrc, PointGrid, SearchEllipse};
@@ -145,6 +154,7 @@ pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
 pub use texture::Texture;
 pub use tile_service::TileServiceSrc;
+pub use tileset_writer::{TilesetContent, TilesetDescription, write_mbtiles, write_pmtiles};
 pub use time_stack::TimeStack;
 pub use translate::{LinearScale, OutputNodata, Translate, TranslateOptions};
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
@@ -156,6 +166,7 @@ pub use where_clause::WhereClause;
 pub use wms::WmsSrc;
 pub use wmts::WmtsLayer;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};
+pub use zarr_writer::write_zarr;
 
 pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
     vec![Reproject::adapter(), Cast::adapter(), ToTensor::adapter()]

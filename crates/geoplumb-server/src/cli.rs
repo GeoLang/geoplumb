@@ -6,6 +6,11 @@ use std::sync::Arc;
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, SceneFormat, rpc_coefficients};
+#[cfg(feature = "jp2")]
+use geoplumb::elements::write_jp2;
+use geoplumb::elements::{
+    TilesetContent, TilesetDescription, write_mbtiles, write_netcdf, write_pmtiles, write_zarr,
+};
 use geoplumb::encode::png_overview;
 use geoplumb::export::{GeoreferencedGrid, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::resample::Kernel;
@@ -16,9 +21,10 @@ use terrano_core::{Compression, Georeferencing, Predictor};
 use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox, refuse_vertical_part};
 use crate::info::geotransform_line;
+use crate::mvt::{LayerStatistics, encoded_tile, tile_layer};
 use crate::output::{
-    OutputFormat, VectorFormat, output_format, replace_output, temporary_output,
-    write_vector_output,
+    OutputFormat, VectorFormat, output_directory, output_format, replace_output, replace_zarr,
+    temporary_output, temporary_zarr, write_vector_output,
 };
 use crate::translate::{
     SourceImage, TranslateQuery, bbox_in_cells, layer_translate, output_size, parse_outsize,
@@ -389,6 +395,31 @@ pub async fn write_layer(
                 .map_err(|e| format!("{}: {e}", file.path().display()))?;
             replace_output(output, file, Some(encoded.aux_xml))
         }
+        (LayerKind::Raster, OutputFormat::Netcdf) => {
+            let mut file = temporary_output(output)?;
+            let grid = job.output_grid();
+            write_netcdf(&job.engine, job.node, grid, job.plan.time, &mut file)
+                .await
+                .map_err(|e| e.to_string())?;
+            replace_output(output, file, None)
+        }
+        #[cfg(feature = "jp2")]
+        (LayerKind::Raster, OutputFormat::Jp2) => {
+            let file = temporary_output(output)?;
+            let grid = job.output_grid();
+            let aux_xml = write_jp2(&job.engine, job.node, grid, job.plan.time, file.path())
+                .await
+                .map_err(|e| e.to_string())?;
+            replace_output(output, file, aux_xml)
+        }
+        (LayerKind::Raster, OutputFormat::Zarr) => {
+            let written = temporary_zarr(output)?;
+            let grid = job.output_grid();
+            write_zarr(&job.engine, job.node, grid, job.plan.time, &written.store)
+                .await
+                .map_err(|e| e.to_string())?;
+            replace_zarr(output, written)
+        }
         (LayerKind::Vector, OutputFormat::Vector(vector_format)) => {
             vector_format.check_crs(&job.plan.crs)?;
             let chunk = features(&job).await?;
@@ -396,9 +427,9 @@ pub async fn write_layer(
             write_vector_output(output, vector_format, layer, features, &job.plan.crs).await
         }
         (LayerKind::Raster, OutputFormat::Vector(_)) => Err(format!(
-            "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
+            "layer {layer} is a raster layer, its output is a .tif, .nc, .zarr, .jp2, .png, .jpg or .webp"
         )),
-        (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => Err(format!(
+        (LayerKind::Vector, _) => Err(format!(
             "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .shp, \
              a .fgb, a .parquet, a .kml or PG:<connection>"
         )),
@@ -410,6 +441,45 @@ pub struct PyramidQuery {
     pub min_zoom: u8,
     pub max_zoom: u8,
     pub t: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum TileArchive {
+    Mbtiles,
+    Pmtiles,
+}
+
+fn tile_archive(output: &Path) -> Option<TileArchive> {
+    let extension = output.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "mbtiles" => Some(TileArchive::Mbtiles),
+        "pmtiles" => Some(TileArchive::Pmtiles),
+        _ => None,
+    }
+}
+
+fn write_tile_archive(
+    output: &Path,
+    archive: TileArchive,
+    description: &TilesetDescription,
+    tiles: &[XyzTile],
+    tile_directory: &Path,
+) -> Result<(), String> {
+    let extension = match description.content {
+        TilesetContent::Png => "png",
+        TilesetContent::Mvt { .. } => "mvt",
+    };
+    let read_tile = |tile: XyzTile| {
+        let path = tile_path(tile_directory, tile, extension);
+        std::fs::read(&path).map_err(|e| geoplumb::Error::Write(format!("{}: {e}", path.display())))
+    };
+    let mut file = temporary_output(output)?;
+    match archive {
+        TileArchive::Mbtiles => write_mbtiles(file.path(), description, tiles, read_tile),
+        TileArchive::Pmtiles => write_pmtiles(file.as_file_mut(), description, tiles, read_tile),
+    }
+    .map_err(|e| e.to_string())?;
+    replace_output(output, file, None)
 }
 
 fn tile_path(output: &Path, tile: XyzTile, extension: &str) -> PathBuf {
@@ -474,25 +544,35 @@ pub async fn write_pyramid(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let (format, extension) = match served.output {
-        LayerOutput::Raster { .. } => (TileFormat::Png, "png"),
-        LayerOutput::Vector => (TileFormat::Mvt, "mvt"),
+    let extension = match served.output {
+        LayerOutput::Raster { .. } => "png",
+        LayerOutput::Vector => "mvt",
     };
     let overview_value_kind = match served.engine.caps(served.node) {
         Caps::Raster(raster) => Some(raster.value_kinds.band(0)),
         _ => None,
     };
-    let mut written = 0;
+    let archive = tile_archive(output);
+    let scratch = match archive {
+        Some(_) => Some(
+            tempfile::tempdir_in(output_directory(output))
+                .map_err(|e| format!("{}: no temp directory: {e}", output.display()))?,
+        ),
+        None => None,
+    };
+    let tile_directory = scratch.as_ref().map_or(output, |scratch| scratch.path());
+    let mut statistics = LayerStatistics::default();
+    let mut tiles = Vec::new();
     let mut zoom_above = HashSet::new();
     for z in (query.min_zoom..=query.max_zoom).rev() {
         let mut zoom_tiles = HashSet::new();
         for tile in XyzTile::covering(z, &lonlat) {
             let bytes = match overview_value_kind {
                 Some(value_kind) if z < query.max_zoom => {
-                    overview_tile(output, tile, &zoom_above, value_kind)?
+                    overview_tile(tile_directory, tile, &zoom_above, value_kind)?
                 }
-                _ => {
-                    encode_tile(&served, tile, time, format)
+                Some(_) => {
+                    encode_tile(&served, tile, time, TileFormat::Png)
                         .await
                         .map_err(|e| match e {
                             TileError::WrongFormat(message) => message,
@@ -500,18 +580,38 @@ pub async fn write_pyramid(
                         })?
                         .1
                 }
+                None => {
+                    let mvt_layer = tile_layer(&served, tile, time)
+                        .await
+                        .map_err(|e| format!("tile {z}/{}/{}: {e}", tile.x, tile.y))?;
+                    statistics.add(&mvt_layer);
+                    encoded_tile(mvt_layer, tile)
+                }
             };
-            let path = tile_path(output, tile, extension);
+            let path = tile_path(tile_directory, tile, extension);
             let directory = path.parent().expect("a tile path ends in z/x/y");
             std::fs::create_dir_all(directory)
                 .map_err(|e| format!("{}: {e}", directory.display()))?;
             std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             zoom_tiles.insert(tile);
+            tiles.push(tile);
         }
-        written += zoom_tiles.len();
         zoom_above = zoom_tiles;
     }
-    Ok(written)
+    if let Some(archive) = archive {
+        let description = TilesetDescription {
+            name: layer.to_string(),
+            lonlat,
+            min_zoom: query.min_zoom,
+            max_zoom: query.max_zoom,
+            content: match overview_value_kind {
+                Some(_) => TilesetContent::Png,
+                None => statistics.tileset_content(layer, query.min_zoom, query.max_zoom),
+            },
+        };
+        write_tile_archive(output, archive, &description, &tiles, tile_directory)?;
+    }
+    Ok(tiles.len())
 }
 
 fn wgs84_rpc_source(path: &Path, format: SceneFormat) -> Result<RpcSource, String> {

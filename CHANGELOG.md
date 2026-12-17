@@ -7,6 +7,10 @@
 - The `netcdf` source reads an integer variable with `_Unsigned = "true"` as unsigned, its fill and missing values included. A byte over 127 in a classic file GDAL wrote read as negative
 - A `vrt` layer over a GeoTIFF whose rows run from south to north reads its rows in the file's order, as GDAL does. They came out upside down. `geoplumb build-vrt` refuses such a file, where `gdalbuildvrt` leaves it out with a warning: the VRT it wrote was upside down in GDAL
 - `geoplumb pixel-info` at a pixel and line counts the lines of a GeoTIFF whose rows run from south to north as the file stores them, as `gdallocationinfo` does. It counted them from the other end
+- `geoplumb run` writes a raster layer to a `.nc` path as NetCDF classic with CF georeferencing, every band in its own type, where `gdal_translate -co FORMAT=NC2` turns uint16 and uint32 bands into float32. The file is CDF-2, and CDF-5 where a uint32 band or the size needs it. `proofs/netcdf-write.sh` compares 16 files with GDAL 3.13.3's read of their sources, every cell equal
+- `geoplumb run` writes a `.zarr` path as a Zarr v3 store through `zarrs`, an array per band in gzip chunks with the same CF georeferencing. `proofs/zarr-write.sh` compares 16 stores
+- `geoplumb run` writes a `.jp2` path as lossless JPEG 2000 through Grok, in a build with the `jp2` feature, with GeoJP2 and GMLJP2 boxes and the layer's palette. `proofs/jp2-write.sh` compares 9 files with GDAL's JP2OpenJPEG read
+- `geoplumb pyramid` writes one `.mbtiles` or `.pmtiles` file in place of a directory, with png or gzipped mvt tiles. `proofs/tileset-write.sh` compares 8 files with the directory's tiles, GDAL's read and GDAL's own MBTiles. The `write` feature of the `pmtiles` crate is new
 
 ## 2026-12-16
 

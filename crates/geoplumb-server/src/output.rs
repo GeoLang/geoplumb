@@ -8,12 +8,16 @@ use geoplumb::elements::{
 };
 use geoplumb::export::ImageFormat;
 use geoplumb::{Crs, VectorFeature};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 #[derive(Clone, Copy)]
 pub(crate) enum OutputFormat {
     Tiff,
     Image(ImageFormat),
+    Netcdf,
+    Zarr,
+    #[cfg(feature = "jp2")]
+    Jp2,
     Vector(VectorFormat),
 }
 
@@ -47,6 +51,15 @@ pub(crate) fn output_format(output: &Path) -> Result<OutputFormat, String> {
         Some("png") => Ok(OutputFormat::Image(ImageFormat::Png)),
         Some("jpg" | "jpeg") => Ok(OutputFormat::Image(ImageFormat::Jpeg)),
         Some("webp") => Ok(OutputFormat::Image(ImageFormat::Webp)),
+        Some("nc") => Ok(OutputFormat::Netcdf),
+        Some("zarr") => Ok(OutputFormat::Zarr),
+        #[cfg(feature = "jp2")]
+        Some("jp2") => Ok(OutputFormat::Jp2),
+        #[cfg(not(feature = "jp2"))]
+        Some("jp2") => Err(
+            "a .jp2 output needs a geoplumb built with the jp2 feature, this one was built without it"
+                .into(),
+        ),
         Some("geojson") => Ok(OutputFormat::Vector(VectorFormat::Geojson)),
         Some("gpkg") => Ok(OutputFormat::Vector(VectorFormat::Gpkg)),
         Some("fgb") => Ok(OutputFormat::Vector(VectorFormat::Flatgeobuf)),
@@ -57,8 +70,8 @@ pub(crate) fn output_format(output: &Path) -> Result<OutputFormat, String> {
         Some("kml") => Ok(OutputFormat::Vector(VectorFormat::Kml)),
         Some("shp") => Ok(OutputFormat::Vector(VectorFormat::Shapefile)),
         _ => Err(format!(
-            "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson, \
-             .gpkg, .shp, .fgb, .parquet, .kml or PG:<connection> for a vector layer",
+            "{}: the output is a .tif, .nc, .zarr, .jp2, .png, .jpg or .webp for a raster layer, or a \
+             .geojson, .gpkg, .shp, .fgb, .parquet, .kml or PG:<connection> for a vector layer",
             output.display()
         )),
     }
@@ -115,6 +128,44 @@ pub(crate) fn replace_output(
     file.persist(output)
         .map_err(|e| format!("{}: {}", output.display(), e.error))?;
     replace_aux_xml(output, aux_xml)
+}
+
+fn is_zarr_v3(directory: &Path) -> bool {
+    directory.join("zarr.json").is_file()
+}
+
+pub(crate) struct TemporaryZarr {
+    pub(crate) store: PathBuf,
+    _directory: TempDir,
+}
+
+pub(crate) fn temporary_zarr(output: &Path) -> Result<TemporaryZarr, String> {
+    if output.exists() && !is_zarr_v3(output) {
+        return Err(format!(
+            "{}: exists and is not a zarr v3 store, so it is not replaced",
+            output.display()
+        ));
+    }
+    let directory = output_directory(output);
+    let directory = tempfile::tempdir_in(directory).map_err(|e| {
+        format!(
+            "no temp directory for the output in {}: {e}",
+            directory.display()
+        )
+    })?;
+    Ok(TemporaryZarr {
+        // tempfile makes directories only their owner can read, and a store made inside one has the usual mode
+        store: directory.path().join("store"),
+        _directory: directory,
+    })
+}
+
+pub(crate) fn replace_zarr(output: &Path, written: TemporaryZarr) -> Result<(), String> {
+    let in_output = |e: std::io::Error| format!("{}: {e}", output.display());
+    if is_zarr_v3(output) {
+        std::fs::remove_dir_all(output).map_err(in_output)?;
+    }
+    std::fs::rename(&written.store, output).map_err(in_output)
 }
 
 fn write_shapefile_output(

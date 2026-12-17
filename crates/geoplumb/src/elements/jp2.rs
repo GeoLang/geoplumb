@@ -77,7 +77,7 @@ unsafe extern "C" fn drop_grok_message(_message: *const c_char, _client_data: *m
 
 static INITIALIZE_GROK: Once = Once::new();
 
-fn initialize_grok() {
+pub(crate) fn initialize_grok() {
     INITIALIZE_GROK.call_once(|| unsafe {
         // grok starts one decode worker per logical CPU for 0 threads
         grk_initialize(ptr::null(), 0, ptr::null_mut());
@@ -92,7 +92,7 @@ fn initialize_grok() {
     });
 }
 
-fn grok_failure(what: &str) -> String {
+pub(crate) fn grok_failure(what: &str) -> String {
     let reasons = std::mem::take(&mut *GROK_ERRORS.lock().unwrap());
     match reasons.is_empty() {
         true => what.to_string(),
@@ -111,7 +111,7 @@ impl Drop for Codec {
     }
 }
 
-fn open_codec(path: &Path, header: &mut grk_header_info) -> std::result::Result<Codec, String> {
+pub(crate) fn file_stream(path: &Path) -> std::result::Result<grk_stream_params, String> {
     let path_text = path.to_str().ok_or("the path is not UTF-8")?;
     let mut stream: grk_stream_params = unsafe { std::mem::zeroed() };
     if path_text.len() >= stream.file.len() {
@@ -123,7 +123,11 @@ fn open_codec(path: &Path, header: &mut grk_header_info) -> std::result::Result<
     for (slot, byte) in stream.file.iter_mut().zip(path_text.bytes()) {
         *slot = byte as c_char;
     }
-    open_stream(stream, header)
+    Ok(stream)
+}
+
+fn open_codec(path: &Path, header: &mut grk_header_info) -> std::result::Result<Codec, String> {
+    open_stream(file_stream(path)?, header)
 }
 
 fn open_stream(

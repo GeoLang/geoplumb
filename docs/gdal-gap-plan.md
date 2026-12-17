@@ -879,7 +879,7 @@ section 12, and drivers past 12.13 are not read.
       Built: `proofs/compound-crs.sh`, 2 infos and 3 runs equal to GDAL
       3.13.3 with a largest geometry difference of 1.74e-15, and the raster
       run refused.
-- [ ] 13.5 Writers. Shapefile, GeoJSON in any CRS, NetCDF classic (CDF-2
+- [x] 13.5 Writers. Shapefile, GeoJSON in any CRS, NetCDF classic (CDF-2
       and CDF-5) with CF georeferencing, Zarr v3 through zarrs, MBTiles and
       PMTiles from the `pyramid` and MVT tiles, a PostGIS table, and JPEG
       2000 through Grok behind the `jp2` feature. NetCDF-4 by demand.
@@ -887,7 +887,14 @@ section 12, and drivers past 12.13 are not read.
       and `--rfc7946`, and `-o PG:<connection>`, with
       `proofs/shapefile-write.sh`, `proofs/geojson-write.sh` and
       `proofs/postgis-write.sh`. The `geojson` source and `info` read the
-      `crs` member. Left: the raster writers.
+      `crs` member.
+      Built, the raster half: `.nc` as CDF-2 and, for a uint32 band or a size
+      CDF-2 cannot hold, CDF-5, `.zarr` as Zarr v3 with gzip chunks, `.jp2`
+      as lossless JPEG 2000, and `pyramid -o` `.mbtiles` and `.pmtiles`, with
+      `proofs/netcdf-write.sh`, `proofs/zarr-write.sh`, `proofs/jp2-write.sh`
+      and `proofs/tileset-write.sh`. NetCDF and Zarr refuse a CRS CF has no
+      grid mapping for, EPSG:2056 among them. Left by demand: NetCDF-4, lossy
+      JPEG 2000 and sharded Zarr.
 - [ ] 13.6 Int64, UInt64 and complex samples as band kinds of their own.
       Read, windows, `translate` and export keep them bit for bit, and
       every other element refuses them naming the kind.

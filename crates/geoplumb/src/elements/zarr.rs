@@ -808,7 +808,7 @@ impl BytesToBytesCodecTraits for DecodeOnlyCodec {
         _options: &CodecOptions,
     ) -> core::result::Result<ArrayBytesRaw<'a>, CodecError> {
         Err(CodecError::Other(format!(
-            "{} chunks are read only, geoplumb writes no zarr",
+            "{} chunks are read only",
             self.name
         )))
     }

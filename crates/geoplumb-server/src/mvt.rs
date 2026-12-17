@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use geoplumb::elements::TilesetContent;
 use geoplumb::tile::XyzTile;
 use geoplumb::{TimeInterval, VectorFeature, WindowReq};
 use jung_mvt::{
     DEFAULT_EXTENT, MvtFeature, MvtGeometry, MvtLayer, MvtPolygon, MvtValue, encode_tile,
 };
+use serde_json::{Map, Value, json};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
 
@@ -13,11 +15,11 @@ use crate::Layer;
 // mvt renderers clip strokes at the tile edge unless features reach past it
 const TILE_BUFFER: u32 = 64;
 
-pub(crate) async fn vector_tile(
+pub(crate) async fn tile_layer(
     layer: &Layer,
     tile: XyzTile,
     time: Option<TimeInterval>,
-) -> geoplumb::Result<Vec<u8>> {
+) -> geoplumb::Result<MvtLayer> {
     let bbox = tile.bbox();
     let buffered = bbox.expand(bbox.width() * f64::from(TILE_BUFFER) / f64::from(DEFAULT_EXTENT));
     let pulled = layer
@@ -32,15 +34,143 @@ pub(crate) async fn vector_tile(
         )
         .await?;
     let dissolved = pulled.into_vector()?.crop_to(&buffered).dissolve();
-    let mvt_layer = MvtLayer {
+    Ok(MvtLayer {
         name: layer.info.name.clone(),
         extent: DEFAULT_EXTENT,
         features: dissolved.features.iter().flat_map(mvt_features).collect(),
-    };
-    Ok(encode_tile(
+    })
+}
+
+pub(crate) fn encoded_tile(mvt_layer: MvtLayer, tile: XyzTile) -> Vec<u8> {
+    let bbox = tile.bbox();
+    encode_tile(
         &[mvt_layer],
         [bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y],
-    ))
+    )
+}
+
+enum AttributeValues {
+    Number { min: f64, max: f64, whole: bool },
+    Boolean,
+    // vector_layers have one type per field, so values of two types are a String
+    Text,
+}
+
+impl AttributeValues {
+    fn of(value: &MvtValue) -> AttributeValues {
+        let number = |value: f64, whole: bool| AttributeValues::Number {
+            min: value,
+            max: value,
+            whole,
+        };
+        match value {
+            MvtValue::String(_) => AttributeValues::Text,
+            MvtValue::Bool(_) => AttributeValues::Boolean,
+            MvtValue::Float(value) => number(f64::from(*value), false),
+            MvtValue::Double(value) => number(*value, false),
+            MvtValue::Int(value) => number(*value as f64, true),
+            MvtValue::UInt(value) => number(*value as f64, true),
+        }
+    }
+
+    fn with(self, other: AttributeValues) -> AttributeValues {
+        match (self, other) {
+            (
+                AttributeValues::Number { min, max, whole },
+                AttributeValues::Number {
+                    min: other_min,
+                    max: other_max,
+                    whole: other_whole,
+                },
+            ) => AttributeValues::Number {
+                min: min.min(other_min),
+                max: max.max(other_max),
+                whole: whole && other_whole,
+            },
+            (AttributeValues::Boolean, AttributeValues::Boolean) => AttributeValues::Boolean,
+            _ => AttributeValues::Text,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LayerStatistics {
+    feature_ids: HashSet<u64>,
+    geometry_types: BTreeSet<&'static str>,
+    attributes: BTreeMap<String, AttributeValues>,
+}
+
+impl LayerStatistics {
+    pub(crate) fn add(&mut self, mvt_layer: &MvtLayer) {
+        for feature in &mvt_layer.features {
+            self.feature_ids.extend(feature.id);
+            self.geometry_types.insert(match &feature.geometry {
+                MvtGeometry::Point(_) => "Point",
+                MvtGeometry::LineString(_) => "LineString",
+                MvtGeometry::Polygon(_) => "Polygon",
+            });
+            for (name, value) in &feature.properties {
+                let values = AttributeValues::of(value);
+                let merged = match self.attributes.remove(name) {
+                    Some(earlier) => earlier.with(values),
+                    None => values,
+                };
+                self.attributes.insert(name.clone(), merged);
+            }
+        }
+    }
+
+    pub(crate) fn tileset_content(
+        &self,
+        layer: &str,
+        min_zoom: u8,
+        max_zoom: u8,
+    ) -> TilesetContent {
+        let fields: Map<String, Value> = self
+            .attributes
+            .iter()
+            .map(|(name, values)| {
+                let field_type = match values {
+                    AttributeValues::Number { .. } => "Number",
+                    AttributeValues::Boolean => "Boolean",
+                    AttributeValues::Text => "String",
+                };
+                (name.clone(), json!(field_type))
+            })
+            .collect();
+        let attributes: Vec<Value> = self
+            .attributes
+            .iter()
+            .map(|(name, values)| match values {
+                // gdal reads a Number field as an integer where min and max have no decimal point
+                AttributeValues::Number { min, max, whole } => match whole {
+                    true => json!({"attribute": name, "type": "number", "min": *min as i64, "max": *max as i64}),
+                    false => json!({"attribute": name, "type": "number", "min": min, "max": max}),
+                },
+                AttributeValues::Boolean => json!({"attribute": name, "type": "boolean"}),
+                AttributeValues::Text => json!({"attribute": name, "type": "string"}),
+            })
+            .collect();
+        let mut layer_statistics = json!({
+            "layer": layer,
+            "count": self.feature_ids.len(),
+            "attributeCount": attributes.len(),
+            "attributes": attributes,
+        });
+        // tilestats have one geometry type for a layer
+        if let [geometry_type] = Vec::from_iter(&self.geometry_types)[..] {
+            layer_statistics["geometry"] = json!(geometry_type);
+        }
+        TilesetContent::Mvt {
+            vector_layers: json!([{
+                "id": layer,
+                "fields": fields,
+                "minzoom": min_zoom,
+                "maxzoom": max_zoom,
+            }]),
+            tilestats: json!({"layerCount": 1, "layers": [layer_statistics]}),
+        }
+    }
 }
 
 #[derive(Default)]

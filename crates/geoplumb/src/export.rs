@@ -8,7 +8,7 @@ use terrano_core::{
     cog_tile_order, encoded_mask_tile, encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
 };
 
-use crate::caps::{BandKinds, Caps, Crs, Dtype};
+use crate::caps::{BandKinds, Caps, Crs, Dtype, RasterCaps};
 use crate::chunk::RasterChunk;
 use crate::elements::rpc::apply_geotransform;
 use crate::encode::{jpeg_image, png_image, webp_image};
@@ -173,9 +173,123 @@ fn tile_from_chunk(
     ))
 }
 
+async fn pull_onto_grid(
+    engine: &Engine,
+    node: NodeId,
+    grid: &ExportGrid,
+    time: Option<TimeInterval>,
+    value_kinds: &BandKinds,
+) -> Result<RasterChunk> {
+    let request = WindowReq {
+        bbox: grid.bbox(),
+        resolution: grid.pixel_size,
+        time,
+    };
+    let chunk = engine.pull_with_mask(node, request).await?.into_raster()?;
+    let on_grid = chunk.width() == grid.cols
+        && chunk.height() == grid.rows
+        && (chunk.bbox.min_x - grid.origin_x).abs() < chunk.resolution / 2.0
+        && (chunk.bbox.max_y - grid.origin_y).abs() < chunk.resolution / 2.0
+        && (chunk.resolution / grid.pixel_size - 1.0).abs() < 1e-9;
+    match on_grid {
+        true => Ok(chunk),
+        false => tile_from_chunk(&chunk, engine.data_bounds(node), grid, value_kinds),
+    }
+}
+
+pub(crate) struct OutputCells<'a> {
+    engine: &'a Engine,
+    node: NodeId,
+    pub(crate) caps: &'a RasterCaps,
+    pub(crate) grid: ExportGrid,
+    time: Option<TimeInterval>,
+}
+
+impl<'a> OutputCells<'a> {
+    pub(crate) fn new(
+        engine: &'a Engine,
+        node: NodeId,
+        grid: ExportGrid,
+        time: Option<TimeInterval>,
+    ) -> Result<OutputCells<'a>> {
+        let Caps::Raster(caps) = engine.caps(node) else {
+            return Err(Error::Kind("raster"));
+        };
+        if caps.masked {
+            return Err(Error::MaskedPull { node });
+        }
+        Ok(OutputCells {
+            engine,
+            node,
+            caps,
+            grid,
+            time,
+        })
+    }
+
+    pub(crate) fn refuse_palette(&self, format: &str) -> Result<()> {
+        match self.engine.palette(self.node) {
+            Some(_) => Err(Error::Write(format!(
+                "the layer has a colour table, which {format} has no place for, and --dtype {} \
+                 writes the cells without it",
+                self.caps.dtypes.band(0).format().name()
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn for_each_strip(
+        &self,
+        mut write: impl FnMut(usize, RasterChunk) -> Result<()>,
+    ) -> Result<()> {
+        let ExportGrid {
+            origin_y,
+            pixel_size,
+            rows,
+            ..
+        } = self.grid;
+        for first_row in (0..rows).step_by(COG_TILE_PX) {
+            let strip_grid = ExportGrid {
+                origin_y: origin_y - first_row as f64 * pixel_size,
+                rows: COG_TILE_PX.min(rows - first_row),
+                ..self.grid
+            };
+            let strip = pull_onto_grid(
+                self.engine,
+                self.node,
+                &strip_grid,
+                self.time,
+                &self.caps.value_kinds,
+            )
+            .await?;
+            write(first_row, strip)?;
+        }
+        Ok(())
+    }
+}
+
 fn rows_per_strip(grid: &ExportGrid) -> usize {
     // a strip of about as many pixels as a cog tile keeps each pull the size of a tile pull
     (COG_TILE_PX * COG_TILE_PX / grid.cols).clamp(1, grid.rows)
+}
+
+pub(crate) struct PixelScale {
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+pub(crate) fn pixel_scale(geotransform: &[f64; 6]) -> Result<PixelScale> {
+    let [_, width, row_rotation, _, column_rotation, row_step] = *geotransform;
+    if row_rotation != 0.0 || column_rotation != 0.0 || width <= 0.0 || row_step >= 0.0 {
+        return Err(Error::Write(format!(
+            "the cells have the geotransform {geotransform:?}, and a geotiff is written with a \
+             ModelPixelScale, which holds no rotated, flipped or south-up cells"
+        )));
+    }
+    Ok(PixelScale {
+        width,
+        height: -row_step,
+    })
 }
 
 pub struct WrittenGeotiff<W> {
@@ -192,20 +306,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     mut writer: W,
 ) -> Result<WrittenGeotiff<W>> {
     let GeoreferencedGrid { grid, geotransform } = georeferenced.into();
-    let [
-        origin_x,
-        pixel_width,
-        row_rotation,
-        origin_y,
-        column_rotation,
-        row_step,
-    ] = geotransform;
-    if row_rotation != 0.0 || column_rotation != 0.0 || pixel_width <= 0.0 || row_step >= 0.0 {
-        return Err(Error::Write(format!(
-            "the cells have the geotransform {geotransform:?}, and a geotiff is written with a \
-             ModelPixelScale, which holds no rotated, flipped or south-up cells"
-        )));
-    }
+    let pixel_scale = pixel_scale(&geotransform)?;
     let Caps::Raster(caps) = engine.caps(node) else {
         return Err(Error::Kind("raster"));
     };
@@ -213,7 +314,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     // gdal writes a crs with no geokeys to the .aux.xml with the geotransform, and no geokeys to the tiff
     let aux_xml = geo_keys
         .is_none()
-        .then(|| pam_dataset_xml(&geotransform, &caps.crs, &[]));
+        .then(|| pam_dataset_xml(&geotransform, &caps.crs, []));
     let bands = usize::from(caps.bands);
     let value_kinds = caps.value_kinds.clone();
     let first = caps.dtypes.band(0);
@@ -245,10 +346,10 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         tile_height: block_height as u32,
         overview_levels: levels,
         geo_keys: geo_keys.unwrap_or_default(),
-        origin_x,
-        origin_y,
-        pixel_width,
-        pixel_height: -row_step,
+        origin_x: geotransform[0],
+        origin_y: geotransform[3],
+        pixel_width: pixel_scale.width,
+        pixel_height: pixel_scale.height,
         compression: options.compression,
         predictor: options.predictor,
         striped: options.layout == TiffLayout::Striped,
@@ -289,23 +390,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
                 rows: first_tile.rows,
                 ..level_grid
             };
-            let request = WindowReq {
-                bbox: strip_grid.bbox(),
-                resolution: strip_grid.pixel_size,
-                time,
-            };
-            let chunk = engine.pull_with_mask(node, request).await?.into_raster()?;
-            let on_strip_grid = chunk.width() == strip_grid.cols
-                && chunk.height() == strip_grid.rows
-                && (chunk.bbox.min_x - strip_grid.origin_x).abs() < chunk.resolution / 2.0
-                && (chunk.bbox.max_y - strip_grid.origin_y).abs() < chunk.resolution / 2.0
-                && (chunk.resolution / strip_grid.pixel_size - 1.0).abs() < 1e-9;
-            let exact = match on_strip_grid {
-                true => chunk,
-                false => {
-                    tile_from_chunk(&chunk, engine.data_bounds(node), &strip_grid, value_kinds)?
-                }
-            };
+            let exact = pull_onto_grid(engine, node, &strip_grid, time, value_kinds).await?;
             let valid = exact.bands.mask().map(|mask| {
                 let mask = mask.to_raster();
                 mask.data().iter().map(|&value| value != 0.0).collect()
@@ -437,11 +522,19 @@ pub async fn encoded_image(
     };
     Ok(EncodedImage {
         image,
-        aux_xml: pam_dataset_xml(&geotransform, &caps.crs, chunk.bands.bands()),
+        aux_xml: pam_dataset_xml(
+            &geotransform,
+            &caps.crs,
+            chunk.bands.bands().iter().map(TypedBand::integer_nodata),
+        ),
     })
 }
 
-fn pam_dataset_xml(geotransform: &[f64; 6], crs: &Crs, bands: &[TypedBand]) -> String {
+pub(crate) fn pam_dataset_xml(
+    geotransform: &[f64; 6],
+    crs: &Crs,
+    band_nodata: impl IntoIterator<Item = Option<f64>>,
+) -> String {
     let srs = crs
         .transform_input()
         .replace('&', "&amp;")
@@ -451,8 +544,8 @@ fn pam_dataset_xml(geotransform: &[f64; 6], crs: &Crs, bands: &[TypedBand]) -> S
         "<PAMDataset>\n  <SRS>{srs}</SRS>\n  <GeoTransform>{}</GeoTransform>\n",
         geotransform.map(|number| number.to_string()).join(", ")
     );
-    for (index, band) in bands.iter().enumerate() {
-        if let Some(nodata) = band.integer_nodata() {
+    for (index, nodata) in band_nodata.into_iter().enumerate() {
+        if let Some(nodata) = nodata {
             xml += &format!(
                 "  <PAMRasterBand band=\"{}\">\n    <NoDataValue>{nodata}</NoDataValue>\n  </PAMRasterBand>\n",
                 index + 1
