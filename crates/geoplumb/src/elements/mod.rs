@@ -12,6 +12,7 @@ pub mod cuda;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
 mod dimap;
+mod dxf;
 mod esrijson;
 pub mod fgb;
 pub mod filegdb;
@@ -94,6 +95,7 @@ pub use cog::CogSrc;
 pub use color_relief::ColorRelief;
 pub use copc::{CopcRemoteRange, CopcSrc};
 pub use csv_reader::read_csv;
+pub use dxf::{DxfDrawing, read_dxf};
 pub use esrijson::{
     ESRIJSON_URL_LAYER, is_esrijson, is_likely_esrijson_url, read_esrijson, read_esrijson_url,
 };

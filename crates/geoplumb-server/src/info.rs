@@ -14,8 +14,8 @@ use geoplumb::elements::{
     GPX_LAYERS, Geodatabase, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound,
     RasterFile, RasterFileFormat, Relationship, SqliteDatabase, VectorTileFormat, VrtDataset,
     feature_tables, geometry_tables, is_esrijson, is_likely_esrijson_url, is_sqlite, read_csv,
-    read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_mapinfo, read_osm,
-    read_shapefile, vector_tile_layers,
+    read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_mapinfo,
+    read_osm, read_shapefile, vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -509,6 +509,15 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         }
         (Some("sqlite" | "db" | "spatialite"), None) => sqlite_info(path),
         (Some("tab" | "mif"), None) => Ok(ogr_layer_summary(stem()?, read_mapinfo(path))),
+        (Some("dxf"), None) => {
+            let drawing = read_dxf(path).map_err(|e| e.to_string())?;
+            let skipped = drawing.skipped_text();
+            let summary = ogr_layer_summary("entities", Ok(drawing.layer));
+            Ok(match skipped {
+                Some(skipped) => format!("{summary}not read: {skipped}\n"),
+                None => summary,
+            })
+        }
         (Some("kml" | "kmz"), None) => {
             let file = read_kml(path).map_err(|e| e.to_string())?;
             let summaries: Vec<String> = file

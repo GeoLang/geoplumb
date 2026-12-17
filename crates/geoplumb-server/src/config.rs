@@ -260,6 +260,11 @@ pub enum SourceConfig {
         path: PathBuf,
         crs: Option<CrsConfig>,
     },
+    // an autocad .dxf, ascii or binary, read whole at startup as gdal's DXF driver reads it. dxf carries no crs
+    Dxf {
+        path: PathBuf,
+        crs: CrsConfig,
+    },
     // a csv of points read whole at startup, `x` and `y` naming the
     // coordinate columns. csv carries no crs, so the layer file names it
     Csv {
@@ -1823,6 +1828,7 @@ impl SourceConfig {
             | SourceConfig::Gml { .. }
             | SourceConfig::Sqlite { .. }
             | SourceConfig::Mapinfo { .. }
+            | SourceConfig::Dxf { .. }
             | SourceConfig::Csv { .. }
             | SourceConfig::Las { .. }
             | SourceConfig::Copc { .. }

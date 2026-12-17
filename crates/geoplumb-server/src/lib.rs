@@ -61,8 +61,8 @@ use geoplumb::elements::{
     Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv,
     TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, VecClip,
     VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc,
-    Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, read_esrijson,
-    read_esrijson_url,
+    Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, read_dxf,
+    read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -175,7 +175,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `sqlite`, `mapinfo`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
+    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `sqlite`, `mapinfo`, `dxf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1257,6 +1257,24 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "mapinfo",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Dxf { path, crs } => {
+            let drawing = read_dxf(path).map_err(|e| e.to_string())?;
+            if let Some(skipped) = drawing.skipped_text() {
+                eprintln!("layer {name}: entities geoplumb does not read: {skipped}");
+            }
+            let src = VecSrc::from_dxf(drawing, crs.0.clone())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "dxf",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,

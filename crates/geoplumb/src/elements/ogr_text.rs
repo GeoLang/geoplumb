@@ -131,6 +131,21 @@ pub(crate) fn gdal_atoll(text: &str) -> i64 {
     c_strtoll(text)
 }
 
+pub(crate) fn next_line<'a>(bytes: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+    // gdal's CPLReadLineL ends a line at \r\n, \n\r, \r or \n, and starts no empty line after a final line break
+    let rest = bytes.get(*at..).filter(|rest| !rest.is_empty())?;
+    let Some(length) = rest.iter().position(|byte| matches!(byte, b'\r' | b'\n')) else {
+        *at = bytes.len();
+        return Some(rest);
+    };
+    let pair = matches!(
+        (rest[length], rest.get(length + 1)),
+        (b'\r', Some(b'\n')) | (b'\n', Some(b'\r'))
+    );
+    *at += length + if pair { 2 } else { 1 };
+    Some(&rest[..length])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextValueType {
     String,

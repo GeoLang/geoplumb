@@ -778,7 +778,13 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       and srsName axis order as GDAL infers them without a `.gfs` or
       `.xsd`. `proofs/gpx-gml.sh` compares 40 layers and 33 `info` runs
       with GDAL 3.13.3.
-- [ ] 12.7 DXF read.
+- [x] 12.7 DXF read.
+      Built: the `dxf` source and `geoplumb info` on text and binary `.dxf`,
+      read whole at startup with GDAL's `entities` fields, blocks inserted,
+      arcs and splines with GDAL's vertices. Entity kinds GDAL skips by
+      default, ASM solids among them, are skipped and counted.
+      `proofs/dxf.sh` passes 52 infos, 52 reads, 5 refusals and 19
+      differences.
 - [x] 12.8 MapInfo TAB and MIF read.
       Built: the `mapinfo` source and `geoplumb info` on native `.tab` and on
       `.mif`, read whole at startup, every object type, field type and charset
@@ -899,7 +905,7 @@ section 12, and drivers past 12.13 are not read.
       50 m. By demand.
 - [ ] 13.10 GDAL's FIDs from sources read whole at startup. `VecSrc::new` numbers
       features by position among those with a geometry, so a `.gpkg` output of
-      a shapefile, sqlite, esrijson, gml, kml, osm, gpx, filegdb or mapinfo
+      a shapefile, sqlite, esrijson, gml, kml, osm, gpx, filegdb, mapinfo or dxf
       layer has other fids than ogr2ogr's. Each reader gives the FID GDAL
       gives the feature, and `VecSrc` keeps it. The FID goes in a new
       `id: Option<u64>` on topoi's `Feature`, which also holds GeoJSON's `id`,

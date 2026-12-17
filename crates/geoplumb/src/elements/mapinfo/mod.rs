@@ -6,7 +6,7 @@ mod tab;
 
 use std::path::{Path, PathBuf};
 
-use super::ogr_text::gdal_atoll;
+use super::ogr_text::{gdal_atoll, next_line};
 use super::vector::{OgrLayer, VecSrc};
 use crate::caps::Crs;
 use crate::error::{Error, Result};
@@ -104,27 +104,8 @@ fn tokens(line: &[u8], delimiters: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    // gdal's CPLReadLineL ends a line at \r\n, \n\r, \r or \n, and starts no empty line after a final line break
-    let mut lines = Vec::new();
-    let mut start = 0;
     let mut at = 0;
-    while at < bytes.len() {
-        if !matches!(bytes[at], b'\r' | b'\n') {
-            at += 1;
-            continue;
-        }
-        lines.push(&bytes[start..at]);
-        let pair = matches!(
-            (bytes[at], bytes.get(at + 1)),
-            (b'\r', Some(b'\n')) | (b'\n', Some(b'\r'))
-        );
-        at += if pair { 2 } else { 1 };
-        start = at;
-    }
-    if start < bytes.len() {
-        lines.push(&bytes[start..]);
-    }
-    lines
+    std::iter::from_fn(|| next_line(bytes, &mut at)).collect()
 }
 
 fn starts_with_word(text: &[u8], word: &str) -> bool {

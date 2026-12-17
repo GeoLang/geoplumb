@@ -137,6 +137,11 @@ for entry in "${mapinfo_files[@]}"; do
   IFS='|' read -r file sha256 <<<"$entry"
   fetch "$gdal_data/mitab/$file" "$mapinfo_data/$file" "$sha256"
 done
+mkdir -p "$dxf_data"
+for entry in "${dxf_files[@]}"; do
+  IFS='|' read -r file sha256 <<<"$entry"
+  fetch "$gdal_data/dxf/$file" "$dxf_data/$file" "$sha256"
+done
 gdal_autotest=https://raw.githubusercontent.com/OSGeo/gdal/v3.13.3/autotest
 fetch "$gdal_autotest/gcore/data/byte_rpc.tif" "$gdal_rpc_byte" \
   2a5fe896e413a895b98b863c7bc24919fd7afeef732003e7ed922bb79012962a
