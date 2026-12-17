@@ -235,11 +235,11 @@ impl<B: StoredBlocks> GridArraySrc<B> {
         }
     }
 
-    pub fn step_instants_ms(&self) -> &[i64] {
-        match &self.time {
-            Some(time) => &time.instants_ms,
-            None => &[],
-        }
+    pub fn step_instants_ms(&self) -> Vec<i64> {
+        self.time
+            .iter()
+            .flat_map(|time| time.instants_ms.iter().copied().flatten())
+            .collect()
     }
 }
 

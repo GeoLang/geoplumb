@@ -163,10 +163,10 @@ touches:
 - COG tile compressions beyond deflate, LZW, ZSTD, JPEG and WebP: LERC has a
   C binding crate and no pure-Rust decoder that I know of.
 - NetCDF-4 and HDF5, the largest raster gap. The `netcdf` source reads
-  them in pure Rust through netcdf-reader and hdf5-reader 0.13 (10.20).
-  Neither decodes zstd, blosc or bzip2 chunks, and those stay on GDAL or
-  Zarr. `ZarrSrc` over `zarrs` is built (8.8), with zstd through `ruzstd`
-  and no blosc.
+  them in pure Rust through netcdf-reader and hdf5-reader 0.13 (10.20),
+  with zstd chunks through `ruzstd` and bzip2 chunks through `bzip2-rs`
+  (13.2). HDF5 blosc chunks stay on GDAL. `ZarrSrc` over `zarrs` is built
+  (8.8), with zstd through `ruzstd` and blosc through `blusc` (13.2).
 - GRIB2 complex and JPEG 2000 packing. JPEG 2000 has no pure-Rust decoder
   that I know of, so GRIB2 JPEG 2000 messages stay on a C codec or GDAL.
 - FileGDB, the one verne needs. OpenFileGDB is a documented
@@ -350,7 +350,8 @@ only after a proof script passes on real input, recorded in
       its range cache, not `zarrs_http` or `object_store`. Codecs are
       pure Rust (owner decision 2026-11-27): raw, gzip, zlib, crc32c,
       sharding, transpose, and zstd through a decode-only `ruzstd` codec.
-      blosc fails naming the codec, `blusc` depending on the C zstd crate. Proof: NOAA OISST
+      blosc failed naming the codec, `blusc` depending on the C zstd crate,
+      and is read since 13.2. Proof: NOAA OISST
       v2.1 written by xarray as a v3 zstd float32 store and a v2 zlib int16
       store packed by 0.01, read by `geoplumb run` over a 20 by 15 degree
       window from disk and over HTTP: every cell equals the stored value,
@@ -689,8 +690,9 @@ readers.
       the chunks its window touches. Classic files go through the same
       reader. Proof: `proofs/netcdf4.sh`, 7 comparisons with
       `gdal_translate NETCDF:` equal in every cell on OISST, ERA5, a
-      chunked stack and h5py files at superblock 0 and 3. Left: zstd, blosc
-      and bzip2 chunks, compound and enum variables, HDF5 datasets without
+      chunked stack and h5py files at superblock 0 and 3. zstd and bzip2
+      chunks are read since 13.2. Left: blosc
+      chunks, compound and enum variables, HDF5 datasets without
       dimension scales, 2-D lat/lon coordinates, and a default NetCDF fill
       value when a variable declares no `_FillValue`.
 
@@ -829,7 +831,7 @@ section 12, and drivers past 12.13 are not read.
       credentials, with wrong ones and unsigned, and the public GLO-30 tile
       reads unsigned from AWS. `gs://`, `az://` and requester-pays reads
       are built and not proven.
-- [ ] 13.2 Codecs. GRIB2: terrano's parser, grib 0.18 and grib-reader 0.4
+- [x] 13.2 Codecs. GRIB2: terrano's parser, grib 0.18 and grib-reader 0.4
       are compared with GDAL on HRRR, GFS and ECMWF messages, and the one
       that matches replaces terrano's parser. Packings 5.2, 5.3, 5.40, 5.41
       and 5.42, grids Lambert conformal, polar stereographic and Gaussian,
@@ -845,6 +847,17 @@ section 12, and drivers past 12.13 are not read.
       Rust only if a crate reads the Blosc1 chunks zarr-python writes. HDF5
       and NetCDF-4 zstd and bzip2 chunks. CF `noleap`, `360_day` and
       `julian` calendars.
+      Built for chunks and calendars: `blusc` 0.0.8 no longer depends on the
+      C zstd crate and decodes 18480 of 18480 chunks numcodecs wrote, so
+      Zarr blosc goes through it. zstd and bzip2 chunks are custom filters
+      in hdf5-reader's registry. `proofs/chunk-codecs.sh` passes 52 of 52
+      arrays, 51 equal to GDAL in every cell and one under the name
+      `numcodecs.blosc`, which GDAL cannot open, equal to zarr-python.
+      `julian`, `noleap`, `all_leap` and `360_day` axes are read, julian by
+      instant and the others by date, and a step on 30 February is in no
+      interval. `proofs/cf-calendars.sh` passes 14 of 14 against GDAL's
+      cells and cftime's dates. Left: HDF5 blosc chunks, and `standard`
+      dates before 1582-10-15.
 - [x] 13.3 Compound EPSG codes. GeoTIFF geokeys, FileGDB WKIDs, GML
       srsNames and a WKT, PROJJSON or PROJ string give a compound CRS's
       horizontal part, as `DESIGN.md` says. `Crs::from_epsg` keeps a

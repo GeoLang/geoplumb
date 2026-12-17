@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
+use blusc::{blosc1_cbuffer_sizes, blosc1_decompress};
 use projicio_core::iso19111::CfAttributeValue;
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
@@ -633,39 +634,124 @@ impl ReadableStorageTraits for ZarrRemoteStore {
     }
 }
 
-// zarrs is built without its zstd feature, which links the C zstd library
+// zarrs is built without its zstd and blosc features, which link C libraries
 #[derive(Debug)]
-struct RuzstdDecoder {
+struct DecodeOnlyCodec {
+    name: &'static str,
+    decode: fn(&[u8], &BytesRepresentation) -> core::result::Result<Vec<u8>, String>,
     configuration: Option<Configuration>,
 }
 
-zarrs::plugin::impl_extension_aliases!(RuzstdDecoder, v3: "zstd", v2: "zstd");
+struct ZstdCodec;
+
+struct BloscCodec;
+
+zarrs::plugin::impl_extension_aliases!(ZstdCodec, v3: "zstd", v2: "zstd");
+// zarr-python's numcodecs wrapper writes the v3 name numcodecs.blosc
+zarrs::plugin::impl_extension_aliases!(BloscCodec, v3: "blosc", ["numcodecs.blosc"], v2: "blosc");
 
 inventory::submit! {
-    CodecPluginV3::new::<RuzstdDecoder>()
+    CodecPluginV3::new::<ZstdCodec>()
 }
 
 inventory::submit! {
-    CodecPluginV2::new::<RuzstdDecoder>()
+    CodecPluginV2::new::<ZstdCodec>()
 }
 
-impl CodecTraitsV3 for RuzstdDecoder {
+inventory::submit! {
+    CodecPluginV3::new::<BloscCodec>()
+}
+
+inventory::submit! {
+    CodecPluginV2::new::<BloscCodec>()
+}
+
+impl ZstdCodec {
+    fn codec(configuration: Option<Configuration>) -> Codec {
+        Codec::BytesToBytes(Arc::new(DecodeOnlyCodec {
+            name: "zstd",
+            decode: |encoded, decoded| decode_zstd(encoded, decoded.size().unwrap_or(u64::MAX)),
+            configuration,
+        }))
+    }
+}
+
+impl CodecTraitsV3 for ZstdCodec {
     fn create(metadata: &MetadataV3) -> core::result::Result<Codec, PluginCreateError> {
-        Ok(Codec::BytesToBytes(Arc::new(RuzstdDecoder {
-            configuration: metadata.configuration().cloned(),
-        })))
+        Ok(ZstdCodec::codec(metadata.configuration().cloned()))
     }
 }
 
-impl CodecTraitsV2 for RuzstdDecoder {
+impl CodecTraitsV2 for ZstdCodec {
     fn create(metadata: &MetadataV2) -> core::result::Result<Codec, PluginCreateError> {
-        Ok(Codec::BytesToBytes(Arc::new(RuzstdDecoder {
-            configuration: Some(metadata.configuration().clone()),
-        })))
+        Ok(ZstdCodec::codec(Some(metadata.configuration().clone())))
     }
 }
 
-impl CodecTraits for RuzstdDecoder {
+impl BloscCodec {
+    fn codec(configuration: Option<Configuration>) -> Codec {
+        Codec::BytesToBytes(Arc::new(DecodeOnlyCodec {
+            name: "blosc",
+            decode: decode_blosc,
+            configuration,
+        }))
+    }
+}
+
+impl CodecTraitsV3 for BloscCodec {
+    fn create(metadata: &MetadataV3) -> core::result::Result<Codec, PluginCreateError> {
+        Ok(BloscCodec::codec(metadata.configuration().cloned()))
+    }
+}
+
+impl CodecTraitsV2 for BloscCodec {
+    fn create(metadata: &MetadataV2) -> core::result::Result<Codec, PluginCreateError> {
+        Ok(BloscCodec::codec(Some(metadata.configuration().clone())))
+    }
+}
+
+pub(crate) fn decode_zstd(
+    encoded: &[u8],
+    largest_size: u64,
+) -> core::result::Result<Vec<u8>, String> {
+    let mut decoded = Vec::new();
+    StreamingDecoder::new(encoded)
+        .map_err(|e| format!("zstd chunk: {e}"))?
+        .take(largest_size.saturating_add(1))
+        .read_to_end(&mut decoded)
+        .map_err(|e| format!("zstd chunk: {e}"))?;
+    if decoded.len() as u64 > largest_size {
+        return Err(format!("zstd chunk is longer than {largest_size} bytes"));
+    }
+    Ok(decoded)
+}
+
+fn decode_blosc(
+    encoded: &[u8],
+    decoded: &BytesRepresentation,
+) -> core::result::Result<Vec<u8>, String> {
+    let (size, _, _) = blosc1_cbuffer_sizes(encoded);
+    if let Some(largest_size) = decoded.size()
+        && size as u64 > largest_size
+    {
+        return Err(format!(
+            "blosc chunk has {size} bytes in its header, longer than {largest_size}"
+        ));
+    }
+    let mut bytes = vec![0; size];
+    match blosc1_decompress(encoded, &mut bytes) {
+        written if usize::try_from(written) == Ok(size) => Ok(bytes),
+        _ => Err("blosc chunk is damaged".into()),
+    }
+}
+
+impl ExtensionName for DecodeOnlyCodec {
+    fn name(&self, _version: ZarrVersion) -> Option<Cow<'static, str>> {
+        Some(self.name.into())
+    }
+}
+
+impl CodecTraits for DecodeOnlyCodec {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -692,7 +778,7 @@ impl CodecTraits for RuzstdDecoder {
     }
 }
 
-impl BytesToBytesCodecTraits for RuzstdDecoder {
+impl BytesToBytesCodecTraits for DecodeOnlyCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self
     }
@@ -716,22 +802,20 @@ impl BytesToBytesCodecTraits for RuzstdDecoder {
         _decoded_value: ArrayBytesRaw<'a>,
         _options: &CodecOptions,
     ) -> core::result::Result<ArrayBytesRaw<'a>, CodecError> {
-        Err(CodecError::Other(
-            "zstd chunks are read only, geoplumb writes no zarr".into(),
-        ))
+        Err(CodecError::Other(format!(
+            "{} chunks are read only, geoplumb writes no zarr",
+            self.name
+        )))
     }
 
     fn decode<'a>(
         &self,
         encoded_value: ArrayBytesRaw<'a>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
     ) -> core::result::Result<ArrayBytesRaw<'a>, CodecError> {
-        let mut decoded = Vec::new();
-        StreamingDecoder::new(encoded_value.as_ref())
-            .map_err(|e| CodecError::Other(format!("zstd chunk: {e}")))?
-            .read_to_end(&mut decoded)
-            .map_err(|e| CodecError::Other(format!("zstd chunk: {e}")))?;
-        Ok(Cow::Owned(decoded))
+        (self.decode)(&encoded_value, decoded_representation)
+            .map(Cow::Owned)
+            .map_err(CodecError::Other)
     }
 }

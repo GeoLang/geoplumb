@@ -1,6 +1,7 @@
 pub mod algebra;
 pub mod band_math;
 pub mod cast;
+mod cf_calendar;
 pub mod clip_raster;
 pub mod cog;
 pub mod color_relief;

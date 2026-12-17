@@ -1339,7 +1339,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 value_kind: (*value_kind).into(),
             };
             let src = NetcdfSrc::open(&file, &layer).map_err(|e| e.to_string())?;
-            let temporal_extent = step_extent(src.step_instants_ms());
+            let temporal_extent = step_extent(&src.step_instants_ms());
             Ok((
                 Box::new(src),
                 LayerInfo {
@@ -1381,7 +1381,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 value_kind: (*value_kind).into(),
             };
             let src = ZarrSrc::open(&store, &layer).map_err(|e| e.to_string())?;
-            let temporal_extent = step_extent(src.step_instants_ms());
+            let temporal_extent = step_extent(&src.step_instants_ms());
             Ok((
                 Box::new(src),
                 LayerInfo {

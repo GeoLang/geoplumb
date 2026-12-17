@@ -447,30 +447,134 @@ async fn zstd_chunks_decode_through_ruzstd() {
     assert_values(&chunk, &[12.0, 13.0, 10.0, 11.0, 2.0, 3.0, 0.0, 1.0]);
 }
 
-#[test]
-fn blosc_chunks_fail_naming_the_codec() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("sst")).unwrap();
-    let zarray = json!({
+const BLOSC_ROWS: usize = 16;
+const BLOSC_COLUMNS: usize = 32;
+const BLOSC_EXTENT: Bbox = Bbox {
+    min_x: 0.0,
+    min_y: 0.0,
+    max_x: BLOSC_COLUMNS as f64,
+    max_y: BLOSC_ROWS as f64,
+};
+
+fn blosc_chunk(name: &str) -> Vec<u8> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compressed_chunk_fixture");
+    std::fs::read(fixture.join(format!("{name}.blosc"))).unwrap()
+}
+
+fn blosc_src(dir: &Path, metadata: (&str, Value), chunk_key: &str, chunk: &[u8]) -> ZarrSrc {
+    let store = filesystem_store(dir);
+    v3_coordinate(
+        &store,
+        "lat",
+        (0..BLOSC_ROWS).map(|row| 15.5 - row as f64).collect(),
+        json!({"units": "degrees_north"}),
+    );
+    v3_coordinate(
+        &store,
+        "lon",
+        (0..BLOSC_COLUMNS)
+            .map(|column| 0.5 + column as f64)
+            .collect(),
+        json!({"units": "degrees_east"}),
+    );
+    let chunk_path = dir.join("field").join(chunk_key);
+    std::fs::create_dir_all(chunk_path.parent().unwrap()).unwrap();
+    std::fs::write(chunk_path, chunk).unwrap();
+    let (metadata_name, metadata) = metadata;
+    std::fs::write(
+        dir.join("field").join(metadata_name),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    let mut field = layer("field");
+    field.x_coordinate = Some("lon".into());
+    field.y_coordinate = Some("lat".into());
+    ZarrSrc::open(&ZarrStore::Path(dir.to_path_buf()), &field).unwrap()
+}
+
+fn v3_blosc_metadata(codec_name: &str) -> (&'static str, Value) {
+    let metadata = json!({
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [BLOSC_ROWS, BLOSC_COLUMNS],
+        "data_type": "float32",
+        "chunk_grid": {
+            "name": "regular",
+            "configuration": {"chunk_shape": [BLOSC_ROWS, BLOSC_COLUMNS]}
+        },
+        "chunk_key_encoding": {"name": "default"},
+        "fill_value": 0.0,
+        "codecs": [
+            {"name": "bytes", "configuration": {"endian": "little"}},
+            {"name": codec_name, "configuration": {"cname": "lz4", "clevel": 5, "shuffle": "shuffle", "typesize": 4, "blocksize": 0}}
+        ]
+    });
+    ("zarr.json", metadata)
+}
+
+fn v2_blosc_metadata() -> (&'static str, Value) {
+    let metadata = json!({
         "zarr_format": 2,
-        "shape": [2, 2],
-        "chunks": [2, 2],
+        "shape": [BLOSC_ROWS, BLOSC_COLUMNS],
+        "chunks": [BLOSC_ROWS, BLOSC_COLUMNS],
         "dtype": "<f4",
         "compressor": {"id": "blosc", "cname": "lz4", "clevel": 5, "shuffle": 1, "blocksize": 0},
         "fill_value": null,
         "order": "C",
         "filters": null
     });
-    std::fs::write(
-        dir.path().join("sst/.zarray"),
-        serde_json::to_vec(&zarray).unwrap(),
-    )
-    .unwrap();
-    let store = ZarrStore::Path(dir.path().to_path_buf());
-    let error = ZarrSrc::open(&store, &layer("sst"))
-        .err()
-        .expect("a blosc array fails");
-    assert!(error.to_string().contains("blosc"), "{error}");
+    (".zarray", metadata)
+}
+
+#[tokio::test]
+async fn blosc_chunks_from_c_blosc_read_in_v3_and_v2_arrays() {
+    let expected: Vec<f64> = (0..BLOSC_ROWS)
+        .flat_map(|row| (0..BLOSC_COLUMNS).map(move |column| (row * 100 + column) as f64))
+        .collect();
+    for name in [
+        "lz4-shuffle",
+        "lz4hc-bitshuffle",
+        "blosclz-shuffle",
+        "zlib-noshuffle",
+        "zstd-bitshuffle",
+        "stored",
+    ] {
+        for (metadata, chunk_key) in [
+            (v3_blosc_metadata("blosc"), "c/0/0"),
+            (v3_blosc_metadata("numcodecs.blosc"), "c/0/0"),
+            (v2_blosc_metadata(), "0.0"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let src = blosc_src(dir.path(), metadata, chunk_key, &blosc_chunk(name));
+            assert_values(&read(&src, BLOSC_EXTENT, 1.0, None).await, &expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn damaged_blosc_chunks_fail_the_pull() {
+    let chunk = blosc_chunk("lz4-shuffle");
+    let mut oversized = chunk.clone();
+    oversized[4..8].copy_from_slice(&2_000_000_000u32.to_le_bytes());
+    let mut undersized = blosc_chunk("stored");
+    undersized[4..8].copy_from_slice(&1024u32.to_le_bytes());
+    let cases = [
+        (undersized, "1024"),
+        (chunk[..chunk.len() / 2].to_vec(), "blosc chunk is damaged"),
+        (chunk[..10].to_vec(), "blosc chunk is damaged"),
+        (oversized, "2000000000 bytes in its header"),
+    ];
+    for (damaged, message) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let src = blosc_src(dir.path(), v3_blosc_metadata("blosc"), "c/0/0", &damaged);
+        let request = WindowReq {
+            bbox: BLOSC_EXTENT,
+            resolution: 1.0,
+            time: None,
+        };
+        let error = src.read(&request).await.expect_err("a damaged chunk");
+        assert!(error.to_string().contains(message), "{error}");
+    }
 }
 
 const PROJECTED_WINDOW: Bbox = Bbox {

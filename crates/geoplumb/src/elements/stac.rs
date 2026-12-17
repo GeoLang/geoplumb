@@ -196,7 +196,7 @@ fn parse_ms(s: &str) -> Option<i64> {
     Some((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec) * 1000 + frac - offset_ms)
 }
 
-fn days_in_month(y: i64, m: i64) -> i64 {
+pub(crate) fn days_in_month(y: i64, m: i64) -> i64 {
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
     match m {
         2 if leap => 29,
@@ -208,7 +208,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 
 /// days since 1970-01-01 in the proleptic gregorian calendar, and its
 /// inverse. howard hinnant's `days_from_civil` / `civil_from_days`
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;

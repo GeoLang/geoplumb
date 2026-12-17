@@ -359,6 +359,171 @@ async fn packed_time_steps_resolve_per_pull_interval() {
     assert_values(&empty, &[f64::NAN; 9]);
 }
 
+fn daily_steps(units: &'static str, calendar: &'static str, days: &[f64]) -> Vec<u8> {
+    let steps = days.len();
+    classic_netcdf(
+        &[("time", steps), ("lat", 2), ("lon", 2)],
+        Some(0),
+        &[
+            coordinate("lat", 1, "degrees_north", vec![1.5, 0.5]),
+            coordinate("lon", 2, "degrees_east", vec![0.5, 1.5]),
+            Variable {
+                name: "time",
+                dimensions: vec![0],
+                attributes: vec![
+                    ("units", Attribute::Text(units)),
+                    ("calendar", Attribute::Text(calendar)),
+                ],
+                values: Values::Double(days.to_vec()),
+            },
+            Variable {
+                name: "t2m",
+                dimensions: vec![0, 1, 2],
+                attributes: vec![],
+                values: Values::Double((0..steps).flat_map(|step| [step as f64; 4]).collect()),
+            },
+        ],
+    )
+}
+
+fn open_daily(bytes: &[u8]) -> geoplumb::Result<(tempfile::TempDir, NetcdfSrc)> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), bytes);
+    let years = interval("1800-01-01T00:00:00Z", "2100-01-01T00:00:00Z");
+    let src = open_netcdf(&path, "t2m", &BTreeMap::new(), None, Some(years))?;
+    Ok((dir, src))
+}
+
+#[test]
+fn calendars_date_their_steps_as_cftime_does() {
+    // cftime 1.6.6.1 num2date gives these dates, and its change_calendar the gregorian ones for julian
+    let cases: [(&str, &str, &[f64], &[&str]); 8] = [
+        (
+            "noleap",
+            "days since 2000-02-27",
+            &[1.0, 2.0, 367.0],
+            &["2000-02-28", "2000-03-01", "2001-03-01"],
+        ),
+        (
+            "365_day",
+            "days since 1850-01-01",
+            &[0.0, 54_809.0],
+            &["1850-01-01", "2000-03-01"],
+        ),
+        (
+            "360_day",
+            "days since 2000-02-28",
+            &[0.0, 1.0, 2.0, 3.0],
+            &["2000-02-28", "2000-02-29", "2000-03-01"],
+        ),
+        (
+            "360_day",
+            "days since 2001-02-30",
+            &[-2.0, -1.0, 0.0, 1.0, 301.0],
+            &["2001-02-28", "2001-03-01", "2002-01-01"],
+        ),
+        (
+            "all_leap",
+            "days since 2001-02-28",
+            &[0.0, 1.0, 2.0],
+            &["2001-02-28", "2001-03-01"],
+        ),
+        (
+            "366_day",
+            "days since 2000-01-01",
+            &[59.0, 60.0, 366.0],
+            &["2000-02-29", "2000-03-01", "2001-01-01"],
+        ),
+        (
+            "julian",
+            "days since 1900-02-28",
+            &[0.0, 1.0, 2.0],
+            &["1900-03-12", "1900-03-13", "1900-03-14"],
+        ),
+        (
+            "julian",
+            "days since 0001-01-01",
+            &[730_121.0],
+            &["2000-01-01"],
+        ),
+    ];
+    for (calendar, units, days, expected) in cases {
+        let (_dir, src) = open_daily(&daily_steps(units, calendar, days)).unwrap();
+        let expected: Vec<i64> = expected
+            .iter()
+            .map(|date| parse_rfc3339(&format!("{date}T00:00:00Z")).unwrap())
+            .collect();
+        assert_eq!(src.step_instants_ms(), expected, "{calendar} {units}");
+    }
+}
+
+#[tokio::test]
+async fn a_360_day_step_on_february_30_is_in_no_interval() {
+    // steps 0 to 3 are february 28, 29 and 30 and march 1
+    let (_dir, src) = open_daily(&daily_steps(
+        "days since 2001-02-28",
+        "360_day",
+        &[0.0, 1.0, 2.0, 3.0],
+    ))
+    .unwrap();
+    let bbox = Bbox::new(0.0, 0.0, 2.0, 2.0);
+    for (start, end, step) in [
+        ("2001-02-28T00:00:00Z", "2001-03-01T00:00:00Z", 0.0),
+        ("2001-03-01T00:00:00Z", "2001-03-02T00:00:00Z", 3.0),
+        ("2001-03-02T00:00:00Z", "2001-03-03T00:00:00Z", f64::NAN),
+    ] {
+        let chunk = read(&src, &request(bbox, 1.0, Some(interval(start, end)))).await;
+        assert_values(&chunk, &[step; 4]);
+    }
+}
+
+#[test]
+fn time_axes_without_a_gregorian_date_or_a_valid_reference_fail() {
+    for (calendar, units, days, message) in [
+        (
+            "noleap",
+            "days since 2000-02-29",
+            0.0,
+            "start on a date that is not in the calendar",
+        ),
+        (
+            "360_day",
+            "days since 2000-01-31",
+            0.0,
+            "start on a date that is not in the calendar",
+        ),
+        (
+            "julian",
+            "days since 0000-01-01",
+            0.0,
+            "start on a date that is not in the calendar",
+        ),
+        (
+            "360_day",
+            "days since 2001-02-30",
+            0.0,
+            "has no time steps on dates the gregorian calendar has",
+        ),
+        (
+            "noleap",
+            "days since 2001-01-01",
+            9.969_209_968_386_869e36,
+            "time coordinate holds",
+        ),
+        (
+            "none",
+            "days since 2001-01-01",
+            0.0,
+            "time calendar none is not read",
+        ),
+    ] {
+        let error = open_daily(&daily_steps(units, calendar, &[days]))
+            .err()
+            .expect("the time axis fails");
+        assert!(error.to_string().contains(message), "{calendar}: {error}");
+    }
+}
+
 #[test]
 fn a_time_dimension_needs_a_datetime() {
     let dir = tempfile::tempdir().unwrap();

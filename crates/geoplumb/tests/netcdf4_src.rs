@@ -185,6 +185,20 @@ async fn range_handler(State(served): State<Served>, headers: HeaderMap) -> (Sta
     (StatusCode::PARTIAL_CONTENT, body)
 }
 
+async fn serve(bytes: Arc<Vec<u8>>) -> (Served, String) {
+    let served = Served {
+        bytes,
+        ranged_bytes: Arc::new(AtomicUsize::new(0)),
+    };
+    let app = axum::Router::new()
+        .route("/file.nc", get(range_handler))
+        .with_state(served.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (served, format!("http://{address}/file.nc"))
+}
+
 const WIDE: usize = 512;
 
 fn wide_values() -> Vec<f64> {
@@ -226,18 +240,7 @@ fn wide_netcdf4() -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pull_over_http_fetches_only_the_chunks_its_window_touches() {
     let bytes = Arc::new(wide_netcdf4());
-    let served = Served {
-        bytes: bytes.clone(),
-        ranged_bytes: Arc::new(AtomicUsize::new(0)),
-    };
-    let app = axum::Router::new()
-        .route("/wide.nc", get(range_handler))
-        .with_state(served.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-    let url = format!("http://{address}/wide.nc");
+    let (served, url) = serve(bytes.clone()).await;
     let src = tokio::task::spawn_blocking(move || {
         NetcdfSrc::open(&NetcdfFile::Url(url), &layer("field", &[], None))
     })
@@ -358,4 +361,60 @@ fn a_plain_hdf5_dataset_without_dimension_scales_fails_naming_the_dimension() {
         error.to_string().contains("has no coordinate variable"),
         "{error}"
     );
+}
+
+fn compressed_fixture(codec: &str) -> Vec<u8> {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compressed_chunk_fixture");
+    std::fs::read(fixture.join(format!("{codec}.nc"))).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn zstd_and_bzip2_chunks_from_netcdf_c_read_from_a_path_and_a_url() {
+    let expected: Vec<f64> = (0..16)
+        .flat_map(|row| (0..32).map(move |column| f64::from(row * 100 + column)))
+        .collect();
+    for codec in ["zstd", "bzip2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("field.nc");
+        let bytes = compressed_fixture(codec);
+        std::fs::write(&path, &bytes).unwrap();
+        let (_, url) = serve(Arc::new(bytes)).await;
+        for file in [NetcdfFile::Path(path), NetcdfFile::Url(url)] {
+            let src = tokio::task::spawn_blocking(move || {
+                NetcdfSrc::open(&file, &layer("field", &[], None))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let chunk = read(&src, Bbox::new(0.0, 0.0, 32.0, 16.0), None).await;
+            assert_same(&values(&chunk), &expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn damaged_zstd_and_bzip2_chunks_fail_the_pull_naming_the_codec() {
+    for (codec, stream_start) in [("zstd", [0x28, 0xb5, 0x2f, 0xfd]), ("bzip2", *b"BZh4")] {
+        let mut bytes = compressed_fixture(codec);
+        let start = bytes
+            .windows(4)
+            .position(|window| window == stream_start)
+            .expect("a compressed chunk");
+        bytes[start + 4..start + 40].fill(0xff);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("field.nc");
+        std::fs::write(&path, bytes).unwrap();
+        let src = NetcdfSrc::open(&NetcdfFile::Path(path), &layer("field", &[], None)).unwrap();
+        let request = WindowReq {
+            bbox: Bbox::new(0.0, 0.0, 32.0, 16.0),
+            resolution: 1.0,
+            time: None,
+        };
+        let error = src.read(&request).await.expect_err("a damaged chunk");
+        assert!(
+            error.to_string().contains(&format!("{codec} chunk")),
+            "{error}"
+        );
+    }
 }

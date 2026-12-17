@@ -2,6 +2,8 @@
 
 ## 2026-12-16
 
+- `zarr` reads blosc chunks, with the lz4, lz4hc, zstd, zlib and blosclz codecs and every shuffle, through `blusc` 0.0.8. Such a layer failed at startup. `netcdf` reads HDF5 and NetCDF-4 chunks compressed with zstd, through `ruzstd`, and bzip2, through `bzip2-rs` 0.1.2, where the pull failed. `proofs/chunk-codecs.sh` compares 52 arrays with GDAL and zarr-python, every cell equal
+- `netcdf` and `zarr` read time axes in the CF calendars `julian`, `noleap` or `365_day`, `all_leap` or `366_day`, and `360_day`, which failed at startup. A julian step is served at its instant, under its Gregorian date. A step of the other calendars keeps its year, month and day, and one on a date that is not in the Gregorian calendar, such as 30 February, is in no interval. In the crate, `step_instants_ms` returns a `Vec<i64>` without those steps. `proofs/cf-calendars.sh` compares 14 files with GDAL's cells and cftime's dates
 - Ops, reprojects, tiles, exports and zonal statistics keep the data a source has past its extent. The cells outside the extent were blanked, which lost what a `stac` layer reads outside its bbox and a netCDF grid's longitudes 360 degrees east or west. In the crate, `Transform::configure` takes an `InputArea` with the input's `extent` and `data_bounds`, `FaninInput::area` is in place of `FaninInput::extent`, and `Engine::data_bounds` is new
 - A concave polygon cut by `--bbox` or a tile edge is written as the separate pieces inside the window, and a hole on the edge becomes part of the outline, as `ogr2ogr -clipsrc` writes them. The pieces were one ring joined by zero-width edges, which is invalid: 7 of the 1,613 provinces in a window over Europe. `proofs/geoparquet.sh` writes the provinces from GeoJSON, Antarctica included
 

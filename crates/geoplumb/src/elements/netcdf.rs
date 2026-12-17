@@ -1,21 +1,26 @@
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use hdf5_reader::error::Error::DecompressionError;
+use hdf5_reader::{DEFAULT_MAX_CHUNK_BYTES, FilterRegistry};
 use netcdf_reader::{
-    BlockCacheStorage, NcAttrValue, NcFile, NcGroup, NcSliceInfo, NcSliceInfoElem, NcType,
-    NcVariable, RangeRequestStorage,
+    BlockCacheStorage, NcAttrValue, NcFile, NcGroup, NcOpenOptions, NcSliceInfo, NcSliceInfoElem,
+    NcType, NcVariable, RangeRequestStorage,
 };
 use projicio_core::iso19111::{self, CfAttributeValue};
 use terrano_core::RangeRead;
 
 use crate::caps::{Crs, Dtype, ValueKind};
 use crate::elements::RemoteRange;
+use crate::elements::cf_calendar::{CalendarDate, CfCalendar, ReferenceTime};
 use crate::elements::stac::{format_rfc3339, parse_rfc3339};
 use crate::elements::stored_grid::{
     CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid, north_up_extent,
 };
+use crate::elements::zarr::decode_zstd;
 use crate::error::{Error, Result};
 use crate::window::TimeInterval;
 
@@ -47,7 +52,7 @@ pub struct NetcdfBlocks {
 
 pub(crate) struct TimeSteps {
     pub(crate) datetime: TimeInterval,
-    pub(crate) instants_ms: Vec<i64>,
+    pub(crate) instants_ms: Vec<Option<i64>>,
 }
 
 pub(crate) enum Axis {
@@ -57,6 +62,36 @@ pub(crate) enum Axis {
     ProjectionY,
     Time,
     Other,
+}
+
+fn open_options() -> NcOpenOptions {
+    // hdf group assigns these ids in its list of registered filters
+    const BZIP2_FILTER: u16 = 307;
+    const ZSTD_FILTER: u16 = 32015;
+    // hdf5-reader passes custom filters no size limit, and a fletcher32 checksum adds 4 bytes to a chunk
+    const LARGEST_DECODED_BYTES: u64 = DEFAULT_MAX_CHUNK_BYTES as u64 + 4;
+    let mut filters = FilterRegistry::new();
+    filters.register(
+        BZIP2_FILTER,
+        Box::new(|_, encoded, _| {
+            let mut decoded = Vec::new();
+            bzip2_rs::DecoderReader::new(encoded)
+                .take(LARGEST_DECODED_BYTES)
+                .read_to_end(&mut decoded)
+                .map_err(|e| DecompressionError(format!("bzip2 chunk: {e}")))?;
+            Ok(decoded)
+        }),
+    );
+    filters.register(
+        ZSTD_FILTER,
+        Box::new(|_, encoded, _| {
+            decode_zstd(encoded, LARGEST_DECODED_BYTES).map_err(DecompressionError)
+        }),
+    );
+    NcOpenOptions {
+        filter_registry: Some(filters),
+        ..NcOpenOptions::default()
+    }
 }
 
 impl GridArraySrc<NetcdfBlocks> {
@@ -71,7 +106,8 @@ impl GridArraySrc<NetcdfBlocks> {
         let named = |detail: String| Error::Source(format!("{label}: {detail}"));
         let (netcdf, version, stamped_file) = match file {
             NetcdfFile::Path(path) => (
-                NcFile::open(path).map_err(|e| named(e.to_string()))?,
+                NcFile::open_with_options(path, open_options())
+                    .map_err(|e| named(e.to_string()))?,
                 String::new(),
                 Some(path.clone()),
             ),
@@ -86,8 +122,8 @@ impl GridArraySrc<NetcdfBlocks> {
                 });
                 let cached =
                     BlockCacheStorage::new(Arc::new(storage), HTTP_BLOCK_BYTES, HTTP_BLOCK_COUNT);
-                let netcdf =
-                    NcFile::from_storage(Arc::new(cached)).map_err(|e| named(e.to_string()))?;
+                let netcdf = NcFile::from_storage_with_options(Arc::new(cached), open_options())
+                    .map_err(|e| named(e.to_string()))?;
                 (netcdf, version, None)
             }
         };
@@ -314,13 +350,14 @@ impl StoredBlocks for NetcdfBlocks {
     }
 }
 
-pub(crate) fn step_in(instants_ms: &[i64], interval: TimeInterval) -> Option<usize> {
+pub(crate) fn step_in(instants_ms: &[Option<i64>], interval: TimeInterval) -> Option<usize> {
     instants_ms
         .iter()
         .enumerate()
-        .filter(|(_, instant)| (interval.start_ms..interval.end_ms).contains(*instant))
-        .max_by_key(|(step, instant)| (**instant, *step))
-        .map(|(step, _)| step)
+        .filter_map(|(step, instant)| Some(((*instant)?, step)))
+        .filter(|(instant, _)| (interval.start_ms..interval.end_ms).contains(instant))
+        .max()
+        .map(|(_, step)| step)
 }
 
 pub(crate) fn coordinate_axis(
@@ -456,17 +493,18 @@ pub(crate) fn time_pairing(
 
 pub(crate) fn time_steps(
     datetime: TimeInterval,
-    instants_ms: Vec<i64>,
+    instants_ms: Vec<Option<i64>>,
 ) -> core::result::Result<TimeSteps, String> {
-    if instants_ms.is_empty() {
-        return Err("has no time steps".into());
-    }
+    let dated: Vec<i64> = instants_ms.iter().copied().flatten().collect();
+    let (Some(first), Some(last)) = (dated.first(), dated.last()) else {
+        return Err("has no time steps on dates the gregorian calendar has".into());
+    };
     if step_in(&instants_ms, datetime).is_none() {
         return Err(format!(
             "datetime {} holds no time step, the file runs {} to {}",
             datetime.to_stac_datetime(),
-            format_rfc3339(instants_ms[0]),
-            format_rfc3339(instants_ms[instants_ms.len() - 1])
+            format_rfc3339(*first),
+            format_rfc3339(*last)
         ));
     }
     Ok(TimeSteps {
@@ -499,29 +537,33 @@ pub(crate) fn time_instants(
     units: Option<&str>,
     calendar: Option<&str>,
     values: &[f64],
-) -> core::result::Result<Vec<i64>, String> {
+) -> core::result::Result<Vec<Option<i64>>, String> {
     let units = units.ok_or_else(|| format!("time coordinate {name} has no units"))?;
-    let (unit_ms, reference_ms) = parse_time_units(units)?;
-    let calendar = calendar.map(str::to_ascii_lowercase);
-    let proleptic = match calendar.as_deref() {
-        None | Some("standard") | Some("gregorian") => false,
-        Some("proleptic_gregorian") => true,
-        Some(other) => {
-            return Err(format!(
-                "time calendar {other} is not read, only standard and proleptic_gregorian"
-            ));
-        }
-    };
-    if let Some(bad) = values.iter().find(|v| !v.is_finite()) {
+    let (unit_ms, reference) = parse_time_units(units)?;
+    let calendar = CfCalendar::from_attribute(calendar)?;
+    if !calendar.has_date(reference.date) {
+        return Err(format!(
+            "time units {units:?} start on a date that is not in the calendar"
+        ));
+    }
+    const LARGEST_ELAPSED_MS: f64 = (i64::MAX / 2) as f64;
+    if let Some(bad) = values
+        .iter()
+        .find(|v| !v.is_finite() || (*v * unit_ms).abs() > LARGEST_ELAPSED_MS)
+    {
         return Err(format!("time coordinate holds {bad}"));
     }
-    let instants: Vec<i64> = values
+    let instants: Vec<Option<i64>> = values
         .iter()
-        .map(|v| reference_ms + (v * unit_ms).round() as i64)
+        .map(|v| calendar.gregorian_instant_ms(reference, (v * unit_ms).round() as i64))
         .collect();
     let gregorian_start = parse_rfc3339(GREGORIAN_START).map_err(|e| e.to_string())?;
-    let julian = reference_ms < gregorian_start || instants.iter().any(|t| *t < gregorian_start);
-    if !proleptic && julian {
+    let reaches_julian_dates = instants
+        .iter()
+        .chain([&calendar.gregorian_instant_ms(reference, 0)])
+        .flatten()
+        .any(|instant| *instant < gregorian_start);
+    if matches!(calendar, CfCalendar::Standard) && reaches_julian_dates {
         return Err(format!(
             "time units {units:?} reach before {GREGORIAN_START}, where the standard calendar is julian"
         ));
@@ -529,7 +571,7 @@ pub(crate) fn time_instants(
     Ok(instants)
 }
 
-fn parse_time_units(units: &str) -> core::result::Result<(f64, i64), String> {
+fn parse_time_units(units: &str) -> core::result::Result<(f64, ReferenceTime), String> {
     let invalid = || format!("time units {units:?} are not \"<unit> since <date> <time>\"");
     let (unit, reference) = units.split_once(" since ").ok_or_else(invalid)?;
     let unit_ms = match unit.trim().to_ascii_lowercase().as_str() {
@@ -581,11 +623,20 @@ fn parse_time_units(units: &str) -> core::result::Result<(f64, i64), String> {
         digits if number(digits).is_some() => format!(".{digits}"),
         _ => return Err(invalid()),
     };
-    let rfc3339 = format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{whole_seconds:02}{fraction}Z"
-    );
-    let reference_ms = parse_rfc3339(&rfc3339).map_err(|_| invalid())?;
-    Ok((unit_ms, reference_ms))
+    if year > 9999 {
+        return Err(invalid());
+    }
+    let first_day_rfc3339 =
+        format!("1970-01-01T{hour:02}:{minute:02}:{whole_seconds:02}{fraction}Z");
+    let reference = ReferenceTime {
+        date: CalendarDate {
+            year: i64::from(year),
+            month: i64::from(month),
+            day: i64::from(day),
+        },
+        ms_of_day: parse_rfc3339(&first_day_rfc3339).map_err(|_| invalid())?,
+    };
+    Ok((unit_ms, reference))
 }
 
 pub(crate) fn grid_mapping_crs(
