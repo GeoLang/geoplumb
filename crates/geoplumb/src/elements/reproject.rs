@@ -178,18 +178,23 @@ fn sample_steps(min: f64, max: f64) -> impl Iterator<Item = f64> {
     (0..SAMPLE_STEPS).map(move |step| min + (max - min) * step as f64 / (SAMPLE_STEPS - 1) as f64)
 }
 
-fn edge_samples(b: &Bbox) -> Vec<Coord3d> {
-    sample_steps(b.min_x, b.max_x)
-        .zip(sample_steps(b.min_y, b.max_y))
-        .flat_map(|(x, y)| {
-            [
-                Coord3d::new(x, b.max_y, 0.0),
-                Coord3d::new(x, b.min_y, 0.0),
-                Coord3d::new(b.min_x, y, 0.0),
-                Coord3d::new(b.max_x, y, 0.0),
-            ]
-        })
-        .collect()
+fn edges(b: &Bbox) -> [Vec<Coord3d>; 4] {
+    let along_x = |y: f64| {
+        sample_steps(b.min_x, b.max_x)
+            .map(|x| Coord3d::new(x, y, 0.0))
+            .collect()
+    };
+    let along_y = |x: f64| {
+        sample_steps(b.min_y, b.max_y)
+            .map(|y| Coord3d::new(x, y, 0.0))
+            .collect()
+    };
+    [
+        along_x(b.max_y),
+        along_x(b.min_y),
+        along_y(b.min_x),
+        along_y(b.max_x),
+    ]
 }
 
 fn grid_samples(b: &Bbox, edge_inset: f64) -> Vec<Coord3d> {
@@ -236,11 +241,46 @@ fn transformed_samples(t: &impl PointTransform, points: &[Coord3d]) -> Transform
     }
 }
 
+fn with_sides_of_jumps(t: &impl PointTransform, edges: &[Vec<Coord3d>; 4], sampled: Bbox) -> Bbox {
+    let point = |x: f64, y: f64| Bbox::new(x, y, x, y);
+    let mut envelope = sampled;
+    for pair in edges.iter().flat_map(|edge| edge.windows(2)) {
+        let (mut start, mut end) = (pair[0], pair[1]);
+        let (Some(mut start_output), Some(mut end_output)) =
+            (converted(t, start), converted(t, end))
+        else {
+            continue;
+        };
+        // longitudes jump from 180 to -180 at the antimeridian, and samples beside it can be degrees away from it
+        if (start_output.0 - end_output.0).abs() <= sampled.width() / 2.0 {
+            continue;
+        }
+        for _ in 0..BOUNDARY_SEARCH_STEPS {
+            let middle = Coord3d::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0, 0.0);
+            let Some(middle_output) = converted(t, middle) else {
+                break;
+            };
+            let jumps_before_middle =
+                (start_output.0 - middle_output.0).abs() > (middle_output.0 - end_output.0).abs();
+            if jumps_before_middle {
+                (end, end_output) = (middle, middle_output);
+            } else {
+                (start, start_output) = (middle, middle_output);
+            }
+        }
+        envelope = envelope
+            .union(&point(start_output.0, start_output.1))
+            .union(&point(end_output.0, end_output.1));
+    }
+    envelope
+}
+
 fn envelope(t: &impl PointTransform, b: &Bbox, edge_inset: f64) -> Result<Bbox> {
     // adapted from gdal 3.12's GDALWarpOperation::ComputeSourceWindow, without its special points and retries
-    let edges = transformed_samples(t, &edge_samples(b));
-    if edges.failed == 0 {
-        return Ok(edges.envelope);
+    let edges = edges(b);
+    let on_edges = transformed_samples(t, &edges.concat());
+    if on_edges.failed == 0 {
+        return Ok(with_sides_of_jumps(t, &edges, on_edges.envelope));
     }
     let grid = transformed_samples(t, &grid_samples(b, edge_inset));
     // gdal gives up when fewer than five points transform
@@ -250,7 +290,7 @@ fn envelope(t: &impl PointTransform, b: &Bbox, edge_inset: f64) -> Result<Bbox> 
             grid.failed, grid.samples
         )));
     }
-    Ok(grid.envelope)
+    Ok(with_sides_of_jumps(t, &edges, grid.envelope))
 }
 
 /// ground distance a `step` at (x, y) maps to under `t`, the local scale
@@ -1374,6 +1414,34 @@ mod tests {
                 "{:?} is not {expected:?}",
                 planned.bbox
             );
+        }
+    }
+
+    #[test]
+    fn a_window_across_the_antimeridian_reads_up_to_both_of_its_sides() {
+        // tile 1/1/0 with the 64 pixel buffer of an mvt, and 178 to 182 degrees east in UTM zone 60
+        let windows = [
+            (
+                Crs::web_mercator(),
+                Bbox::new(-313_086.0, -313_086.0, 20_350_594.0, 20_350_594.0),
+            ),
+            (
+                Crs::from_epsg(32660).unwrap(),
+                Bbox::new(606_000.0, 1_000_000.0, 1_045_000.0, 1_100_000.0),
+            ),
+        ];
+        for (crs, bbox) in windows {
+            let resolution = bbox.width() / 256.0;
+            let planned = configured_reproject(Crs::wgs84(), crs.clone())
+                .plan(&WindowReq {
+                    bbox,
+                    resolution,
+                    time: None,
+                })
+                .unwrap();
+            let margin = 2.0 * planned.resolution;
+            assert!(planned.bbox.min_x + margin < -179.999, "{crs}: {planned:?}");
+            assert!(planned.bbox.max_x - margin > 179.999, "{crs}: {planned:?}");
         }
     }
 

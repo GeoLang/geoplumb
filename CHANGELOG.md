@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-17
+
+- A tile or window that crosses the antimeridian keeps the data beside it. The part of the source it reads ended at a sample up to a twentieth of the window away from 180 degrees, so Fiji and the far east of Russia were missing from vector tiles
+
 ## 2026-12-16
 
 - `zarr` reads blosc chunks, with the lz4, lz4hc, zstd, zlib and blosclz codecs and every shuffle, through `blusc` 0.0.8. Such a layer failed at startup. `netcdf` reads HDF5 and NetCDF-4 chunks compressed with zstd, through `ruzstd`, and bzip2, through `bzip2-rs` 0.1.2, where the pull failed. `proofs/chunk-codecs.sh` compares 52 arrays with GDAL and zarr-python, every cell equal
