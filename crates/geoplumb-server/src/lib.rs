@@ -1007,12 +1007,9 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             let nodata = *nodata;
             let src: Box<dyn Source> = match (path.clone(), url.clone(), poll_seconds) {
                 (Some(path), None, None) => open_cog_file(&path, value_kind, nodata)?,
-                (None, Some(url), None) => {
-                    let range = RemoteRange::pinned(&url).map_err(|e| e.to_string())?;
-                    CogSrc::open_cells(range, value_kind, nodata)
-                        .and_then(StoredRaster::on_square_grid)
-                        .map_err(|e| format!("{url}: {e}"))?
-                }
+                (None, Some(url), None) => CogSrc::open_url_cells(&url, value_kind, nodata)
+                    .and_then(StoredRaster::on_square_grid)
+                    .map_err(|e| format!("{url}: {e}"))?,
                 (Some(path), None, Some(_)) => {
                     let watched = path.clone();
                     let live = LiveSource::open(
@@ -1030,7 +1027,7 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     let live = LiveSource::open(
                         move || watched.version(),
                         move || {
-                            CogSrc::open_cells(RemoteRange::pinned(&url)?, value_kind, nodata)?
+                            CogSrc::open_url_cells(&url, value_kind, nodata)?
                                 .on_square_grid()
                                 .map(opened_cog)
                         },

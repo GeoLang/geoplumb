@@ -11,7 +11,9 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
+use crate::elements::file_stamp;
 use crate::elements::pam::{PamDataset, read_pam, sidecar_path};
+use crate::elements::remote::RemoteRange;
 use crate::elements::square_grid::{StoredRaster, square_pixel_grid};
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
@@ -52,6 +54,7 @@ pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     dtype: Dtype,
     nodata: Option<f64>,
     masked: bool,
+    file_version: Option<String>,
 }
 
 impl CogSrc<File> {
@@ -68,8 +71,23 @@ impl CogSrc<File> {
         value_kinds: impl Into<BandKinds>,
         nodata: Option<f64>,
     ) -> Result<StoredRaster<Self>> {
+        let sidecar_stamps = [".ovr", ".msk", ".aux.xml"]
+            .map(|extension| file_stamp(&sidecar_path(path, extension)));
+        let file_version = format!("{path:?} {} {sidecar_stamps:?}", file_stamp(path));
         let (reader, pam) = open_local_tiff(path)?;
-        CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
+        CogSrc::with_reader(reader, value_kinds.into(), nodata, pam, Some(file_version))
+    }
+}
+
+impl CogSrc<RemoteRange> {
+    pub fn open_url_cells(
+        url: &str,
+        value_kinds: impl Into<BandKinds>,
+        nodata: Option<f64>,
+    ) -> Result<StoredRaster<Self>> {
+        let range = RemoteRange::pinned(url)?;
+        let file_version = range.url_and_pinned_version();
+        CogSrc::open_bytes(range, value_kinds.into(), nodata, Some(file_version))
     }
 }
 
@@ -153,13 +171,22 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
         value_kinds: impl Into<BandKinds>,
         nodata: Option<f64>,
     ) -> Result<StoredRaster<Self>> {
+        CogSrc::open_bytes(source, value_kinds.into(), nodata, None)
+    }
+
+    fn open_bytes(
+        source: R,
+        value_kinds: BandKinds,
+        nodata: Option<f64>,
+        file_version: Option<String>,
+    ) -> Result<StoredRaster<Self>> {
         let reader = CogReader::open(source)?;
         let pam = PamDataset {
             crs: None,
             geotransform: None,
             nodata: Vec::new(),
         };
-        CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
+        CogSrc::with_reader(reader, value_kinds, nodata, pam, file_version)
     }
 
     fn with_reader(
@@ -167,6 +194,7 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
         value_kinds: BandKinds,
         nodata: Option<f64>,
         pam: PamDataset,
+        file_version: Option<String>,
     ) -> Result<StoredRaster<Self>> {
         let reader = pam.georeference(reader);
         let geotransform = file_geotransform(&reader)?;
@@ -213,6 +241,7 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             dtype,
             nodata,
             masked,
+            file_version,
             reader: Arc::new(reader),
         };
         Ok(StoredRaster {
@@ -268,11 +297,11 @@ pub(crate) fn cog_dtype<R: RangeRead>(reader: &CogReader<R>, nodata: Option<f64>
 
 impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
     fn identity(&self) -> String {
-        // the tile offsets and byte counts of every level stand in for the content
         let mut layout = Fnv1a::new();
         write!(layout, "{:?}", self.reader.levels()).expect("hashing never fails");
         format!(
-            "CogSrc meta={:?} layout={:016x} value_kinds={:?} nodata={:?}",
+            "CogSrc file_version={:?} meta={:?} layout={:016x} value_kinds={:?} nodata={:?}",
+            self.file_version,
             self.reader.georeferencing(),
             layout.finish(),
             self.value_kinds,

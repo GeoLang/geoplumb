@@ -4223,6 +4223,32 @@ async fn a_classifier_layer_reuses_the_forest_saved_in_the_disk_cache() {
     assert!(error.contains(&saved[0].display().to_string()), "{error}");
 }
 
+#[tokio::test]
+async fn a_classifier_layer_trains_again_on_a_dem_rewritten_with_the_same_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk");
+    let dem = dir.path().join("dem.tif");
+    let text = classifier_layer_file(
+        &dem.display().to_string().replace('\\', "/"),
+        &write_land_cover_labels(dir.path()),
+    );
+    let uncompressed = CogParams {
+        compression: Compression::None,
+        ..cog_params()
+    };
+    for (lift, seconds, trainings) in [(0.0, 1_000, 1), (1000.0, 2_000, 2)] {
+        let heights = dem_values().iter().map(|height| height + lift).collect();
+        let raster = Raster::from_vec(W, H, heights, CELL, f64::NAN).unwrap();
+        let mut file = std::fs::File::create(&dem).unwrap();
+        write_cog(&raster, &uncompressed, &mut file).unwrap();
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        file.set_modified(modified).unwrap();
+
+        cover_tile(&text, &disk).await;
+        assert_eq!(saved_training(&disk, "classifier").len(), trainings);
+    }
+}
+
 fn clustered_components_layer_file(dem: &str, clusters: usize) -> String {
     format!(
         r#"

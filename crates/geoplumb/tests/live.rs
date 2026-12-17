@@ -2,13 +2,14 @@ mod hosted_file;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
 use geoplumb::elements::{CogSrc, LiveSource, OpenedSource, RemoteRange, file_stamp};
 use geoplumb::{Bbox, Engine, Graph, NodeId, WindowReq};
 use hosted_file::{HostedFile, host};
-use terrano_core::{BandedRaster, CogParams, GeoKeyDirectory, Raster, write_cog_bands};
+use terrano_core::{BandedRaster, CogParams, GeoKeyDirectory, Raster, write_cog, write_cog_bands};
 
 const SIDE: usize = 64;
 const CELL: f64 = 0.001;
@@ -187,4 +188,112 @@ async fn a_pinned_url_read_fails_when_the_size_changes_under_the_same_etag() {
         error.contains("changed since it was opened, the file is"),
         "{error}"
     );
+}
+
+async fn value_through_disk_cache(
+    source: impl Source + 'static,
+    disk: &Path,
+    resolution: f64,
+) -> f64 {
+    let mut graph = Graph::new();
+    let node = graph.add_source(Box::new(source));
+    let engine = Engine::with_disk_cache(graph, 64 << 20, disk, 64 << 20).unwrap();
+    let window = WindowReq {
+        resolution,
+        ..request_at_pixel(0, 0)
+    };
+    let chunk = engine.pull(node, window).await.unwrap();
+    let first_band = chunk.raster().unwrap().bands.band(0).unwrap();
+    first_band.to_raster().data()[0]
+}
+
+fn write_modified_at(path: &Path, bytes: Vec<u8>, seconds: u64) {
+    std::fs::write(path, bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+        .unwrap();
+}
+
+fn open_local(path: &Path) -> CogSrc<std::fs::File> {
+    CogSrc::open_file(path, ValueKind::Continuous, None).unwrap()
+}
+
+#[tokio::test]
+async fn two_cogs_of_one_layout_keep_their_values_in_one_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk");
+    let (first, second) = (dir.path().join("2024.tif"), dir.path().join("2025.tif"));
+    assert_eq!(constant_cog(1.0, 1).len(), constant_cog(2.0, 1).len());
+    write_modified_at(&first, constant_cog(1.0, 1), 1_000);
+    write_modified_at(&second, constant_cog(2.0, 1), 1_000);
+
+    for (path, value) in [(&first, 1.0), (&second, 2.0), (&first, 1.0)] {
+        let served = value_through_disk_cache(open_local(path), &disk, CELL).await;
+        assert_eq!(served, value, "{}", path.display());
+    }
+    assert_eq!(std::fs::read_dir(&disk).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn a_cog_rewritten_in_place_is_read_again_by_the_next_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk");
+    let path = dir.path().join("dem.tif");
+    for (value, seconds) in [(1.0, 1_000), (2.0, 2_000)] {
+        write_modified_at(&path, constant_cog(value, 1), seconds);
+        let served = value_through_disk_cache(open_local(&path), &disk, CELL).await;
+        assert_eq!(served, value);
+    }
+}
+
+fn cog_without_overviews(value: f64, side: usize, cell: f64) -> Vec<u8> {
+    let raster = Raster::from_vec(side, side, vec![value; side * side], cell, f64::NAN).unwrap();
+    let params = CogParams {
+        tile_width: 32,
+        tile_height: 32,
+        overview_levels: 0,
+        origin_x: ORIGIN_X,
+        origin_y: ORIGIN_Y,
+        pixel_width: cell,
+        pixel_height: cell,
+        ..CogParams::default()
+    };
+    let mut bytes = Vec::new();
+    write_cog(&raster, &params, &mut std::io::Cursor::new(&mut bytes)).unwrap();
+    bytes
+}
+
+#[tokio::test]
+async fn a_rewritten_ovr_beside_a_cog_is_read_again_by_the_next_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk");
+    let path = dir.path().join("dem.tif");
+    let overviews = dir.path().join("dem.tif.ovr");
+    write_modified_at(&path, cog_without_overviews(1.0, SIDE, CELL), 1_000);
+    for (value, seconds) in [(2.0, 1_000), (3.0, 2_000)] {
+        let halved = cog_without_overviews(value, SIDE / 2, 2.0 * CELL);
+        write_modified_at(&overviews, halved, seconds);
+        let served = value_through_disk_cache(open_local(&path), &disk, 2.0 * CELL).await;
+        assert_eq!(served, value);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cog_replaced_at_its_url_is_read_again_by_the_next_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = Arc::new(RwLock::new(hosted(1.0, 1, "\"first\"", true)));
+    let url = host(file.clone()).await;
+    for (value, etag) in [(1.0, "\"first\""), (2.0, "\"second\"")] {
+        *file.write().unwrap() = hosted(value, 1, etag, true);
+        let url = url.clone();
+        // tokio panics when RemoteRange blocks on its runtime from inside this one
+        let source = tokio::task::spawn_blocking(move || {
+            CogSrc::open_url_cells(&url, ValueKind::Continuous, None)?.square_cells()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let served = value_through_disk_cache(source, dir.path(), CELL).await;
+        assert_eq!(served, value);
+    }
 }

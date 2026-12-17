@@ -596,7 +596,7 @@ impl RemoteRange {
         Ok(RemoteRange { url, protocol })
     }
 
-    fn range_key(&self, offset: u64, len: u64) -> RangeKey {
+    pub(crate) fn url_and_pinned_version(&self) -> String {
         let pinned_as = match &self.protocol {
             RemoteProtocol::Http { pinned: None }
             | RemoteProtocol::Store(StoreObject { pinned: None, .. }) => None,
@@ -616,11 +616,14 @@ impl RemoteRange {
                 meta.size
             )),
         };
-        let cached_as = match pinned_as {
+        match pinned_as {
             None => self.url.clone(),
             Some(version) => format!("{} {version}", self.url),
-        };
-        (cached_as, offset, len)
+        }
+    }
+
+    fn range_key(&self, offset: u64, len: u64) -> RangeKey {
+        (self.url_and_pinned_version(), offset, len)
     }
 
     /// fetch one claimed range on the fetch runtime and publish it

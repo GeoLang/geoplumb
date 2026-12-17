@@ -2,6 +2,7 @@
 
 ## 2026-12-17
 
+- A `cog` layer with a disk cache serves its own file's pixels. Uncompressed GeoTIFFs on one grid, such as a 2024 and a 2025 DEM, had one cache directory, so one layer served the other's tiles, and a file rewritten with new values served the old ones after a restart. A `classifier`, `pca` or `kmeans` op also reused the training saved from the other image. Every `cog` layer starts with an empty cache and trains again after this upgrade, and the old `geoplumb-*` directories and saved training files stay until you delete them
 - A zoomed-out tile, export or zonal request over a fine `netcdf` or `zarr` layer reads only cells of the file, 16 million at a time. It made an array of every cell the window would have at the file's cell size, 8.6 GB for a tile of the world over 0.01 degree cells, so one request could stop the server
 - A tile or window that crosses the antimeridian keeps the data beside it. The part of the source it reads ended at a sample up to a twentieth of the window away from 180 degrees, so Fiji and the far east of Russia were missing from vector tiles
 - The `netcdf` source reads an integer variable with `_Unsigned = "true"` as unsigned, its fill and missing values included. A byte over 127 in a classic file GDAL wrote read as negative
