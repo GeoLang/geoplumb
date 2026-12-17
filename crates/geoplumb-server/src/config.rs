@@ -154,6 +154,7 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: AssetValueKindsConfig,
         item_mask: Option<ItemMaskConfig>,
+        poll_seconds: Option<u64>,
     },
     Cog {
         path: Option<PathBuf>,
@@ -1233,6 +1234,14 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         SourceConfig::Stac { assets, .. } if assets.is_empty() => {
             return Err("stac source names no assets".into());
         }
+        SourceConfig::Stac {
+            poll_seconds: Some(0),
+            ..
+        } => {
+            return Err(
+                "a stac source polls at least every second, poll_seconds = 0 never waits".into(),
+            );
+        }
         SourceConfig::Stac { .. } => {
             source
                 .stac_search()
@@ -1595,7 +1604,8 @@ impl LayerConfig {
                 layer.source.iter().chain(inputs)
             })
             .filter_map(|source| match source {
-                SourceConfig::Cog { poll_seconds, .. } => *poll_seconds,
+                SourceConfig::Cog { poll_seconds, .. }
+                | SourceConfig::Stac { poll_seconds, .. } => *poll_seconds,
                 _ => None,
             })
             .min()
@@ -1861,11 +1871,13 @@ impl SourceConfig {
                 composite,
                 value_kind,
                 item_mask,
+                poll_seconds,
             } => {
                 let mut search = StacSearch::new(api, collection, &assets[0], *bbox);
                 search.assets = assets.clone();
                 search.datetime = datetime.clone();
                 search.composite = composite.map(Composite::from).unwrap_or_default();
+                search.polled = poll_seconds.is_some();
                 search.item_mask = item_mask.as_ref().map(|mask| ItemMask {
                     asset: mask.asset.clone(),
                     valid_values: mask.valid_values.clone(),

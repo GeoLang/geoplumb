@@ -785,3 +785,125 @@ async fn a_copy_of_a_cog_without_a_crs_names_none() {
     let crs_keys = copy.geo_keys().keys.iter().filter(|key| key.id != 1025);
     assert_eq!(crs_keys.count(), 0, "{:?}", copy.geo_keys());
 }
+
+const WIDE_COLUMNS: usize = 8192;
+const WIDE_ROWS: usize = 2304;
+const WIDE_TILE: usize = 256;
+
+fn tiff_without_overviews() -> Vec<u8> {
+    // the tiles of one row share one block, which holds 10 plus the number of the tile row
+    let tile_rows = WIDE_ROWS / WIDE_TILE;
+    let block_bytes = WIDE_TILE * WIDE_TILE;
+    // tiff field types: 3 is a u16, 4 a u32 and 12 an f64
+    let longs = |values: Vec<u32>| {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        (4u16, values.len(), bytes)
+    };
+    let shorts = |values: &[u16]| {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        (3u16, values.len(), bytes)
+    };
+    let doubles = |values: &[f64]| {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        (12u16, values.len(), bytes)
+    };
+    let tiles: Vec<usize> = (0..tile_rows)
+        .flat_map(|row| std::iter::repeat_n(row, WIDE_COLUMNS / WIDE_TILE))
+        .collect();
+    const FIRST_BLOCK: usize = 4096;
+    let offsets = tiles
+        .iter()
+        .map(|row| (FIRST_BLOCK + row * block_bytes) as u32)
+        .collect();
+    let cell = 1.0 / 1024.0;
+    let geo_keys = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326];
+    let entries = [
+        (256u16, longs(vec![WIDE_COLUMNS as u32])),
+        (257, longs(vec![WIDE_ROWS as u32])),
+        (258, shorts(&[8])),
+        (259, shorts(&[1])),
+        (262, shorts(&[1])),
+        (277, shorts(&[1])),
+        (322, longs(vec![WIDE_TILE as u32])),
+        (323, longs(vec![WIDE_TILE as u32])),
+        (324, longs(offsets)),
+        (325, longs(vec![block_bytes as u32; tiles.len()])),
+        (339, shorts(&[1])),
+        (33550, doubles(&[cell, cell, 0.0])),
+        (33922, doubles(&[0.0, 0.0, 0.0, 0.0, 45.0, 0.0])),
+        (34735, shorts(&geo_keys)),
+    ];
+
+    let mut file = b"II".to_vec();
+    file.extend(42u16.to_le_bytes());
+    file.extend(8u32.to_le_bytes());
+    file.extend((entries.len() as u16).to_le_bytes());
+    let mut values_at = file.len() + 12 * entries.len() + 4;
+    let mut long_values: Vec<u8> = Vec::new();
+    for (tag, (kind, count, bytes)) in &entries {
+        file.extend(tag.to_le_bytes());
+        file.extend(kind.to_le_bytes());
+        file.extend((*count as u32).to_le_bytes());
+        if bytes.len() <= 4 {
+            let mut inline = bytes.clone();
+            inline.resize(4, 0);
+            file.extend(inline);
+            continue;
+        }
+        file.extend((values_at as u32).to_le_bytes());
+        values_at += bytes.len();
+        long_values.extend(bytes);
+    }
+    file.extend(0u32.to_le_bytes());
+    file.extend(long_values);
+    assert!(file.len() <= FIRST_BLOCK);
+    file.resize(FIRST_BLOCK, 0);
+    for row in 0..tile_rows {
+        file.resize(file.len() + block_bytes, 10 + row as u8);
+    }
+    file
+}
+
+struct LargestRead {
+    data: Vec<u8>,
+    largest: Arc<AtomicUsize>,
+}
+
+impl RangeRead for LargestRead {
+    fn read_range(&self, offset: u64, len: u64) -> Result<Vec<u8>, terrano_core::Error> {
+        self.data.as_slice().read_range(offset, len)
+    }
+
+    fn read_ranges(&self, ranges: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, terrano_core::Error> {
+        let bytes: u64 = ranges.iter().map(|(_, len)| len).sum();
+        self.largest.fetch_max(bytes as usize, Ordering::SeqCst);
+        ranges
+            .iter()
+            .map(|(offset, len)| self.read_range(*offset, *len))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_zoomed_out_read_of_a_file_without_overviews_takes_16_million_cells_at_a_time() {
+    let largest = Arc::new(AtomicUsize::new(0));
+    let range = LargestRead {
+        data: tiff_without_overviews(),
+        largest: largest.clone(),
+    };
+    let source = CogSrc::open(range, ValueKind::Continuous, None).unwrap();
+    // 256 by 72 pixels of 32 by 32 cells each, so 8 pixel rows lie in each tile row
+    let request = WindowReq {
+        bbox: Bbox::new(0.0, 42.75, 8.0, 45.0),
+        resolution: 1.0 / 32.0,
+        time: None,
+    };
+    let chunk = source.read(&request).await.unwrap().into_raster().unwrap();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
+    assert_eq!((band.width(), band.height()), (256, 72));
+    for (index, value) in band.data().iter().enumerate() {
+        let row = index / 256;
+        assert_eq!(*value, (10 + row / 8) as f64, "pixel row {row}");
+    }
+    assert_eq!(largest.load(Ordering::SeqCst), 16 * 1024 * 1024);
+}

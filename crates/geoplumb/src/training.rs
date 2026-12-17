@@ -3,8 +3,9 @@ use std::collections::BinaryHeap;
 use std::io::Write;
 
 use crate::chunk::RasterChunk;
+use crate::error::Result;
 use crate::random::cell_hash;
-use crate::spill::Fnv1a;
+use crate::spill::{Fnv1a, running_build};
 use crate::window::GridSpec;
 
 struct Candidate {
@@ -86,8 +87,9 @@ impl PixelSample {
     }
 }
 
-pub fn training_key(chain_identity: u64, settings: std::fmt::Arguments<'_>) -> u64 {
+pub fn training_key(chain_identity: u64, settings: std::fmt::Arguments<'_>) -> Result<u64> {
+    let build = running_build()?;
     let mut key = Fnv1a::new();
-    write!(key, "{chain_identity:016x} {settings}").expect("hashing never fails");
-    key.finish()
+    write!(key, "{build:016x} {chain_identity:016x} {settings}").expect("hashing never fails");
+    Ok(key.finish())
 }

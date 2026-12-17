@@ -544,6 +544,10 @@ impl Source for PostgisRasterSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        false
+    }
+
     fn constraint(&self) -> Constraint {
         let dtypes = self.tiles.bands.iter().map(|band| band.dtype).collect();
         Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {

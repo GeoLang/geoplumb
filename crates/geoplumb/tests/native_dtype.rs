@@ -8,7 +8,7 @@ use geoplumb::caps::{
 };
 use geoplumb::element::Source;
 use geoplumb::elements::algebra::AlgebraOp;
-use geoplumb::elements::{Cast, CogSrc, MapAlgebra, Mosaic, QualityMask, Viewshed};
+use geoplumb::elements::{Cast, CogSrc, MapAlgebra, Mosaic, Observer, QualityMask, Viewshed};
 use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::resample_to_grid;
 use geoplumb::window::GridSpec;
@@ -934,12 +934,14 @@ async fn a_viewshed_chunk_is_a_byte_band_with_nodata_255() {
     let radius_cells = 100.0;
     let seen = graph.add_transform(
         source,
-        Box::new(Viewshed {
-            observer_x: ORIGIN_X + 256.5 * CELL,
-            observer_y: ORIGIN_Y - 256.5 * CELL,
-            observer_height: 2.0,
-            radius: radius_cells * CELL,
-        }),
+        Box::new(Viewshed::new(
+            Observer {
+                x: ORIGIN_X + 256.5 * CELL,
+                y: ORIGIN_Y - 256.5 * CELL,
+                height: 2.0,
+            },
+            radius_cells * CELL,
+        )),
     );
     let engine = Engine::new(graph, 256 << 20).unwrap();
     assert_eq!(

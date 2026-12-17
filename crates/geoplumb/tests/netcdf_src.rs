@@ -294,6 +294,32 @@ async fn an_unsigned_attribute_reads_the_stored_bits_and_the_fill_as_unsigned() 
     assert_values(&chunk, &[1.0, 32768.0, 65535.0, f64::NAN]);
 }
 
+#[tokio::test]
+async fn double_fill_attributes_mask_float_cells() {
+    let bytes = classic_netcdf(
+        &[("lat", 2), ("lon", 2)],
+        None,
+        &[
+            coordinate("lat", 0, "degrees_north", vec![45.0, 44.0]),
+            coordinate("lon", 1, "degrees_east", vec![7.0, 8.0]),
+            Variable {
+                name: "sst",
+                dimensions: vec![0, 1],
+                attributes: vec![
+                    ("missing_value", Attribute::Double(1e20)),
+                    ("_FillValue", Attribute::Double(-999.9)),
+                ],
+                values: Values::Float(vec![1.5, 1e20, -999.9, 2.5]),
+            },
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), &bytes);
+    let src = open_netcdf(path, "sst", &BTreeMap::new(), None, None).unwrap();
+    let chunk = read(&src, &request(Bbox::new(6.5, 43.5, 8.5, 45.5), 1.0, None)).await;
+    assert_values(&chunk, &[1.5, f64::NAN, f64::NAN, 2.5]);
+}
+
 const PACKED_FILL: i16 = -32767;
 const PACKED_MISSING: i16 = -1;
 

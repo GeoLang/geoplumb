@@ -337,6 +337,10 @@ impl Source for SquareGridSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        self.cells.source.identity_names_data_version()
+    }
+
     fn constraint(&self) -> Constraint {
         Constraint::Produces(self.caps.clone())
     }

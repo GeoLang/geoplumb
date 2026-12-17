@@ -70,10 +70,7 @@ fn flow_directions_follow_a_plane_falling_south_east() {
     let plane = grid(PLANE_SIDE, PLANE_SIDE, |row, column| {
         20.0 - row as f64 - column as f64
     });
-    let element = FlowDirection {
-        crs: utm_32n(),
-        region: cells_bbox(0, 0, PLANE_SIDE, PLANE_SIDE),
-    };
+    let element = FlowDirection::new(utm_32n(), cells_bbox(0, 0, PLANE_SIDE, PLANE_SIDE));
     // esri d8 codes: 1 east, 2 south east, 4 south, 0 where no neighbour is lower
     #[rustfmt::skip]
     let expected = vec![
@@ -104,10 +101,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
     let notch = BOWL_NOTCH.0 * BOWL_SIDE + BOWL_NOTCH.1;
 
     let directions = computed(
-        &FlowDirection {
-            crs: utm_32n(),
-            region,
-        },
+        &FlowDirection::new(utm_32n(), region),
         bowl(),
         BOWL_SIDE,
         BOWL_SIDE,
@@ -118,10 +112,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
     assert_eq!(pits, vec![notch], "{directions:?}");
 
     let area = computed(
-        &FlowAccumulation {
-            crs: utm_32n(),
-            region,
-        },
+        &FlowAccumulation::new(utm_32n(), region),
         bowl(),
         BOWL_SIDE,
         BOWL_SIDE,
@@ -131,10 +122,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
     assert!(area.iter().all(|value| *value >= CELL_AREA), "{area:?}");
 
     let basins = computed(
-        &Watershed {
-            crs: utm_32n(),
-            region,
-        },
+        &Watershed::new(utm_32n(), region),
         bowl(),
         BOWL_SIDE,
         BOWL_SIDE,
@@ -152,10 +140,7 @@ fn a_ridge_splits_two_basins() {
         10.0 - (column as f64 - 3.0).abs() - 0.1 * row as f64
     });
     let basins = computed(
-        &Watershed {
-            crs: utm_32n(),
-            region: cells_bbox(0, 0, columns, rows),
-        },
+        &Watershed::new(utm_32n(), cells_bbox(0, 0, columns, rows)),
         ridge,
         columns,
         rows,
@@ -207,12 +192,12 @@ fn fork() -> Vec<f64> {
 
 #[test]
 fn strahler_order_rises_once_where_two_streams_meet() {
-    let element = StreamOrder {
-        crs: utm_32n(),
-        region: cells_bbox(0, 0, FORK_SIDE, FORK_SIDE),
+    let element = StreamOrder::new(
+        utm_32n(),
+        cells_bbox(0, 0, FORK_SIDE, FORK_SIDE),
         // between the three cells a slope cell gathers at most and the six at each channel's second cell
-        threshold: 4.5 * CELL_AREA,
-    };
+        4.5 * CELL_AREA,
+    );
     let orders = computed(&element, fork(), FORK_SIDE, FORK_SIDE);
     let n = f64::NAN;
     #[rustfmt::skip]
@@ -254,32 +239,19 @@ fn each_element_reprojects_a_lon_lat_dem_into_its_crs_and_pins_its_value_kind() 
     let region = cells_bbox(0, 0, 10, 10);
     let elements: Vec<(Box<dyn Transform>, ValueKind)> = vec![
         (
-            Box::new(FlowDirection {
-                crs: utm_32n(),
-                region,
-            }),
+            Box::new(FlowDirection::new(utm_32n(), region)),
             ValueKind::Categorical,
         ),
         (
-            Box::new(FlowAccumulation {
-                crs: utm_32n(),
-                region,
-            }),
+            Box::new(FlowAccumulation::new(utm_32n(), region)),
             ValueKind::Peak,
         ),
         (
-            Box::new(Watershed {
-                crs: utm_32n(),
-                region,
-            }),
+            Box::new(Watershed::new(utm_32n(), region)),
             ValueKind::Categorical,
         ),
         (
-            Box::new(StreamOrder {
-                crs: utm_32n(),
-                region,
-                threshold: 10.0 * CELL_AREA,
-            }),
+            Box::new(StreamOrder::new(utm_32n(), region, 10.0 * CELL_AREA)),
             ValueKind::Categorical,
         ),
     ];
@@ -302,10 +274,10 @@ fn a_lon_lat_crs_is_refused() {
     let src = g.add_source(Box::new(source(Crs::wgs84(), (7.0, 47.0), 0.001, 64, 64)));
     g.add_transform(
         src,
-        Box::new(FlowAccumulation {
-            crs: Crs::wgs84(),
-            region: Bbox::new(7.0, 46.95, 7.05, 47.0),
-        }),
+        Box::new(FlowAccumulation::new(
+            Crs::wgs84(),
+            Bbox::new(7.0, 46.95, 7.05, 47.0),
+        )),
     );
     let error = Engine::new(g, 64 << 20)
         .err()
@@ -325,11 +297,7 @@ fn a_stream_threshold_that_is_no_area_is_refused() {
     )));
     g.add_transform(
         src,
-        Box::new(StreamOrder {
-            crs: utm_32n(),
-            region: cells_bbox(0, 0, 16, 16),
-            threshold: 0.0,
-        }),
+        Box::new(StreamOrder::new(utm_32n(), cells_bbox(0, 0, 16, 16), 0.0)),
     );
     let error = Engine::new(g, 64 << 20)
         .err()
@@ -366,10 +334,10 @@ async fn a_pull_cuts_its_window_out_of_the_one_region_compute() {
     let src = g.add_source(Box::new(src));
     let node = g.add_transform(
         src,
-        Box::new(FlowAccumulation {
-            crs: utm_32n(),
-            region: cells_bbox(offset, offset, BOWL_SIDE, BOWL_SIDE),
-        }),
+        Box::new(FlowAccumulation::new(
+            utm_32n(),
+            cells_bbox(offset, offset, BOWL_SIDE, BOWL_SIDE),
+        )),
     );
     let engine = Engine::new(g, 64 << 20).unwrap();
     let pulled = engine

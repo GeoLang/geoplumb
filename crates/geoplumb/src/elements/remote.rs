@@ -217,7 +217,16 @@ static FETCH_RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("fetch runtime never fails to build")
 });
 
-static FETCH_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+static FETCH_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .expect("the fetch client never fails to build")
+});
 
 static TRANSFER_PERMITS: LazyLock<tokio::sync::Semaphore> =
     LazyLock::new(|| tokio::sync::Semaphore::new(MAX_PARALLEL_TRANSFERS));
@@ -811,5 +820,38 @@ impl RangeRead for RemoteRange {
             .into_iter()
             .map(|o| o.expect("every range resolved"))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_range_request_to_a_server_that_never_answers_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dem.tif", listener.local_addr().unwrap());
+        let (connected, first_connection) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut silent = vec![listener.accept().await.unwrap()];
+            connected.send(()).unwrap();
+            loop {
+                silent.push(listener.accept().await.unwrap());
+            }
+        });
+        let range = RemoteRange::new(url).unwrap();
+        let two_minutes = std::time::Duration::from_secs(120);
+        let fetching = tokio::time::timeout(two_minutes, fetch_range(&range, 0, 16));
+        let pausing = async {
+            first_connection.await.unwrap();
+            // a paused tokio clock jumps to the next timer whenever every task waits
+            tokio::time::pause();
+        };
+        let (fetched, ()) = tokio::join!(fetching, pausing);
+        let error = fetched.expect("the range is still pending").unwrap_err();
+        assert!(
+            error.to_string().contains("range request failed"),
+            "{error}"
+        );
     }
 }

@@ -2,19 +2,21 @@ use std::borrow::Cow;
 
 use crate::bands::RasterBands;
 use crate::caps::{
-    BandKinds, Caps, CapsPattern, CapsSet, Constraint, Crs, FieldMask, RasterPattern, SetField,
-    VectorPattern,
+    BandKinds, Caps, CapsPattern, CapsSet, Constraint, Crs, Dtype, FieldMask, RasterPattern,
+    SetField, VectorPattern,
 };
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::resample::{
-    OutputGrid, Resampling, ScaleWindow, kernel_scale, resampled_band, resampled_bands,
+    OutputGrid, Resampling, ScaleWindow, kernel_scale, mapped_in_parallel, resampled_band,
+    resampled_bands,
 };
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111;
 use projicio_core::iso19111::operation::ParameterValue;
+use terrano_core::TypedBand;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -39,6 +41,14 @@ struct ConfiguredReprojection {
     kind: ReprojectedKind,
     forward: CrsTransform,
     inverse: CrsTransform,
+    poles: Vec<ProjectedPole>,
+}
+
+#[derive(Clone, Copy)]
+struct ProjectedPole {
+    latitude: f64,
+    x: f64,
+    y: f64,
 }
 
 pub(crate) trait PointTransform: Sync {
@@ -293,6 +303,21 @@ fn envelope(t: &impl PointTransform, b: &Bbox, edge_inset: f64) -> Result<Bbox> 
     Ok(with_sides_of_jumps(t, &edges, grid.envelope))
 }
 
+fn projected_poles(from: &Crs, forward: &impl PointTransform) -> Result<Vec<ProjectedPole>> {
+    const SAME_POINT: f64 = 1e-3;
+    if !from.is_geographic()? {
+        return Ok(Vec::new());
+    }
+    // polar projections have one point for every longitude of a pole, and no edge of a window around it reaches its latitude
+    let pole = |latitude: f64| {
+        let at = |longitude: f64| converted(forward, Coord3d::new(longitude, latitude, 0.0));
+        let (x, y) = at(0.0)?;
+        let (other_x, other_y) = at(90.0)?;
+        ((x - other_x).hypot(y - other_y) < SAME_POINT).then_some(ProjectedPole { latitude, x, y })
+    };
+    Ok([-90.0, 90.0].into_iter().filter_map(pole).collect())
+}
+
 /// ground distance a `step` at (x, y) maps to under `t`, the local scale
 /// factor that rescales a resolution across the projection
 pub(crate) fn local_scale(t: &impl PointTransform, x: f64, y: f64, step: f64) -> Result<f64> {
@@ -325,6 +350,26 @@ pub(crate) fn inverse_window(
     ))
 }
 
+fn input_coverage(input: &RasterChunk) -> Option<Cow<'_, TypedBand>> {
+    let mut bands = input.bands.bands().iter();
+    // gdalwarp writes 0 outside the input in an integer band without nodata, the same value as a stored 0
+    bands
+        .any(|band| !Dtype::of(band).marks_absent_cells())
+        .then(|| input.bands.mask_or_all_valid())
+}
+
+fn with_uncovered_cells_masked(
+    bands: Vec<TypedBand>,
+    coverage: Option<TypedBand>,
+) -> Result<RasterBands> {
+    match coverage {
+        Some(TypedBand::U8 { samples, nodata }) if samples.values().contains(&0) => {
+            RasterBands::with_mask(bands, TypedBand::U8 { samples, nodata })
+        }
+        _ => RasterBands::new(bands),
+    }
+}
+
 pub(crate) fn warp_to_grid(
     input: &RasterChunk,
     out: &WindowReq,
@@ -336,19 +381,24 @@ pub(crate) fn warp_to_grid(
     let cols = (out.bbox.width() / res).round() as usize;
     let rows = (out.bbox.height() / res).round() as usize;
     // gdal's warp kernel leaves pixels whose center fails to transform at nodata
-    let source_point = |index: usize| {
-        let (row, col) = (index / cols, index % cols);
-        let center = Coord3d::new(
-            out.bbox.min_x + (col as f64 + 0.5) * res,
-            out.bbox.max_y - (row as f64 + 0.5) * res,
-            0.0,
-        );
-        inverse
-            .convert(center)
-            .ok()
-            .filter(|point| !point.x.is_nan() && !point.y.is_nan())
-            .map(|point| (point.x, point.y))
-    };
+    let source_points: Vec<Option<(f64, f64)>> = mapped_in_parallel(
+        cols * rows,
+        || (),
+        |_, index| {
+            let (row, col) = (index / cols, index % cols);
+            let center = Coord3d::new(
+                out.bbox.min_x + (col as f64 + 0.5) * res,
+                out.bbox.max_y - (row as f64 + 0.5) * res,
+                0.0,
+            );
+            inverse
+                .convert(center)
+                .ok()
+                .filter(|point| !point.x.is_nan() && !point.y.is_nan())
+                .map(|point| (point.x, point.y))
+        },
+    );
+    let source_point = |index: usize| source_points[index];
     let center_x = (out.bbox.min_x + out.bbox.max_x) / 2.0;
     let center_y = (out.bbox.min_y + out.bbox.max_y) / 2.0;
     let grid = OutputGrid {
@@ -364,8 +414,11 @@ pub(crate) fn warp_to_grid(
         .enumerate()
         .map(|(bi, band)| resampled_band(band, value_kinds.band(bi), input, &grid, source_point))
         .collect::<Result<_>>()?;
+    let coverage = input_coverage(input)
+        .map(|coverage| resampled_band(&coverage, value_kinds.band(0), input, &grid, source_point))
+        .transpose()?;
     Ok(RasterChunk {
-        bands: RasterBands::new(bands)?,
+        bands: with_uncovered_cells_masked(bands, coverage)?,
         bbox: out.bbox,
         resolution: res,
         crs: to.clone(),
@@ -400,16 +453,18 @@ fn warp_by_method(
         columns: ((extent.width() / res).round() as usize).max(1),
         rows: ((extent.height() / res).round() as usize).max(1),
     };
-    let bands = resampled_bands(
+    let coverage = input_coverage(input);
+    let mut bands = resampled_bands(
         resampling.method,
-        input.bands.bands(),
+        input.bands.bands().iter().chain(coverage.as_deref()),
         (cols, rows),
         res,
         || kernel_scale(to_input_pixel, &scale_window),
         to_input_pixel,
     )?;
+    let coverage = coverage.and_then(|_| bands.pop());
     Ok(RasterChunk {
-        bands: RasterBands::new(bands)?,
+        bands: with_uncovered_cells_masked(bands, coverage)?,
         bbox: out.bbox,
         resolution: res,
         crs: to.clone(),
@@ -474,12 +529,15 @@ impl Transform for Reproject {
                 .map(|transform| CrsTransform::Projected(Box::new(transform)))
                 .map_err(|e| Error::Projection(e.to_string()))
         };
+        let forward = mk(from, to)?;
+        let poles = projected_poles(from, &forward)?;
         self.configured = Some(ConfiguredReprojection {
             from: from.clone(),
             data_bounds: area.data_bounds,
             kind,
-            forward: mk(from, to)?,
+            forward,
             inverse: mk(to, from)?,
+            poles,
         });
         Ok(())
     }
@@ -567,12 +625,20 @@ impl Transform for Reproject {
         let margin_cells = self
             .resampling
             .map_or(2.0, |resampling| resampling.method.margin_cells());
-        let (bbox, resolution) = inverse_window(
-            &self.configured().inverse,
-            &out.bbox,
-            out.resolution,
-            margin_cells,
-        )?;
+        let configured = self.configured();
+        let (mut bbox, resolution) =
+            inverse_window(&configured.inverse, &out.bbox, out.resolution, margin_cells)?;
+        // the edge point closest to a pole can lie between two samples of that edge
+        let sample_spacing = out.bbox.width().max(out.bbox.height()) / (SAMPLE_STEPS - 1) as f64;
+        let near_window = out.bbox.expand(sample_spacing);
+        for pole in &configured.poles {
+            let is_near_window = (near_window.min_x..=near_window.max_x).contains(&pole.x)
+                && (near_window.min_y..=near_window.max_y).contains(&pole.y);
+            if is_near_window {
+                bbox.min_y = bbox.min_y.min(pole.latitude);
+                bbox.max_y = bbox.max_y.max(pole.latitude);
+            }
+        }
         Ok(out.with_window(bbox, resolution))
     }
 
@@ -1442,6 +1508,50 @@ mod tests {
             let margin = 2.0 * planned.resolution;
             assert!(planned.bbox.min_x + margin < -179.999, "{crs}: {planned:?}");
             assert!(planned.bbox.max_x - margin > 179.999, "{crs}: {planned:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_window_around_the_south_pole_is_filled_up_to_the_pole() {
+        let (columns, rows) = (360, 180);
+        // one degree cells that hold the latitude of their center
+        let latitudes = (0..columns * rows)
+            .map(|index| 89.5 - (index / columns) as f64)
+            .collect();
+        let globe = Raster::from_vec(columns, rows, latitudes, 1.0, f64::NAN).unwrap();
+        let mut graph = Graph::new();
+        let source = graph.add_source(Box::new(RasterSrc::new(
+            BandedRaster::new(vec![globe]).unwrap(),
+            -180.0,
+            90.0,
+            Crs::wgs84(),
+            ValueKind::Continuous,
+        )));
+        let antarctic = Crs::from_epsg(3031).unwrap();
+        let resolution = 10_000.0;
+        let onto_grid = Reproject::onto_grid(antarctic, -1.0e6, 1.2e6, resolution, None);
+        let node = graph.add_transform(source, Box::new(onto_grid));
+        let engine = Engine::new(graph, 64 << 20).unwrap();
+        let side = 220;
+        let request = WindowReq {
+            bbox: Bbox::new(-1.0e6, -1.0e6, 1.2e6, 1.2e6),
+            resolution,
+            time: None,
+        };
+        let pulled = engine.pull(node, request).await.unwrap();
+        let band = pulled.raster().unwrap().bands.band(0).unwrap();
+        let values = band.to_raster().unwrap();
+        assert_eq!(values.data().len(), side * side);
+        for (index, value) in values.data().iter().enumerate() {
+            let x = -1.0e6 + ((index % side) as f64 + 0.5) * resolution;
+            let y = 1.2e6 - ((index / side) as f64 + 0.5) * resolution;
+            // spherical polar stereographic, with the 108655.09 m PROJ gives for the degree next to the pole
+            let diameter = 2.0 * 108_655.09 * 1.0_f64.to_degrees();
+            let latitude = 2.0 * (x.hypot(y) / diameter).atan().to_degrees() - 90.0;
+            assert!(
+                (value - latitude).abs() < 0.6,
+                "{value} at {x}, {y}, latitude {latitude}"
+            );
         }
     }
 

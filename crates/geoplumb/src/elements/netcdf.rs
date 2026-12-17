@@ -20,8 +20,8 @@ use crate::elements::cf_calendar::{CalendarDate, CfCalendar, ReferenceTime};
 use crate::elements::square_grid::StoredRaster;
 use crate::elements::stac::{format_rfc3339, parse_rfc3339};
 use crate::elements::stored_grid::{
-    CELL_TOLERANCE, FULL_TURN_DEGREES, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid,
-    north_up_extent,
+    CELL_TOLERANCE, DataVersion, FULL_TURN_DEGREES, GridArray, GridArraySrc, Packing, StoredBlocks,
+    StoredGrid, north_up_extent,
 };
 use crate::elements::zarr::decode_zstd;
 use crate::error::{Error, Result};
@@ -113,12 +113,12 @@ impl GridArraySrc<NetcdfBlocks> {
         };
         let label = format!("{location} variable {variable_path}");
         let named = |detail: String| Error::Source(format!("{label}: {detail}"));
-        let (netcdf, version, stamped_file) = match file {
+        let (netcdf, version, data_version) = match file {
             NetcdfFile::Path(path) => (
                 NcFile::open_with_options(path, open_options())
                     .map_err(|e| named(e.to_string()))?,
                 String::new(),
-                Some(path.clone()),
+                DataVersion::FileStamp(path.clone()),
             ),
             NetcdfFile::Url(url) => {
                 let range = RemoteRange::new(url.clone())?;
@@ -133,7 +133,7 @@ impl GridArraySrc<NetcdfBlocks> {
                     BlockCacheStorage::new(Arc::new(storage), HTTP_BLOCK_BYTES, HTTP_BLOCK_COUNT);
                 let netcdf = NcFile::from_storage_with_options(Arc::new(cached), open_options())
                     .map_err(|e| named(e.to_string()))?;
-                (netcdf, version, None)
+                (netcdf, version, DataVersion::InIdentity)
             }
         };
         let root = netcdf.root_group().map_err(|e| named(e.to_string()))?;
@@ -314,6 +314,10 @@ impl GridArraySrc<NetcdfBlocks> {
             .map(|value| declared_value(signedness, value))
             .collect(),
         };
+        let packing = match target.dtype() {
+            NcType::Float => packing.with_missing_values_as_f32(),
+            _ => packing,
+        };
         let identity = format!(
             "NetcdfSrc file={location:?} version={version:?} variable={variable_path:?} \
              select={:?} crs={crs:?} value_kind={:?} datetime={:?} metadata={target:?}",
@@ -339,7 +343,7 @@ impl GridArraySrc<NetcdfBlocks> {
             },
             time,
             identity,
-            stamped_file,
+            data_version,
         ))
     }
 }

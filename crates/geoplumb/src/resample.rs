@@ -480,9 +480,9 @@ pub(crate) fn mapped_in_parallel<S, T: Clone + Default + Send>(
     values
 }
 
-pub(crate) fn resampled_bands(
+pub(crate) fn resampled_bands<'a>(
     resampling: Resampling,
-    input: &[TypedBand],
+    input: impl IntoIterator<Item = &'a TypedBand>,
     (cols, rows): (usize, usize),
     cell_size: f64,
     scale: impl FnOnce() -> (f64, f64),
@@ -495,7 +495,7 @@ pub(crate) fn resampled_bands(
             |_, index| to_input_pixel((index % cols) as f64 + 0.5, (index / cols) as f64 + 0.5),
         )
     };
-    let bands = input.iter();
+    let bands = input.into_iter();
     match resampling {
         Resampling::Nearest => {
             let centers = centers();

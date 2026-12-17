@@ -40,7 +40,7 @@ use crate::elements::netcdf::{
 use crate::elements::remote::RemoteRange;
 use crate::elements::square_grid::StoredRaster;
 use crate::elements::stored_grid::{
-    CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks,
+    CELL_TOLERANCE, DataVersion, GridArray, GridArraySrc, Packing, StoredBlocks,
 };
 use crate::error::{Error, Result};
 use crate::window::{Bbox, TimeInterval};
@@ -293,7 +293,7 @@ impl GridArraySrc<ZarrBlocks> {
             },
             time,
             identity,
-            None,
+            DataVersion::Unknown,
         ))
     }
 }
@@ -391,10 +391,14 @@ fn packing_of(array: &ZarrArray, stored_type: StoredType) -> core::result::Resul
     {
         missing_values.extend(metadata.fill_value.as_f64());
     }
-    Ok(Packing {
+    let packing = Packing {
         scale_factor: single_number(array, "scale_factor")?,
         add_offset: single_number(array, "add_offset")?,
         missing_values,
+    };
+    Ok(match stored_type {
+        StoredType::F32 => packing.with_missing_values_as_f32(),
+        _ => packing,
     })
 }
 

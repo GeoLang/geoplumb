@@ -2810,6 +2810,26 @@ source = { kind = "cog", path = "/data/radar.tif", poll_seconds = 0 }
     assert!(message.contains("poll_seconds"), "{message}");
 }
 
+const POLLED_STAC: &str = r#"
+[[layer]]
+name = "scenes"
+source = { kind = "stac", api = "https://example.test", collection = "dem", assets = ["data"], bbox = [7.0, 46.3, 8.0, 46.9], poll_seconds = 600 }
+gray = { min = 0.0, max = 3000.0 }
+"#;
+
+#[test]
+fn a_stac_layer_takes_poll_seconds_above_zero() {
+    let layers = Config::parse(POLLED_STAC).unwrap().layers;
+    assert_eq!(layers[0].poll_seconds(&layers), Some(600));
+    assert!(source_of(&layers[0]).stac_search().unwrap().polled);
+
+    let unpolled = Config::parse(&POLLED_STAC.replace(", poll_seconds = 600", "")).unwrap();
+    assert!(!source_of(&unpolled.layers[0]).stac_search().unwrap().polled);
+
+    let message = Config::parse(&POLLED_STAC.replace("600", "0")).unwrap_err();
+    assert!(message.contains("poll_seconds"), "{message}");
+}
+
 /// the gray range the two-band layer stretches band 0 over, the dem's own
 /// range across the rendered tile
 const BANDED_GRAY: (f64, f64) = (300.0, 400.0);

@@ -195,6 +195,26 @@ async fn a_whole_window_pull_matches_vecsrc_fragment_for_fragment() {
     }
 }
 
+#[tokio::test]
+async fn features_outside_a_stale_gpkg_contents_extent_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_fixture(dir.path(), WGS84, true);
+    let current_grid = GpkgSrc::open(&path, None, None).unwrap().grid();
+    // the extent of the north west cell alone
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE gpkg_contents SET max_x = min_x + ?1, min_y = max_y - ?1",
+            [CELL_SIDE],
+        )
+        .unwrap();
+
+    let stale = GpkgSrc::open(&path, None, None).unwrap();
+    assert_eq!(stale.grid(), current_grid);
+    let read = whole_window(Box::new(stale)).await.dissolve();
+    assert_eq!(read.features.len(), CELLS_PER_SIDE * CELLS_PER_SIDE);
+}
+
 #[test]
 fn a_file_without_an_rtree_fails_at_open_naming_the_table() {
     let dir = tempfile::tempdir().unwrap();

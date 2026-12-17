@@ -6,7 +6,7 @@ use std::sync::Arc;
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::element::Source;
 use geoplumb::elements::stac::parse_rfc3339;
-use geoplumb::elements::{ZarrLayer, ZarrSrc, ZarrStore};
+use geoplumb::elements::{BandMath, ZarrLayer, ZarrSrc, ZarrStore};
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
 use projicio_core::Coord3d;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
@@ -194,6 +194,28 @@ async fn xarray_base64_fill_value_masks_float_cells() {
     let src = ZarrSrc::open(&ZarrStore::Path(dir.path().to_path_buf()), &sst).unwrap();
     let middle = read(&src, Bbox::new(1.0, 0.0, 4.0, 2.0), 1.0, None).await;
     assert_values(&middle, &[131.0, f64::NAN, 133.0, 121.0, 122.0, 123.0]);
+}
+
+#[tokio::test]
+async fn a_fill_value_with_no_exact_float_masks_float_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = filesystem_store(dir.path());
+    let latitudes = json!({"units": "degrees_north"});
+    v3_coordinate(&store, "lat", vec![0.5, -0.5], latitudes);
+    let longitudes = json!({"units": "degrees_east"});
+    v3_coordinate(&store, "lon", vec![0.5, 1.5], longitudes);
+    let sst = ArrayBuilder::new(vec![2, 2], vec![2, 2], data_type::float32(), f32::NAN)
+        .dimension_names(Some(["lat", "lon"]))
+        .attributes(object(json!({"_FillValue": -999.9, "missing_value": 1e20})))
+        .build(store.clone(), "/sst")
+        .unwrap();
+    sst.store_metadata().unwrap();
+    sst.store_array_subset(&sst.subset_all(), vec![1.5f32, -999.9, 1e20, 2.5])
+        .unwrap();
+    let store = ZarrStore::Path(dir.path().to_path_buf());
+    let src = ZarrSrc::open(&store, &layer("sst")).unwrap();
+    let chunk = read(&src, Bbox::new(0.0, -1.0, 2.0, 1.0), 1.0, None).await;
+    assert_values(&chunk, &[1.5, f64::NAN, f64::NAN, 2.5]);
 }
 
 fn nonzero(values: &[u64]) -> Vec<NonZeroU64> {
@@ -789,5 +811,46 @@ async fn cells_wider_than_high_read_on_a_square_grid() {
         let lat = extent.max_y - ((index / columns) as f64 + 0.5) * resolution;
         let (column, row) = (((lon - 9.0) / 2.0) as usize, (50.5 - lat) as usize);
         assert_eq!(*value, (row * 4 + column) as f64, "({lon}, {lat})");
+    }
+}
+
+#[tokio::test]
+async fn cells_rewritten_in_a_store_are_read_again_by_the_next_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let store = filesystem_store(dir.path());
+    v3_coordinate(
+        &store,
+        "lat",
+        vec![1.5, 0.5],
+        json!({"units": "degrees_north"}),
+    );
+    v3_coordinate(
+        &store,
+        "lon",
+        vec![0.5, 1.5],
+        json!({"units": "degrees_east"}),
+    );
+    let array = ArrayBuilder::new(vec![2, 2], vec![2, 2], data_type::float64(), f64::NAN)
+        .dimension_names(Some(["lat", "lon"]))
+        .build(store, "/t")
+        .unwrap();
+    array.store_metadata().unwrap();
+    for values in [[1.0f64, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]] {
+        array
+            .store_array_subset(&array.subset_all(), values.to_vec())
+            .unwrap();
+        let location = ZarrStore::Path(dir.path().to_path_buf());
+        let mut graph = Graph::new();
+        let cells = graph.add_source(Box::new(ZarrSrc::open(&location, &layer("t")).unwrap()));
+        let tenfold = graph.add_transform(cells, Box::new(BandMath::new("b0 * 10").unwrap()));
+        let engine = Engine::with_disk_cache(graph, 64 << 20, disk.path(), 64 << 20).unwrap();
+        let request = WindowReq {
+            bbox: Bbox::new(0.0, 0.0, 2.0, 2.0),
+            resolution: 1.0,
+            time: None,
+        };
+        let chunk = engine.pull(tenfold, request).await.unwrap();
+        assert_values(&chunk.into_raster().unwrap(), &values.map(|v| v * 10.0));
     }
 }

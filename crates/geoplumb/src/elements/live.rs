@@ -75,21 +75,23 @@ impl Watched {
         let mut loaded = self.loaded.write().unwrap();
         let same_shape = produced_caps(opened.source.as_ref())
             == produced_caps(loaded.source.as_ref())
-            && opened.source.grid() == loaded.source.grid();
+            && opened.source.grid() == loaded.source.grid()
+            && opened.extent == loaded.extent;
         if !same_shape {
             return Err(Error::Source(format!(
-                "the reloaded source has other caps or another grid, {}, which a running \
-                 engine cannot take",
-                opened.source.identity()
+                "the reloaded source has other caps, another grid or another extent, {} over \
+                 {:?} in place of {:?}, which a running engine cannot take",
+                opened.source.identity(),
+                opened.extent,
+                loaded.extent
             )));
         }
-        let changed = loaded.extent.union(&opened.extent);
         *loaded = Loaded {
             source: Arc::from(opened.source),
             extent: opened.extent,
             version,
         };
-        Ok(Some(changed))
+        Ok(Some(opened.extent))
     }
 }
 
@@ -100,6 +102,10 @@ impl Source for LiveSource {
 
     fn identity(&self) -> String {
         self.current().identity()
+    }
+
+    fn identity_names_data_version(&self) -> bool {
+        self.current().identity_names_data_version()
     }
 
     fn grid(&self) -> GridSpec {

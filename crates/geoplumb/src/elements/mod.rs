@@ -160,7 +160,7 @@ pub use translate::{LinearScale, OutputNodata, Translate, TranslateOptions};
 pub use vec_ops::{ArithmeticOperator, Expression, VecClip, VecExpression, VecFilter, VecSchema};
 pub use vector::{Burn, OgrLayer, Rasterize, VecSrc};
 pub use vector_tile::{VectorTileFormat, VectorTileLayer, VectorTileSrc, vector_tile_layers};
-pub use viewshed::Viewshed;
+pub use viewshed::{Observer, Viewshed};
 pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc, nodata_number};
 pub use where_clause::WhereClause;
 pub use wms::WmsSrc;

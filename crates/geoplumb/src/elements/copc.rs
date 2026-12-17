@@ -205,6 +205,10 @@ impl<S: RangeRead + Send + 'static> Source for CopcSrc<S> {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        self.dataset.path.is_some()
+    }
+
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::PointCloud(PointPattern {
             crs: SetField::one(self.dataset.crs.clone()),

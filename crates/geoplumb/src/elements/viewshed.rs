@@ -11,18 +11,34 @@ use terrano_core::viewshed;
 // terrano's viewshed codes are 0 hidden and 1 visible
 const VIEWSHED_DTYPE: Dtype = Dtype::U8 { nodata: Some(255) };
 
+#[derive(Debug, Clone, Copy)]
+pub struct Observer {
+    pub x: f64,
+    pub y: f64,
+    pub height: f64,
+}
+
 pub struct Viewshed {
-    pub observer_x: f64,
-    pub observer_y: f64,
-    pub observer_height: f64,
-    pub radius: f64,
+    observer: Observer,
+    radius: f64,
+    data_bounds: Option<Bbox>,
+}
+
+impl Viewshed {
+    pub fn new(observer: Observer, radius: f64) -> Viewshed {
+        Viewshed {
+            observer,
+            radius,
+            data_bounds: None,
+        }
+    }
 }
 
 impl Transform for Viewshed {
     fn identity(&self) -> String {
         format!(
             "Viewshed observer_x={:?} observer_y={:?} observer_height={:?} radius={:?}",
-            self.observer_x, self.observer_y, self.observer_height, self.radius
+            self.observer.x, self.observer.y, self.observer.height, self.radius
         )
     }
 
@@ -34,8 +50,9 @@ impl Transform for Viewshed {
         )
     }
 
-    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
-        let observer = [self.observer_x, self.observer_y, self.observer_height];
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
+        let observer = [self.observer.x, self.observer.y, self.observer.height];
         if !observer.iter().all(|v| v.is_finite()) {
             return Err(Error::InvalidGraph(format!(
                 "a viewshed needs a finite observer, got {observer:?}"
@@ -56,25 +73,21 @@ impl Transform for Viewshed {
 
     fn region(&self) -> Option<Bbox> {
         Some(Bbox::new(
-            self.observer_x - self.radius,
-            self.observer_y - self.radius,
-            self.observer_x + self.radius,
-            self.observer_y + self.radius,
+            self.observer.x - self.radius,
+            self.observer.y - self.radius,
+            self.observer.x + self.radius,
+            self.observer.y + self.radius,
         ))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let dem = input
-            .bands
-            .band(0)
-            .ok_or(Error::Source("empty input chunk".into()))?
-            .to_raster()?;
+        let dem = input.band_within(0, self.data_bounds)?;
         let columns = (out.bbox.width() / out.resolution).round() as usize;
         let rows = (out.bbox.height() / out.resolution).round() as usize;
-        let column = ((self.observer_x - input.bbox.min_x) / input.resolution).floor() as usize;
-        let row = ((input.bbox.max_y - self.observer_y) / input.resolution).floor() as usize;
-        let seen = viewshed(&dem, row, column, self.observer_height, self.radius);
+        let column = ((self.observer.x - input.bbox.min_x) / input.resolution).floor() as usize;
+        let row = ((input.bbox.max_y - self.observer.y) / input.resolution).floor() as usize;
+        let seen = viewshed(&dem, row, column, self.observer.height, self.radius);
         let disc = RasterChunk {
             bands: RasterBands::new(vec![narrowed_raster(VIEWSHED_DTYPE, &seen)?])?,
             bbox: input.bbox,

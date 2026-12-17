@@ -43,6 +43,10 @@ pub trait Source: Send + Sync {
     /// counters)
     fn identity(&self) -> String;
 
+    fn identity_names_data_version(&self) -> bool {
+        true
+    }
+
     /// native pixel grid anchoring this source's resolution ladder
     fn grid(&self) -> GridSpec;
 

@@ -24,7 +24,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Source, Transform};
-use crate::elements::cog::open_local_tiff;
+use crate::elements::cog::{image_file_version, open_local_tiff};
 use crate::elements::dimap::dimap_scene;
 use crate::elements::reflectance::{digital_globe_reflectance_scales, dimap_reflectance_scales};
 use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
@@ -1470,9 +1470,12 @@ impl RpcScene {
     }
 
     fn identity(&self) -> String {
+        let tiles = self.image.tiles().iter();
+        let tile_versions: Vec<String> = tiles.map(|tile| image_file_version(&tile.path)).collect();
         format!(
-            "path={:?} nodata={:?} continuous_kernel={:?} reflectance_scales={:?} value_kinds={:?} crs={:?}",
+            "path={:?} tiles={tile_versions:?} coefficients={:?} nodata={:?} continuous_kernel={:?} reflectance_scales={:?} value_kinds={:?} crs={:?}",
             self.path,
+            self.level_models[0].coefficients,
             self.nodata,
             self.continuous_kernel,
             self.reflectance_scales,
@@ -2716,6 +2719,41 @@ mod tests {
         assert_eq!(rpc.line_numerator[0], 0.01);
         assert_eq!(rpc.line_numerator[9], 0.1);
         assert_eq!(rpc.sample_denominator[19], 0.2);
+    }
+
+    #[test]
+    fn a_scene_or_rpb_rewritten_in_place_has_another_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.tif");
+        let rpb = directory.path().join("scene.RPB");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture");
+        fs::copy(fixtures.join("rpc_scene.tif"), &scene).unwrap();
+        fs::write(&rpb, MD_DG_RPB).unwrap();
+        let identity = || {
+            let file = RpcSceneFile {
+                path: scene.clone(),
+                format: SceneFormat::GeoTiff,
+                value_kinds: ValueKind::Continuous.into(),
+                nodata: None,
+                continuous_kernel: Kernel::Bilinear,
+                toa_reflectance: false,
+                crs: Crs::wgs84(),
+            };
+            RpcSource::open(file, Some(0.0)).unwrap().identity()
+        };
+        let first = identity();
+        assert_eq!(identity(), first);
+
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let file = File::options().write(true).open(&scene).unwrap();
+        file.set_modified(an_hour_ago).unwrap();
+        let rewritten_scene = identity();
+        assert_ne!(rewritten_scene, first);
+
+        let shifted = MD_DG_RPB.replace("lineOffset = 812;", "lineOffset = 813;");
+        assert_ne!(shifted, MD_DG_RPB);
+        fs::write(&rpb, shifted).unwrap();
+        assert_ne!(identity(), rewritten_scene);
     }
 
     #[test]

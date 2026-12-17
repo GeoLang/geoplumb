@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -58,6 +59,23 @@ impl RasterBands {
 
     pub fn mask(&self) -> Option<&TypedBand> {
         self.mask.as_ref()
+    }
+
+    pub(crate) fn mask_or_all_valid(&self) -> Cow<'_, TypedBand> {
+        match &self.mask {
+            Some(mask) => Cow::Borrowed(mask),
+            None => Cow::Owned(u8::build(
+                self.width(),
+                self.height(),
+                self.bands[0].cell_size(),
+                vec![u8::MAX; self.width() * self.height()],
+                None,
+            )),
+        }
+    }
+
+    pub(crate) fn is_masked_at(&self, index: usize) -> bool {
+        matches!(&self.mask, Some(TypedBand::U8 { samples, .. }) if samples.values()[index] == 0)
     }
 
     pub fn from_rasters(rasters: Vec<Raster>) -> Result<RasterBands> {

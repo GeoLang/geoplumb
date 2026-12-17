@@ -109,7 +109,7 @@ fn cog_mb(x0: usize, cols: usize, rows: usize, shift: f64, hole: bool, bands: us
 struct Mock {
     base: String,
     cogs: std::collections::HashMap<String, Vec<u8>>,
-    features: Vec<serde_json::Value>,
+    features: Mutex<Vec<serde_json::Value>>,
     /// http requests to /search, so a paged search counts more than one
     searches: AtomicUsize,
 }
@@ -160,8 +160,8 @@ async fn serve_search(
         let (start, end) = dt.split_once('/').unwrap();
         (start.to_string(), end.to_string())
     });
-    let matching: Vec<&serde_json::Value> = mock
-        .features
+    let features = mock.features.lock().unwrap();
+    let matching: Vec<&serde_json::Value> = features
         .iter()
         .filter(|f| {
             let b: Vec<f64> = f["bbox"]
@@ -229,7 +229,7 @@ async fn bind_mock(build: impl FnOnce(&str) -> Scene) -> (tokio::net::TcpListene
     let mock = Arc::new(Mock {
         base,
         cogs,
-        features,
+        features: Mutex::new(features),
         searches: AtomicUsize::new(0),
     });
     (listener, mock)
@@ -3337,4 +3337,83 @@ async fn a_stac_integer_asset_without_nodata_is_refused_at_open() {
         panic!("a u16 asset with no nodata opened");
     };
     assert!(error.to_string().contains("no nodata"), "{error}");
+}
+
+async fn open_polled(base: &str) -> Arc<StacSrc> {
+    let mut search = StacSearch::new(base, "test-dem", "data", [7.0, 46.6, 7.6, 47.0]);
+    search.polled = true;
+    Arc::new(open_search(search).await)
+}
+
+fn engine_over(source: Arc<StacSrc>) -> (Engine, geoplumb::NodeId) {
+    let mut graph = Graph::new();
+    let node = graph.add_shared_source(source);
+    (Engine::new(graph, 64 << 20).unwrap(), node)
+}
+
+async fn pull_seam(engine: &Engine, node: geoplumb::NodeId) -> RasterChunk {
+    let chunk = engine.pull(node, SEAM).await.unwrap();
+    chunk.into_raster().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_polled_search_serves_scenes_added_and_removed_after_the_first_pull() {
+    let (base, mock) = start_mock().await;
+    let recent = mock.features.lock().unwrap().split_off(1);
+    let (engine, node) = engine_over(open_polled(&base).await);
+    assert_seam_at(&pull_seam(&engine, node).await, |_| 1000.0);
+
+    mock.features.lock().unwrap().extend(recent);
+    let searches = mock.searches.load(Ordering::SeqCst);
+    engine.refresh_sources().await.unwrap();
+    assert_eq!(mock.searches.load(Ordering::SeqCst), searches + 1);
+    assert_seam_mosaic(&pull_seam(&engine, node).await);
+
+    mock.features.lock().unwrap().remove(0);
+    engine.refresh_sources().await.unwrap();
+    assert_seam_at(&pull_seam(&engine, node).await, |in_hole| match in_hole {
+        true => f64::NAN,
+        false => 0.0,
+    });
+
+    let mut invalidations = engine.subscribe();
+    engine.refresh_sources().await.unwrap();
+    assert!(
+        invalidations.try_recv().is_err(),
+        "a search with the same scenes dropped cached chunks"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_poll_drops_the_chunks_of_a_search_past_the_cached_limit() {
+    const CACHED_SEARCHES: i64 = 256;
+    let (base, mock) = start_mock().await;
+    let recent = mock.features.lock().unwrap().split_off(1);
+    let source = open_polled(&base).await;
+    let (engine, node) = engine_over(source.clone());
+    assert_seam_at(&pull_seam(&engine, node).await, |_| 1000.0);
+
+    let one_cell = Bbox {
+        max_x: SEAM.bbox.min_x + CELL,
+        min_y: SEAM.bbox.max_y - CELL,
+        ..SEAM.bbox
+    };
+    for hour in 0..CACHED_SEARCHES {
+        let interval = TimeInterval::new(hour * 3_600_000, (hour + 1) * 3_600_000);
+        let req = SEAM.with_window(one_cell, CELL).with_time(Some(interval));
+        source.read(&req).await.unwrap();
+    }
+    mock.features.lock().unwrap().extend(recent);
+    engine.refresh_sources().await.unwrap();
+    assert_seam_mosaic(&pull_seam(&engine, node).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_that_is_not_polled_is_not_repeated() {
+    let (base, mock) = start_mock().await;
+    let (engine, node) = engine_over(Arc::new(open_src(&base).await));
+    pull_seam(&engine, node).await;
+    let searches = mock.searches.load(Ordering::SeqCst);
+    engine.refresh_sources().await.unwrap();
+    assert_eq!(mock.searches.load(Ordering::SeqCst), searches);
 }

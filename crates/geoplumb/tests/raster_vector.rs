@@ -7,7 +7,9 @@ use geoplumb::caps::{
     BandKinds, CapsPattern, CapsSet, Constraint, RasterPattern, SetField, ValueKind,
 };
 use geoplumb::element::{Source, Transform};
-use geoplumb::elements::{Contours, GpkgSrc, Polygonize, RasterSrc, Viewshed, write_geopackage};
+use geoplumb::elements::{
+    Contours, GpkgSrc, Observer, Polygonize, RasterSrc, Viewshed, write_geopackage,
+};
 use geoplumb::window::{ChunkKey, GridSpec};
 use geoplumb::{
     Bbox, Chunk, Crs, DirtyArea, Engine, Graph, NodeId, RasterChunk, VectorChunk, WindowReq,
@@ -661,12 +663,12 @@ fn wall_source() -> RasterSrc {
 }
 
 fn wall_viewshed() -> Viewshed {
-    Viewshed {
-        observer_x: ORIGIN_X + (OBSERVER.0 as f64 + 0.5) * CELL,
-        observer_y: ORIGIN_Y - (OBSERVER.1 as f64 + 0.5) * CELL,
-        observer_height: 2.0,
-        radius: RADIUS_CELLS * CELL,
-    }
+    let observer = Observer {
+        x: ORIGIN_X + (OBSERVER.0 as f64 + 0.5) * CELL,
+        y: ORIGIN_Y - (OBSERVER.1 as f64 + 0.5) * CELL,
+        height: 2.0,
+    };
+    Viewshed::new(observer, RADIUS_CELLS * CELL)
 }
 
 #[tokio::test]

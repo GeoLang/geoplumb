@@ -669,12 +669,16 @@ impl RasterChunk {
             .band(band)
             .ok_or(Error::Kind("raster with a band"))?
             .to_raster()?;
-        let Some(extent) = extent else {
-            return Ok(raster);
-        };
         let (width, height) = (self.width(), self.height());
-        let inside = self.cells_overlapping(&extent);
-        if inside.columns.len() == width && inside.rows.len() == height {
+        let inside = match extent {
+            Some(extent) => self.cells_overlapping(&extent),
+            None => CellWindow {
+                columns: 0..width,
+                rows: 0..height,
+            },
+        };
+        let reaches_past_extent = inside.columns.len() < width || inside.rows.len() < height;
+        if !reaches_past_extent && self.bands.mask().is_none() {
             return Ok(raster);
         }
         // integer bands with no nodata value are 0 outside the extent
@@ -685,7 +689,7 @@ impl RasterChunk {
             .map(|(index, &value)| {
                 let outside = !inside.columns.contains(&(index % width))
                     || !inside.rows.contains(&(index / width));
-                if outside || raster.is_nodata(value) {
+                if outside || self.bands.is_masked_at(index) || raster.is_nodata(value) {
                     f64::NAN
                 } else {
                     value
@@ -743,6 +747,9 @@ impl RasterChunk {
             values_by_pixel: Vec::new(),
         };
         for pixel in 0..self.width() * self.height() {
+            if self.bands.is_masked_at(pixel) {
+                continue;
+            }
             let first_value = valid.values_by_pixel.len();
             valid
                 .values_by_pixel

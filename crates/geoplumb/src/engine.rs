@@ -4,6 +4,7 @@
 //! guard removes its Pending entry and wakes waiters, one of which takes
 //! over, so cancellation never wedges a chunk
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
+use terrano_core::TypedBand;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::bands::{PixelOffset, RasterBands, absent_band, mosaicked};
@@ -54,6 +56,7 @@ struct RtNode {
     /// this node or anything upstream of it resolves data per pull time,
     /// so its chunks are cached per time
     time_varying: bool,
+    survives_restart: bool,
     region: Option<Bbox>,
     palette: Option<Vec<[u16; 3]>>,
     area: InputArea,
@@ -215,6 +218,16 @@ impl Engine {
                     element.time_varying() || parents.iter().copied().any(up)
                 }
             };
+            let parent_survives = |p: usize| {
+                let parent = nodes[p].as_ref().expect("parents built first");
+                parent.survives_restart
+            };
+            let survives_restart = !time_varying
+                && match &elem {
+                    RtElem::Source(s) => s.identity_names_data_version(),
+                    RtElem::Transform { parent, .. } => parent_survives(*parent),
+                    RtElem::Fanin { parents, .. } => parents.iter().copied().all(parent_survives),
+                };
             let region = match &elem {
                 RtElem::Transform { element, .. } => element.region(),
                 RtElem::Source(_) | RtElem::Fanin { .. } => None,
@@ -249,6 +262,7 @@ impl Engine {
                 caps: caps[i].clone(),
                 grid,
                 time_varying,
+                survives_restart,
                 region,
                 palette,
                 area,
@@ -273,14 +287,16 @@ impl Engine {
     /// like `new`, with evicted chunks demoted to a disk tier instead of
     /// dropped. the tier is the subdir of `dir` named by the graph
     /// identity, it persists after the engine and the next engine over the
-    /// same graph reuses its files. files of time-varying nodes are
-    /// deleted at open instead, a time-keyed chunk can go stale
+    /// same graph reuses its files. files of time-varying nodes and of
+    /// nodes over a source whose identity names no data version are deleted
+    /// at open instead, their chunks can go stale
     pub fn with_disk_cache(
         graph: Graph,
         budget_bytes: usize,
         dir: impl AsRef<std::path::Path>,
         disk_budget_bytes: usize,
     ) -> Result<Engine> {
+        spill::running_build()?;
         let mut engine = Engine::new(graph, budget_bytes)?;
         let store_dir = dir
             .as_ref()
@@ -326,8 +342,8 @@ impl Engine {
     }
 
     /// turns the files a reopened store holds into spilled entries, newest
-    /// first up to the disk budget. the rest, and every file of a
-    /// time-varying node, is deleted
+    /// first up to the disk budget. the rest, and every file of a node that
+    /// does not survive a restart, is deleted
     fn restore_spilled(&self, mut stored: Vec<StoredChunk>, disk_budget_bytes: usize) {
         stored.sort_by_key(|c| Reverse(c.modified));
         let mut state = self.cache.state.lock().unwrap();
@@ -337,7 +353,7 @@ impl Engine {
             let trusted = self
                 .nodes
                 .get(c.node)
-                .is_some_and(|n| !n.time_varying && c.key.time.is_none());
+                .is_some_and(|n| n.survives_restart && c.key.time.is_none());
             over_budget =
                 over_budget || (trusted && state.disk_bytes + c.bytes > disk_budget_bytes);
             if !trusted || over_budget {
@@ -379,6 +395,10 @@ impl Engine {
 
     pub fn time_varying(&self, node: NodeId) -> bool {
         self.nodes[node.0].time_varying
+    }
+
+    pub fn survives_restart(&self, node: NodeId) -> bool {
+        self.nodes[node.0].survives_restart
     }
 
     pub fn node_count(&self) -> usize {
@@ -1345,15 +1365,20 @@ fn assemble_raster(
             mosaicked(&placed, cols, rows, res)
         })
         .collect::<Result<Vec<_>>>()?;
-    let bands = match raster_caps.masked {
+    let has_mask = raster_caps.masked || chunks.iter().any(|chunk| chunk.bands.mask().is_some());
+    let bands = match has_mask {
         true => {
-            let placed: Vec<_> = chunks
+            let masks: Vec<Cow<'_, TypedBand>> = chunks
+                .iter()
+                .map(|chunk| match raster_caps.masked {
+                    true => Cow::Borrowed(chunk.bands.mask().expect("a masked link carries masks")),
+                    false => chunk.bands.mask_or_all_valid(),
+                })
+                .collect();
+            let placed: Vec<(&TypedBand, PixelOffset)> = masks
                 .iter()
                 .zip(&offsets)
-                .map(|(chunk, offset)| {
-                    let mask = chunk.bands.mask().expect("a masked link carries masks");
-                    (mask, *offset)
-                })
+                .map(|(mask, offset)| (&**mask, *offset))
                 .collect();
             let mask = match placed.is_empty() {
                 true => absent_band(Dtype::U8 { nodata: None }, cols, rows, res),

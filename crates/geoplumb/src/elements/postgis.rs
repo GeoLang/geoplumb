@@ -519,6 +519,10 @@ impl Source for PostgisSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        false
+    }
+
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::Vector(VectorPattern {
             crs: SetField::one(self.crs.clone()),

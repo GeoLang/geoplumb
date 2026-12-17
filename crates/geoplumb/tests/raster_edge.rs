@@ -1,14 +1,19 @@
 use geoplumb::caps::{Constraint, ValueKind};
 use geoplumb::elements::{
-    Aspect, CogSrc, Combine, Contours, Focal, FocalOp, GridResampling, Hillshade, MeanShift,
-    Mosaic, Polygonize, Reproject, RuggednessAlgorithm, Slope, TerrainIndex, TerrainIndexBand,
-    Texture,
+    Aspect, CogSrc, Combine, Contours, FlowAccumulation, FlowDirection, Focal, FocalOp,
+    GridResampling, Hillshade, MeanShift, Mosaic, Observer, Polygonize, Reproject,
+    RuggednessAlgorithm, Slope, StreamOrder, TerrainIndex, TerrainIndexBand, Texture, Viewshed,
+    Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
-use geoplumb::zonal::window_statistics;
-use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, WindowReq};
+use geoplumb::zonal::{PixelStatistics, window_statistics, zonal_statistics};
+use geoplumb::{
+    Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, VectorFeature, WindowReq,
+};
 use terrano_core::{BinaryOp, CogParams, Raster, SampleFormat, write_cog};
+use topoi_core::geojson::FeatureGeometry;
+use topoi_core::{Coord, Polygon};
 
 const SIDE: usize = 40;
 const CELL: f64 = 10.0;
@@ -265,6 +270,168 @@ async fn window_statistics_count_only_the_cells_of_a_byte_raster() {
         .map(|index| f64::from(pattern(index % SIDE, index / SIDE)))
         .sum();
     assert_eq!(statistics.sum, expected);
+}
+
+#[tokio::test]
+async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
+    let around = extent().expand(10.0 * CELL);
+    let center = Observer {
+        x: WEST + 20.5 * CELL,
+        y: NORTH - 20.5 * CELL,
+        height: 2.0,
+    };
+    type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
+    let elements: [(&str, Build); 5] = [
+        ("flow_direction", |region, _| {
+            Box::new(FlowDirection::new(utm_32n(), region))
+        }),
+        ("flow_accumulation", |region, _| {
+            Box::new(FlowAccumulation::new(utm_32n(), region))
+        }),
+        ("watershed", |region, _| {
+            Box::new(Watershed::new(utm_32n(), region))
+        }),
+        ("stream_order", |region, _| {
+            Box::new(StreamOrder::new(utm_32n(), region, 4.0 * CELL * CELL))
+        }),
+        ("viewshed", |_, observer| {
+            Box::new(Viewshed::new(observer, 30.0 * CELL))
+        }),
+    ];
+    for (name, build) in elements {
+        let [byte, float] = FORMATS.map(|format| async move {
+            let mut graph = Graph::new();
+            let input = graph.add_source(Box::new(source(
+                format,
+                0,
+                SIDE,
+                pattern,
+                ValueKind::Continuous,
+            )));
+            let node = graph.add_transform(input, build(around, center));
+            let engine = Engine::new(graph, 64 << 20).unwrap();
+            values(&engine, node, around).await
+        });
+        let (byte, float) = (byte.await, float.await);
+        assert!(byte.iter().any(|value| value.is_finite()), "{name}");
+        for (index, (byte, float)) in byte.iter().zip(&float).enumerate() {
+            assert!(
+                byte == float || (byte.is_nan() && float.is_nan()),
+                "{name} at cell {index}: byte {byte}, float {float}"
+            );
+        }
+    }
+}
+
+const TILTED_COLUMNS: usize = 200;
+
+// 250 km east of the central meridian of utm zone 32, whose rows there run 2.3 degrees off those of web mercator
+fn tilted_source(format: SampleFormat) -> CogSrc<&'static [u8]> {
+    source(
+        format,
+        25_000,
+        TILTED_COLUMNS,
+        |_, _| 100,
+        ValueKind::Continuous,
+    )
+}
+
+fn tilted_bounding_box() -> Bbox {
+    let (engine, node) = in_web_mercator(SampleFormat::U8, None);
+    engine.extent(node).unwrap()
+}
+
+fn in_web_mercator(format: SampleFormat, resampling: Option<Resampling>) -> (Engine, NodeId) {
+    let mut graph = Graph::new();
+    let input = graph.add_source(Box::new(tilted_source(format)));
+    let reproject = match resampling {
+        None => Reproject::new(Crs::web_mercator()),
+        Some(method) => Reproject::onto_grid(
+            Crs::web_mercator(),
+            0.0,
+            0.0,
+            CELL,
+            Some(GridResampling {
+                method,
+                scale_extent: tilted_bounding_box(),
+            }),
+        ),
+    };
+    let node = graph.add_transform(input, Box::new(reproject));
+    (Engine::new(graph, 64 << 20).unwrap(), node)
+}
+
+#[tokio::test]
+async fn statistics_of_a_reprojected_byte_raster_leave_out_the_corners_of_its_bounding_box() {
+    for resampling in [
+        None,
+        Some(Resampling::Nearest),
+        Some(Resampling::Kernel(Kernel::Cubic)),
+        Some(Resampling::Footprint(Footprint::Average)),
+    ] {
+        let [byte, float] = FORMATS.map(|format| async move {
+            let (engine, node) = in_web_mercator(format, resampling);
+            let bbox = engine.extent(node).unwrap();
+            let window = WindowReq {
+                bbox,
+                resolution: engine.grid(node).base_resolution,
+                time: None,
+            };
+            let zone = VectorFeature {
+                id: 7,
+                geometry: FeatureGeometry::Polygon(Polygon::from_coords(&[
+                    Coord::new(bbox.min_x, bbox.min_y),
+                    Coord::new(bbox.max_x, bbox.min_y),
+                    Coord::new(bbox.max_x, bbox.max_y),
+                    Coord::new(bbox.min_x, bbox.max_y),
+                    Coord::new(bbox.min_x, bbox.min_y),
+                ])),
+                properties: Default::default(),
+            };
+            let zones = zonal_statistics(&engine, node, &[zone], window)
+                .await
+                .unwrap();
+            let [zone] = zones[..] else {
+                panic!("{} zones", zones.len());
+            };
+            let whole = window_statistics(&engine, node, window).await.unwrap();
+            let pixels = bbox.width() * bbox.height() / window.resolution.powi(2);
+            (whole, zone.statistics, pixels)
+        });
+        let (byte, byte_zone, pixels) = byte.await;
+        let (float, float_zone, _) = float.await;
+        let hundreds = |count: usize| PixelStatistics {
+            count,
+            sum: 100.0 * count as f64,
+            minimum: 100.0,
+            maximum: 100.0,
+        };
+        assert_eq!(byte, hundreds(float.count), "{resampling:?}");
+        assert_eq!(byte_zone, hundreds(float_zone.count), "{resampling:?}");
+        // the raster turned by 2.3 degrees covers 82 percent of its bounding box
+        assert!(
+            (byte.count as f64) < 0.95 * pixels,
+            "{resampling:?}: {} of {pixels} pixels",
+            byte.count
+        );
+    }
+}
+
+#[tokio::test]
+async fn flow_over_a_reprojected_byte_raster_stays_inside_it() {
+    let region = tilted_bounding_box();
+    let [byte, float] = FORMATS.map(|format| async move {
+        let mut graph = Graph::new();
+        let input = graph.add_source(Box::new(tilted_source(format)));
+        let flow = FlowDirection::new(Crs::web_mercator(), region);
+        let node = graph.add_transform(input, Box::new(flow));
+        let engine = Engine::new(graph, 64 << 20).unwrap();
+        values(&engine, node, region).await
+    });
+    let absent = |values: Vec<f64>| values.iter().map(|v| v.is_nan()).collect::<Vec<bool>>();
+    let (byte, float) = (absent(byte.await), absent(float.await));
+    assert!(float.contains(&true) && float.contains(&false));
+    assert_eq!(byte, float);
 }
 
 struct ReadsPastItsExtent {

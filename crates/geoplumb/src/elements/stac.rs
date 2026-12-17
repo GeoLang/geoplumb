@@ -308,6 +308,7 @@ pub struct StacSearch {
     pub composite: Composite,
     pub value_kinds: BTreeMap<String, ValueKind>,
     pub item_mask: Option<ItemMask>,
+    pub polled: bool,
 }
 
 impl StacSearch {
@@ -322,6 +323,7 @@ impl StacSearch {
             composite: Composite::default(),
             value_kinds: BTreeMap::new(),
             item_mask: None,
+            polled: false,
         }
     }
 
@@ -415,6 +417,13 @@ struct SearchResult {
     item_pool: ItemPool,
 }
 
+impl SearchResult {
+    fn item_keys(&self) -> HashSet<&str> {
+        let items = self.items.iter();
+        items.map(|item| item.hrefs[0].as_str()).collect()
+    }
+}
+
 impl Drop for SearchResult {
     fn drop(&mut self) {
         self.items.clear();
@@ -435,6 +444,7 @@ struct SearchCache {
     entries: HashMap<SearchKey, CachedSearch>,
     match_references: usize,
     tick: u64,
+    evicted_blocks: HashSet<(i32, i32)>,
 }
 
 impl SearchCache {
@@ -460,6 +470,21 @@ impl SearchCache {
                 last_used,
             },
         );
+        self.evict_over_limits();
+        result
+    }
+
+    fn replace(&mut self, key: &SearchKey, result: Arc<SearchResult>) {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        self.match_references += result.items.len();
+        self.match_references -= entry.result.items.len();
+        entry.result = result;
+        self.evict_over_limits();
+    }
+
+    fn evict_over_limits(&mut self) {
         while self.entries.len() > MAX_CACHED_SEARCHES
             || self.match_references > MAX_CACHED_SEARCH_MATCHES
         {
@@ -473,8 +498,9 @@ impl SearchCache {
             };
             let removed = self.entries.remove(&oldest_key).unwrap();
             self.match_references -= removed.result.items.len();
+            let (ix, iy, _) = oldest_key;
+            self.evicted_blocks.insert((ix, iy));
         }
-        result
     }
 }
 
@@ -859,6 +885,15 @@ impl StacSrc {
     }
 }
 
+fn block_bbox(ix: i32, iy: i32) -> [f64; 4] {
+    [
+        (f64::from(ix) * BLOCK_DEG).max(-180.0),
+        (f64::from(iy) * BLOCK_DEG).max(-90.0),
+        (f64::from(ix + 1) * BLOCK_DEG).min(180.0),
+        (f64::from(iy + 1) * BLOCK_DEG).min(90.0),
+    ]
+}
+
 impl Inner {
     fn native_bbox(&self, b: &[f64; 4]) -> Result<Bbox> {
         match &self.to_native {
@@ -965,19 +1000,46 @@ impl Inner {
         if let Some(result) = self.searches.lock().unwrap().get(&key) {
             return Ok(result);
         }
-        let (ix, iy, time) = key;
-        let bbox = [
-            (f64::from(ix) * BLOCK_DEG).max(-180.0),
-            (f64::from(iy) * BLOCK_DEG).max(-90.0),
-            (f64::from(ix + 1) * BLOCK_DEG).min(180.0),
-            (f64::from(iy + 1) * BLOCK_DEG).min(90.0),
-        ];
-        let found = search_page(&self.client, &self.search, bbox, time)?;
-        let result = Arc::new(SearchResult {
+        let result = self.request_block(key)?;
+        Ok(self.searches.lock().unwrap().insert(key, result))
+    }
+
+    fn request_block(&self, (ix, iy, time): SearchKey) -> Result<Arc<SearchResult>> {
+        let found = search_page(&self.client, &self.search, block_bbox(ix, iy), time)?;
+        Ok(Arc::new(SearchResult {
             items: self.intern(found)?,
             item_pool: self.item_pool.clone(),
-        });
-        Ok(self.searches.lock().unwrap().insert(key, result))
+        }))
+    }
+
+    fn repeat_searches(&self) -> Result<Option<Bbox>> {
+        let earlier: Vec<(SearchKey, Arc<SearchResult>)> = {
+            let searches = self.searches.lock().unwrap();
+            let entries = searches.entries.iter();
+            entries
+                .map(|(key, entry)| (*key, entry.result.clone()))
+                .collect()
+        };
+        let mut changed = Vec::new();
+        for (key, earlier) in earlier {
+            let found = self.request_block(key)?;
+            if found.item_keys() != earlier.item_keys() {
+                changed.push((key, found));
+            }
+        }
+        let mut searches = self.searches.lock().unwrap();
+        // engines keep serving chunks of an evicted search, which no later poll repeats
+        let mut stale_blocks = searches.evicted_blocks.clone();
+        stale_blocks.extend(changed.iter().map(|((ix, iy, _), _)| (*ix, *iy)));
+        let stale_areas = stale_blocks
+            .into_iter()
+            .map(|(ix, iy)| self.native_bbox(&block_bbox(ix, iy)))
+            .collect::<Result<Vec<Bbox>>>()?;
+        searches.evicted_blocks.clear();
+        for (key, found) in changed {
+            searches.replace(&key, found);
+        }
+        Ok(stale_areas.into_iter().reduce(|a, b| a.union(&b)))
     }
 
     /// return every cached or freshly searched block the window touches
@@ -1095,13 +1157,6 @@ impl Inner {
         let results = self.search_results(&self.lonlat_bbox(&req.bbox)?, req.time)?;
         let mut seen = HashSet::new();
         let mut items = Vec::new();
-        if req.time.is_none() {
-            for item in &self.anchor_items {
-                if item.bbox.intersects(&req.bbox) && seen.insert(item.hrefs[0].clone()) {
-                    items.push(item.clone());
-                }
-            }
-        }
         for result in results {
             for item in &result.items {
                 if item.bbox.intersects(&req.bbox) && seen.insert(item.hrefs[0].clone()) {
@@ -1765,6 +1820,14 @@ impl Source for StacSrc {
 
     fn time_varying(&self) -> bool {
         true
+    }
+
+    fn refresh(&self) -> BoxFuture<'_, Result<Option<Bbox>>> {
+        if !self.inner.search.polled {
+            return Box::pin(async { Ok(None) });
+        }
+        let inner = self.inner.clone();
+        Box::pin(crate::engine::offload(move || inner.repeat_searches()))
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {

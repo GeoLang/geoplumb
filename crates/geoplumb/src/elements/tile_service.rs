@@ -476,6 +476,10 @@ impl Source for TileServiceSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        false
+    }
+
     fn constraint(&self) -> Constraint {
         let finest = &self.service.finest_first[0];
         image_constraint(

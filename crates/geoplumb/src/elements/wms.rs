@@ -232,6 +232,10 @@ impl Source for WmsSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        false
+    }
+
     fn constraint(&self) -> Constraint {
         let service = &self.service;
         image_constraint(

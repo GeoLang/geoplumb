@@ -548,6 +548,10 @@ impl Source for GeoparquetSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        self.file.path.is_some()
+    }
+
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::Vector(VectorPattern {
             crs: SetField::one(self.crs.clone()),

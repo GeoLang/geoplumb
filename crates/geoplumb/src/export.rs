@@ -8,7 +8,7 @@ use terrano_core::{
     cog_tile_order, encoded_mask_tile, encoded_tile, typed_tile_bytes, write_cog_encoded_tiles,
 };
 
-use crate::caps::{BandKinds, Caps, Crs, Dtype, RasterCaps, gdal_type_name};
+use crate::caps::{Caps, Crs, Dtype, RasterCaps, gdal_type_name};
 use crate::chunk::RasterChunk;
 use crate::elements::rpc::apply_geotransform;
 use crate::encode::{jpeg_image, png_image, webp_image};
@@ -142,7 +142,7 @@ fn tile_from_chunk(
     chunk: &RasterChunk,
     data_bounds: Option<Bbox>,
     tile: &ExportGrid,
-    value_kinds: &BandKinds,
+    caps: &RasterCaps,
 ) -> Result<RasterChunk> {
     let bbox = tile.bbox();
     let resolution = chunk.resolution;
@@ -158,7 +158,7 @@ fn tile_from_chunk(
     if same_resolution && whole_pixel_offset && covers_tile {
         return Ok(chunk.crop_to(&bbox));
     }
-    if chunk.bands.mask().is_some() {
+    if caps.masked {
         return Err(Error::Write(
             "a masked layer exports only on its own pixel grid, since resampling drops the mask"
                 .into(),
@@ -170,7 +170,7 @@ fn tile_from_chunk(
         &bbox,
         tile.cols,
         tile.rows,
-        value_kinds,
+        &caps.value_kinds,
     )
 }
 
@@ -179,7 +179,7 @@ async fn pull_onto_grid(
     node: NodeId,
     grid: &ExportGrid,
     time: Option<TimeInterval>,
-    value_kinds: &BandKinds,
+    caps: &RasterCaps,
 ) -> Result<RasterChunk> {
     let request = WindowReq {
         bbox: grid.bbox(),
@@ -194,7 +194,7 @@ async fn pull_onto_grid(
         && (chunk.resolution / grid.pixel_size - 1.0).abs() < 1e-9;
     match on_grid {
         true => Ok(chunk),
-        false => tile_from_chunk(&chunk, engine.data_bounds(node), grid, value_kinds),
+        false => tile_from_chunk(&chunk, engine.data_bounds(node), grid, caps),
     }
 }
 
@@ -255,14 +255,8 @@ impl<'a> OutputCells<'a> {
                 rows: COG_TILE_PX.min(rows - first_row),
                 ..self.grid
             };
-            let strip = pull_onto_grid(
-                self.engine,
-                self.node,
-                &strip_grid,
-                self.time,
-                &self.caps.value_kinds,
-            )
-            .await?;
+            let strip =
+                pull_onto_grid(self.engine, self.node, &strip_grid, self.time, self.caps).await?;
             write(first_row, strip)?;
         }
         Ok(())
@@ -317,7 +311,6 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         .is_none()
         .then(|| pam_dataset_xml(&geotransform, &caps.crs, []));
     let bands = usize::from(caps.bands);
-    let value_kinds = caps.value_kinds.clone();
     let first = caps.dtypes.band(0);
     let one_dtype = (1..bands).all(|band| caps.dtypes.band(band) == first);
     if let (false, Some(copy_only)) = (one_dtype, caps.dtypes.copy_only()) {
@@ -368,7 +361,6 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     };
     let order = cog_tile_order(grid.cols, grid.rows, &params);
     let params = Arc::new(params);
-    let value_kinds = Arc::new(value_kinds);
     let in_flight = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let (sender, mut receiver) = tokio::sync::mpsc::channel(in_flight);
     let writing = {
@@ -381,7 +373,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     };
     // gdal_translate reads a source in full width strips, in order, after advising it of the whole image
     let pull_strip = |strip: Vec<CogTile>| {
-        let (engine, params, value_kinds) = (&engine, &params, &value_kinds);
+        let (engine, params) = (&engine, &params);
         async move {
             let level_grid = grid.level(strip[0].level);
             if strip[0].row == 0 {
@@ -398,8 +390,9 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
                 rows: first_tile.rows,
                 ..level_grid
             };
-            let exact = pull_onto_grid(engine, node, &strip_grid, time, value_kinds).await?;
-            let mask = exact.bands.mask().map(TypedBand::to_raster).transpose()?;
+            let exact = pull_onto_grid(engine, node, &strip_grid, time, caps).await?;
+            let mask = exact.bands.mask().filter(|_| caps.masked);
+            let mask = mask.map(TypedBand::to_raster).transpose()?;
             let valid = mask.map(|mask| mask.data().iter().map(|&value| value != 0.0).collect());
             let strip_bands = StripBands {
                 bands: typed_bands(exact, dtype)?,
@@ -515,12 +508,7 @@ pub async fn encoded_image(
         time,
     };
     let pulled = engine.pull(node, request).await?;
-    let chunk = tile_from_chunk(
-        pulled.raster()?,
-        engine.data_bounds(node),
-        &grid,
-        &caps.value_kinds,
-    )?;
+    let chunk = tile_from_chunk(pulled.raster()?, engine.data_bounds(node), &grid, caps)?;
     let image = match format {
         ImageFormat::Png => png_image(&chunk, engine.palette(node))?,
         ImageFormat::Jpeg => jpeg_image(&chunk)?,

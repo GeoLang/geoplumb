@@ -61,7 +61,7 @@ impl TrainingChain {
             layer_name: image_layer.name.clone(),
             trained_dir: files
                 .trained_dir
-                .filter(|_| !engine.time_varying(node))
+                .filter(|_| engine.survives_restart(node))
                 .map(Path::to_path_buf),
             engine,
             node,
@@ -74,10 +74,14 @@ impl TrainingChain {
         settings: std::fmt::Arguments<'_>,
         train: impl AsyncFnOnce(&Engine, NodeId) -> geoplumb::Result<Trained<Element>> + Send,
     ) -> Result<Trained<Element>, String> {
-        let path = self.trained_dir.as_ref().map(|dir| {
-            let key = training_key(self.engine.graph_identity(), settings);
-            dir.join(format!("{kind}-{key:016x}.json"))
-        });
+        let path = match &self.trained_dir {
+            None => None,
+            Some(dir) => {
+                let key = training_key(self.engine.graph_identity(), settings)
+                    .map_err(|e| e.to_string())?;
+                Some(dir.join(format!("{kind}-{key:016x}.json")))
+            }
+        };
         if let Some(path) = &path
             && let Some(saved) = read_saved(path)?
         {

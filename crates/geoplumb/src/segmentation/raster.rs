@@ -4,7 +4,9 @@ use std::sync::Arc;
 use super::Segments;
 use crate::caps::{Dtype, ValueKind};
 use crate::element::Source;
-use crate::elements::stored_grid::{GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid};
+use crate::elements::stored_grid::{
+    DataVersion, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid,
+};
 use crate::elements::tensor::CLASS_DTYPE;
 use crate::spill::Fnv1a;
 
@@ -69,7 +71,12 @@ fn segment_source(segments: Arc<Segments>, values: Vec<f64>, dtype: Dtype) -> Bo
         time_position: None,
         blocks: SegmentBlocks { segments, values },
     };
-    Box::new(GridArraySrc::new(array, None, identity, None))
+    Box::new(GridArraySrc::new(
+        array,
+        None,
+        identity,
+        DataVersion::InIdentity,
+    ))
 }
 
 pub fn segment_number_source(segments: Arc<Segments>) -> Box<dyn Source> {

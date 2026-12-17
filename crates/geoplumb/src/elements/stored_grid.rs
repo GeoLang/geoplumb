@@ -21,7 +21,7 @@ use crate::window::{Bbox, GridSpec, WindowReq};
 
 pub(crate) const CELL_TOLERANCE: f64 = 1e-3;
 
-const MOST_CELLS_PER_READ: usize = 16 * 1024 * 1024;
+pub(crate) const MOST_CELLS_PER_READ: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StoredGrid {
@@ -216,6 +216,14 @@ pub(crate) struct Packing {
 }
 
 impl Packing {
+    pub(crate) fn with_missing_values_as_f32(mut self) -> Packing {
+        // netcdf and zarr attributes can be doubles beside float cells, and the float nearest to 1e20 is not 1e20
+        for value in &mut self.missing_values {
+            *value = f64::from(*value as f32);
+        }
+        self
+    }
+
     fn unpack(&self, raw: f64) -> f64 {
         if raw.is_nan() || self.missing_values.contains(&raw) {
             return f64::NAN;
@@ -241,11 +249,17 @@ pub(crate) struct GridArray<B> {
     pub time_position: Option<usize>,
 }
 
+pub(crate) enum DataVersion {
+    FileStamp(PathBuf),
+    InIdentity,
+    Unknown,
+}
+
 pub struct GridArraySrc<B> {
     array: Arc<GridArray<B>>,
     time: Option<TimeSteps>,
     identity: String,
-    stamped_file: Option<PathBuf>,
+    data_version: DataVersion,
 }
 
 impl<B: StoredBlocks> GridArraySrc<B> {
@@ -253,13 +267,13 @@ impl<B: StoredBlocks> GridArraySrc<B> {
         array: GridArray<B>,
         time: Option<TimeSteps>,
         identity: String,
-        stamped_file: Option<PathBuf>,
+        data_version: DataVersion,
     ) -> GridArraySrc<B> {
         GridArraySrc {
             array: Arc::new(array),
             time,
             identity,
-            stamped_file,
+            data_version,
         }
     }
 
@@ -267,7 +281,7 @@ impl<B: StoredBlocks> GridArraySrc<B> {
         mut array: GridArray<B>,
         time: Option<TimeSteps>,
         identity: String,
-        stamped_file: Option<PathBuf>,
+        data_version: DataVersion,
     ) -> StoredRaster<GridArraySrc<B>> {
         let (grid, extent) = (array.grid, array.extent);
         let geotransform = [
@@ -284,7 +298,7 @@ impl<B: StoredBlocks> GridArraySrc<B> {
             array.extent = Bbox::new(0.0, -(grid.rows as f64), columns, 0.0);
         }
         StoredRaster {
-            cells: GridArraySrc::new(array, time, identity, stamped_file),
+            cells: GridArraySrc::new(array, time, identity, data_version),
             geotransform,
         }
     }
@@ -299,10 +313,14 @@ impl<B: StoredBlocks> GridArraySrc<B> {
 
 impl<B: StoredBlocks> Source for GridArraySrc<B> {
     fn identity(&self) -> String {
-        match &self.stamped_file {
-            Some(path) => format!("{} {}", self.identity, file_stamp(path)),
-            None => self.identity.clone(),
+        match &self.data_version {
+            DataVersion::FileStamp(path) => format!("{} {}", self.identity, file_stamp(path)),
+            DataVersion::InIdentity | DataVersion::Unknown => self.identity.clone(),
         }
+    }
+
+    fn identity_names_data_version(&self) -> bool {
+        !matches!(self.data_version, DataVersion::Unknown)
     }
 
     fn constraint(&self) -> Constraint {

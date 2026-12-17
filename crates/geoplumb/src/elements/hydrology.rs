@@ -48,15 +48,14 @@ pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {
     Ok(())
 }
 
-fn filled_flow_directions(out: &WindowReq, input: &Chunk) -> Result<RasterChunk> {
+fn filled_flow_directions(
+    out: &WindowReq,
+    input: &Chunk,
+    data_bounds: Option<Bbox>,
+) -> Result<RasterChunk> {
     // fill_sinks seeds its flood at the raster edge
     let dem = input.raster()?.crop_to(&out.bbox);
-    let band = dem
-        .bands
-        .band(0)
-        .ok_or(Error::Source("empty input chunk".into()))?
-        .to_raster()?;
-    let directions = flow_direction(&fill_sinks(&band));
+    let directions = flow_direction(&fill_sinks(&*dem.band_within(0, data_bounds)?));
     Ok(RasterChunk {
         bands: RasterBands::from_rasters(vec![directions]).expect("one band"),
         ..dem
@@ -96,8 +95,19 @@ fn with_band(grid: RasterChunk, band: Raster) -> Chunk {
 }
 
 pub struct FlowDirection {
-    pub crs: Crs,
-    pub region: Bbox,
+    crs: Crs,
+    region: Bbox,
+    data_bounds: Option<Bbox>,
+}
+
+impl FlowDirection {
+    pub fn new(crs: Crs, region: Bbox) -> FlowDirection {
+        FlowDirection {
+            crs,
+            region,
+            data_bounds: None,
+        }
+    }
 }
 
 impl Transform for FlowDirection {
@@ -109,7 +119,8 @@ impl Transform for FlowDirection {
         projected_dem(&self.crs, ValueKind::Categorical)
     }
 
-    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         check_crs_and_region("flow direction", &self.crs, &self.region)
     }
 
@@ -122,13 +133,28 @@ impl Transform for FlowDirection {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        Ok(Chunk::Raster(filled_flow_directions(out, input)?))
+        Ok(Chunk::Raster(filled_flow_directions(
+            out,
+            input,
+            self.data_bounds,
+        )?))
     }
 }
 
 pub struct FlowAccumulation {
-    pub crs: Crs,
-    pub region: Bbox,
+    crs: Crs,
+    region: Bbox,
+    data_bounds: Option<Bbox>,
+}
+
+impl FlowAccumulation {
+    pub fn new(crs: Crs, region: Bbox) -> FlowAccumulation {
+        FlowAccumulation {
+            crs,
+            region,
+            data_bounds: None,
+        }
+    }
 }
 
 impl Transform for FlowAccumulation {
@@ -143,7 +169,8 @@ impl Transform for FlowAccumulation {
         projected_dem(&self.crs, ValueKind::Peak)
     }
 
-    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         check_crs_and_region("flow accumulation", &self.crs, &self.region)
     }
 
@@ -156,7 +183,7 @@ impl Transform for FlowAccumulation {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let directions = filled_flow_directions(out, input)?;
+        let directions = filled_flow_directions(out, input, self.data_bounds)?;
         let codes = directions.bands.band(0).expect("one band").to_raster()?;
         let area = contributing_area(&codes, directions.resolution);
         Ok(with_band(directions, area))
@@ -164,8 +191,19 @@ impl Transform for FlowAccumulation {
 }
 
 pub struct Watershed {
-    pub crs: Crs,
-    pub region: Bbox,
+    crs: Crs,
+    region: Bbox,
+    data_bounds: Option<Bbox>,
+}
+
+impl Watershed {
+    pub fn new(crs: Crs, region: Bbox) -> Watershed {
+        Watershed {
+            crs,
+            region,
+            data_bounds: None,
+        }
+    }
 }
 
 impl Transform for Watershed {
@@ -177,7 +215,8 @@ impl Transform for Watershed {
         projected_dem(&self.crs, ValueKind::Categorical)
     }
 
-    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         check_crs_and_region("watershed", &self.crs, &self.region)
     }
 
@@ -190,16 +229,28 @@ impl Transform for Watershed {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let directions = filled_flow_directions(out, input)?;
+        let directions = filled_flow_directions(out, input, self.data_bounds)?;
         let basins = watershed(&*directions.bands.band(0).expect("one band").to_raster()?);
         Ok(with_band(directions, basins))
     }
 }
 
 pub struct StreamOrder {
-    pub crs: Crs,
-    pub region: Bbox,
-    pub threshold: f64,
+    crs: Crs,
+    region: Bbox,
+    threshold: f64,
+    data_bounds: Option<Bbox>,
+}
+
+impl StreamOrder {
+    pub fn new(crs: Crs, region: Bbox, threshold: f64) -> StreamOrder {
+        StreamOrder {
+            crs,
+            region,
+            threshold,
+            data_bounds: None,
+        }
+    }
 }
 
 impl Transform for StreamOrder {
@@ -214,7 +265,8 @@ impl Transform for StreamOrder {
         projected_dem(&self.crs, ValueKind::Categorical)
     }
 
-    fn configure(&mut self, _input: &Caps, _area: InputArea, _output: &Caps) -> Result<()> {
+    fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
+        self.data_bounds = area.data_bounds;
         if !(self.threshold.is_finite() && self.threshold > 0.0) {
             return Err(Error::InvalidGraph(format!(
                 "stream order needs a positive threshold area, got {}",
@@ -233,7 +285,7 @@ impl Transform for StreamOrder {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let directions = filled_flow_directions(out, input)?;
+        let directions = filled_flow_directions(out, input, self.data_bounds)?;
         let codes = directions.bands.band(0).expect("one band").to_raster()?;
         let area = contributing_area(&codes, directions.resolution);
         let orders = stream_order(&area, &codes, self.threshold);

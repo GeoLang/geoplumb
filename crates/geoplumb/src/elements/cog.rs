@@ -4,7 +4,7 @@ use std::iter::repeat_n;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::bands::{RasterBands, narrowed, narrowed_like, picked, with_nodata};
+use crate::bands::{RasterBands, gathered, narrowed, narrowed_like, picked, with_nodata};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, ResRange,
     SetField, ValueKind, gdal_type_name,
@@ -15,6 +15,7 @@ use crate::elements::file_stamp;
 use crate::elements::pam::{PamDataset, read_pam, sidecar_path};
 use crate::elements::remote::RemoteRange;
 use crate::elements::square_grid::{StoredRaster, square_pixel_grid};
+use crate::elements::stored_grid::MOST_CELLS_PER_READ;
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
@@ -71,9 +72,7 @@ impl CogSrc<File> {
         value_kinds: impl Into<BandKinds>,
         nodata: Option<f64>,
     ) -> Result<StoredRaster<Self>> {
-        let sidecar_stamps = [".ovr", ".msk", ".aux.xml"]
-            .map(|extension| file_stamp(&sidecar_path(path, extension)));
-        let file_version = format!("{path:?} {} {sidecar_stamps:?}", file_stamp(path));
+        let file_version = image_file_version(path);
         let (reader, pam) = open_local_tiff(path)?;
         CogSrc::with_reader(reader, value_kinds.into(), nodata, pam, Some(file_version))
     }
@@ -89,6 +88,12 @@ impl CogSrc<RemoteRange> {
         let file_version = range.url_and_pinned_version();
         CogSrc::open_bytes(range, value_kinds.into(), nodata, Some(file_version))
     }
+}
+
+pub(crate) fn image_file_version(path: &Path) -> String {
+    let sidecar_stamps =
+        [".ovr", ".msk", ".aux.xml"].map(|extension| file_stamp(&sidecar_path(path, extension)));
+    format!("{path:?} {} {sidecar_stamps:?}", file_stamp(path))
 }
 
 fn open_sidecar(path: &Path, extension: &str) -> Result<Option<File>> {
@@ -334,6 +339,10 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        self.file_version.is_some()
+    }
+
     fn constraint(&self) -> Constraint {
         let pattern = |chunk_px| {
             CapsPattern::Raster(RasterPattern {
@@ -435,6 +444,7 @@ pub(crate) fn read_window<R: RangeRead>(
         .collect()
 }
 
+#[derive(Clone)]
 pub(crate) struct LevelAxis {
     pub(crate) read_start: usize,
     pub(crate) read_len: usize,
@@ -468,7 +478,10 @@ impl LevelAxis {
             }
             pixels
         };
-        let mut level_pixels: Vec<Vec<(usize, usize)>> = (0..outputs).map(pixels_under).collect();
+        LevelAxis::reading((0..outputs).map(pixels_under).collect())
+    }
+
+    fn reading(mut level_pixels: Vec<Vec<(usize, usize)>>) -> Self {
         let read_start = level_pixels
             .iter()
             .find_map(|pixels| pixels.first())
@@ -486,6 +499,31 @@ impl LevelAxis {
             read_len: read_end - read_start,
             level_pixels,
         }
+    }
+
+    fn strips(&self, most_read: usize) -> Vec<LevelAxis> {
+        let mut bounds = vec![0];
+        let mut strip_start = None;
+        for (output, pixels) in self.level_pixels.iter().enumerate() {
+            let (Some(&(first, _)), Some(&(last, _))) = (pixels.first(), pixels.last()) else {
+                continue;
+            };
+            let start = *strip_start.get_or_insert(first);
+            if first > start && last + 1 - start > most_read {
+                bounds.push(output);
+                strip_start = Some(first);
+            }
+        }
+        bounds.push(self.level_pixels.len());
+        bounds
+            .windows(2)
+            .map(|outputs| {
+                let mut strip =
+                    LevelAxis::reading(self.level_pixels[outputs[0]..outputs[1]].to_vec());
+                strip.read_start += self.read_start;
+                strip
+            })
+            .collect()
     }
 }
 
@@ -523,6 +561,19 @@ impl LevelSampling {
             columns,
             rows,
         }
+    }
+
+    fn row_strips(&self, most_rows_read: usize) -> Vec<LevelSampling> {
+        self.rows
+            .strips(most_rows_read)
+            .into_iter()
+            .map(|rows| LevelSampling {
+                factor: self.factor,
+                cell_size: self.cell_size,
+                columns: self.columns.clone(),
+                rows,
+            })
+            .collect()
     }
 
     pub(crate) fn output_band(
@@ -592,22 +643,17 @@ pub(crate) fn read_chunk<R: RangeRead>(
         ),
         (cog_level.width, cog_level.height),
     );
-    let start = (sampling.columns.read_start, sampling.rows.read_start);
-    let size = (sampling.columns.read_len, sampling.rows.read_len);
-    let bands = match read {
-        CogRead::Typed(nodata) => {
-            let window = read_window(reader, level, start, size, nodata)?;
-            let bands = window
-                .iter()
-                .enumerate()
-                .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
-                .collect::<Result<_>>()?;
-            RasterBands::new(bands)?
-        }
-        CogRead::Masked(dtype) => {
-            let window = reader.read_window_masked(level, start.0, start.1, size.0, size.1)?;
-            masked_output(&sampling, window, dtype, value_kinds, cog_level.pixel_width)?
-        }
+    let cells_per_row = sampling.columns.read_len.max(1) * cog_level.samples;
+    // strips shorter than the file's blocks decode the same blocks again
+    let most_rows_read = (MOST_CELLS_PER_READ / cells_per_row).max(cog_level.tile_height);
+    let mut strips = sampling
+        .row_strips(most_rows_read)
+        .iter()
+        .map(|strip| read_strip(reader, level, strip, value_kinds, read))
+        .collect::<Result<Vec<_>>>()?;
+    let bands = match strips.len() {
+        1 => strips.remove(0),
+        _ => stacked(&strips)?,
     };
     Ok(RasterChunk {
         bands,
@@ -615,6 +661,57 @@ pub(crate) fn read_chunk<R: RangeRead>(
         resolution: req.resolution,
         crs,
     })
+}
+
+fn stacked(strips: &[RasterBands]) -> Result<RasterBands> {
+    let width = strips[0].width();
+    let strip_rows: Vec<(usize, usize)> = strips
+        .iter()
+        .enumerate()
+        .flat_map(|(strip, bands)| (0..bands.height()).map(move |row| (strip, row)))
+        .collect();
+    let stack = |parts: Vec<&TypedBand>| {
+        let cell_size = parts[0].cell_size();
+        gathered(&parts, width, strip_rows.len(), cell_size, |index| {
+            let (strip, row) = strip_rows[index / width];
+            Some((strip, row * width + index % width))
+        })
+    };
+    let bands = (0..strips[0].band_count())
+        .map(|band| stack(strips.iter().map(|strip| &strip.bands()[band]).collect()))
+        .collect::<Result<_>>()?;
+    let masks: Option<Vec<&TypedBand>> = strips.iter().map(RasterBands::mask).collect();
+    match masks {
+        Some(masks) => RasterBands::with_mask(bands, stack(masks)?),
+        None => RasterBands::new(bands),
+    }
+}
+
+fn read_strip<R: RangeRead>(
+    reader: &CogReader<R>,
+    level: usize,
+    sampling: &LevelSampling,
+    value_kinds: &BandKinds,
+    read: CogRead,
+) -> Result<RasterBands> {
+    let start = (sampling.columns.read_start, sampling.rows.read_start);
+    let size = (sampling.columns.read_len, sampling.rows.read_len);
+    match read {
+        CogRead::Typed(nodata) => {
+            let window = read_window(reader, level, start, size, nodata)?;
+            let bands = window
+                .iter()
+                .enumerate()
+                .map(|(bi, band)| sampling.output_band(band, value_kinds.band(bi)))
+                .collect::<Result<_>>()?;
+            RasterBands::new(bands)
+        }
+        CogRead::Masked(dtype) => {
+            let window = reader.read_window_masked(level, start.0, start.1, size.0, size.1)?;
+            let pixel_width = reader.levels()[level].pixel_width;
+            masked_output(sampling, window, dtype, value_kinds, pixel_width)
+        }
+    }
 }
 
 fn masked_output(

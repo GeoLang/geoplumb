@@ -842,6 +842,11 @@ impl Source for VectorTileSrc {
         )
     }
 
+    fn identity_names_data_version(&self) -> bool {
+        // writing a tile leaves the modification time of the tileset's directory alone
+        !matches!(self.tileset.format, VectorTileFormat::Mvt)
+    }
+
     fn constraint(&self) -> Constraint {
         Constraint::Produces(CapsSet::one(CapsPattern::Vector(VectorPattern {
             crs: SetField::one(Crs::web_mercator()),

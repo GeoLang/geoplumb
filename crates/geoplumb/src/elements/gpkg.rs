@@ -146,6 +146,21 @@ impl GpkgSrc {
                 "table {table} has no extent in gpkg_contents"
             )));
         };
+        // the geopackage spec makes the gpkg_contents extent informative, and editors add features without updating it
+        let indexed: [Option<f64>; 4] = connection
+            .query_row(
+                &format!(
+                    "SELECT min(minx), min(miny), max(maxx), max(maxy) FROM {}",
+                    quote_identifier(&rtree).map_err(source_error)?
+                ),
+                [],
+                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+            )
+            .map_err(sql_error)?;
+        let min_x = min_x.min(rtree_side(indexed[0], min_x));
+        let min_y = min_y.min(rtree_side(indexed[1], min_y));
+        let max_x = max_x.max(rtree_side(indexed[2], max_x));
+        let max_y = max_y.max(rtree_side(indexed[3], max_y));
         let longer_side = (max_x - min_x).max(max_y - min_y);
         if longer_side <= 0.0 {
             return Err(source_error(format!(
@@ -237,6 +252,14 @@ pub fn feature_tables(path: &Path) -> Result<Vec<String>> {
         )
         .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
         .map_err(|e| Error::Source(format!("{}: {e}", path.display())))
+}
+
+fn rtree_side(indexed: Option<f64>, recorded: f64) -> f64 {
+    // sqlite rtrees store sides as 32 bit floats rounded outward, up to 2 parts in 2^23 from the value
+    const ROUNDING: f64 = 2.0 / 8_388_608.0;
+    indexed
+        .filter(|indexed| (indexed - recorded).abs() > ROUNDING * recorded.abs())
+        .unwrap_or(recorded)
 }
 
 fn connect(path: &Path) -> Result<Connection> {

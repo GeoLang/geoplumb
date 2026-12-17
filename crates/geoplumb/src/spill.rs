@@ -5,6 +5,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
@@ -23,7 +24,7 @@ use topoi_core::{
 };
 
 const MAGIC: u32 = 0x47504C43;
-const VERSION: u16 = 7;
+const VERSION: u16 = 8;
 const KIND_RASTER: u8 = 0;
 const KIND_POINTS: u8 = 1;
 const KIND_VECTOR: u8 = 2;
@@ -76,6 +77,22 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hasher = Fnv1a::new();
     hasher.update(bytes);
     hasher.finish()
+}
+
+fn build_of(executable: &Path) -> std::io::Result<u64> {
+    let metadata = std::fs::metadata(executable)?;
+    let stamp = format!("{} {:?}", metadata.len(), metadata.modified()?);
+    Ok(fnv1a(stamp.as_bytes()))
+}
+
+pub(crate) fn running_build() -> Result<u64> {
+    // linux adds " (deleted)" to current_exe once an upgrade replaces the file of a running program
+    static RUNNING_BUILD: LazyLock<core::result::Result<u64, String>> = LazyLock::new(|| {
+        std::env::current_exe()
+            .and_then(|executable| build_of(&executable))
+            .map_err(|e| format!("the running program's file: {e}"))
+    });
+    RUNNING_BUILD.clone().map_err(Error::Source)
 }
 
 pub(crate) struct SpillStore {
@@ -174,6 +191,7 @@ fn write_chunk_file(path: &Path, chunk: &Chunk) -> Result<()> {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).map_err(io)?);
     f.write_all(&MAGIC.to_le_bytes()).map_err(io)?;
     f.write_all(&VERSION.to_le_bytes()).map_err(io)?;
+    f.write_all(&running_build()?.to_le_bytes()).map_err(io)?;
     match chunk {
         Chunk::Raster(chunk) => {
             f.write_all(&[KIND_RASTER]).map_err(io)?;
@@ -380,6 +398,9 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
     }
     if u16::from_le_bytes(rd(&mut f).map_err(io)?) != VERSION {
         return Err(bad("version"));
+    }
+    if u64::from_le_bytes(rd(&mut f).map_err(io)?) != running_build()? {
+        return Err(bad("written by another build"));
     }
     let kind = rd::<1>(&mut f).map_err(io)?[0];
     match kind {
@@ -781,5 +802,32 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let error = read_chunk(&path).expect_err("an old file");
         assert!(error.to_string().contains("version"), "{error}");
+    }
+
+    #[test]
+    fn a_spill_file_of_another_build_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0_0_0_0.bin");
+        let written = write_temporary_chunk(&path, &Chunk::Raster(typed_chunk())).unwrap();
+        read_chunk(&written).unwrap();
+
+        let program = dir.path().join("geoplumb-server");
+        let installed = |seconds: u64| {
+            std::fs::write(&program, b"program").unwrap();
+            let file = std::fs::File::options().write(true).open(&program).unwrap();
+            let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            file.set_modified(modified).unwrap();
+            build_of(&program).unwrap()
+        };
+        let other_build = installed(1_000);
+        assert_eq!(installed(1_000), other_build);
+        assert_ne!(installed(2_000), other_build);
+
+        let mut bytes = std::fs::read(&written).unwrap();
+        let build_at = size_of_val(&MAGIC) + size_of_val(&VERSION);
+        bytes[build_at..build_at + size_of::<u64>()].copy_from_slice(&other_build.to_le_bytes());
+        std::fs::write(&written, bytes).unwrap();
+        let error = read_chunk(&written).expect_err("a file of another build");
+        assert!(error.to_string().contains("another build"), "{error}");
     }
 }

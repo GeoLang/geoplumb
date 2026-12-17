@@ -298,3 +298,20 @@ async fn a_cog_replaced_at_its_url_is_read_again_by_the_next_engine() {
         assert_eq!(served, value);
     }
 }
+
+#[tokio::test]
+async fn a_rewrite_with_another_extent_is_refused_and_the_old_file_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("radar.tif");
+    let replace = |value: f64, side: usize| {
+        let staged = path.with_extension("staged");
+        std::fs::write(&staged, cog_without_overviews(value, side, CELL)).unwrap();
+        std::fs::rename(&staged, &path).unwrap();
+    };
+    replace(1.0, SIDE);
+    let (engine, node) = engine(path.clone());
+    replace(2.0, 2 * SIDE);
+    let error = engine.refresh_sources().await.unwrap_err();
+    assert!(error.to_string().contains("another extent"), "{error}");
+    assert_eq!(first_value(&engine, node).await, 1.0);
+}

@@ -56,9 +56,9 @@ use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
     FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
     Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
-    NetcdfSrc, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc,
-    Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc,
-    Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StoredRaster, StreamOrder,
+    NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
+    PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
+    RasterSrc, Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StoredRaster, StreamOrder,
     TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor,
     VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
     Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
@@ -715,36 +715,27 @@ fn add_ops(
                     transform.convert(projicio_core::Coord3d::new(*lon, *lat, 0.0))
                 })
                 .map_err(|e| format!("viewshed observer {lon}, {lat} into {crs}: {e}"))?;
-                let viewshed = Viewshed {
-                    observer_x: observer.x,
-                    observer_y: observer.y,
-                    observer_height: *height,
-                    radius: *radius,
+                let observer = Observer {
+                    x: observer.x,
+                    y: observer.y,
+                    height: *height,
                 };
+                let viewshed = Viewshed::new(observer, *radius);
                 graph.add_transform(node, Box::new(viewshed))
             }
             OpConfig::FlowDirection { crs: to, region } => {
                 crs = to.0.clone();
-                let element = FlowDirection {
-                    crs: crs.clone(),
-                    region: region_bbox(*region),
-                };
+                let element = FlowDirection::new(crs.clone(), region_bbox(*region));
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FlowAccumulation { crs: to, region } => {
                 crs = to.0.clone();
-                let element = FlowAccumulation {
-                    crs: crs.clone(),
-                    region: region_bbox(*region),
-                };
+                let element = FlowAccumulation::new(crs.clone(), region_bbox(*region));
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::Watershed { crs: to, region } => {
                 crs = to.0.clone();
-                let element = Watershed {
-                    crs: crs.clone(),
-                    region: region_bbox(*region),
-                };
+                let element = Watershed::new(crs.clone(), region_bbox(*region));
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::StreamOrder {
@@ -753,11 +744,7 @@ fn add_ops(
                 threshold,
             } => {
                 crs = to.0.clone();
-                let element = StreamOrder {
-                    crs: crs.clone(),
-                    region: region_bbox(*region),
-                    threshold: *threshold,
-                };
+                let element = StreamOrder::new(crs.clone(), region_bbox(*region), *threshold);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FillNodata {
