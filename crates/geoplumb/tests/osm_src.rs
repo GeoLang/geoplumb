@@ -190,3 +190,15 @@ fn reads_routes_as_multilinestrings_and_other_relations_as_collections() {
     assert_eq!(area.exterior().coords(), building());
     assert_eq!(street.coords(), main_street());
 }
+
+#[test]
+fn the_osm_id_is_the_feature_id() {
+    let file = read_osm(&fixture()).unwrap();
+    let ids = |layer| -> Vec<Option<u64>> {
+        let features = &file.layer(layer).features;
+        features.iter().map(|feature| feature.id).collect()
+    };
+    assert_eq!(ids(OsmLayer::Points), [1, 3].map(Some));
+    assert_eq!(ids(OsmLayer::Lines), [10, 12].map(Some));
+    assert_eq!(ids(OsmLayer::Multipolygons), [100, 101, 11].map(Some));
+}

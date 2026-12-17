@@ -43,6 +43,7 @@ fn props(v: f64) -> HashMap<String, serde_json::Value> {
 
 fn feature(geometry: FeatureGeometry, properties: HashMap<String, serde_json::Value>) -> Feature {
     Feature {
+        id: None,
         geometry: Some(geometry),
         properties,
     }
@@ -668,4 +669,100 @@ fn crop_closes_rings_whose_first_vertex_is_cut_away() {
         half.exterior().coords()
     );
     assert_eq!(half.exterior().area().abs(), 50.0);
+}
+
+async fn pulled_ids(source: VecSrc) -> Vec<u64> {
+    let extent = source.extent().unwrap();
+    let bbox = Bbox::new(
+        extent.min_x - 1.0,
+        extent.min_y - 1.0,
+        extent.max_x + 1.0,
+        extent.max_y + 1.0,
+    );
+    let req = WindowReq {
+        bbox,
+        resolution: source.grid().base_resolution,
+        time: None,
+    };
+    let chunk = source.read(&req).await.unwrap().into_vector().unwrap();
+    chunk.features.iter().map(|feature| feature.id).collect()
+}
+
+/// the ids ogrinfo 3.13.3 gives these features
+#[tokio::test]
+async fn features_keep_their_ids_and_the_others_get_the_next_free_number() {
+    let geojson = |ids: &[&str]| {
+        let features: Vec<String> = ids
+            .iter()
+            .enumerate()
+            .map(|(x, members)| {
+                let geometry = match x {
+                    0 => "null".to_string(),
+                    _ => format!(r#"{{"type":"Point","coordinates":[{x},0]}}"#),
+                };
+                format!(r#"{{"type":"Feature",{members},"geometry":{geometry}}}"#)
+            })
+            .collect();
+        let json = format!(
+            r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+            features.join(",")
+        );
+        VecSrc::from_geojson(&json, Crs::wgs84()).unwrap()
+    };
+
+    let without = r#""properties":{}"#;
+    let mixed = [
+        r#""id":5,"properties":{}"#,
+        without,
+        r#""id":1,"properties":{}"#,
+        r#""id":5,"properties":{}"#,
+        r#""id":9,"properties":{}"#,
+        r#""id":4,"properties":{}"#,
+        without,
+    ];
+    assert_eq!(pulled_ids(geojson(&mixed)).await, [1, 2, 3, 9, 4, 6]);
+    assert_eq!(pulled_ids(geojson(&[without; 3])).await, [1, 2]);
+
+    let property = [
+        r#""properties":{"id":30}"#,
+        r#""properties":{"id":20}"#,
+        without,
+        r#""properties":{"id":20}"#,
+    ];
+    assert_eq!(pulled_ids(geojson(&property)).await, [20, 2, 3]);
+    let text_property = [r#""properties":{"id":30}"#, r#""properties":{"id":"b"}"#];
+    assert_eq!(pulled_ids(geojson(&text_property)).await, [1]);
+}
+
+/// gdal_rasterize burns the features of a file in file order, whatever their ids
+#[tokio::test]
+async fn the_last_feature_of_the_file_wins_a_pixel_when_ids_fall() {
+    let stripe = |id: u64, min_x: f64, value: f64| Feature {
+        id: Some(id),
+        ..feature(
+            FeatureGeometry::Polygon(unit_square(min_x, 0.0, 400)),
+            props(value),
+        )
+    };
+    let collection = FeatureCollection {
+        features: vec![stripe(30, 0.0, 1.0), stripe(20, 200.0, 2.0)],
+    };
+    let mut g = Graph::new();
+    let source = g.add_source(Box::new(VecSrc::new(collection, Crs::wgs84()).unwrap()));
+    let burned = g.add_transform(source, Box::new(burn()));
+    let engine = Engine::new(g, 64 << 20).unwrap();
+    // 600 px over tiles of 256 px, so the overlap from 200 to 400 lies in two tiles
+    let req = WindowReq {
+        bbox: Bbox::new(0.0, 0.0, 600.0, 400.0),
+        resolution: 1.0,
+        time: None,
+    };
+    let chunk = engine.pull(burned, req).await.unwrap();
+    let raster = chunk.into_raster().unwrap();
+    let band = raster.bands.band(0).unwrap().to_raster().into_owned();
+    let row: Vec<f64> = [100, 250, 300, 500]
+        .into_iter()
+        .map(|column| band.data()[200 * 600 + column])
+        .collect();
+    assert_eq!(row, [1.0, 2.0, 2.0, 2.0]);
 }

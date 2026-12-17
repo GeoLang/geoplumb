@@ -114,3 +114,18 @@ fn the_source_serves_a_layer_and_refuses_an_unknown_one() {
         .to_string();
     assert!(error.contains(&GPX_LAYERS.join(", ")), "{error}");
 }
+
+#[test]
+fn a_waypoint_without_a_position_takes_a_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("adrift.gpx");
+    std::fs::write(
+        &path,
+        r#"<gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1">
+        <wpt><name>adrift</name></wpt><wpt lat="46" lon="7"/><wpt lat="46"/><wpt lat="46" lon="8"/></gpx>"#,
+    )
+    .unwrap();
+    let waypoints = read_gpx_layer(&path, "waypoints").unwrap();
+    let ids: Vec<Option<u64>> = waypoints.collection.features.iter().map(|f| f.id).collect();
+    assert_eq!(ids, [Some(1), Some(3)]);
+}

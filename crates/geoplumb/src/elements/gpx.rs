@@ -391,6 +391,7 @@ struct LayerReader<'a> {
     depth: usize,
     feature_depth: usize,
     in_feature: bool,
+    opened_features: u64,
     values: Vec<Option<Value>>,
     position: Option<Coord>,
     in_extensions: bool,
@@ -435,6 +436,8 @@ impl LayerReader<'_> {
     }
 
     fn open_feature(&mut self) {
+        // gdal's GPX driver counts a point without lat or lon in its fids and skips it
+        self.opened_features += 1;
         self.feature_depth = self.depth;
         self.in_feature = true;
         self.values = vec![None; self.fields.fields.len()];
@@ -452,6 +455,7 @@ impl LayerReader<'_> {
             .map(|((name, _), value)| (name.clone(), value.unwrap_or(Value::Null)))
             .collect();
         self.features.push(Feature {
+            id: Some(self.opened_features - 1),
             geometry,
             properties,
         });
@@ -659,6 +663,7 @@ pub fn read_gpx_layer(path: &Path, layer: &str) -> Result<OgrLayer> {
         depth: 0,
         feature_depth: 0,
         in_feature: false,
+        opened_features: 0,
         values: Vec::new(),
         position: None,
         in_extensions: false,

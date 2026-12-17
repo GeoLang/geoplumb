@@ -13,6 +13,8 @@
 # every field equal, datetimes as utc text, polygons with the same parts and holes and a symmetric difference under
 # 1e-9 of their area, lines with a length within 1e-9 of OGR's and every OGR vertex within 1e-9 of geoplumb's line,
 # points equal, z and m left out;
+# fids: compare_fids.py passes on every read and on points whose object ids fall, repeat and are missing after a feature without
+# geometry, an input added after the first run;
 # info: geoplumb info on every file and on the local server's url names the layer ogrinfo -so -al -json does, with
 # the same feature count, geometry type, epsg code, field names and types in order, and an extent within 1e-9 of
 # ogrinfo's;
@@ -307,10 +309,22 @@ live_url="https://sampleserver6.arcgisonline.com/arcgis/rest/services/Census/Map
 cp "$states" "$work/states.json"
 cp "$block_groups" "$work/block_groups.json"
 
+python3 -I - "$work/fids.json" <<'EOF' || { echo "FAIL: writing fids.json"; exit 1; }
+import json
+import sys
+
+# a missing object id and one that is taken get the first number from their place on that no feature before them has
+object_ids = [9, 30, None, 4, 30, 3, 12, 2]
+features = [{"attributes": {"OBJECTID": object_id, "n": f"row {index}"},
+             "geometry": None if index == 0 else {"x": 7 + index / 10, "y": 46}} for index, object_id in enumerate(object_ids)]
+json.dump({"objectIdFieldName": "OBJECTID", "geometryType": "esriGeometryPoint", "spatialReference": {"wkid": 4326},
+           "fields": [{"name": "OBJECTID", "type": "esriFieldTypeOID"}, {"name": "n", "type": "esriFieldTypeString"}],
+           "features": features}, open(sys.argv[1], "w"))
+EOF
 files=(countries touching lines_z lines_m lines_zm points multipoints undeclared aliases guessed deprecated_3785
   deprecated_102006 deprecated_65163 deprecated_54035 alps_utm states block_groups)
 {
-  for name in "${files[@]}"; do
+  for name in fids "${files[@]}"; do
     printf '[[layer]]\nname = "%s"\nsource = { kind = "esrijson", path = "%s" }\n\n' "$name" "$work/$name.json"
   done
   printf '[[layer]]\nname = "paged"\nsource = { kind = "esrijson", url = "%s" }\n\n' "$paged_url"
@@ -348,6 +362,11 @@ run alps_utm "--bbox=$utm_bbox" --crs EPSG:32632 --resolution 1
 for deprecated in 3785:3857 102006:3338 65163:3088 54035:8857; do
   run "deprecated_${deprecated%%:*}" --bbox=-1000,-30000,62000,1000 --crs "EPSG:${deprecated##*:}" --resolution 1
 done
+run fids --bbox=6,45,9,47 --crs EPSG:4326 --resolution 0.0001
+for name in fids "${files[@]}"; do
+  compare_fids "$name" "$work/$name.gpkg" "$work/$name.json" "$name"
+done
+compare_fids paged "$work/paged.gpkg" "$paged_url" ESRIJSON
 for name in "${files[@]}"; do
   "$geoplumb" info "$work/$name.json" >"$work/$name.info" 2>&1 || { cat "$work/$name.info"; echo "FAIL: info $name"; exit 1; }
   ogrinfo -so -al -json "$work/$name.json" >"$work/$name.ogrinfo" 2>/dev/null || { echo "FAIL: ogrinfo $name"; exit 1; }
@@ -532,6 +551,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

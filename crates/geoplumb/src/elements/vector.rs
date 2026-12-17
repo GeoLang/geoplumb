@@ -3,7 +3,7 @@
 //! simplification, `Rasterize` is the cross-kind element burning features
 //! into rasters
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::bands::RasterBands;
 use crate::caps::{
@@ -18,7 +18,7 @@ use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use serde_json::Value;
 use terrano_core::Raster;
-use topoi_core::geojson::{FeatureCollection, FeatureGeometry};
+use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
 use topoi_core::{
     Coord, Envelope, GridWindow, LineString, MultiLineString, MultiPolygon, Polygon, RTree, Ring,
     rasterize, simplify,
@@ -41,20 +41,61 @@ pub struct VecSrc {
     crs: Crs,
 }
 
+fn unique_ids(features: &[Feature]) -> Vec<u64> {
+    let mut used = HashSet::with_capacity(features.len());
+    let mut next_free = 0;
+    features
+        .iter()
+        .map(|feature| {
+            if let Some(id) = feature.id
+                && used.insert(id)
+            {
+                return id;
+            }
+            // gdal's OGRGeoJSONLayer::AddFeature renumbers a repeated id from the count of features before it
+            next_free = next_free.max(used.len() as u64);
+            while !used.insert(next_free) {
+                next_free += 1;
+            }
+            next_free
+        })
+        .collect()
+}
+
+fn read_id_property(features: &mut [Feature]) {
+    // gdal's GeoJSON driver takes the fid from a property named id when every value is an integer and no feature has an id
+    let is_fid = features.iter().all(|feature| {
+        feature.id.is_none()
+            && feature
+                .properties
+                .get("id")
+                .is_none_or(|id| id.is_i64() || id.is_u64() || id.is_null())
+    });
+    if !is_fid {
+        return;
+    }
+    for feature in features {
+        feature.id = feature.properties.get("id").and_then(Value::as_u64);
+    }
+}
+
 impl VecSrc {
     /// errors when no feature has geometry, there is no grid to anchor.
     /// the base resolution is the median segment length of the collection,
-    /// features get their stable ids here in collection order
+    /// a feature keeps its id, and one without gets its position, the next
+    /// free number when that is taken
     pub fn new(collection: FeatureCollection, crs: Crs) -> Result<Self> {
+        let ids = unique_ids(&collection.features);
         let features: Vec<VectorFeature> = collection
             .features
             .into_iter()
-            .filter_map(|f| f.geometry.map(|geometry| (geometry, f.properties)))
-            .enumerate()
-            .map(|(id, (geometry, properties))| VectorFeature {
-                id: id as u64,
-                geometry,
-                properties,
+            .zip(ids)
+            .filter_map(|(feature, id)| {
+                Some(VectorFeature {
+                    id,
+                    geometry: feature.geometry?,
+                    properties: feature.properties,
+                })
             })
             .collect();
         let envelopes: Vec<Envelope> = features
@@ -95,8 +136,9 @@ impl VecSrc {
     }
 
     pub fn from_geojson(json: &str, crs: Crs) -> Result<Self> {
-        let collection = topoi_core::geojson::read_geojson(json)
+        let mut collection = topoi_core::geojson::read_geojson(json)
             .map_err(|e| Error::Source(format!("geojson read: {e}")))?;
+        read_id_property(&mut collection.features);
         VecSrc::new(collection, crs)
     }
 }
@@ -158,8 +200,8 @@ impl Source for VecSrc {
                 req.bbox.max_x,
                 req.bbox.max_y,
             ));
-            // the tree hands back leaf order, ids are positions in the
-            // feature vec, and fragment order in a chunk is burn order
+            // the tree hands back leaf order, and fragment order in a chunk is
+            // burn order
             candidates.sort_unstable();
             let mut fragments = Vec::new();
             for f in candidates.into_iter().map(|i| &self.features[i]) {
@@ -436,6 +478,7 @@ pub(crate) fn window_fragments(
             });
         }
     }
+    fragments.sort_by_key(|fragment| fragment.id);
     fragments
 }
 

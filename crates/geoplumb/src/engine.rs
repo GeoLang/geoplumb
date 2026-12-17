@@ -4,7 +4,8 @@
 //! guard removes its Pending entry and wakes waiters, one of which takes
 //! over, so cancellation never wedges a chunk
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -328,7 +329,7 @@ impl Engine {
     /// first up to the disk budget. the rest, and every file of a
     /// time-varying node, is deleted
     fn restore_spilled(&self, mut stored: Vec<StoredChunk>, disk_budget_bytes: usize) {
-        stored.sort_by_key(|c| std::cmp::Reverse(c.modified));
+        stored.sort_by_key(|c| Reverse(c.modified));
         let mut state = self.cache.state.lock().unwrap();
         let mut deletions = Vec::new();
         let mut over_budget = false;
@@ -1208,6 +1209,27 @@ async fn assemble_pulled(
     offload(move || assemble(&chunk_bboxes, &chunks, &window, res, &caps)).await
 }
 
+fn merge_fragments_by_id(chunks: Vec<Vec<VectorFeature>>) -> Vec<VectorFeature> {
+    let mut merged = Vec::with_capacity(chunks.iter().map(Vec::len).sum());
+    let mut chunks: Vec<_> = chunks
+        .into_iter()
+        .map(|chunk| chunk.into_iter().peekable())
+        .collect();
+    let mut next_ids: BinaryHeap<Reverse<(u64, usize)>> = chunks
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, chunk)| Some(Reverse((chunk.peek()?.id, index))))
+        .collect();
+    // overlapping fragments lie in one chunk, whose order is burn order and not id order for GeoJSON ids
+    while let Some(Reverse((_, index))) = next_ids.pop() {
+        merged.extend(chunks[index].next());
+        if let Some(fragment) = chunks[index].peek() {
+            next_ids.push(Reverse((fragment.id, index)));
+        }
+    }
+    merged
+}
+
 /// stitch same-level chunks into one chunk covering `window`, per kind
 fn assemble(
     chunk_bboxes: &[Bbox],
@@ -1248,24 +1270,22 @@ fn assemble(
             }))
         }
         Caps::Vector(v) => {
-            let mut features = Vec::new();
+            let mut fragments_by_chunk = Vec::with_capacity(chunks.len());
             for chunk in chunks {
-                let vc = chunk.vector()?;
-                for f in &vc.features {
+                let mut fragments = Vec::new();
+                for f in &chunk.vector()?.features {
                     for geometry in clip_geometry(&f.geometry, window) {
-                        features.push(VectorFeature {
+                        fragments.push(VectorFeature {
                             id: f.id,
                             geometry,
                             properties: f.properties.clone(),
                         });
                     }
                 }
+                fragments_by_chunk.push(fragments);
             }
-            // stable by id so burn order downstream matches source order
-            // even when a feature's fragments arrive from different tiles
-            features.sort_by_key(|f| f.id);
             Ok(Chunk::Vector(VectorChunk::new(
-                features,
+                merge_fragments_by_id(fragments_by_chunk),
                 *window,
                 res,
                 v.crs.clone(),

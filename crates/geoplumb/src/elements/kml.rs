@@ -9,6 +9,7 @@ use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
 
+use super::ogr_text::gdal_atoll;
 use super::vector::{OgrFieldType, VecSrc, property_types};
 use super::xml::{Element, parse_xml};
 use crate::caps::Crs;
@@ -368,7 +369,7 @@ fn layer_fields(container: &Element, root_schemas: &[&Element]) -> LayerFields {
                     .children_named("Data")
                     .filter_map(|data| data.attribute("name"))
                 {
-                    fields.add(&launder(name), OgrFieldType::String);
+                    fields.add(&launder(name, b""), OgrFieldType::String);
                 }
             }
         }
@@ -395,10 +396,10 @@ fn find_schema<'a>(schemas: &[&'a Element], url: &str) -> Option<&'a Element> {
     }
 }
 
-fn launder(name: &str) -> String {
+fn launder(name: &str, kept_punctuation: &[u8]) -> String {
     name.bytes()
         .map(|byte| {
-            if byte.is_ascii_alphanumeric() || byte == b'_' {
+            if byte.is_ascii_alphanumeric() || kept_punctuation.contains(&byte) {
                 char::from(byte)
             } else {
                 '_'
@@ -415,6 +416,37 @@ fn trim_spaces(text: &str) -> &str {
         .trim_start_matches(' ')
 }
 
+fn placemark_ids(layer: &str, container: &Element) -> Vec<u64> {
+    // gdal's OGRLIBKMLGetSanitizedNCName
+    let underscore = match layer.starts_with(|first: char| "-.0123456789".contains(first)) {
+        true => "_",
+        false => "",
+    };
+    let prefix = format!("{underscore}{}.", launder(layer, b"-."));
+    let mut ids = Vec::new();
+    let mut next_id = 1;
+    let mut kml_id = None;
+    for feature in container.children.iter().filter(|child| is_feature(child)) {
+        // gdal's OGRLIBKMLLayer::GetNextRawFeature reads a placemark without an id with the id of a folder before it
+        kml_id = feature.attribute("id").or(kml_id);
+        // gdal's LIBKML driver gives ground overlays fids too
+        if !matches!(feature.name.as_str(), "Placemark" | "GroundOverlay") {
+            continue;
+        }
+        let numbered = kml_id
+            .take()
+            .and_then(|id| id.strip_prefix(&prefix))
+            .and_then(|number| u64::try_from(gdal_atoll(number)).ok())
+            .filter(|id| *id > 0);
+        let id = numbered.unwrap_or(next_id);
+        next_id = next_id.max(id + 1);
+        if feature.name == "Placemark" {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn read_layer(
     name: String,
     container: &Element,
@@ -423,9 +455,10 @@ fn read_layer(
     let fields = layer_fields(container, root_schemas);
     let features = container
         .children_named("Placemark")
+        .zip(placemark_ids(&name, container))
         .enumerate()
-        .map(|(index, placemark)| {
-            read_placemark(placemark, &fields)
+        .map(|(index, (placemark, id))| {
+            read_placemark(placemark, id, &fields)
                 .map_err(|message| format!("layer {name}, placemark {}: {message}", index + 1))
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -485,6 +518,7 @@ const GEOMETRY_ELEMENTS: [&str; 8] = [
 
 fn read_placemark(
     placemark: &Element,
+    id: u64,
     fields: &LayerFields,
 ) -> std::result::Result<Feature, String> {
     let mut values: Vec<Option<Value>> = vec![None; fields.fields.len()];
@@ -516,7 +550,7 @@ fn read_placemark(
                 else {
                     continue;
                 };
-                if let Some(index) = fields.index(&launder(name)) {
+                if let Some(index) = fields.index(&launder(name, b"")) {
                     values[index] = field_value(&value.text, fields.fields[index].1)?;
                 }
             }
@@ -537,6 +571,7 @@ fn read_placemark(
         .map(|(_, ((name, _), value))| (name.clone(), value.unwrap_or(Value::Null)))
         .collect();
     Ok(Feature {
+        id: Some(id),
         geometry,
         properties,
     })

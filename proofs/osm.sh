@@ -8,6 +8,7 @@
 # way, with the same field names and every field equal, multipolygons with a symmetric difference under 1e-9 of their
 # area, as filegdb.sh measures polygons, and other geometries with every vertex of either within 1e-9 of the other,
 # polygon areas and line lengths within 1e-9 of ogr's relative to them and points equal;
+# fids: compare_fids.py passes on every read, whose fids are osm ids;
 # info: geoplumb info on the .osm.pbf names the layers ogrinfo -so -al -json does, in its order, with the same
 # geometry type, epsg code, field names and field types and an extent within 1e-9 of ogrinfo's, and a feature count
 # equal to the count ogr2ogr reads, since ogrinfo prints -1 for every OSM layer
@@ -44,6 +45,9 @@ done
 for layer in "${layers[@]}"; do
   "$geoplumb" run "$work/layers.toml" "$layer" "--bbox=$bbox" --crs EPSG:4326 --resolution 0.00001 \
     -o "$work/$layer.read.gpkg" >"$work/$layer.log" 2>&1 || { cat "$work/$layer.log"; echo "FAIL: run $layer"; exit 1; }
+done
+for layer in "${layers[@]}"; do
+  compare_fids "$layer" "$work/$layer.read.gpkg" "$liechtenstein" "$layer"
 done
 "$geoplumb" info "$liechtenstein" >"$work/geoplumb.info" 2>&1 || { cat "$work/geoplumb.info"; echo "FAIL: geoplumb info"; exit 1; }
 
@@ -190,6 +194,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

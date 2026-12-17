@@ -820,6 +820,7 @@ fn read_window(
         })
         .collect();
     fragments.extend(window_fragments(straddling, req, base_resolution));
+    fragments.sort_by_key(|fragment| fragment.id);
     Ok(VectorChunk::new(
         fragments,
         req.bbox,

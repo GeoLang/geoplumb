@@ -8,6 +8,9 @@
 # types, and an extent within 1e-9 of ogrinfo's. geoplumb types a field from its values, so a .gpkg INTEGER or a .shp
 # numeric column that ogrinfo calls Integer64 counts as equal to Integer. a .shp that ogrinfo calls Polygon counts as
 # equal to Geometry, geoplumb's name for a layer of polygons and multipolygons;
+# compare_fids.py passes on the .shp, the csv, a .shp whose first records are deleted and whose next has no shape, a
+# geojson whose feature ids repeat, are missing and follow a feature without geometry, and a geojson with an integer
+# property named id, inputs added after the first run;
 # each run output holds the features ogr2ogr's does, matched by NAME, with the same field names, equal values, the
 # epsg code of ogr2ogr's, and geometry that geos finds valid wherever it finds ogr2ogr's valid. in EPSG:4326 its geometry's symmetric difference with ogr2ogr's is under 1e-9 of the area.
 # in a projected crs every ogr2ogr vertex is within 1 mm of geoplumb's outline and the symmetric difference is under
@@ -52,6 +55,67 @@ done
   || { cat "$work/points.csv.info"; echo "FAIL: geoplumb info points.csv"; exit 1; }
 ogrinfo -so -al -json -oo X_POSSIBLE_NAMES=x -oo Y_POSSIBLE_NAMES=y -oo KEEP_GEOM_COLUMNS=NO \
   -oo AUTODETECT_TYPE=YES "$work/points.csv" >"$work/points.csv.ogrinfo" || { echo "FAIL: ogrinfo points.csv"; exit 1; }
+
+python3 -I - "$work" <<'EOF' || { echo "FAIL: writing the fid inputs"; exit 1; }
+import json
+import sys
+from pathlib import Path
+
+from osgeo import ogr, osr
+
+ogr.UseExceptions()
+osr.UseExceptions()
+work = Path(sys.argv[1])
+reference = osr.SpatialReference()
+reference.ImportFromEPSG(4326)
+dataset = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(str(work / "deleted.shp"))
+layer = dataset.CreateLayer("deleted", reference, ogr.wkbPoint, ["AUTO_REPACK=NO"])
+layer.CreateField(ogr.FieldDefn("n", ogr.OFTInteger))
+for index in range(8):
+    feature = ogr.Feature(layer.GetLayerDefn())
+    feature.SetField("n", index)
+    if index != 2:
+        feature.SetGeometry(ogr.CreateGeometryFromWkt(f"POINT ({7 + index / 10} 46)"))
+    layer.CreateFeature(feature)
+for fid in (0, 1, 5):
+    layer.DeleteFeature(fid)
+feature = layer = dataset = None
+
+
+def write_geojson(name, features):
+    document = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", **members, "geometry": None if index == 0 else {"type": "Point", "coordinates": [7 + index / 10, 46]}}
+        for index, members in enumerate(features)]}
+    (work / name).write_text(json.dumps(document))
+
+
+write_geojson("feature_ids.geojson", [
+    {"properties": {"n": index}} if feature_id is None else {"id": feature_id, "properties": {"n": index}}
+    for index, feature_id in enumerate([50, 9, None, 2, 9, 4, None, 7])])
+write_geojson("id_property.geojson", [{"properties": {"id": value, "n": index}}
+                                      for index, value in enumerate([30, 20, None, 10, 20])])
+EOF
+for input in countries.shp deleted.shp feature_ids.geojson id_property.geojson points.csv; do
+  layer_name=${input%.*}
+  open_options=()
+  case $input in
+    *.csv)
+      source='kind = "csv", x = "x", y = "y", crs = "EPSG:4326"'
+      open_options=(X_POSSIBLE_NAMES=x Y_POSSIBLE_NAMES=y AUTODETECT_TYPE=YES)
+      ;;
+    *.shp) source='kind = "shapefile"' ;;
+    *) source='kind = "geojson"' ;;
+  esac
+  printf '[[layer]]\nname = "fids"\nsource = { %s, path = "%s" }\n' "$source" "$work/$input" >"$work/fids.toml"
+  case $input in
+    countries.shp) window=(--bbox=-180,-90,180,90 --resolution 0.00001) ;;
+    points.csv) window=(--bbox=-180,-90,180,90 --resolution 0.1) ;;
+    *) window=(--bbox=6,45,9,47 --resolution 0.0001) ;;
+  esac
+  "$geoplumb" run "$work/fids.toml" fids "${window[@]}" --crs EPSG:4326 \
+    -o "$work/$input.fids.gpkg" >"$work/$input.log" 2>&1 || { cat "$work/$input.log"; echo "FAIL: run $input"; exit 1; }
+  compare_fids "$input" "$work/$input.fids.gpkg" "$work/$input" "$layer_name" "${open_options[@]}"
+done
 
 # each case: name, ogr2ogr options, the op lines of the geoplumb layer, then --crs and --bbox of geoplumb run
 cases=(
@@ -229,6 +293,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

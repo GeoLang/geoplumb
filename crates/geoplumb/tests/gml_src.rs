@@ -158,3 +158,40 @@ fn a_circular_arc_fails_its_layer() {
         .to_string();
     assert!(error.contains("arcs are not read"), "{error}");
 }
+
+#[test]
+fn a_gml_id_gives_the_feature_id_gdal_gives_it() {
+    // ogrinfo 3.13.3 gives these fids
+    for (gml_ids, expected) in [
+        (["road.30", "road.5", "road.31", "road.2"], [30, 5, 31, 2]),
+        (["road.30", "road.5", "lane.7", "road.40"], [30, 5, 31, 32]),
+        (["road.4", "road.9", "road.4", "road.50"], [4, 9, 10, 11]),
+        (["north", "north7", "south", "north3"], [0, 7, 8, 9]),
+        (["", "road.8", "road.9", "road.2"], [0, 1, 2, 3]),
+        (
+            ["road.12345678901234567890", "road.3", "road.4", "road.5"],
+            [0, 1, 2, 3],
+        ),
+    ] {
+        let members: String = gml_ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#"<gml:featureMember><ogr:road gml:id="{id}"><ogr:n>1</ogr:n></ogr:road></gml:featureMember>"#
+                )
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roads.gml");
+        std::fs::write(
+            &path,
+            format!(
+                r#"<ogr:FeatureCollection xmlns:ogr="http://ogr.maptools.org/" xmlns:gml="http://www.opengis.net/gml">{members}</ogr:FeatureCollection>"#
+            ),
+        )
+        .unwrap();
+        let roads = read_gml(&path).unwrap().read_layer("road").unwrap();
+        let ids: Vec<Option<u64>> = roads.collection.features.iter().map(|f| f.id).collect();
+        assert_eq!(ids, expected.map(Some), "{gml_ids:?}");
+    }
+}

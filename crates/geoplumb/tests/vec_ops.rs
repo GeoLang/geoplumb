@@ -96,6 +96,7 @@ fn collection() -> FeatureCollection {
 
 fn feature(geometry: FeatureGeometry, properties: HashMap<String, serde_json::Value>) -> Feature {
     Feature {
+        id: None,
         geometry: Some(geometry),
         properties,
     }

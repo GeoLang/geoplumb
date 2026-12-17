@@ -187,3 +187,10 @@ fn a_source_without_a_layer_names_the_layers_to_choose_from() {
         .to_string();
     assert!(missing.contains("no layer rivers"), "{missing}");
 }
+
+#[test]
+fn the_object_id_is_the_feature_id_past_a_deleted_row() {
+    let parcels = read_filegdb_layer(&fixture(), "parcels").unwrap();
+    let ids: Vec<Option<u64>> = parcels.collection.features.iter().map(|f| f.id).collect();
+    assert_eq!(ids, [1, 3, 4].map(Some));
+}

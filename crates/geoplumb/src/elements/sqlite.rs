@@ -659,7 +659,16 @@ impl SqliteDatabase {
                     self.field_value(field, value).map_err(sql_error)?,
                 );
             }
+            let id = match schema.has_rowid {
+                true => {
+                    let fid = sqlite_integer(row.get_ref(0).map_err(sql_error)?);
+                    u64::try_from(fid).map_err(|_| format!("the row id {fid} is negative"))?
+                }
+                // gdal's OGRSQLiteLayer counts the rows of a table or view without a fid column from 0
+                false => features.len() as u64,
+            };
             features.push(Feature {
+                id: Some(id),
                 geometry,
                 properties,
             });

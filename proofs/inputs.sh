@@ -231,3 +231,8 @@ reference.AutoIdentifyEPSG()
 print(*map(repr, [origin_x, origin_y + dataset.RasterYSize * pixel_y, origin_x + dataset.RasterXSize * pixel_x, origin_y, pixel_x]), reference.GetAuthorityCode(None))
 ' "$1"
 }
+
+fid_status=0
+compare_fids() {
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/compare_fids.py" "$@" || fid_status=3
+}

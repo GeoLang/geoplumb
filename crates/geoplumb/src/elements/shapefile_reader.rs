@@ -27,32 +27,58 @@ impl VecSrc {
     }
 }
 
+struct ShapefileRow {
+    record_number: u64,
+    geometry: Option<FeatureGeometry>,
+    fields: Vec<(String, FieldValue)>,
+}
+
 pub fn read_shapefile(path: &Path, crs: Option<Crs>) -> Result<(FeatureCollection, Crs)> {
     let named = |message: String| Error::Source(format!("{}: {message}", path.display()));
     let crs = match crs {
         Some(crs) => crs,
         None => prj_crs(path)?,
     };
-    let shapes = ShapeReader::with_shx(open_buffered(path)?, open_buffered(&sidecar(path, "shx"))?)
-        .map_err(|e| named(e.to_string()))?;
+    let mut shapes =
+        ShapeReader::with_shx(open_buffered(path)?, open_buffered(&sidecar(path, "shx"))?)
+            .map_err(|e| named(e.to_string()))?;
     let dbf = sidecar(path, "dbf");
-    let table = dbase::ReaderBuilder::new()
+    let in_dbf = |e: dbase::Error| Error::Source(format!("{}: {e}", dbf.display()));
+    let mut table = dbase::ReaderBuilder::new()
         .with_encoding(dbf_encoding(path, &dbf)?)
         .build(open_buffered(&dbf)?)
-        .map_err(|e| Error::Source(format!("{}: {e}", dbf.display())))?;
-    let mut reader = shapefile::Reader::new(shapes, table);
+        .map_err(in_dbf)?;
+    let mut deletion_flags =
+        dbase::File::open_with_encoding(open_buffered(&dbf)?, dbf_encoding(path, &dbf)?)
+            .map_err(in_dbf)?;
 
     let mut rows = Vec::new();
-    for (index, row) in reader.iter_shapes_and_records().enumerate() {
-        let (shape, record) = row.map_err(|e| named(format!("record {index}: {e}")))?;
-        let geometry = shape_geometry(shape).map_err(|e| named(format!("record {index}: {e}")))?;
-        rows.push((geometry, record.into_iter().collect::<Vec<_>>()));
+    // dbase's iter_records skips the records marked as deleted, whose shapes are still in the .shp
+    let mut records = table.iter_records();
+    for (index, shape) in shapes.iter_shapes().enumerate() {
+        let Some(mut flagged_record) = deletion_flags.record(index) else {
+            break;
+        };
+        if flagged_record.is_deleted().map_err(in_dbf)? {
+            continue;
+        }
+        let Some(record) = records.next() else {
+            break;
+        };
+        let in_record = |message: String| named(format!("record {index}: {message}"));
+        let record = record.map_err(|e| in_record(e.to_string()))?;
+        let shape = shape.map_err(|e| in_record(e.to_string()))?;
+        rows.push(ShapefileRow {
+            record_number: index as u64,
+            geometry: shape_geometry(shape).map_err(in_record)?,
+            fields: record.into_iter().collect(),
+        });
     }
 
     // dbase keeps a numeric field's decimal count private
     let mut numeric_columns: HashMap<String, bool> = HashMap::new();
-    for (_, fields) in &rows {
-        for (name, value) in fields {
+    for row in &rows {
+        for (name, value) in &row.fields {
             if let FieldValue::Numeric(Some(number)) = value {
                 let whole = numeric_columns.entry(name.clone()).or_insert(true);
                 *whole &= number.fract() == 0.0 && number.abs() <= MAX_EXACT_INTEGER;
@@ -66,9 +92,11 @@ pub fn read_shapefile(path: &Path, crs: Option<Crs>) -> Result<(FeatureCollectio
         .collect();
     let features = rows
         .into_iter()
-        .map(|(geometry, fields)| Feature {
-            geometry,
-            properties: fields
+        .map(|row| Feature {
+            id: Some(row.record_number),
+            geometry: row.geometry,
+            properties: row
+                .fields
                 .into_iter()
                 .map(|(name, value)| {
                     let whole = whole_columns.contains(&name);

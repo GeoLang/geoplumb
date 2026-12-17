@@ -67,6 +67,7 @@ fn fixture_features() -> Vec<FixtureFeature> {
 fn fixture_collection() -> FeatureCollection {
     let features = (0..CELLS_PER_SIDE * CELLS_PER_SIDE)
         .map(|i| Feature {
+            id: None,
             geometry: Some(cell_geometry(i)),
             properties: HashMap::from([
                 ("name".to_string(), serde_json::json!(format!("cell {i}"))),

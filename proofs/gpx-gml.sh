@@ -14,6 +14,9 @@
 # reads, matched by all their field values, every field named and valued as OGR's, dates and times as iso 8601 text
 # to the millisecond and lists as json, polygons with a symmetric difference under 1e-9 of their area, lines with a
 # length within 1e-9 of OGR's and every OGR vertex within 1e-9 of geoplumb's line, points equal;
+# fids: compare_fids.py passes on geoplumb run of every layer to a .gpkg, without a field named fid, which a .gpkg cannot hold
+# beside its key, and on files whose points without lat and lon, features without geometry and ids without a number come
+# before others, inputs added after the first run;
 # info: geoplumb info on each file names the layers ogrinfo -so -al -json does, in its order, each with the same
 # feature count, geometry type, crs authority and code, field names and field types, and an extent within 1e-9
 set -uo pipefail
@@ -28,7 +31,41 @@ for entry in "${wfs_responses[@]}"; do
   IFS='|' read -r file sha256 _ <<<"$entry"
   echo "$sha256  $file" | sha256sum -c --quiet || { echo "FAIL: $file is not the response the parity results were measured on"; exit 1; }
 done
-files=("${gpx_files[@]}" "${gml_files[@]}")
+cat >"$work/fids.gpx" <<'GPX'
+<?xml version="1.0"?>
+<gpx version="1.1" creator="proof" xmlns="http://www.topografix.com/GPX/1/1">
+<wpt><name>adrift</name></wpt><wpt lat="46" lon="7"><name>pier</name></wpt>
+<wpt lat="46.1"><name>no lon</name></wpt><wpt lat="46.2" lon="7.2"><name>buoy</name></wpt>
+<rte><name>empty</name></rte><rte><name>crossing</name><rtept lat="46" lon="7"/><rtept/><rtept lat="46.1" lon="7.1"/></rte>
+<trk><name>still</name><trkseg/></trk>
+<trk><name>loop</name><trkseg><trkpt><name>lost</name></trkpt><trkpt lat="46" lon="7"/><trkpt lat="46.2" lon="7.1"/></trkseg></trk>
+</gpx>
+GPX
+python3 -I - "$work" <<'EOF' || { echo "FAIL: writing gml files"; exit 1; }
+import sys
+from pathlib import Path
+
+# the gml ids of the features of each file, None for a feature without one
+ids = {
+    "prefixed": ["road.30", "road.5", "road.31", "road.2"],
+    "unlike": ["road.30", "road.5", "lane.7", "road.40", "road.2"],
+    "repeated": ["road.4", "road.9", "road.4", "road.50"],
+    "unnumbered": ["north", "north7", "south", "north3"],
+    "numberless": [None, "road.8", "road.9"],
+    "long": ["road.12345678901234567890", "road.3", "road.4"],
+}
+for name, gml_ids in ids.items():
+    members = []
+    for index, gml_id in enumerate(gml_ids):
+        attribute = f' gml:id="{gml_id}"' if gml_id else ""
+        point = f'<gml:pos>{index}.5 {index + 40}.25</gml:pos>'
+        geometry = "" if index == 0 else f'<ogr:geom><gml:Point srsName="EPSG:4326">{point}</gml:Point></ogr:geom>'
+        members.append(f"<gml:featureMember><ogr:road{attribute}>{geometry}<ogr:n>row {index}</ogr:n></ogr:road></gml:featureMember>")
+    (Path(sys.argv[1]) / f"fids-{name}.gml").write_text(
+        '<ogr:FeatureCollection xmlns:ogr="http://ogr.maptools.org/" xmlns:gml="http://www.opengis.net/gml">'
+        + "".join(members) + "</ogr:FeatureCollection>")
+EOF
+files=("${gpx_files[@]}" "${gml_files[@]}" "$work/fids.gpx" "$work"/fids-*.gml)
 
 python3 -I - "$work" "${files[@]}" <<'EOF' || { echo "FAIL: listing layers with ogr"; exit 1; }
 import sys
@@ -38,7 +75,8 @@ from osgeo import gdal
 
 gdal.UseExceptions()
 work = Path(sys.argv[1])
-with open(work / "layers.toml", "w") as toml, open(work / "layers.txt", "w") as listing:
+with (open(work / "layers.toml", "w") as toml, open(work / "fids.toml", "w") as fids_toml,
+      open(work / "layers.txt", "w") as listing):
     for index, path in enumerate(sys.argv[2:]):
         kind = "gpx" if path.endswith(".gpx") else "gml"
         dataset = gdal.OpenEx(path, gdal.OF_VECTOR, open_options=[] if kind == "gpx" else
@@ -63,13 +101,22 @@ with open(work / "layers.toml", "w") as toml, open(work / "layers.txt", "w") as 
             margin = max((east - west) * 0.01, (north - south) * 0.01, magnitude * 1e-6)
             # a pixel finer than any segment keeps douglas-peucker from dropping a vertex, under tiff's 2^32 pixel side
             resolution = (max(east - west, north - south) + 2 * margin) / 2e9
-            toml.write(f'[[layer]]\nname = "{name}"\nsource = {{ kind = "{kind}", path = "{path}", layer = "{layer.GetName()}"{crs_override} }}\n\n')
+            source = f'[[layer]]\nname = "{name}"\nsource = {{ kind = "{kind}", path = "{path}", layer = "{layer.GetName()}"{crs_override} }}\n\n'
+            toml.write(source)
+            fids_toml.write(source)
+            if layer.GetLayerDefn().GetFieldIndex("fid") >= 0:
+                fids_toml.write('[[layer.op]]\nkind = "vec_schema"\ndrop = ["fid"]\n\n')
             listing.write(f"{name}|{path}|{layer.GetName()}|EPSG:{epsg}|{west - margin!r},{south - margin!r},{east + margin!r},{north + margin!r}|{resolution}\n")
 EOF
 
 while IFS='|' read -r name path layer crs bbox resolution; do
   "$geoplumb" run "$work/layers.toml" "$name" "--bbox=$bbox" --crs "$crs" --resolution "$resolution" \
     -o "$work/$name.fgb" >"$work/$name.log" 2>&1 || { cat "$work/$name.log"; echo "FAIL: run $layer of $path"; exit 1; }
+  "$geoplumb" run "$work/fids.toml" "$name" "--bbox=$bbox" --crs "$crs" --resolution "$resolution" \
+    -o "$work/$name.gpkg" >"$work/$name.log" 2>&1 || { cat "$work/$name.log"; echo "FAIL: run $layer of $path to .gpkg"; exit 1; }
+  open_options=()
+  [[ $path == *.gml ]] && open_options=(DOWNLOAD_SCHEMA=NO WRITE_GFS=NO)
+  compare_fids "$(basename "$path") $layer" "$work/$name.gpkg" "$path" "$layer" "${open_options[@]}"
 done <"$work/layers.txt"
 for path in "${files[@]}"; do
   base=$(basename "$path")
@@ -274,6 +321,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

@@ -20,6 +20,7 @@
 # info: geoplumb info on each .gdb names the layers ogrinfo -so -al -json does, each with the same feature count,
 # geometry type, epsg code or the crs name where it has none, field names and field types, and an extent within 1e-9 of ogrinfo's, the same field
 # aliases, domain names, nullability and coordinate resolutions, and the same domains and relationships;
+# fids: compare_fids.py passes on every read, the deleted and the skipped object ids among them;
 # convert: ogrinfo -json -features on geoplumb convert's .gpkg equals it on ogr2ogr -f GPKG's from the same .gdb,
 # leaving out the domains, relationships, field aliases and domain names geoplumb does not write, and every
 # geometry blob is byte for byte equal; added after the first run: a datetime before 1970 that ogr2ogr writes one
@@ -355,6 +356,10 @@ for entry in "${layers[@]}"; do
   esac
   "$geoplumb" run "$work/layers.toml" "$layer" "${area[@]}" -o "$work/$layer.read.gpkg" >"$work/$layer.log" 2>&1 \
     || { cat "$work/$layer.log"; echo "FAIL: run $layer"; exit 1; }
+done
+for entry in "${layers[@]}"; do
+  IFS='|' read -r layer gdb _ <<<"$entry"
+  compare_fids "$layer" "$work/$layer.read.gpkg" "$gdb" "$layer"
 done
 for gdb in world utm contours types sparse rich; do
   "$geoplumb" convert "$work/$gdb.gdb" -o "$work/$gdb.geoplumb.gpkg" >"$work/$gdb.convert" 2>&1 \
@@ -696,6 +701,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

@@ -285,3 +285,37 @@ fn fgf_geometry_and_json_list_columns_read_as_gdal_reads_them() {
     };
     assert_eq!(polygon.exterior().coords(), coords(&ring));
 }
+
+#[test]
+fn the_row_id_is_the_feature_id_and_a_table_without_one_counts_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.db");
+    let connection = create(
+        &path,
+        "CREATE TABLE rows (body TEXT);
+         INSERT INTO rows VALUES ('a'), ('b'), ('c');
+         DELETE FROM rows WHERE body = 'a';
+         CREATE TABLE keyed (id INTEGER PRIMARY KEY, body TEXT);
+         INSERT INTO keyed VALUES (70, 'a'), (9, 'b');
+         CREATE TABLE codes (code TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID;
+         INSERT INTO codes VALUES ('y', 'a'), ('x', 'b');
+         CREATE VIEW last_rows AS SELECT body FROM rows;",
+    );
+    let database = SqliteDatabase::open(&path).unwrap();
+    for (name, expected) in [
+        ("rows", [2, 3]),
+        ("keyed", [9, 70]),
+        ("codes", [0, 1]),
+        ("last_rows", [0, 1]),
+    ] {
+        let layer = database.read_layer(name).unwrap();
+        let ids: Vec<Option<u64>> = layer.collection.features.iter().map(|f| f.id).collect();
+        assert_eq!(ids, expected.map(Some), "{name}");
+    }
+
+    connection
+        .execute("INSERT INTO keyed VALUES (-4, 'c')", [])
+        .unwrap();
+    let error = database.read_layer("keyed").err().unwrap().to_string();
+    assert!(error.contains("the row id -4 is negative"), "{error}");
+}

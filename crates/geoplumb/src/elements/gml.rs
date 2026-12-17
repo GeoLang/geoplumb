@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use projicio_core::iso19111;
@@ -974,7 +974,8 @@ impl GmlFile {
             .flatten()
             .map(|srs| srs.crs);
         let mut features = Vec::with_capacity(class.features.len());
-        for (feature, found) in class.features.iter().zip(parsed) {
+        let ids = feature_ids(&class.features);
+        for ((feature, found), id) in class.features.iter().zip(parsed).zip(ids) {
             let geometry = match found {
                 Some(found) => {
                     let mut geometry = found.geometry;
@@ -1001,6 +1002,7 @@ impl GmlFile {
                 properties.insert(property.name.clone(), field_value(property.kind, values));
             }
             features.push(Feature {
+                id: Some(id),
                 geometry,
                 properties,
             });
@@ -1037,6 +1039,44 @@ impl GmlFile {
             ogr_geometry_type,
             ogr_field_types,
         })
+    }
+}
+
+fn feature_ids(features: &[RawFeature]) -> Vec<u64> {
+    // gdal's OGRGMLLayer::GetNextFeature reads fids from ids like the first one, and counts on after one that gives none
+    let mut prefix = None;
+    let mut used = HashSet::new();
+    let mut next_id = 0;
+    let mut counting = false;
+    features
+        .iter()
+        .map(|feature| {
+            let gml_id = feature.fid.as_deref().filter(|id| !id.is_empty());
+            let numbered = gml_id.filter(|_| !counting).and_then(|id| {
+                let prefix = *prefix
+                    .get_or_insert_with(|| id.trim_end_matches(|c: char| c.is_ascii_digit()));
+                fid_digits(id.strip_prefix(prefix)?)
+            });
+            if let Some(id) = numbered
+                && used.insert(id)
+            {
+                next_id = next_id.max(id + 1);
+                return id;
+            }
+            counting = true;
+            next_id += 1;
+            next_id - 1
+        })
+        .collect()
+}
+
+fn fid_digits(text: &str) -> Option<u64> {
+    // gdal gives up on 20 digits, and c's strtoll reads no digits as 0
+    const MAX_DIGITS: usize = 20;
+    match text.is_empty() {
+        true => Some(0),
+        false if text.len() < MAX_DIGITS => text.parse().ok(),
+        false => None,
     }
 }
 

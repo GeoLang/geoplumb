@@ -220,14 +220,16 @@ pub fn read_osm(path: &Path) -> Result<OsmFile> {
         FeatureCollection { features: vec![] },
         FeatureCollection { features: vec![] },
     ];
-    let ways = index_ways(&elements, &mut layers[OsmLayer::Lines as usize].features);
+    let ways =
+        index_ways(&elements, &mut layers[OsmLayer::Lines as usize].features).map_err(named)?;
     let mut standalone: BTreeSet<i64> = ways
         .iter()
         .filter(|(_, way)| way.is_area && !way.tags.is_empty())
         .map(|(id, _)| *id)
         .collect();
     for relation in &elements.relations {
-        let Some((layer, feature)) = relation_feature(relation, &ways, &elements, &mut standalone)
+        let Some((layer, feature)) =
+            relation_feature(relation, &ways, &elements, &mut standalone).map_err(named)?
         else {
             continue;
         };
@@ -238,15 +240,17 @@ pub fn read_osm(path: &Path) -> Result<OsmFile> {
         let ring = Ring::new(way.coords.iter().map(|vertex| vertex.coord()).collect());
         let geometry =
             FeatureGeometry::MultiPolygon(MultiPolygon::new(vec![Polygon::new(ring, vec![])]));
+        let feature = feature(
+            OsmLayer::Multipolygons,
+            "osm_way_id",
+            id,
+            &way.tags,
+            geometry,
+        )
+        .map_err(named)?;
         layers[OsmLayer::Multipolygons as usize]
             .features
-            .push(feature(
-                OsmLayer::Multipolygons,
-                "osm_way_id",
-                id,
-                &way.tags,
-                geometry,
-            ));
+            .push(feature);
     }
     Ok(OsmFile {
         layers,
@@ -278,14 +282,14 @@ fn read_elements(path: &Path) -> std::result::Result<OsmElements, String> {
                         strings,
                         node.raw_tags().map(|(k, v)| (k as usize, v as usize)),
                     )?;
-                    elements.add_node(node.id(), node.lon(), node.lat(), tags);
+                    elements.add_node(node.id(), node.lon(), node.lat(), tags)?;
                 }
                 Element::DenseNode(node) => {
                     let tags = tags(
                         strings,
                         node.raw_tags().map(|(k, v)| (k as usize, v as usize)),
                     )?;
-                    elements.add_node(node.id(), node.lon(), node.lat(), tags);
+                    elements.add_node(node.id(), node.lon(), node.lat(), tags)?;
                 }
                 Element::Way(way) => elements.ways.push(OsmWay {
                     id: way.id(),
@@ -337,7 +341,13 @@ fn tags(
 }
 
 impl OsmElements {
-    fn add_node(&mut self, id: i64, lon: f64, lat: f64, tags: Tags) {
+    fn add_node(
+        &mut self,
+        id: i64,
+        lon: f64,
+        lat: f64,
+        tags: Tags,
+    ) -> std::result::Result<(), String> {
         self.nodes.push((id, LonLat::from_degrees(lon, lat)));
         // gdal's default osmconf.ini lists these keys as insignificant for points
         const INSIGNIFICANT: [&str; 6] = [
@@ -352,11 +362,12 @@ impl OsmElements {
             .iter()
             .all(|(key, _)| INSIGNIFICANT.contains(&key.as_str()))
         {
-            return;
+            return Ok(());
         }
         let geometry = FeatureGeometry::Point(Point::new(lon, lat));
         self.points
-            .push(feature(OsmLayer::Points, "osm_id", id, &tags, geometry));
+            .push(feature(OsmLayer::Points, "osm_id", id, &tags, geometry)?);
+        Ok(())
     }
 
     fn node(&self, id: i64) -> Option<LonLat> {
@@ -408,7 +419,10 @@ fn closed_way_is_area(tags: &Tags) -> bool {
     is_area
 }
 
-fn index_ways(elements: &OsmElements, lines: &mut Vec<Feature>) -> HashMap<i64, IndexedWay> {
+fn index_ways(
+    elements: &OsmElements,
+    lines: &mut Vec<Feature>,
+) -> std::result::Result<HashMap<i64, IndexedWay>, String> {
     // gdal's OSM driver keeps these keys out of the tags it stores with an area way
     const UNSTORED_KEYS: [&str; 7] = [
         "area",
@@ -446,7 +460,7 @@ fn index_ways(elements: &OsmElements, lines: &mut Vec<Feature>) -> HashMap<i64, 
                 way.id,
                 &way.tags,
                 geometry,
-            ));
+            )?);
         }
         let tags = match is_area {
             true => way
@@ -467,7 +481,7 @@ fn index_ways(elements: &OsmElements, lines: &mut Vec<Feature>) -> HashMap<i64, 
             },
         );
     }
-    ways
+    Ok(ways)
 }
 
 fn relation_feature(
@@ -475,7 +489,7 @@ fn relation_feature(
     ways: &HashMap<i64, IndexedWay>,
     elements: &OsmElements,
     standalone: &mut BTreeSet<i64>,
-) -> Option<(OsmLayer, Feature)> {
+) -> std::result::Result<Option<(OsmLayer, Feature)>, String> {
     let relation_type = relation
         .tags
         .iter()
@@ -495,7 +509,7 @@ fn relation_feature(
         Some(kind @ ("multipolygon" | "boundary")) => {
             // gdal's OSM driver drops a multipolygon with a member way it has not indexed
             if way_members().any(|member| !ways.contains_key(&member.id)) {
-                return None;
+                return Ok(None);
             }
             let mut outer_tags: Option<&Tags> = None;
             let mut rings = vec![];
@@ -517,7 +531,7 @@ fn relation_feature(
             }
             rings.extend(assemble_rings(edges));
             if rings.is_empty() {
-                return None;
+                return Ok(None);
             }
             let rings = rings
                 .into_iter()
@@ -544,7 +558,7 @@ fn relation_feature(
                 })
                 .collect();
             if lines.is_empty() {
-                return None;
+                return Ok(None);
             }
             let geometry = FeatureGeometry::MultiLineString(MultiLineString::new(lines));
             (OsmLayer::Multilinestrings, geometry, relation.tags.clone())
@@ -573,16 +587,16 @@ fn relation_feature(
                 })
                 .collect();
             if members.is_empty() {
-                return None;
+                return Ok(None);
             }
             let geometry = FeatureGeometry::GeometryCollection(members);
             (OsmLayer::OtherRelations, geometry, relation.tags.clone())
         }
     };
-    Some((
+    Ok(Some((
         layer,
-        feature(layer, "osm_id", relation.id, &tags, geometry),
-    ))
+        feature(layer, "osm_id", relation.id, &tags, geometry)?,
+    )))
 }
 
 fn feature(
@@ -591,7 +605,8 @@ fn feature(
     id: i64,
     tags: &Tags,
     geometry: FeatureGeometry,
-) -> Feature {
+) -> std::result::Result<Feature, String> {
+    let feature_id = u64::try_from(id).map_err(|_| format!("{id_field} {id} is negative"))?;
     let mut properties: HashMap<String, Value> = layer
         .ogr_field_types()
         .into_iter()
@@ -621,10 +636,11 @@ fn feature(
             Value::from(z_order(&properties, tags)),
         );
     }
-    Feature {
+    Ok(Feature {
+        id: Some(feature_id),
         geometry: Some(geometry),
         properties,
-    }
+    })
 }
 
 fn hstore_string(text: &str) -> String {

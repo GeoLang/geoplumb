@@ -774,11 +774,7 @@ struct Page {
     exceeded_transfer_limit: bool,
 }
 
-fn read_page(
-    response: &Json,
-    fields: &[Field],
-    has_geometry: bool,
-) -> std::result::Result<Page, String> {
+fn read_page(response: &Json, schema: &LayerSchema) -> std::result::Result<Page, String> {
     // gdal's OGRESRIJSONReader::ReadFeatureCollection
     let features = response
         .member("features")
@@ -795,14 +791,16 @@ fn read_page(
         if !matches!(feature, Json::Object(_)) {
             continue;
         }
+        let mut id = None;
         let mut properties = std::collections::HashMap::new();
-        for field in fields {
+        for field in &schema.fields {
             properties.insert(field.name.clone(), Value::Null);
         }
         if let Some(attributes @ Json::Object(_)) = feature.member("attributes") {
             for (key, value) in attributes.members() {
                 // ogr's GetFieldIndex matches a field name in any case, and json-c holds a json null as no value
-                let Some(field) = fields
+                let Some(field) = schema
+                    .fields
                     .iter()
                     .find(|field| field.name.eq_ignore_ascii_case(key))
                 else {
@@ -810,6 +808,13 @@ fn read_page(
                 };
                 if *value == Json::Null {
                     continue;
+                }
+                if schema
+                    .object_id_field
+                    .as_ref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(key))
+                {
+                    id = u64::try_from(value.get_int()).ok();
                 }
                 properties.insert(field.name.clone(), field_value(field, value));
             }
@@ -825,7 +830,7 @@ fn read_page(
                 Json::Null => Err(()),
                 value => Ok(Some(value)),
             });
-        if has_geometry
+        if schema.has_geometry
             && let Ok(Some(member)) = geometry_member
             && let Some(read) = read_geometry(member)
         {
@@ -833,6 +838,7 @@ fn read_page(
             geometry = read.geometry;
         }
         page.features.push(Feature {
+            id,
             geometry,
             properties,
         });
@@ -881,8 +887,24 @@ fn parse_response(text: &str) -> std::result::Result<Json, String> {
     }
 }
 
+fn object_id_field(response: &Json) -> Option<String> {
+    // gdal's OGRESRIJSONReader::ParseField keeps the last field of this type as the fid column
+    response
+        .member("fields")?
+        .items()?
+        .iter()
+        .rfind(|field| {
+            field
+                .member("type")
+                .is_some_and(|esri_type| esri_type.get_string() == "esriFieldTypeOID")
+        })?
+        .member("name")
+        .map(Json::get_string)
+}
+
 struct LayerSchema {
     fields: Vec<Field>,
+    object_id_field: Option<String>,
     declared: DeclaredType,
     has_geometry: bool,
     crs: Option<Crs>,
@@ -910,6 +932,7 @@ fn layer_schema(response: &Json) -> std::result::Result<LayerSchema, String> {
     }
     Ok(LayerSchema {
         fields: layer_fields(response),
+        object_id_field: object_id_field(response),
         declared,
         has_geometry,
         crs,
@@ -945,7 +968,7 @@ pub fn read_esrijson(path: &Path) -> Result<OgrLayer> {
     let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
     let response = parse_response(&text).map_err(named)?;
     let schema = layer_schema(&response).map_err(named)?;
-    let page = read_page(&response, &schema.fields, schema.has_geometry).map_err(named)?;
+    let page = read_page(&response, &schema).map_err(named)?;
     Ok(ogr_layer(schema, vec![page]))
 }
 
@@ -1000,8 +1023,7 @@ pub fn read_esrijson_url(url: &str) -> Result<OgrLayer> {
     let client = reqwest::blocking::Client::new();
     let first = fetch(&client, url).map_err(Error::Source)?;
     let schema = layer_schema(&first).map_err(|e| Error::Source(format!("{url} {e}")))?;
-    let page = read_page(&first, &schema.fields, schema.has_geometry)
-        .map_err(|e| Error::Source(format!("{url} {e}")))?;
+    let page = read_page(&first, &schema).map_err(|e| Error::Source(format!("{url} {e}")))?;
     // gdal's ESRIJSON driver pages a url without its own resultOffset while the server sets exceededTransferLimit
     if !page.exceeded_transfer_limit || url_value(url, "resultOffset").is_some() {
         return Ok(ogr_layer(schema, vec![page]));
@@ -1020,8 +1042,8 @@ pub fn read_esrijson_url(url: &str) -> Result<OgrLayer> {
         offset += last.features.len();
         let next_url = url_with_value(&paged_url, "resultOffset", &offset.to_string());
         let next = fetch(&client, &next_url).map_err(Error::Source)?;
-        let next = read_page(&next, &schema.fields, schema.has_geometry)
-            .map_err(|e| Error::Source(format!("{next_url} {e}")))?;
+        let next =
+            read_page(&next, &schema).map_err(|e| Error::Source(format!("{next_url} {e}")))?;
         pages.push(next);
     }
     Ok(ogr_layer(schema, pages))

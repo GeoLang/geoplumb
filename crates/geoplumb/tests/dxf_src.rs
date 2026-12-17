@@ -738,3 +738,12 @@ fn a_dxf_source_serves_its_features_in_the_crs_of_the_layer() {
         [500000.0, 5000000.0, 500100.0, 5000050.0]
     );
 }
+
+#[test]
+fn feature_ids_count_the_features_gdal_reads_from_0() {
+    let features = features(read_entities(
+        "0 3DSOLID\n5 1\n0 POINT\n10 1\n20 1\n0 INSERT\n2 Gone\n0 POINT\n10 2\n20 2",
+    ));
+    let ids: Vec<Option<u64>> = features.iter().map(|feature| feature.id).collect();
+    assert_eq!(ids, [Some(0), Some(1)]);
+}

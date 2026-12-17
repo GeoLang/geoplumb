@@ -11,6 +11,9 @@
 - `geoplumb run` writes a `.zarr` path as a Zarr v3 store through `zarrs`, an array per band in gzip chunks with the same CF georeferencing. `proofs/zarr-write.sh` compares 16 stores
 - `geoplumb run` writes a `.jp2` path as lossless JPEG 2000 through Grok, in a build with the `jp2` feature, with GeoJP2 and GMLJP2 boxes and the layer's palette. `proofs/jp2-write.sh` compares 9 files with GDAL's JP2OpenJPEG read
 - `geoplumb pyramid` writes one `.mbtiles` or `.pmtiles` file in place of a directory, with png or gzipped mvt tiles. `proofs/tileset-write.sh` compares 8 files with the directory's tiles, GDAL's read and GDAL's own MBTiles. The `write` feature of the `pmtiles` crate is new
+- Sources read whole at startup give each feature the FID GDAL's driver gives it: `shapefile`, `sqlite`, `esrijson`, `gml`, `kml`, `osm`, `gpx`, `filegdb`, `mapinfo`, `dxf`, `csv` and `geojson`, whose `id` or whole number property `id` is the FID. A `.gpkg` output has the `fid` `ogr2ogr -preserve_fid` writes, where features were numbered by position among those with a geometry. A second feature with the same id gets the next free number. `read_*` functions set it as `id` on topoi's `Feature`
+- A negative row id in a `sqlite` layer and a negative id in an `osm` file fail the layer, as a negative key in a GeoPackage does
+- A shapefile with records marked as deleted in its `.dbf` reads each remaining shape with its own attributes. The shapes took the attributes of later records, since the deleted shapes were read and the deleted records were not
 
 ## 2026-12-16
 

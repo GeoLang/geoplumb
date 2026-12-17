@@ -212,6 +212,7 @@ impl GpkgSrc {
             features: features
                 .into_iter()
                 .map(|feature| Feature {
+                    id: Some(feature.id),
                     geometry: Some(feature.geometry),
                     properties: feature.properties,
                 })

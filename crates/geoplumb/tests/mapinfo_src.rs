@@ -624,3 +624,21 @@ fn tables_other_than_native_ones_are_refused_naming_their_kind() {
         assert!(error.contains(kind), "{error}");
     }
 }
+
+#[test]
+fn feature_ids_are_record_numbers_from_1() {
+    let ids = |path: &Path| -> Vec<Option<u64>> {
+        let layer = read_mapinfo(path).unwrap();
+        layer.collection.features.iter().map(|f| f.id).collect()
+    };
+    // objects.tab has a deleted record 9
+    assert_eq!(
+        ids(&fixture("objects.tab")),
+        [1, 2, 3, 4, 5, 6, 7, 8, 10].map(Some)
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let mif = b"Version 300\nColumns 1\n  name Char(20)\nData\nNONE\nPoint 1 2\n";
+    let path = write_mif(directory.path(), "pair", mif, None);
+    assert_eq!(ids(&path), [Some(1), Some(2)]);
+}

@@ -48,6 +48,7 @@ fn write_collection(
         features: features
             .into_iter()
             .map(|feature| Feature {
+                id: None,
                 geometry: Some(feature.geometry),
                 properties: feature.properties,
             })

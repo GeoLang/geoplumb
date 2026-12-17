@@ -13,6 +13,8 @@
 # matched by key, every field but binary ones equal, datetimes as iso 8601 text, polygons with a symmetric difference
 # under 1e-9 of their area, lines with a length within 1e-9 of OGR's and every OGR vertex within 1e-9 of geoplumb's
 # line, points equal, z and m left out;
+# fids: compare_fids.py passes on every read and on tables with deleted rows, a null geometry, keys that fall and no row id,
+# inputs added after the first run;
 # info: geoplumb info on every database names the layers ogrinfo -so -al -json does in its order, each with the same
 # feature count, type of the first geometry column, epsg code, field names and types, and an extent within 1e-9 of
 # ogrinfo's, or within float32 rounding in a spatialite database, where ogrinfo reads the spatial index
@@ -311,6 +313,21 @@ connection.executemany("INSERT INTO shapes (key, shape) VALUES (?, ?)",
 connection.commit()
 connection.close()
 
+connection = sqlite3.connect(work / "fids.db")
+connection.executescript("""
+    CREATE TABLE gaps (key INTEGER, shape BLOB_POINT_XY_4326);
+    CREATE TABLE keyed (id INTEGER PRIMARY KEY, key INTEGER, shape BLOB_POINT_XY_4326);
+    CREATE TABLE without_rowid (name TEXT PRIMARY KEY, key INTEGER, shape BLOB_POINT_XY_4326) WITHOUT ROWID;
+""")
+for index in range(12):
+    shape = wkb_point(index, index / 2) if index != 4 else None
+    connection.execute("INSERT INTO gaps VALUES (?, ?)", (index, shape))
+    connection.execute("INSERT INTO keyed VALUES (?, ?, ?)", (900 - 70 * index, index, shape))
+    connection.execute("INSERT INTO without_rowid VALUES (?, ?, ?)", (f"n{index * 7 % 12:02d}", index, shape))
+connection.execute("DELETE FROM gaps WHERE key IN (0, 1, 6)")
+connection.commit()
+connection.close()
+
 with open(work / "runs.txt", "w") as runs:
     for database, layers in [
         ("ogr_wkb", ["countries", "lines_z", "centroids", "fields"]),
@@ -325,6 +342,8 @@ with open(work / "runs.txt", "w") as runs:
     print("spatialite|spatialite.sqlite|alps_utm|EPSG:32632|", file=runs)
     # gdal gives a column declared BLOB_POINT_XY_4326 no crs, so the layer names one
     print("plain|plain.db|shapes|EPSG:4326|4326", file=runs)
+    for layer in ["gaps", "keyed", "without_rowid"]:
+        print(f"fids|fids.db|{layer}|EPSG:4326|4326", file=runs)
 EOF
 
 databases=(ogr_wkb ogr_wkt spatialite spatialite_compressed strict handmade)
@@ -343,7 +362,7 @@ dataset = ogr.Open(sys.argv[1])
 west, east, south, north = dataset.GetLayerByName("alps_utm").GetExtent()
 print(f"{west - 1000!r},{south - 1000!r},{east + 1000!r},{north + 1000!r}")
 ' "$work/spatialite.sqlite")
-while IFS='|' read -r database _ layer crs _; do
+while IFS='|' read -r database file layer crs _; do
   case $crs in
     # compressed spatialite rings decode a float delta below -90 on antarctica's edge
     EPSG:4326) window=(--bbox=-181,-91,181,91 --resolution 0.00001) ;;
@@ -351,6 +370,7 @@ while IFS='|' read -r database _ layer crs _; do
   esac
   "$geoplumb" run "$work/layers.toml" "$database-$layer" "${window[@]}" --crs "$crs" -o "$work/$database-$layer.gpkg" \
     >"$work/$database-$layer.log" 2>&1 || { cat "$work/$database-$layer.log"; echo "FAIL: run $database-$layer"; exit 1; }
+  compare_fids "$database $layer" "$work/$database-$layer.gpkg" "$work/$file" "$layer"
 done <"$work/runs.txt"
 for database in "${databases[@]}" plain; do
   file=$work/$database.sqlite
@@ -542,6 +562,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

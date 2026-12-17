@@ -70,7 +70,7 @@ fn parse_dxf(bytes: &[u8]) -> std::result::Result<DxfDrawing, String> {
             {
                 return Err(entity.error("draws coordinates that are not finite numbers"));
             }
-            features.push(feature.into_feature());
+            features.push(feature.into_feature(features.len() as u64));
         }
     }
     let extent = geometries_extent(

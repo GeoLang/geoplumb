@@ -537,3 +537,33 @@ fn control_characters_are_dropped_from_written_text() {
     assert_eq!(written.properties["description"], json!("cd"));
     assert_eq!(written.properties["note"], json!("e\tf"));
 }
+
+#[test]
+fn a_placemark_id_made_of_the_layer_name_and_a_number_gives_the_feature_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let placemark = |id: &str, name: &str| {
+        format!(
+            "<Placemark {id}><name>{name}</name><Point><coordinates>7,46</coordinates></Point></Placemark>"
+        )
+    };
+    let kml = format!(
+        r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>1st pier</name>
+        <GroundOverlay><name>chart</name></GroundOverlay>{}{}{}{}<Folder id="_1st_pier.77"><name>shed</name></Folder>{}{}
+        </Document></kml>"#,
+        placemark("", "plain"),
+        placemark(r#"id="_1st_pier.40""#, "numbered"),
+        placemark(r#"id="pier.60""#, "other"),
+        placemark(r#"id="_1st_pier.12""#, "lower"),
+        placemark("", "after the folder"),
+        placemark("", "last"),
+    );
+    let layers = read_layers(&write_file(dir.path(), "pier.kml", &kml));
+    let ids: Vec<Option<u64>> = layer(&layers, "1st pier")
+        .features
+        .features
+        .iter()
+        .map(|feature| feature.id)
+        .collect();
+    // ogrinfo 3.13.3 gives these fids, the overlay being 1
+    assert_eq!(ids, [2, 40, 41, 12, 77, 78].map(Some));
+}

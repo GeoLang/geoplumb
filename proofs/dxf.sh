@@ -11,6 +11,7 @@
 # lines with every vertex of each within 1e-9 of the extent from the other and lengths within 1e-9 of it, and polygons
 # with a symmetric difference under 1e-9 of their area, since geoplumb's output keeps the points where it cut features
 # at its tile edges;
+# fids: compare_fids.py passes on every read;
 # refused: five broken files fail with the reason, where gdal logs an error or a warning and gives what it read so far;
 # differences: on files written below, where gdal loses or misplaces geometry or text without an error, gdal gives
 # the first value of each case and geoplumb the second.
@@ -84,6 +85,11 @@ while IFS='|' read -r file bbox resolution; do
   printf '[[layer]]\nname = "dxf"\nsource = { kind = "dxf", path = "%s", crs = "EPSG:3857" }\n' "$work/files/$file" >"$work/layer.toml"
   "$geoplumb" run "$work/layer.toml" dxf --bbox="$bbox" --crs EPSG:3857 --resolution "$resolution" -o "$work/$file.gpkg" \
     >"$work/$file.log" 2>&1 || { cat "$work/$file.log"; echo "FAIL: run $file"; exit 1; }
+  [ -n "$bbox" ] || continue
+  release=$(grep -a -m1 -A2 ACADVER "$work/files/$file" | grep -ao 'AC[0-9]\+')
+  open_options=()
+  [[ $release > AC1020 ]] && open_options=(ENCODING=UTF-8)
+  compare_fids "$file" "$work/$file.gpkg" "$work/files/$file" entities "${open_options[@]}"
 done <"$work/layers.txt"
 
 python3 -I - "$work" "$geoplumb" <<'EOF'
@@ -354,6 +360,7 @@ for failure in failures[:80]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

@@ -924,13 +924,23 @@ section 12, and drivers past 12.13 are not read.
       GLO-30 N46E007, whose heights are above EGM2008 and whose file names
       only EPSG:4326, `gdalwarp -t_srs EPSG:4326+5773` shifts them by up to
       50 m. By demand.
-- [ ] 13.10 GDAL's FIDs from sources read whole at startup. `VecSrc::new` numbers
+- [x] 13.10 GDAL's FIDs from sources read whole at startup. `VecSrc::new` numbers
       features by position among those with a geometry, so a `.gpkg` output of
       a shapefile, sqlite, esrijson, gml, kml, osm, gpx, filegdb, mapinfo or dxf
       layer has other fids than ogr2ogr's. Each reader gives the FID GDAL
       gives the feature, and `VecSrc` keeps it. The FID goes in a new
       `id: Option<u64>` on topoi's `Feature`, which also holds GeoJSON's `id`,
       and `VecSrc::new` numbers by position only the features without one.
+      Built: every format above, and `csv` and `geojson`. The proofs of each
+      format run `proofs/compare_fids.py`, which compares geoplumb's `.gpkg`
+      with OGR's read and with `ogr2ogr -preserve_fid`, since ogr2ogr alone
+      numbers the rows from 1 when the driver names no FID column: 201
+      layers with 107176 fids equal to GDAL 3.13.3's, features without
+      geometry, deleted records and skipped points before others among them.
+      A repeated id gets the next free number, as GDAL's GeoJSON driver does
+      it, and a negative SQLite row id or OSM id fails the layer. Left: a
+      `.geojson` output has no ids, where ogr2ogr keeps the ids of a GeoJSON
+      input, and GDAL writes a string `id` as a field, which geoplumb drops.
 - [ ] 13.11 GDAL comparison of the MapInfo objects GDAL's tests and writer
       lack: compressed arcs, rectangles, ellipses, font and custom symbols and
       text, uncompressed multipoints and collections, and V800 collections,

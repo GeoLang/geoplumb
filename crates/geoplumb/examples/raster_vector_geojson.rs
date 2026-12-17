@@ -60,6 +60,7 @@ async fn main() {
             .features
             .into_iter()
             .map(|f| Feature {
+                id: None,
                 geometry: Some(f.geometry),
                 properties: f.properties,
             })

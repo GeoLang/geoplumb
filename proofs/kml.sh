@@ -9,6 +9,8 @@
 # field geoplumb does not read one of the per-placemark fields LIBKML adds (id, timestamp, begin, end, altitudeMode,
 # tessellate, extrude, visibility, drawOrder, icon), every vertex of either geometry within 1e-9 of the other in 2d
 # and polygon areas within 1e-9.
+# fids: compare_fids.py passes on every read and on a layer whose placemarks follow a ground overlay, a placemark without
+# geometry, a placemark whose id ends in a fid and a folder with such an id, inputs added after the first run;
 # write: OGR's read of `geoplumb run -o .kml` from the countries geojson, and from geoplumb's read of ogr2ogr's .kml,
 # holds every feature OGR reads from ogr2ogr's .kml with the same field names, field types and values, reals within
 # 1e-12, and geometry within the read thresholds, the folder of the geojson write is named as ogr2ogr names it, and
@@ -85,6 +87,22 @@ cat >"$work/sites.kml" <<'KML'
 </Document></kml>
 KML
 
+cat >"$work/fids.kml" <<'KML'
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document><name>1st pier.v2</name>
+<GroundOverlay><name>chart</name></GroundOverlay>
+<Placemark><name>log</name></Placemark>
+<Placemark><name>first</name><Point><coordinates>7,46</coordinates></Point></Placemark>
+<Placemark id="_1st_pier.v2.40"><name>numbered</name><Point><coordinates>7.1,46</coordinates></Point></Placemark>
+<Placemark id="pier.60"><name>other id</name><Point><coordinates>7.2,46</coordinates></Point></Placemark>
+<Placemark id="_1st_pier.v2.12"><name>lower</name><Point><coordinates>7.3,46</coordinates></Point></Placemark>
+<Folder id="_1st_pier.v2.77"><name>shed</name></Folder>
+<Placemark><name>after the folder</name><Point><coordinates>7.4,46</coordinates></Point></Placemark>
+<Placemark><name>last</name><Point><coordinates>7.5,46</coordinates></Point></Placemark>
+</Document></kml>
+KML
+
 # geoplumb layer, kml file, kml layer
 reads=(
   "countries countries.kml ne_110m_admin_0_countries"
@@ -122,6 +140,13 @@ for read in "${reads[@]}"; do
   window=("${world[@]}")
   [[ $layer == moorings ]] && window=("${moorings_window[@]}")
   run "$layer" "$layer.read.gpkg" "${window[@]}"
+done
+printf '[[layer]]\nname = "fids"\nsource = { kind = "kml", path = "%s", layer = "1st pier.v2" }\n' "$work/fids.kml" >"$work/fids.toml"
+"$geoplumb" run "$work/fids.toml" fids --bbox=6,45,8,47 --crs EPSG:4326 --resolution 0.0001 -o "$work/fids.read.gpkg" \
+  >"$work/fids.log" 2>&1 || { cat "$work/fids.log"; echo "FAIL: run fids"; exit 1; }
+for read in "${reads[@]}" "fids fids.kml 1st pier.v2"; do
+  read -r layer file kml_layer <<<"$read"
+  compare_fids "$file $kml_layer" "$work/$layer.read.gpkg" "$work/${file/.kmz/.kml}" "$kml_layer"
 done
 run ne_110m_admin_0_countries countries.written.kml "${world[@]}"
 run countries countries.roundtrip.kml "${world[@]}"
@@ -351,6 +376,7 @@ for failure in failures[:40]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

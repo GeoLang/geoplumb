@@ -14,6 +14,7 @@
 # difference under 1e-9 of their area, lines with a length within 1e-9 of OGR's and every OGR vertex within 1e-9 of
 # the extent from geoplumb's line, and points within 1e-9 of the extent, as sqlite.sh compares them, since geoplumb's
 # output keeps the points where it cut features at its tile edges;
+# fids: compare_fids.py passes on every read, the files with deleted records among them;
 # crs: geoplumb run of every file in a projected crs to EPSG:4326 holds the features of ogr2ogr -t_srs EPSG:4326
 # with every ogr2ogr vertex within 1e-7 degrees of geoplumb's geometry and a polygon symmetric difference under 1e-2
 # of the area, as vector-convert.sh allows for geoplumb's cuts at its tile edges
@@ -125,6 +126,7 @@ while IFS='|' read -r file bbox resolution wgs84_bbox wgs84_resolution _; do
   "$geoplumb" run "$work/layers.toml" "$file" --bbox="$bbox" --crs "$(cat "$work/$file.wkt")" \
     --resolution "$resolution" -o "$work/$file.native.gpkg" >"$work/$file.log" 2>&1 \
     || { cat "$work/$file.log"; echo "FAIL: run $file"; exit 1; }
+  compare_fids "$file" "$work/$file.native.gpkg" "$work/files/$file" "${file%.*}"
   [ -n "$wgs84_bbox" ] || continue
   "$geoplumb" run "$work/layers.toml" "$file" --bbox="$wgs84_bbox" --crs EPSG:4326 --resolution "$wgs84_resolution" \
     -o "$work/$file.wgs84.gpkg" >"$work/$file.log" 2>&1 || { cat "$work/$file.log"; echo "FAIL: run $file to EPSG:4326"; exit 1; }
@@ -306,6 +308,7 @@ for failure in failures[:80]:
 sys.exit(3 if failures else 0)
 EOF
 status=$?
+[ "$status" -eq 0 ] && status=$fid_status
 
 case $status in
   0) echo "PROOF PASS"; exit 0 ;;

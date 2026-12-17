@@ -198,3 +198,31 @@ async fn a_query_url_pages_on_from_the_first_page_size_while_the_server_exceeds_
         [None, Some("2".to_string()), Some("4".to_string())]
     );
 }
+
+#[test]
+fn the_object_id_is_the_feature_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sites.json");
+    let feature =
+        |attributes: Value| json!({ "attributes": attributes, "geometry": { "x": 1, "y": 2 } });
+    let response = json!({
+        "geometryType": "esriGeometryPoint",
+        "spatialReference": { "wkid": 4326 },
+        "fields": [
+            { "name": "site", "type": "esriFieldTypeInteger" },
+            { "name": "FID", "type": "esriFieldTypeOID" }
+        ],
+        "features": [
+            feature(json!({ "FID": 30, "site": 1 })),
+            feature(json!({ "fid": 4, "site": 2 })),
+            feature(json!({ "FID": null, "site": 3 })),
+            feature(json!({ "FID": -5, "site": 4 })),
+        ]
+    });
+    std::fs::write(&path, response.to_string()).unwrap();
+
+    let layer = read_esrijson(&path).unwrap();
+
+    let ids: Vec<Option<u64>> = layer.collection.features.iter().map(|f| f.id).collect();
+    assert_eq!(ids, [Some(30), Some(4), None, None]);
+}

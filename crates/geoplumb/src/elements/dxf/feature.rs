@@ -155,7 +155,7 @@ impl DxfFeature {
         size_of::<DxfFeature>() + text_bytes + vertices * size_of::<Vertex>()
     }
 
-    pub(super) fn into_feature(self) -> Feature {
+    pub(super) fn into_feature(self, id: u64) -> Feature {
         let texts = [
             ("Layer", self.layer),
             ("SubClasses", self.sub_classes),
@@ -174,6 +174,7 @@ impl DxfFeature {
         };
         properties.insert("PaperSpace".to_string(), paper_space);
         Feature {
+            id: Some(id),
             geometry: self.shape.and_then(Shape::into_feature_geometry),
             properties,
         }

@@ -862,3 +862,49 @@ fn an_empty_or_nul_holding_name_is_refused_before_any_file_is_made() {
         assert!(!path.exists(), "{table:?} made a file");
     }
 }
+
+#[test]
+fn a_deleted_dbf_record_takes_its_shape_with_it_and_keeps_its_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moorings.shp");
+    let table = TableWriterBuilder::new().add_character_field(field("name"), 8);
+    let mut writer = Writer::from_path(&path, table).unwrap();
+    for (x, name) in [(0.0, "a"), (1.0, "b"), (2.0, "c"), (3.0, "d")] {
+        let mut record = Record::default();
+        record.insert("name".into(), FieldValue::Character(Some(name.to_string())));
+        writer
+            .write_shape_and_record(&shapefile::Point::new(x, 0.0), &record)
+            .unwrap();
+    }
+    drop(writer);
+    let dbf = path.with_extension("dbf");
+    let mut bytes = std::fs::read(&dbf).unwrap();
+    let header_length = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+    let record_length = usize::from(u16::from_le_bytes([bytes[10], bytes[11]]));
+    for deleted in [0, 2] {
+        bytes[header_length + deleted * record_length] = b'*';
+    }
+    std::fs::write(&dbf, bytes).unwrap();
+
+    let (collection, _) = read_shapefile(&path, Some(Crs::wgs84())).unwrap();
+
+    let read: Vec<_> = collection
+        .features
+        .into_iter()
+        .map(|feature| {
+            (
+                feature.id,
+                feature.geometry,
+                feature.properties["name"].clone(),
+            )
+        })
+        .collect();
+    let point = |x| Some(FeatureGeometry::Point(topoi_core::Point::new(x, 0.0)));
+    assert_eq!(
+        read,
+        [
+            (Some(1), point(1.0), json!("b")),
+            (Some(3), point(3.0), json!("d"))
+        ]
+    );
+}
