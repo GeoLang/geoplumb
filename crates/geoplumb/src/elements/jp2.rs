@@ -31,7 +31,8 @@ use crate::element::{BatchSource, Source};
 use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
 use crate::elements::pam::{read_pam, sidecar_path};
-use crate::elements::vrt::{SquarePixelGrid, number, square_pixel_grid};
+use crate::elements::square_grid::{SquarePixelGrid, square_pixel_grid};
+use crate::elements::vrt::number;
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
@@ -726,7 +727,12 @@ fn read_dataset(path: &Path) -> std::result::Result<(Jp2Dataset, Codec), String>
     let format = sample_format(codestream.precision, codestream.signed)?;
     let pam = read_pam(path, codestream.bands)?;
     // gdal's PAM georeferencing in the .aux.xml comes before the file's own
-    let (crs, grid) = match (pam.crs, pam.grid) {
+    let pam_grid = pam
+        .geotransform
+        .map(square_pixel_grid)
+        .transpose()
+        .map_err(|e| format!("the .aux.xml: {e}"))?;
+    let (crs, grid) = match (pam.crs, pam_grid) {
         (Some(crs), Some(grid)) => (crs, grid),
         (crs, grid) => {
             let internal = internal_georeferencing(&codestream)?;

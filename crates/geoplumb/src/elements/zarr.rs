@@ -38,6 +38,7 @@ use crate::elements::netcdf::{
     time_instants, time_pairing, time_steps,
 };
 use crate::elements::remote::RemoteRange;
+use crate::elements::square_grid::StoredRaster;
 use crate::elements::stored_grid::{
     CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks,
 };
@@ -85,6 +86,10 @@ enum StoredType {
 impl GridArraySrc<ZarrBlocks> {
     // blocking, an http store fetches metadata and coordinates here
     pub fn open(store: &ZarrStore, layer: &ZarrLayer) -> Result<ZarrSrc> {
+        ZarrSrc::open_cells(store, layer)?.square_cells()
+    }
+
+    pub fn open_cells(store: &ZarrStore, layer: &ZarrLayer) -> Result<StoredRaster<ZarrSrc>> {
         let array_path = format!("/{}", layer.array.trim_start_matches('/'));
         let location = match store {
             ZarrStore::Path(path) => path.display().to_string(),
@@ -242,18 +247,18 @@ impl GridArraySrc<ZarrBlocks> {
             _ => Dtype::F64,
         };
 
-        let cell_size = grid.cell_size;
+        let (cell_width, cell_height) = (grid.cell_width, grid.cell_height);
         let west_center = match grid.columns_run_west {
-            true => grid.first_column_x - (grid.columns - 1) as f64 * cell_size,
+            true => grid.first_column_x - (grid.columns - 1) as f64 * cell_width,
             false => grid.first_column_x,
         };
         let north_center = match grid.rows_run_north {
-            true => grid.first_row_y + (grid.rows - 1) as f64 * cell_size,
+            true => grid.first_row_y + (grid.rows - 1) as f64 * cell_height,
             false => grid.first_row_y,
         };
-        let west_edge = west_center - cell_size / 2.0;
+        let west_edge = west_center - cell_width / 2.0;
         // pulls in EPSG:4326 name longitudes from -180 to 180
-        let origin_x = match x_is_longitude && west_edge >= 180.0 - CELL_TOLERANCE * cell_size {
+        let origin_x = match x_is_longitude && west_edge >= 180.0 - CELL_TOLERANCE * cell_width {
             true => west_edge - 360.0,
             false => west_edge,
         };
@@ -266,14 +271,14 @@ impl GridArraySrc<ZarrBlocks> {
             layer.datetime,
             array.metadata()
         );
-        let origin_y = north_center + cell_size / 2.0;
+        let origin_y = north_center + cell_height / 2.0;
         let extent = Bbox::new(
             origin_x,
-            origin_y - grid.rows as f64 * cell_size,
-            origin_x + grid.columns as f64 * cell_size,
+            origin_y - grid.rows as f64 * cell_height,
+            origin_x + grid.columns as f64 * cell_width,
             origin_y,
         );
-        Ok(GridArraySrc::new(
+        Ok(GridArraySrc::stored(
             GridArray {
                 label,
                 blocks: ZarrBlocks { array, stored_type },

@@ -58,11 +58,11 @@ use geoplumb::elements::{
     Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
     NetcdfSrc, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc,
     Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc,
-    Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StreamOrder, TensorConv,
-    TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, VecClip,
-    VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc,
-    Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, read_dxf,
-    read_esrijson, read_esrijson_url,
+    Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StoredRaster, StreamOrder,
+    TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor,
+    VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
+    Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -844,8 +844,17 @@ fn open_cog_file(
     path: &Path,
     value_kind: ValueKind,
     nodata: Option<f64>,
-) -> Result<CogSrc<std::fs::File>, String> {
-    CogSrc::open_file(path, value_kind, nodata).map_err(|e| format!("{}: {e}", path.display()))
+) -> Result<Box<dyn Source>, String> {
+    CogSrc::open_file_cells(path, value_kind, nodata)
+        .and_then(StoredRaster::on_square_grid)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn opened_cog(source: Box<dyn Source>) -> OpenedSource {
+    OpenedSource {
+        extent: source.extent().expect("cog sources have an extent"),
+        source,
+    }
 }
 
 fn open_vector_tiles(
@@ -878,7 +887,8 @@ fn open_raster_file(
     file: &config::RasterFileConfig,
 ) -> Result<(Box<dyn Source>, LayerInfo), String> {
     let crs = file.crs.as_ref().map(|crs| crs.0.clone());
-    let src = RasterFileSrc::open(&file.path, format, crs, ValueKind::from(file.value_kind))
+    let src = RasterFileSrc::open_cells(&file.path, format, crs, ValueKind::from(file.value_kind))
+        .and_then(StoredRaster::on_square_grid)
         .map_err(|e| e.to_string())?;
     let kind = match format {
         RasterFileFormat::Aaigrid => "aaigrid",
@@ -889,7 +899,7 @@ fn open_raster_file(
         RasterFileFormat::Ehdr => "ehdr",
     };
     Ok((
-        Box::new(src),
+        src,
         LayerInfo {
             name,
             source: kind,
@@ -996,25 +1006,21 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             let value_kind = ValueKind::from(*value_kind);
             let nodata = *nodata;
             let src: Box<dyn Source> = match (path.clone(), url.clone(), poll_seconds) {
-                (Some(path), None, None) => Box::new(open_cog_file(&path, value_kind, nodata)?),
+                (Some(path), None, None) => open_cog_file(&path, value_kind, nodata)?,
                 (None, Some(url), None) => {
                     let range = RemoteRange::pinned(&url).map_err(|e| e.to_string())?;
-                    Box::new(
-                        CogSrc::open(range, value_kind, nodata)
-                            .map_err(|e| format!("{url}: {e}"))?,
-                    )
+                    CogSrc::open_cells(range, value_kind, nodata)
+                        .and_then(StoredRaster::on_square_grid)
+                        .map_err(|e| format!("{url}: {e}"))?
                 }
                 (Some(path), None, Some(_)) => {
                     let watched = path.clone();
                     let live = LiveSource::open(
                         move || Ok(file_stamp(&watched)),
                         move || {
-                            let source = open_cog_file(&path, value_kind, nodata)
-                                .map_err(geoplumb::Error::Source)?;
-                            Ok(OpenedSource {
-                                extent: source.extent(),
-                                source: Box::new(source),
-                            })
+                            open_cog_file(&path, value_kind, nodata)
+                                .map(opened_cog)
+                                .map_err(geoplumb::Error::Source)
                         },
                     );
                     Box::new(live.map_err(|e| e.to_string())?)
@@ -1024,12 +1030,9 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     let live = LiveSource::open(
                         move || watched.version(),
                         move || {
-                            let source =
-                                CogSrc::open(RemoteRange::pinned(&url)?, value_kind, nodata)?;
-                            Ok(OpenedSource {
-                                extent: source.extent(),
-                                source: Box::new(source),
-                            })
+                            CogSrc::open_cells(RemoteRange::pinned(&url)?, value_kind, nodata)?
+                                .on_square_grid()
+                                .map(opened_cog)
                         },
                     );
                     Box::new(live.map_err(|e| e.to_string())?)
@@ -1356,10 +1359,10 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     .map_err(|e| e.to_string())?,
                 value_kind: (*value_kind).into(),
             };
-            let src = NetcdfSrc::open(&file, &layer).map_err(|e| e.to_string())?;
-            let temporal_extent = step_extent(&src.step_instants_ms());
+            let stored = NetcdfSrc::open_cells(&file, &layer).map_err(|e| e.to_string())?;
+            let temporal_extent = step_extent(&stored.cells.step_instants_ms());
             Ok((
-                Box::new(src),
+                stored.on_square_grid().map_err(|e| e.to_string())?,
                 LayerInfo {
                     name,
                     source: "netcdf",
@@ -1398,10 +1401,10 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                     .map_err(|e| e.to_string())?,
                 value_kind: (*value_kind).into(),
             };
-            let src = ZarrSrc::open(&store, &layer).map_err(|e| e.to_string())?;
-            let temporal_extent = step_extent(&src.step_instants_ms());
+            let stored = ZarrSrc::open_cells(&store, &layer).map_err(|e| e.to_string())?;
+            let temporal_extent = step_extent(&stored.cells.step_instants_ms());
             Ok((
-                Box::new(src),
+                stored.on_square_grid().map_err(|e| e.to_string())?,
                 LayerInfo {
                     name,
                     source: "zarr",
@@ -1412,10 +1415,11 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             ))
         }
         SourceConfig::Vrt { path, value_kind } => {
-            let src =
-                VrtSrc::open(path, ValueKind::from(*value_kind)).map_err(|e| e.to_string())?;
+            let src = VrtSrc::open_cells(path, ValueKind::from(*value_kind))
+                .and_then(StoredRaster::on_square_grid)
+                .map_err(|e| e.to_string())?;
             Ok((
-                Box::new(src),
+                src,
                 LayerInfo {
                     name,
                     source: "vrt",
@@ -1558,10 +1562,11 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             message,
             value_kind,
         } => {
-            let src = RasterSrc::from_grib(path, *message, (*value_kind).into())
+            let src = RasterSrc::from_grib_cells(path, *message, (*value_kind).into())
+                .and_then(StoredRaster::on_square_grid)
                 .map_err(|e| e.to_string())?;
             Ok((
-                Box::new(src),
+                src,
                 LayerInfo {
                     name,
                     source: "grib",

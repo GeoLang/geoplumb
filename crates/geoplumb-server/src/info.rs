@@ -12,10 +12,10 @@ use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
     DomainKind, ESRIJSON_URL_LAYER, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc,
     GPX_LAYERS, Geodatabase, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound,
-    RasterFile, RasterFileFormat, Relationship, SqliteDatabase, VectorTileFormat, VrtDataset,
-    feature_tables, geometry_tables, is_esrijson, is_likely_esrijson_url, is_sqlite, read_csv,
-    read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_mapinfo,
-    read_osm, read_shapefile, vector_tile_layers,
+    RasterFile, RasterFileFormat, Relationship, SqliteDatabase, StoredRaster, VectorTileFormat,
+    VrtDataset, feature_tables, geometry_tables, is_esrijson, is_likely_esrijson_url, is_sqlite,
+    read_csv, read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml,
+    read_mapinfo, read_osm, read_shapefile, vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -253,16 +253,18 @@ fn geodatabase_info(path: &Path) -> Result<String, String> {
     Ok(summaries.join("\n"))
 }
 
+pub(crate) fn geotransform_line(geotransform: &[f64; 6]) -> String {
+    let numbers = geotransform.map(|number| number.to_string());
+    format!("geotransform: {}", numbers.join(", "))
+}
+
 fn vrt_info(path: &Path) -> Result<String, String> {
     let dataset = VrtDataset::read(path).map_err(|e| e.to_string())?;
     let mut lines = vec![
         format!("size: {} x {}", dataset.columns, dataset.rows),
         format!("bands: {}", dataset.bands.len()),
         format!("crs: {}", dataset.crs),
-        format!(
-            "geotransform: {}, {}, 0, {}, 0, {}",
-            dataset.origin_x, dataset.pixel_size, dataset.origin_y, -dataset.pixel_size
-        ),
+        geotransform_line(&dataset.geotransform),
     ];
     lines.extend(dataset.bands.iter().enumerate().map(|(index, band)| {
         let nodata = band
@@ -286,7 +288,10 @@ fn uniform_or_each(values: Vec<String>) -> String {
 }
 
 fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, String> {
-    let file = RasterFile::read(path, format, None).map_err(|e| e.to_string())?;
+    let StoredRaster {
+        cells: file,
+        geotransform,
+    } = RasterFile::read_cells(path, format, None).map_err(|e| e.to_string())?;
     let formats = file
         .bands
         .iter()
@@ -304,10 +309,7 @@ fn raster_file_info(path: &Path, format: RasterFileFormat) -> Result<String, Str
         format!("bands: {}", file.bands.len()),
         format!("sample format: {}", uniform_or_each(formats)),
         format!("crs: {crs}"),
-        format!(
-            "geotransform: {}, {}, 0, {}, 0, {}",
-            file.origin_x, file.cell_size, file.origin_y, -file.cell_size
-        ),
+        geotransform_line(&geotransform),
         format!("nodata: {}", uniform_or_each(nodata)),
     ];
     Ok(lines.join("\n") + "\n")

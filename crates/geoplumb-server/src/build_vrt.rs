@@ -326,9 +326,14 @@ pub fn build_vrt(files: &[PathBuf], output: &Path, query: BuildVrtQuery) -> Resu
         columns: size.0,
         rows: size.1,
         crs: first.crs.clone(),
-        origin_x: extent.min_x,
-        origin_y: extent.max_y,
-        pixel_size,
+        geotransform: [
+            extent.min_x,
+            pixel_size,
+            0.0,
+            extent.max_y,
+            0.0,
+            -pixel_size,
+        ],
         bands,
     };
     let absolute_output =

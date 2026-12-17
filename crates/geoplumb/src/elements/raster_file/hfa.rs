@@ -4,10 +4,9 @@ use std::path::Path;
 
 use terrano_core::{SampleFormat, TypedBand};
 
-use super::{
-    RasterFile, cell_count, decoded_sample, reserved_values, square_cell_size, typed_band,
-};
+use super::{DecodedFile, cell_count, cell_sides, decoded_sample, reserved_values, typed_band};
 use crate::caps::Crs;
+use crate::elements::square_grid::served_grid;
 
 pub(super) const HEADER_TAG: &[u8] = b"EHFA_HEADER_TAG";
 
@@ -564,9 +563,7 @@ fn raw_block(stored: &[u8], format: SampleFormat, pixels: usize) -> Result<Vec<f
 }
 
 struct Georeference {
-    origin_x: f64,
-    origin_y: f64,
-    cell_size: f64,
+    geotransform: [f64; 6],
     map_units: String,
 }
 
@@ -648,7 +645,8 @@ impl ImagineFile {
         if top < number("lowerRightCenter.y")? {
             return Err("rows run south to north, the engine takes north-up grids".into());
         }
-        let cell_size = square_cell_size(number("pixelSize.width")?, number("pixelSize.height")?)?;
+        let (cell_width, cell_height) =
+            cell_sides(number("pixelSize.width")?, number("pixelSize.height")?)?;
         let map_units = self.text(map_info, "units")?;
         // gdal's HFAGetGeoTransform reads map units of ds as seconds of arc
         let scale = match map_units.eq_ignore_ascii_case("ds") {
@@ -656,9 +654,14 @@ impl ImagineFile {
             false => 1.0,
         };
         Ok(Georeference {
-            origin_x: (left - cell_size / 2.0) / scale,
-            origin_y: (top + cell_size / 2.0) / scale,
-            cell_size: cell_size / scale,
+            geotransform: [
+                (left - cell_width / 2.0) / scale,
+                cell_width / scale,
+                0.0,
+                (top + cell_height / 2.0) / scale,
+                0.0,
+                -cell_height / scale,
+            ],
             map_units,
         })
     }
@@ -808,7 +811,7 @@ fn dictionary_text(bytes: &[u8], position: usize) -> Result<&str, String> {
     std::str::from_utf8(&rest[..end]).map_err(|e| format!("the dictionary: {e}"))
 }
 
-pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFile, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if !bytes.starts_with(HEADER_TAG) {
         return Err("the file does not start with EHFA_HEADER_TAG".into());
@@ -850,18 +853,17 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
         }
     }
     let georeference = file.georeference(first)?;
+    let cell_size = served_grid(georeference.geotransform).pixel_size;
     let (bands, nodata): (Vec<TypedBand>, Vec<Option<f64>>) = layers
         .iter()
-        .map(|layer| file.layer_band(layer, first_size, georeference.cell_size))
+        .map(|layer| file.layer_band(layer, first_size, cell_size))
         .collect::<Result<Vec<_>, String>>()?
         .into_iter()
         .unzip();
-    Ok(RasterFile {
+    Ok(DecodedFile {
         bands,
         nodata,
-        origin_x: georeference.origin_x,
-        origin_y: georeference.origin_y,
-        cell_size: georeference.cell_size,
+        geotransform: georeference.geotransform,
         crs: match configured_crs {
             Some(crs) => Some(crs),
             None => file.crs(first, &georeference.map_units)?,

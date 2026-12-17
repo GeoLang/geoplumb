@@ -25,8 +25,9 @@
 # nodata in geoplumb's output, lossy webp within one level;
 # where gdal reports an overview half the base size, geoplumb run --outsize 50%,50% equals gdal's read of it;
 # a south-up file reads north-up, compared with gdal's read flipped;
-# 64 bit integer and complex files fail at info naming the type, and files with non-square pixels, a rotated
-# geotransform, gcps or rpcs only, or no geotransform open in info and fail at run naming the reason
+# non-square pixels, which gdal_grid's default 256 by 256 output also has, keep their size;
+# 64 bit integer and complex files fail at info naming the type, files with gcps or rpcs only or no geotransform open in
+# info and fail at run naming the reason, and a rotated file fails at run because geoplumb writes no rotated geotiff
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -442,10 +443,6 @@ refusals = {
     "dtype_cint32": ("info", "CInt32 samples are not read"),
     "dtype_cfloat32": ("info", "CFloat32 samples are not read"),
     "dtype_cfloat64": ("info", "CFloat64 samples are not read"),
-    "geo_nonsquare": ("run", "are not square"),
-    # gdal_grid writes 256 by 256 pixels over the points' extent
-    "tool_gdal_grid": ("run", "are not square"),
-    "cli_grid": ("run", "are not square"),
     "geo_rotated": ("run", "rotated"),
     "geo_gcps": ("run", "ground control points"),
     "geo_rpc": ("run", "RPCs"),

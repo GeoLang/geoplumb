@@ -6,7 +6,8 @@
 # 2000, which hayro refuses and grok decodes. a pair passes when size, geotransform and every cell are equal, a nan
 # standing for gdal's nodata, with the projected origins within a millimetre and the crs equivalent. gdal reads a
 # lat/lon grid on the sphere the file names and geoplumb on wgs 84, so lat/lon pairs only check both are geographic.
-# the gfs gaussian grid passes when geoplumb refuses its cells, which gdal spaces 0.1171875 by 0.117147 degrees
+# gdal leaves the gfs gaussian grid at 0 to 360 degrees east, so its columns are turned half way round before they are
+# compared with geoplumb's from -180. its cells are 0.1171875 by 0.117147 degrees, and run copies them unresampled
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
@@ -39,16 +40,29 @@ pairs=(
   "gdal-ieee|$work/gfs-tmp-IEEE_FLOATING_POINT.grib2|1"
   "gdal-jpeg2000|$work/gfs-tmp-JPEG2000.grib2|1"
   "gdal-jpeg2000-soilw|$work/gfs-soilw-JPEG2000.grib2|1"
+  "gfs-gaussian-soilw|$gfs_gaussian|1"
+  "gfs-gaussian-tmp|$gfs_gaussian|2"
 )
-refused=(
-  "gfs-gaussian-soilw|$gfs_gaussian|1|the engine takes square cells"
-  "gfs-gaussian-tmp|$gfs_gaussian|2|the engine takes square cells"
-)
+
+prepare_turned() {
+  python3 -I - "$1" <<'EOF' || exit 2
+import sys
+import numpy
+from osgeo import gdal
+gdal.UseExceptions()
+dataset = gdal.Open(sys.argv[1], gdal.GA_Update)
+x, *rest = dataset.GetGeoTransform()
+half = dataset.RasterXSize // 2
+dataset.SetGeoTransform((x + half * rest[0] - 360, *rest))
+band = dataset.GetRasterBand(1)
+band.WriteArray(numpy.roll(band.ReadAsArray(), -half, axis=1))
+EOF
+}
 
 layers=$work/layers.toml
 : >"$layers"
-for entry in "${pairs[@]}" "${refused[@]}"; do
-  IFS='|' read -r name file message _ <<<"$entry"
+for entry in "${pairs[@]}"; do
+  IFS='|' read -r name file message <<<"$entry"
   printf '[[layer]]\nname = "%s"\nsource = { kind = "grib", path = "%s", message = %s }\n\n' \
     "$name" "$file" "$message" >>"$layers"
 done
@@ -59,6 +73,9 @@ for entry in "${pairs[@]}"; do
   # gdal turns kelvin into celsius unless told to keep the file's units
   gdal_translate -q --config GRIB_NORMALIZE_UNITS NO -b "$message" "$file" "$work/$name-gdal.tif" 2>/dev/null \
     || { echo "FAIL: gdal_translate -b $message $file"; exit 2; }
+  if [[ $name == gfs-gaussian-* ]]; then
+    prepare_turned "$work/$name-gdal.tif"
+  fi
   # a global lat/lon grid is cut to gdal's extent, since geoplumb's own extent repeats the column at 180 degrees
   grid=$(python3 -I - "$work/$name-gdal.tif" <<'EOF'
 import sys
@@ -77,21 +94,7 @@ EOF
   echo "$name|geoplumb run $name $grid|gdal_translate --config GRIB_NORMALIZE_UNITS NO -b $message $(basename "$file")" >>"$work/pairs.txt"
 done
 
-refusals_failed=0
-for entry in "${refused[@]}"; do
-  IFS='|' read -r name file message expected <<<"$entry"
-  if "$geoplumb" run "$layers" "$name" --format gtiff -o "$work/$name-geoplumb.tif" 2>"$work/$name.err"; then
-    echo "RESULT $name: geoplumb read $(basename "$file") message $message, expected a refusal FAIL"
-    refusals_failed=1
-  elif grep -q "$expected" "$work/$name.err"; then
-    echo "RESULT $name: refused, $(grep -o "cells are [^,]*" "$work/$name.err" | head -1) PASS"
-  else
-    echo "RESULT $name: refused with $(tail -1 "$work/$name.err") FAIL"
-    refusals_failed=1
-  fi
-done
-
-python3 -I - "$work" "$refusals_failed" <<'EOF'
+python3 -I - "$work" <<'EOF'
 import sys
 from pathlib import Path
 
@@ -101,7 +104,7 @@ from osgeo import gdal, osr
 gdal.UseExceptions()
 osr.UseExceptions()
 work = Path(sys.argv[1])
-failures = int(sys.argv[2])
+failures = 0
 for line in (work / "pairs.txt").read_text().splitlines():
     name, *commands = line.split("|")
     if commands == ["failed"]:

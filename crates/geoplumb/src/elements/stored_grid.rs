@@ -14,6 +14,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::cog::decimate_band;
 use crate::elements::netcdf::{TimeSteps, step_in};
+use crate::elements::square_grid::{StoredRaster, served_grid, square_pixel_grid};
 use crate::elements::{RasterSrc, file_stamp};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
@@ -24,12 +25,28 @@ pub(crate) const CELL_TOLERANCE: f64 = 1e-3;
 pub(crate) struct StoredGrid {
     pub columns: usize,
     pub rows: usize,
-    pub cell_size: f64,
+    pub cell_width: f64,
+    pub cell_height: f64,
     pub first_column_x: f64,
     pub first_row_y: f64,
     pub columns_run_west: bool,
     pub rows_run_north: bool,
-    pub x_is_longitude: bool,
+    pub longitude_turn: Option<f64>,
+}
+
+pub(crate) const FULL_TURN_DEGREES: f64 = 360.0;
+
+impl StoredGrid {
+    fn in_cells_from(&self, extent: &Bbox) -> StoredGrid {
+        StoredGrid {
+            cell_width: 1.0,
+            cell_height: 1.0,
+            first_column_x: (self.first_column_x - extent.min_x) / self.cell_width,
+            first_row_y: (self.first_row_y - extent.max_y) / self.cell_height,
+            longitude_turn: self.longitude_turn.map(|turn| turn / self.cell_width),
+            ..*self
+        }
+    }
 }
 
 pub(crate) fn north_up_source(
@@ -37,13 +54,8 @@ pub(crate) fn north_up_source(
     grid: &StoredGrid,
     crs: Crs,
     value_kind: ValueKind,
-) -> Result<RasterSrc> {
-    let StoredGrid {
-        columns,
-        rows,
-        cell_size,
-        ..
-    } = *grid;
+) -> Result<StoredRaster<RasterSrc>> {
+    let StoredGrid { columns, rows, .. } = *grid;
     if columns < 2 || rows < 2 {
         return Err(Error::Source(format!(
             "a {columns} by {rows} grid has no cell spacing on one axis"
@@ -77,20 +89,32 @@ pub(crate) fn north_up_source(
             north_up.push(values[stored_row * columns + stored_column]);
         }
     }
+    let geotransform = [
+        west_x - grid.cell_width / 2.0,
+        grid.cell_width,
+        0.0,
+        north_y + grid.cell_height / 2.0,
+        0.0,
+        -grid.cell_height,
+    ];
+    let served = served_grid(geotransform);
     let raster = Raster::from_vec(
         west_to_east_columns.len(),
         rows,
         north_up,
-        cell_size,
+        served.pixel_size,
         f64::NAN,
     )?;
-    Ok(RasterSrc::new(
-        BandedRaster::new(vec![raster])?,
-        west_x - cell_size / 2.0,
-        north_y + cell_size / 2.0,
-        crs,
-        value_kind,
-    ))
+    Ok(StoredRaster {
+        cells: RasterSrc::new(
+            BandedRaster::new(vec![raster])?,
+            served.origin_x,
+            served.origin_y,
+            crs,
+            value_kind,
+        ),
+        geotransform,
+    })
 }
 
 struct NorthUpLayout {
@@ -104,23 +128,24 @@ fn north_up_layout(grid: &StoredGrid) -> Result<NorthUpLayout> {
     let StoredGrid {
         columns,
         rows,
-        cell_size,
+        cell_width,
+        cell_height,
         ..
     } = *grid;
     let west_x = match grid.columns_run_west {
-        true => grid.first_column_x - (columns - 1) as f64 * cell_size,
+        true => grid.first_column_x - (columns - 1) as f64 * cell_width,
         false => grid.first_column_x,
     };
     let north_y = match grid.rows_run_north {
-        true => grid.first_row_y + (rows - 1) as f64 * cell_size,
+        true => grid.first_row_y + (rows - 1) as f64 * cell_height,
         false => grid.first_row_y,
     };
-    let (first_column, west_x) = match grid.x_is_longitude {
-        true => antimeridian_split(west_x, cell_size, columns)?,
+    let (first_column, west_x) = match grid.longitude_turn.is_some() {
+        true => antimeridian_split(west_x, cell_width, columns)?,
         false => (0, west_x),
     };
-    let (west_to_east_columns, west_x) = match grid.x_is_longitude {
-        true => antimeridian_wrap(west_x, cell_size, columns),
+    let (west_to_east_columns, west_x) = match grid.longitude_turn.is_some() {
+        true => antimeridian_wrap(west_x, cell_width, columns),
         false => ((0..columns).collect(), west_x),
     };
     Ok(NorthUpLayout {
@@ -133,12 +158,13 @@ fn north_up_layout(grid: &StoredGrid) -> Result<NorthUpLayout> {
 
 pub(crate) fn north_up_extent(grid: &StoredGrid) -> Result<Bbox> {
     let layout = north_up_layout(grid)?;
-    let half_cell = grid.cell_size / 2.0;
+    let west_edge = layout.west_x - grid.cell_width / 2.0;
+    let north_edge = layout.north_y + grid.cell_height / 2.0;
     Ok(Bbox::new(
-        layout.west_x - half_cell,
-        layout.north_y + half_cell - grid.rows as f64 * grid.cell_size,
-        layout.west_x - half_cell + layout.west_to_east_columns.len() as f64 * grid.cell_size,
-        layout.north_y + half_cell,
+        west_edge,
+        north_edge - grid.rows as f64 * grid.cell_height,
+        west_edge + layout.west_to_east_columns.len() as f64 * grid.cell_width,
+        north_edge,
     ))
 }
 
@@ -235,6 +261,32 @@ impl<B: StoredBlocks> GridArraySrc<B> {
         }
     }
 
+    pub(crate) fn stored(
+        mut array: GridArray<B>,
+        time: Option<TimeSteps>,
+        identity: String,
+        stamped_file: Option<PathBuf>,
+    ) -> StoredRaster<GridArraySrc<B>> {
+        let (grid, extent) = (array.grid, array.extent);
+        let geotransform = [
+            extent.min_x,
+            grid.cell_width,
+            0.0,
+            extent.max_y,
+            0.0,
+            -grid.cell_height,
+        ];
+        if square_pixel_grid(geotransform).is_err() {
+            array.grid = grid.in_cells_from(&extent);
+            let columns = (extent.width() / grid.cell_width).round();
+            array.extent = Bbox::new(0.0, -(grid.rows as f64), columns, 0.0);
+        }
+        StoredRaster {
+            cells: GridArraySrc::new(array, time, identity, stamped_file),
+            geotransform,
+        }
+    }
+
     pub fn step_instants_ms(&self) -> Vec<i64> {
         self.time
             .iter()
@@ -257,7 +309,7 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
             dtypes: SetField::one(BandDtypes::from(array.dtype)),
             bands: SetField::one(1),
             crs: SetField::one(array.crs.clone()),
-            resolution: ResRange::at_least(array.grid.cell_size),
+            resolution: ResRange::at_least(array.grid.cell_width),
             chunk_px: SetField::Any,
             value_kinds: SetField::one(BandKinds::from(array.value_kind)),
             masked: SetField::one(false),
@@ -268,7 +320,7 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
         GridSpec {
             origin_x: self.array.extent.min_x,
             origin_y: self.array.extent.max_y,
-            base_resolution: self.array.grid.cell_size,
+            base_resolution: self.array.grid.cell_width,
             chunk_px: 256,
             chunk_px_halving_levels: 0,
         }
@@ -280,9 +332,9 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
 
     fn data_bounds(&self) -> Option<Bbox> {
         // stored_column reads a longitude 360 degrees east or west, so windows past the extent hold data
-        match self.array.grid.x_is_longitude {
-            true => None,
-            false => self.extent(),
+        match self.array.grid.longitude_turn {
+            Some(_) => None,
+            None => self.extent(),
         }
     }
 
@@ -305,7 +357,7 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
 
 impl<B: StoredBlocks> GridArray<B> {
     fn read_window(&self, req: &WindowReq, step: Option<usize>) -> Result<RasterChunk> {
-        let factor = (req.resolution / self.grid.cell_size).round().max(1.0) as usize;
+        let factor = (req.resolution / self.grid.cell_width).round().max(1.0) as usize;
         let columns = (req.bbox.width() / req.resolution).round() as usize;
         let rows = (req.bbox.height() / req.resolution).round() as usize;
         let (fine_columns, fine_rows) = (columns * factor, rows * factor);
@@ -414,20 +466,20 @@ fn stored_index(first: f64, step: f64, count: usize, coordinate: f64) -> Option<
 
 fn stored_column(grid: &StoredGrid, x: f64) -> Option<usize> {
     let step = match grid.columns_run_west {
-        true => -grid.cell_size,
-        false => grid.cell_size,
+        true => -grid.cell_width,
+        false => grid.cell_width,
     };
     let at = |x: f64| stored_index(grid.first_column_x, step, grid.columns, x);
-    if !grid.x_is_longitude {
+    let Some(turn) = grid.longitude_turn else {
         return at(x);
-    }
-    at(x).or_else(|| at(x + 360.0)).or_else(|| at(x - 360.0))
+    };
+    at(x).or_else(|| at(x + turn)).or_else(|| at(x - turn))
 }
 
 fn stored_row(grid: &StoredGrid, y: f64) -> Option<usize> {
     let step = match grid.rows_run_north {
-        true => grid.cell_size,
-        false => -grid.cell_size,
+        true => grid.cell_height,
+        false => -grid.cell_height,
     };
     stored_index(grid.first_row_y, step, grid.rows, y)
 }

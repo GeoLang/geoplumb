@@ -17,6 +17,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
+use crate::elements::square_grid::{StoredRaster, served_grid};
 use crate::elements::translate::{BandTranslation, LinearScale, translated_band};
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
@@ -52,9 +53,7 @@ pub struct VrtDataset {
     pub columns: usize,
     pub rows: usize,
     pub crs: Crs,
-    pub origin_x: f64,
-    pub origin_y: f64,
-    pub pixel_size: f64,
+    pub geotransform: [f64; 6],
     pub bands: Vec<VrtBand>,
 }
 
@@ -258,38 +257,6 @@ pub(crate) fn geotransform_numbers(text: &str) -> std::result::Result<[f64; 6], 
         .map_err(|_| format!("GeoTransform {text:?} is not six numbers"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SquarePixelGrid {
-    pub(crate) origin_x: f64,
-    pub(crate) origin_y: f64,
-    pub(crate) pixel_size: f64,
-}
-
-pub(crate) fn square_pixel_grid(
-    [
-        origin_x,
-        pixel_width,
-        row_rotation,
-        origin_y,
-        column_rotation,
-        pixel_height,
-    ]: [f64; 6],
-) -> std::result::Result<SquarePixelGrid, String> {
-    if row_rotation != 0.0 || column_rotation != 0.0 {
-        return Err("a rotated GeoTransform is not read".into());
-    }
-    if !(pixel_width > 0.0 && (pixel_width + pixel_height).abs() <= 1e-9 * pixel_width) {
-        return Err(format!(
-            "pixels {pixel_width} by {pixel_height} are not square and north up, and geoplumb reads square pixels"
-        ));
-    }
-    Ok(SquarePixelGrid {
-        origin_x,
-        origin_y,
-        pixel_size: pixel_width,
-    })
-}
-
 fn parse_dataset(text: &str, vrt_directory: &Path) -> std::result::Result<VrtDataset, String> {
     let document = parse_xml(text)?;
     let root = document
@@ -314,7 +281,7 @@ fn parse_dataset(text: &str, vrt_directory: &Path) -> std::result::Result<VrtDat
         .child("GeoTransform")
         .map(|geotransform| geotransform.text.as_str())
         .ok_or("the VRT has no GeoTransform")?;
-    let grid = square_pixel_grid(geotransform_numbers(geotransform_text)?)?;
+    let geotransform = geotransform_numbers(geotransform_text)?;
     let bands: Vec<VrtBand> = root
         .children_named("VRTRasterBand")
         .map(|node| parse_band(node, vrt_directory))
@@ -326,9 +293,7 @@ fn parse_dataset(text: &str, vrt_directory: &Path) -> std::result::Result<VrtDat
         columns: size_attribute(root, "rasterXSize")?,
         rows: size_attribute(root, "rasterYSize")?,
         crs,
-        origin_x: grid.origin_x,
-        origin_y: grid.origin_y,
-        pixel_size: grid.pixel_size,
+        geotransform,
         bands,
     })
 }
@@ -411,14 +376,13 @@ impl VrtDataset {
             .to_wkt_with_axes(WktDialect::Wkt1Gdal, WktLayout::SingleLine)
             .map_err(|e| Error::Write(format!("no well-known text for {}: {e}", self.crs)))?;
         let mut xml = format!(
-            "<VRTDataset rasterXSize=\"{}\" rasterYSize=\"{}\">\n  <SRS>{}</SRS>\n  <GeoTransform>{}, {}, 0, {}, 0, {}</GeoTransform>\n",
+            "<VRTDataset rasterXSize=\"{}\" rasterYSize=\"{}\">\n  <SRS>{}</SRS>\n  <GeoTransform>{}</GeoTransform>\n",
             self.columns,
             self.rows,
             escaped(&wkt),
-            self.origin_x,
-            self.pixel_size,
-            self.origin_y,
-            -self.pixel_size
+            self.geotransform
+                .map(|number| number.to_string())
+                .join(", ")
         );
         for (index, band) in self.bands.iter().enumerate() {
             xml += &format!(
@@ -695,6 +659,13 @@ pub struct VrtSrc {
 
 impl VrtSrc {
     pub fn open(path: &Path, value_kinds: impl Into<BandKinds>) -> Result<VrtSrc> {
+        VrtSrc::open_cells(path, value_kinds)?.square_cells()
+    }
+
+    pub fn open_cells(
+        path: &Path,
+        value_kinds: impl Into<BandKinds>,
+    ) -> Result<StoredRaster<VrtSrc>> {
         let dataset = VrtDataset::read(path)?;
         let value_kinds = value_kinds.into();
         if !value_kinds.fits(dataset.bands.len()) {
@@ -764,19 +735,24 @@ impl VrtSrc {
         for file in &files {
             identity += &format!(" source={} {}", file.path.display(), file_stamp(&file.path));
         }
-        Ok(VrtSrc {
+        let grid = served_grid(dataset.geotransform);
+        let cells = VrtSrc {
             raster: Arc::new(VrtRaster {
                 files,
                 bands,
                 columns: dataset.columns,
                 rows: dataset.rows,
-                origin_x: dataset.origin_x,
-                origin_y: dataset.origin_y,
-                pixel_size: dataset.pixel_size,
+                origin_x: grid.origin_x,
+                origin_y: grid.origin_y,
+                pixel_size: grid.pixel_size,
             }),
             crs: dataset.crs,
             value_kinds,
             identity,
+        };
+        Ok(StoredRaster {
+            cells,
+            geotransform: dataset.geotransform,
         })
     }
 }

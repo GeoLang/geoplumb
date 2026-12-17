@@ -4,7 +4,7 @@ use futures::future::BoxFuture;
 
 use crate::caps::{CapsSet, Constraint};
 use crate::chunk::Chunk;
-use crate::element::Source;
+use crate::element::{Source, StoredCells};
 use crate::engine::offload;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
@@ -116,6 +116,10 @@ impl Source for LiveSource {
 
     fn time_varying(&self) -> bool {
         self.current().time_varying()
+    }
+
+    fn stored_cells(&self) -> Option<StoredCells> {
+        self.current().stored_cells()
     }
 
     fn palette(&self) -> Option<Vec<[u16; 3]>> {

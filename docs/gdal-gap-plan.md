@@ -422,9 +422,8 @@ that opens the user's file and writes it back in its own dtype.
       and GeoTransform of a local `.aux.xml`, PROFILE=BASELINE included, and
       the overviews of a local `.ovr` and mask of a local `.msk` when the
       tiff has none of its own. Refused at startup, naming the reason: Int64,
-      UInt64 and complex samples, non-square pixels (gdal_grid's default
-      256 by 256 output among them), rotated, GCP-only, RPC-only and
-      ungeoreferenced files, which `geoplumb info` still opens.
+      UInt64 and complex samples, GCP-only, RPC-only and ungeoreferenced
+      files, which `geoplumb info` still opens.
       Proof: `gdal_translate` on Copernicus GLO-30 and an ESA WorldCover
       window, where `geoplumb run` over each file's own grid equals GDAL's
       read of every pixel and band, JPEG and WebP included.
@@ -846,10 +845,9 @@ section 12, and drivers past 12.13 are not read.
       it decodes, grib-reader 0.8 is within 2.2e-5 and terrano reads 5.0
       only, so the `grib` source reads through grib-rs. geoplumb decodes 5.4
       itself, and sends a JPEG 2000 codestream hayro-jpeg2000 refuses to
-      Grok behind `jp2` (LaurenzV/hayro#1972). A Gaussian grid's cells are
-      not square under GDAL's spacing, so it is refused until 13.7.
-      `proofs/grib.sh` passes 15 of 15: 13 fields equal to GDAL in every
-      cell and both Gaussian fields refused. Zarr blosc, pure
+      Grok behind `jp2` (LaurenzV/hayro#1972). Gaussian grids read
+      through 13.7. `proofs/grib.sh` passes 15 of 15, every field equal to
+      GDAL in every cell. Zarr blosc, pure
       Rust only if a crate reads the Blosc1 chunks zarr-python writes. HDF5
       and NetCDF-4 zstd and bzip2 chunks. CF `noleap`, `360_day` and
       `julian` calendars.
@@ -893,6 +891,17 @@ section 12, and drivers past 12.13 are not read.
       RPC-only files read through gdalwarp's transformers: polynomials of
       order 1 to 3, thin plate spline, and RPC at a constant height.
       RPC with a DEM by demand.
+      Built: rotated geotransforms and non-square pixels in `cog` and `vrt`,
+      and non-square cells in `grib`, Gaussian grids included, `netcdf`,
+      `zarr`, `aaigrid`, `xyz`, `envi`, `hfa`, `srtmhgt` and `ehdr`, on the
+      grid of `gdalwarp -tr square`. `geoplumb run` copies the cells with the
+      file's geotransform when the layer has no op. Proof:
+      `proofs/pixel-grids.sh`, 49 comparisons, with Copernicus GLO-30
+      N60E007 whole, and both Gaussian fields of `proofs/grib.sh`. Left:
+      GCP-only and RPC-only files, a rotated GeoTIFF output, which needs a
+      ModelTransformation in terrano's writer, one resampling in place of
+      two under `--crs`, and the `stac`, `jp2` and `postgis_raster` sources
+      and rotated ENVI files.
 - [ ] 13.8 `ogr2ogr -sql` with `LEFT JOIN` between layers of one source on
       attribute keys, as OGR SQL joins. No spatial SQL.
 - [ ] 13.9 Vertical shifts. A raster carries the vertical CRS of its

@@ -12,20 +12,39 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::pam::{PamDataset, read_pam, sidecar_path};
-use crate::elements::vrt::square_pixel_grid;
+use crate::elements::square_grid::{StoredRaster, square_pixel_grid};
 use crate::error::{Error, Result};
 use crate::resample::reduce_block;
 use crate::spill::Fnv1a;
 use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use terrano_core::{
-    CogReader, GeoTiffMetadata, MaskedBands, RangeRead, Raster, SampleGrid, TypedBand,
+    CogReader, GeoTiffMetadata, Georeferencing, MaskedBands, RangeRead, Raster, SampleGrid,
+    TypedBand,
 };
+
+#[derive(Clone, Copy)]
+pub(crate) struct CogGrid {
+    pub(crate) origin_x: f64,
+    pub(crate) origin_y: f64,
+    pub(crate) unit_width: f64,
+    pub(crate) unit_height: f64,
+}
+
+impl CogGrid {
+    pub(crate) fn in_crs_units(origin_x: f64, origin_y: f64) -> CogGrid {
+        CogGrid {
+            origin_x,
+            origin_y,
+            unit_width: 1.0,
+            unit_height: 1.0,
+        }
+    }
+}
 
 pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     reader: Arc<CogReader<R>>,
-    origin_x: f64,
-    origin_y: f64,
+    grid: CogGrid,
     base_resolution: f64,
     bands: u16,
     crs: Crs,
@@ -41,6 +60,14 @@ impl CogSrc<File> {
         value_kinds: impl Into<BandKinds>,
         nodata: Option<f64>,
     ) -> Result<Self> {
+        CogSrc::open_file_cells(path, value_kinds, nodata)?.square_cells()
+    }
+
+    pub fn open_file_cells(
+        path: &Path,
+        value_kinds: impl Into<BandKinds>,
+        nodata: Option<f64>,
+    ) -> Result<StoredRaster<Self>> {
         let (reader, pam) = open_local_tiff(path)?;
         CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
     }
@@ -76,7 +103,16 @@ pub fn open_local_tiff(path: &Path) -> Result<(CogReader<File>, PamDataset)> {
 
 pub(crate) fn pixel_grid<R: RangeRead>(reader: &CogReader<R>) -> Result<GeoTiffMetadata> {
     let meta = reader.meta()?;
-    square_pixel_grid([
+    square_pixel_grid(file_geotransform(reader)?).map_err(Error::Source)?;
+    Ok(meta.clone())
+}
+
+fn file_geotransform<R: RangeRead>(reader: &CogReader<R>) -> Result<[f64; 6]> {
+    if let Georeferencing::Rotated(geotransform) = reader.georeferencing() {
+        return Ok(*geotransform);
+    }
+    let meta = reader.meta()?;
+    Ok([
         meta.origin_x,
         meta.pixel_width,
         0.0,
@@ -84,8 +120,6 @@ pub(crate) fn pixel_grid<R: RangeRead>(reader: &CogReader<R>) -> Result<GeoTiffM
         0.0,
         -meta.pixel_height,
     ])
-    .map_err(Error::Source)?;
-    Ok(meta.clone())
 }
 
 fn pam_nodata(pam: &PamDataset) -> Result<Option<f64>> {
@@ -106,10 +140,18 @@ fn pam_nodata(pam: &PamDataset) -> Result<Option<f64>> {
 
 impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
     pub fn open(source: R, value_kinds: impl Into<BandKinds>, nodata: Option<f64>) -> Result<Self> {
+        CogSrc::open_cells(source, value_kinds, nodata)?.square_cells()
+    }
+
+    pub fn open_cells(
+        source: R,
+        value_kinds: impl Into<BandKinds>,
+        nodata: Option<f64>,
+    ) -> Result<StoredRaster<Self>> {
         let reader = CogReader::open(source)?;
         let pam = PamDataset {
             crs: None,
-            grid: None,
+            geotransform: None,
             nodata: Vec::new(),
         };
         CogSrc::with_reader(reader, value_kinds.into(), nodata, pam)
@@ -120,9 +162,9 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
         value_kinds: BandKinds,
         nodata: Option<f64>,
         pam: PamDataset,
-    ) -> Result<Self> {
+    ) -> Result<StoredRaster<Self>> {
         let reader = pam.georeference(reader);
-        let meta = pixel_grid(&reader)?;
+        let geotransform = file_geotransform(&reader)?;
         let bands = band_count(&reader)?;
         if !value_kinds.fits(usize::from(bands)) {
             return Err(Error::Source(format!(
@@ -136,15 +178,30 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
         };
         let crs = match pam.crs {
             Some(crs) => crs,
-            None => Crs::from_geo_keys(&meta.geo_keys)?,
+            None if reader.geo_keys().keys.is_empty() => Crs::unreferenced(),
+            None => Crs::from_geo_keys(reader.geo_keys())?,
         };
         let dtype = cog_dtype(&reader, nodata)?;
         let base = &reader.levels()[0];
         let masked = base.masked() && !dtype.marks_absent_cells();
-        Ok(CogSrc {
-            origin_x: meta.origin_x,
-            origin_y: meta.origin_y,
-            base_resolution: meta.pixel_width,
+        let (grid, base_resolution) = match square_pixel_grid(geotransform) {
+            Ok(square) => (
+                CogGrid::in_crs_units(square.origin_x, square.origin_y),
+                square.pixel_size,
+            ),
+            Err(_) => (
+                CogGrid {
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    unit_width: base.pixel_width,
+                    unit_height: base.pixel_height,
+                },
+                1.0,
+            ),
+        };
+        let cells = CogSrc {
+            grid,
+            base_resolution,
             bands,
             crs,
             value_kinds,
@@ -152,6 +209,10 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             nodata,
             masked,
             reader: Arc::new(reader),
+        };
+        Ok(StoredRaster {
+            cells,
+            geotransform,
         })
     }
 
@@ -161,11 +222,12 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
 
     pub fn extent(&self) -> Bbox {
         let base = &self.reader.levels()[0];
+        let grid = &self.grid;
         Bbox {
-            min_x: self.origin_x,
-            max_x: self.origin_x + base.width as f64 * base.pixel_width,
-            max_y: self.origin_y,
-            min_y: self.origin_y - base.height as f64 * base.pixel_height,
+            min_x: grid.origin_x,
+            max_x: grid.origin_x + base.width as f64 * (base.pixel_width / grid.unit_width),
+            max_y: grid.origin_y,
+            min_y: grid.origin_y - base.height as f64 * (base.pixel_height / grid.unit_height),
         }
     }
 }
@@ -241,8 +303,8 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
 
     fn grid(&self) -> GridSpec {
         GridSpec {
-            origin_x: self.origin_x,
-            origin_y: self.origin_y,
+            origin_x: self.grid.origin_x,
+            origin_y: self.grid.origin_y,
             base_resolution: self.base_resolution,
             chunk_px: 256,
             chunk_px_halving_levels: 0,
@@ -260,7 +322,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         let reader = self.reader.clone();
         let req = *req;
-        let (origin_x, origin_y, crs) = (self.origin_x, self.origin_y, self.crs.clone());
+        let (grid, crs) = (self.grid, self.crs.clone());
         let value_kinds = self.value_kinds.clone();
         let read = match self.masked {
             true => CogRead::Masked(self.dtype),
@@ -268,8 +330,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         };
         Box::pin(async move {
             crate::engine::offload(move || {
-                read_chunk(&reader, &req, (origin_x, origin_y), crs, &value_kinds, read)
-                    .map(Chunk::Raster)
+                read_chunk(&reader, &req, grid, crs, &value_kinds, read).map(Chunk::Raster)
             })
             .await
         })
@@ -439,17 +500,20 @@ pub(crate) enum CogRead {
 pub(crate) fn read_chunk<R: RangeRead>(
     reader: &CogReader<R>,
     req: &WindowReq,
-    origin: (f64, f64),
+    grid: CogGrid,
     crs: Crs,
     value_kinds: &BandKinds,
     read: CogRead,
 ) -> Result<RasterChunk> {
-    let level = reader.select_level(req.resolution);
+    let level = reader.select_level(req.resolution * grid.unit_width);
     let cog_level = &reader.levels()[level];
     let sampling = LevelSampling::new(
         req,
-        origin,
-        (cog_level.pixel_width, cog_level.pixel_height),
+        (grid.origin_x, grid.origin_y),
+        (
+            cog_level.pixel_width / grid.unit_width,
+            cog_level.pixel_height / grid.unit_height,
+        ),
         (cog_level.width, cog_level.height),
     );
     let start = (sampling.columns.read_start, sampling.rows.read_start);
@@ -528,7 +592,7 @@ fn masked_output(
     RasterBands::with_mask(bands, mask)
 }
 
-fn mask_band(valid: &[bool], width: usize, height: usize, cell_size: f64) -> TypedBand {
+pub(crate) fn mask_band(valid: &[bool], width: usize, height: usize, cell_size: f64) -> TypedBand {
     let values = valid
         .iter()
         .map(|&valid| if valid { 255 } else { 0 })

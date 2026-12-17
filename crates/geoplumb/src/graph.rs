@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::caps::Caps;
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
-use crate::element::{Adapter, Fanin, Source, Transform};
+use crate::element::{Adapter, Fanin, Source, StoredCells, Transform};
 use crate::error::{Error, Result};
 #[cfg(feature = "wgpu")]
 use crate::gpu::GpuContext;
@@ -121,6 +121,13 @@ impl Graph {
         match &solver::solve(self)?[node.0] {
             Caps::Raster(caps) => Ok(caps.bands),
             _ => Err(Error::Kind("raster")),
+        }
+    }
+
+    pub fn stored_cells(&self, node: NodeId) -> Option<StoredCells> {
+        match &self.nodes[node.0] {
+            Node::Source(source) => source.stored_cells(),
+            Node::Transform { .. } | Node::Fanin { .. } => None,
         }
     }
 

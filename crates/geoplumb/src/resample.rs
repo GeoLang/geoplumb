@@ -573,6 +573,37 @@ pub(crate) fn resampled_bands(
     }
 }
 
+pub(crate) fn highest_covered_band(
+    band: &TypedBand,
+    (cols, rows): (usize, usize),
+    cell_size: f64,
+    to_input_pixel: impl Fn(f64, f64) -> Option<(f64, f64)>,
+    to_output_pixel: impl Fn(f64, f64) -> (f64, f64),
+) -> TypedBand {
+    let cells = band.to_raster();
+    let mut highest: Vec<Option<(usize, f64)>> = vec![None; cols * rows];
+    for at in 0..cells.data().len() {
+        let Some(value) = finite_value(band, at) else {
+            continue;
+        };
+        let (column, row) = (at % cells.width(), at / cells.width());
+        let (x, y) = to_output_pixel(column as f64 + 0.5, row as f64 + 0.5);
+        if !(0.0..cols as f64).contains(&x) || !(0.0..rows as f64).contains(&y) {
+            continue;
+        }
+        let covering = &mut highest[y as usize * cols + x as usize];
+        if covering.is_none_or(|(_, highest_value)| value > highest_value) {
+            *covering = Some((at, value));
+        }
+    }
+    picked(band, cols, rows, cell_size, |index| {
+        let center = || to_input_pixel((index % cols) as f64 + 0.5, (index / cols) as f64 + 0.5);
+        highest[index]
+            .or_else(|| center_value(&cells, center()?))
+            .map(|(at, _)| at)
+    })
+}
+
 pub fn resample_to_grid(
     src: &RasterChunk,
     bbox: &Bbox,

@@ -15,9 +15,10 @@ use axum::routing::get;
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
 use geoplumb::elements::{CogSrc, Hillshade, RasterSrc, RemoteRange, Reproject};
+use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
 use terrano_core::{
-    BandedRaster, CogParams, Compression, GeoKeyDirectory, RangeRead, Raster, write_cog,
+    BandedRaster, CogParams, CogReader, Compression, GeoKeyDirectory, RangeRead, Raster, write_cog,
     write_cog_bands,
 };
 
@@ -744,4 +745,43 @@ async fn a_local_cog_takes_its_crs_and_nodata_from_the_aux_xml_beside_it() {
     let values = chunk.bands.bands()[0].to_raster();
     assert!(values.data()[0].is_nan(), "{:?}", values.data());
     assert_eq!(values.data()[1], dem().data()[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_a_cog_without_a_crs_names_none() {
+    let mut bytes = cog_bytes(0);
+    // a GeoKeyDirectory starts with versions 1, 1 and 0 and its key count, and count 0 leaves the file without a crs
+    let directory = [1u16, 1, 0].map(u16::to_le_bytes).concat();
+    let keys = params(0).geo_keys.keys.len() as u16 + 1;
+    let start = bytes
+        .windows(8)
+        .position(|window| window[..6] == directory && window[6..] == keys.to_le_bytes())
+        .expect("a GeoKeyDirectory");
+    bytes[start + 6..start + 8].copy_from_slice(&0u16.to_le_bytes());
+
+    let source = CogSrc::open(MemRange::new(bytes), ValueKind::Continuous, None).unwrap();
+    let (engine, node) = engine_of(source);
+    assert_eq!(engine.caps(node).crs().to_string(), "none");
+    let grid = ExportGrid {
+        origin_x: ORIGIN_X,
+        origin_y: ORIGIN_Y,
+        pixel_size: CELL,
+        cols: W,
+        rows: H,
+    };
+    let written = write_geotiff(
+        Arc::new(engine),
+        node,
+        grid,
+        None,
+        TiffOptions::DEFLATE_COG,
+        std::io::Cursor::new(Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(written.aux_xml.is_none());
+    let copy = CogReader::open(written.tiff.get_ref().as_slice()).unwrap();
+    // terrano adds GTRasterTypeGeoKey, 1025, to every file, and no other key says anything about a crs
+    let crs_keys = copy.geo_keys().keys.iter().filter(|key| key.id != 1025);
+    assert_eq!(crs_keys.count(), 0, "{:?}", copy.geo_keys());
 }

@@ -3,6 +3,8 @@
 //! compute chunks. compute is synchronous by contract, the engine offloads
 //! it to a blocking pool when a tokio runtime is present
 
+use std::sync::Arc;
+
 use crate::caps::{Caps, CapsPattern, Constraint};
 use crate::chunk::Chunk;
 use crate::error::Result;
@@ -23,6 +25,12 @@ pub struct Adapter {
 }
 
 pub type AdapterBuilder = dyn Fn(&CapsPattern) -> Option<Box<dyn Transform>> + Send + Sync;
+
+#[derive(Clone)]
+pub struct StoredCells {
+    pub source: Arc<dyn Source>,
+    pub geotransform: [f64; 6],
+}
 
 pub trait Source: Send + Sync {
     /// must be `Constraint::Produces`
@@ -54,6 +62,10 @@ pub trait Source: Send + Sync {
     }
 
     fn palette(&self) -> Option<Vec<[u16; 3]>> {
+        None
+    }
+
+    fn stored_cells(&self) -> Option<StoredCells> {
         None
     }
 

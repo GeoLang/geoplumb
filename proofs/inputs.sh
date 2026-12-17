@@ -1,5 +1,7 @@
 : "${GEOPLUMB_PROOF_DATA:?set GEOPLUMB_PROOF_DATA to the directory proofs/fetch.sh downloads into}"
 dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif
+# glo-30 cells are 1 arcsecond of latitude by 2 of longitude between 60 and 70 degrees north
+northern_dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N60_00_E007_00_DEM.tif
 worldcover=$GEOPLUMB_PROOF_DATA/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif
 countries=$GEOPLUMB_PROOF_DATA/ne_110m_admin_0_countries.geojson
 provinces=$GEOPLUMB_PROOF_DATA/ne_10m_admin_1_states_provinces.geojson

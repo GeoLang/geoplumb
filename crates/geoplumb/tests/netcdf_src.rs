@@ -835,3 +835,72 @@ async fn a_grid_mapping_without_a_grid_mapping_name_leaves_lat_lon_on_wgs84() {
     let chunk = read(&src, &request(Bbox::new(-0.5, -0.5, 1.5, 1.5), 1.0, None)).await;
     assert_eq!(chunk.crs, Crs::wgs84());
 }
+
+#[tokio::test]
+async fn a_global_grid_of_wide_cells_reads_across_the_antimeridian() {
+    // 2.5 by 2 degree cells, the marked column is centred on 178.75 east
+    let lons: Vec<f32> = (0..144).map(|i| 1.25 + i as f32 * 2.5).collect();
+    let lats: Vec<f32> = (0..21).map(|i| 20.0 - i as f32 * 2.0).collect();
+    let values: Vec<f32> = lats
+        .iter()
+        .flat_map(|_| (0..144).map(|column| if column == 71 { 100.0 } else { 0.0 }))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        &classic_netcdf(
+            &[("lat", 21), ("lon", 144)],
+            None,
+            &[
+                coordinate("lat", 0, "degrees_north", lats),
+                coordinate("lon", 1, "degrees_east", lons),
+                Variable {
+                    name: "u",
+                    dimensions: vec![0, 1],
+                    attributes: vec![],
+                    values: Values::Float(values),
+                },
+            ],
+        ),
+    );
+    let layer = NetcdfLayer {
+        variable: "u".into(),
+        select: BTreeMap::new(),
+        crs: None,
+        datetime: None,
+        value_kind: ValueKind::Categorical,
+    };
+    let stored = NetcdfSrc::open_cells(&NetcdfFile::Path(path), &layer).unwrap();
+    assert_eq!(stored.geotransform, [-180.0, 2.5, 0.0, 21.0, 0.0, -2.0]);
+    let source = stored.on_square_grid().unwrap();
+    let grid = source.grid();
+    // gdalwarp -tr square: the diagonal in degrees over the diagonal in cells
+    let resolution = 360f64.hypot(42.0) / 144f64.hypot(21.0);
+    assert!((grid.base_resolution - resolution).abs() < 1e-12);
+    let columns = (360.0 / resolution).round() as usize + 4;
+    let west = -180.0 - 2.0 * resolution;
+    let row = request(
+        Bbox::new(
+            west,
+            21.0 - 5.0 * resolution,
+            west + columns as f64 * resolution,
+            21.0 - 4.0 * resolution,
+        ),
+        resolution,
+        None,
+    );
+    let chunk = source.read(&row).await.unwrap().into_raster().unwrap();
+    let band = chunk.bands.bands()[0].to_raster();
+    assert_eq!(band.data().len(), columns);
+    for (column, value) in band.data().iter().enumerate() {
+        let lon = west + (column as f64 + 0.5) * resolution;
+        // the two pixels west of -180 read the columns at the east end
+        let turned = (lon + 180.0).rem_euclid(360.0) - 180.0;
+        let want = if (177.5..180.0).contains(&turned) {
+            100.0
+        } else {
+            0.0
+        };
+        assert_eq!(*value, want, "longitude {lon}");
+    }
+}

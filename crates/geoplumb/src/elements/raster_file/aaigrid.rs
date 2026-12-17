@@ -2,10 +2,9 @@ use std::path::Path;
 
 use terrano_core::SampleFormat;
 
-use super::{
-    RasterFile, cell_count, number, prj_crs, reserved_values, square_cell_size, typed_band,
-};
+use super::{DecodedFile, cell_count, cell_sides, number, prj_crs, reserved_values, typed_band};
 use crate::caps::Crs;
+use crate::elements::square_grid::served_grid;
 
 // gdal's AAIGDataset::Identify takes a file of 40 bytes or more that starts with one of these
 const HEADER_KEYWORDS: [&str; 9] = [
@@ -117,7 +116,7 @@ fn cell_value(token: &str, format: SampleFormat) -> Result<f64, String> {
     }
 }
 
-pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFile, String> {
     let text = std::fs::read(path).map_err(|e| e.to_string())?;
     let start = data_start(&text).ok_or("no data values follow the header")?;
     let header_text = std::str::from_utf8(&text[..start]).map_err(|e| e.to_string())?;
@@ -147,11 +146,11 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
         cell_width = 360.0 / columns as f64;
         cell_height = cell_width;
     }
-    let cell_size = square_cell_size(cell_width, cell_height)?;
+    let (cell_width, cell_height) = cell_sides(cell_width, cell_height)?;
     let center = (header.number("xllcenter")?, header.number("yllcenter")?);
     let (west, south) = match (corner, center) {
         ((Some(x), Some(y)), _) => (x, y),
-        (_, (Some(x), Some(y))) => (x - cell_size / 2.0, y - cell_size / 2.0),
+        (_, (Some(x), Some(y))) => (x - cell_width / 2.0, y - cell_height / 2.0),
         _ => {
             return Err(
                 "the header gives no xllcorner and yllcorner or xllcenter and yllcenter".into(),
@@ -182,18 +181,24 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
             .ok_or_else(|| format!("the file ends after {read} of {cells} values"))?;
         values.push(cell_value(token, format)?);
     }
-    Ok(RasterFile {
+    let geotransform = [
+        west,
+        cell_width,
+        0.0,
+        south + rows as f64 * cell_height,
+        0.0,
+        -cell_height,
+    ];
+    Ok(DecodedFile {
         bands: vec![typed_band(
             format,
             nodata,
             (columns, rows),
-            cell_size,
+            served_grid(geotransform).pixel_size,
             values,
         )?],
         nodata: vec![nodata],
-        origin_x: west,
-        origin_y: south + rows as f64 * cell_size,
-        cell_size,
+        geotransform,
         crs: match configured_crs {
             Some(crs) => Some(crs),
             None => prj_crs(path)?,

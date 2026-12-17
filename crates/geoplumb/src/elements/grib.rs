@@ -9,7 +9,8 @@ use projicio_core::Coord3d;
 
 use crate::caps::{Crs, ValueKind};
 use crate::elements::RasterSrc;
-use crate::elements::stored_grid::{StoredGrid, north_up_source};
+use crate::elements::square_grid::StoredRaster;
+use crate::elements::stored_grid::{FULL_TURN_DEGREES, StoredGrid, north_up_source};
 use crate::error::{Error, Result};
 
 impl RasterSrc {
@@ -18,6 +19,14 @@ impl RasterSrc {
         message: usize,
         value_kind: ValueKind,
     ) -> Result<RasterSrc> {
+        RasterSrc::from_grib_cells(path, message, value_kind)?.square_cells()
+    }
+
+    pub fn from_grib_cells(
+        path: impl AsRef<Path>,
+        message: usize,
+        value_kind: ValueKind,
+    ) -> Result<StoredRaster<RasterSrc>> {
         let path = path.as_ref();
         let named = |detail: String| {
             Error::Source(format!("{} message {message}: {detail}", path.display()))
@@ -222,25 +231,32 @@ fn grid_and_crs(definition: &GridDefinition) -> core::result::Result<(StoredGrid
         GridDefinitionTemplateValues::Template0(template) => {
             let grid = &template.lat_lon.grid;
             let unit = angle_unit(grid);
-            let cell_size = square_cell(
-                f64::from(template.lat_lon.i_direction_inc) * unit,
-                f64::from(template.lat_lon.j_direction_inc) * unit,
-                "degrees",
-            )?;
-            let stored = lat_lon_grid(grid, cell_size, template.lat_lon.scanning_mode.0)?;
+            let cell = CellSides {
+                width: f64::from(template.lat_lon.i_direction_inc) * unit,
+                height: f64::from(template.lat_lon.j_direction_inc) * unit,
+            };
+            let stored = lat_lon_grid(grid, cell, template.lat_lon.scanning_mode.0)?;
             Ok((stored, Crs::wgs84()))
         }
         GridDefinitionTemplateValues::Template40(template) => {
             let grid = &template.gaussian.grid;
             let unit = angle_unit(grid);
-            // gdal spaces gaussian rows evenly from the first to the last latitude
-            let latitude_span = f64::from(grid.first_point_lat - grid.last_point_lat).abs();
-            let cell_size = square_cell(
-                f64::from(template.gaussian.i_direction_inc) * unit,
-                latitude_span * unit / f64::from(grid.nj - 1),
-                "degrees",
-            )?;
-            let stored = lat_lon_grid(grid, cell_size, template.gaussian.scanning_mode.0)?;
+            let scanning_mode = template.gaussian.scanning_mode.0;
+            let (west, east) = match scan_directions(scanning_mode)?.columns_run_west {
+                true => (grid.last_point_lon, grid.first_point_lon),
+                false => (grid.first_point_lon, grid.last_point_lon),
+            };
+            let longitude_span = match f64::from(east) * unit - f64::from(west) * unit {
+                span if span < 0.0 => span + FULL_TURN_DEGREES,
+                span => span,
+            };
+            let latitude_span = f64::from(grid.first_point_lat - grid.last_point_lat).abs() * unit;
+            // gdal spaces gaussian columns and rows evenly from the first point to the last
+            let cell = CellSides {
+                width: longitude_span / f64::from(grid.ni - 1),
+                height: latitude_span / f64::from(grid.nj - 1),
+            };
+            let stored = lat_lon_grid(grid, cell, scanning_mode)?;
             Ok((stored, Crs::wgs84()))
         }
         GridDefinitionTemplateValues::Template20(template) => {
@@ -312,13 +328,9 @@ fn angle_unit(grid: &Grid) -> f64 {
     }
 }
 
-fn square_cell(width: f64, height: f64, unit: &str) -> core::result::Result<f64, String> {
-    match width == height {
-        true => Ok(width),
-        false => Err(format!(
-            "cells are {width} by {height} {unit}, the engine takes square cells"
-        )),
-    }
+struct CellSides {
+    width: f64,
+    height: f64,
 }
 
 struct ScanDirections {
@@ -342,7 +354,7 @@ fn scan_directions(scanning_mode: u8) -> core::result::Result<ScanDirections, St
 
 fn lat_lon_grid(
     grid: &Grid,
-    cell_size: f64,
+    cell: CellSides,
     scanning_mode: u8,
 ) -> core::result::Result<StoredGrid, String> {
     let unit = angle_unit(grid);
@@ -350,12 +362,13 @@ fn lat_lon_grid(
     Ok(StoredGrid {
         columns: grid.ni as usize,
         rows: grid.nj as usize,
-        cell_size,
+        cell_width: cell.width,
+        cell_height: cell.height,
         first_column_x: f64::from(grid.first_point_lon) * unit,
         first_row_y: f64::from(grid.first_point_lat) * unit,
         columns_run_west: directions.columns_run_west,
         rows_run_north: directions.rows_run_north,
-        x_is_longitude: true,
+        longitude_turn: Some(FULL_TURN_DEGREES),
     })
 }
 
@@ -388,22 +401,18 @@ fn projected_grid(grid: ProjectedGrid) -> core::result::Result<(StoredGrid, Crs)
             0.0,
         ))
         .map_err(|e| format!("the first grid point does not project: {e}"))?;
-    // wmo templates 3.20 and 3.30 give Dx and Dy in millimetres
-    let cell_size = square_cell(
-        f64::from(grid.dx) / 1000.0,
-        f64::from(grid.dy) / 1000.0,
-        "metres",
-    )?;
     let directions = scan_directions(grid.scanning_mode)?;
     let stored = StoredGrid {
         columns: grid.columns as usize,
         rows: grid.rows as usize,
-        cell_size,
+        // wmo templates 3.20 and 3.30 give Dx and Dy in millimetres
+        cell_width: f64::from(grid.dx) / 1000.0,
+        cell_height: f64::from(grid.dy) / 1000.0,
         first_column_x: first_point.x,
         first_row_y: first_point.y,
         columns_run_west: directions.columns_run_west,
         rows_run_north: directions.rows_run_north,
-        x_is_longitude: false,
+        longitude_turn: None,
     };
     Ok((stored, crs))
 }

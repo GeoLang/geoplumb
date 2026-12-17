@@ -4,10 +4,9 @@ use std::path::{Path, PathBuf};
 
 use terrano_core::SampleFormat;
 
-use super::{
-    RasterFile, cell_count, decoded_sample, leading_integer, square_cell_size, typed_band,
-};
+use super::{DecodedFile, cell_count, cell_sides, decoded_sample, leading_integer, typed_band};
 use crate::caps::Crs;
+use crate::elements::square_grid::served_grid;
 
 pub(super) fn header_path(path: &Path) -> Option<PathBuf> {
     let added = |extension: &str| {
@@ -115,12 +114,6 @@ fn sample_format(data_type: i64) -> Result<SampleFormat, String> {
     }
 }
 
-struct MapInfo {
-    origin_x: f64,
-    origin_y: f64,
-    cell_size: f64,
-}
-
 fn named_crs(fields: &[&str]) -> Result<Option<Crs>, String> {
     let projection = fields[0];
     let datum = |at: usize| fields.get(at).filter(|field| !field.contains('=')).copied();
@@ -150,7 +143,7 @@ fn named_crs(fields: &[&str]) -> Result<Option<Crs>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn map_info(value: &str) -> Result<MapInfo, String> {
+fn map_info_geotransform(value: &str) -> Result<[f64; 6], String> {
     let fields = list(value);
     if fields.len() < 7 {
         return Err(format!("map info {value} has fewer than seven fields"));
@@ -176,16 +169,19 @@ fn map_info(value: &str) -> Result<MapInfo, String> {
     let reference_y = number(fields[2])?;
     let easting = number(fields[3])?;
     let northing = number(fields[4])?;
-    let cell_size = square_cell_size(number(fields[5])?, number(fields[6])?)?;
-    Ok(MapInfo {
-        // envi map info places pixel (reference_x, reference_y), counted from 1, at (easting, northing)
-        origin_x: easting - (reference_x - 1.0) * cell_size,
-        origin_y: northing + (reference_y - 1.0) * cell_size,
-        cell_size,
-    })
+    let (cell_width, cell_height) = cell_sides(number(fields[5])?, number(fields[6])?)?;
+    // envi map info places pixel (reference_x, reference_y), counted from 1, at (easting, northing)
+    Ok([
+        easting - (reference_x - 1.0) * cell_width,
+        cell_width,
+        0.0,
+        northing + (reference_y - 1.0) * cell_height,
+        0.0,
+        -cell_height,
+    ])
 }
 
-pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFile, String> {
     let extension = path.extension().and_then(|extension| extension.to_str());
     if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("hdr")) {
         return Err("this is an ENVI header, open the data file beside it".into());
@@ -250,7 +246,8 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
     let nodata = value("data_ignore_value").map(number).transpose()?;
     let map_info_text = value("map_info")
         .ok_or("the header has no map info, so the image has no georeferencing")?;
-    let map_info = map_info(map_info_text)?;
+    let geotransform = map_info_geotransform(map_info_text)?;
+    let cell_size = served_grid(geotransform).pixel_size;
     let crs = match (configured_crs, value("coordinate_system_string")) {
         (Some(crs), _) => Some(crs),
         (None, Some(text)) => Some(
@@ -287,15 +284,13 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
                     decoded_sample(&data[at..at + size], format, big_endian)
                 })
                 .collect();
-            typed_band(format, nodata, (samples, lines), map_info.cell_size, values)
+            typed_band(format, nodata, (samples, lines), cell_size, values)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(RasterFile {
+    Ok(DecodedFile {
         nodata: vec![nodata; bands.len()],
         bands,
-        origin_x: map_info.origin_x,
-        origin_y: map_info.origin_y,
-        cell_size: map_info.cell_size,
+        geotransform,
         crs,
     })
 }

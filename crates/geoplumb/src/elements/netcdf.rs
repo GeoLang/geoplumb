@@ -16,9 +16,11 @@ use terrano_core::RangeRead;
 use crate::caps::{Crs, Dtype, ValueKind};
 use crate::elements::RemoteRange;
 use crate::elements::cf_calendar::{CalendarDate, CfCalendar, ReferenceTime};
+use crate::elements::square_grid::StoredRaster;
 use crate::elements::stac::{format_rfc3339, parse_rfc3339};
 use crate::elements::stored_grid::{
-    CELL_TOLERANCE, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid, north_up_extent,
+    CELL_TOLERANCE, FULL_TURN_DEGREES, GridArray, GridArraySrc, Packing, StoredBlocks, StoredGrid,
+    north_up_extent,
 };
 use crate::elements::zarr::decode_zstd;
 use crate::error::{Error, Result};
@@ -97,6 +99,11 @@ fn open_options() -> NcOpenOptions {
 impl GridArraySrc<NetcdfBlocks> {
     // blocking, a url fetches metadata and coordinates here
     pub fn open(file: &NetcdfFile, layer: &NetcdfLayer) -> Result<NetcdfSrc> {
+        NetcdfSrc::open_cells(file, layer)?.square_cells()
+    }
+
+    // blocking, like open
+    pub fn open_cells(file: &NetcdfFile, layer: &NetcdfLayer) -> Result<StoredRaster<NetcdfSrc>> {
         let variable_path = &layer.variable;
         let location = match file {
             NetcdfFile::Path(path) => path.display().to_string(),
@@ -307,7 +314,7 @@ impl GridArraySrc<NetcdfBlocks> {
             layer.select, layer.value_kind, layer.datetime
         );
         let target_path = variable_path.clone();
-        Ok(GridArraySrc::new(
+        Ok(GridArraySrc::stored(
             GridArray {
                 label,
                 blocks: NetcdfBlocks {
@@ -405,23 +412,19 @@ pub(crate) fn regular_grid(
 ) -> core::result::Result<StoredGrid, String> {
     let (first_column_x, column_step) = regular_axis(x_name, x_values)?;
     let (first_row_y, row_step) = regular_axis(y_name, y_values)?;
-    let cell_size = column_step.abs();
+    let (cell_width, row_height) = (column_step.abs(), row_step.abs());
     let longest_side = x_values.len().max(y_values.len()) as f64;
-    if (cell_size - row_step.abs()).abs() * longest_side > CELL_TOLERANCE * cell_size {
-        return Err(format!(
-            "cells are {cell_size} by {}, the engine takes square cells",
-            row_step.abs()
-        ));
-    }
+    let square = (cell_width - row_height).abs() * longest_side <= CELL_TOLERANCE * cell_width;
     Ok(StoredGrid {
         columns: x_values.len(),
         rows: y_values.len(),
-        cell_size,
+        cell_width,
+        cell_height: if square { cell_width } else { row_height },
         first_column_x,
         first_row_y,
         columns_run_west: column_step < 0.0,
         rows_run_north: row_step > 0.0,
-        x_is_longitude,
+        longitude_turn: x_is_longitude.then_some(FULL_TURN_DEGREES),
     })
 }
 

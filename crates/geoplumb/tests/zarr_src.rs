@@ -734,3 +734,60 @@ async fn a_v2_grid_mapping_crs_wkt_with_an_authority_gives_its_code() {
 }
 
 const UTM_32N_WKT: &str = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","32632"]]"#;
+
+#[tokio::test]
+async fn cells_wider_than_high_read_on_a_square_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = filesystem_store(dir.path());
+    v3_coordinate(
+        &store,
+        "lat",
+        (0..8).map(|row| 50.0 - f64::from(row)).collect(),
+        json!({"units": "degrees_north"}),
+    );
+    v3_coordinate(
+        &store,
+        "lon",
+        (0..4)
+            .map(|column| 10.0 + 2.0 * f64::from(column))
+            .collect(),
+        json!({"units": "degrees_east"}),
+    );
+    let array = ArrayBuilder::new(vec![8, 4], vec![3, 3], data_type::float32(), f32::NAN)
+        .dimension_names(Some(["lat", "lon"]))
+        .build(store, "/t")
+        .unwrap();
+    array.store_metadata().unwrap();
+    let values: Vec<f32> = (0..32).map(|cell| cell as f32).collect();
+    array.store_array_subset(&[0..8, 0..4], values).unwrap();
+
+    let stored = ZarrSrc::open_cells(
+        &ZarrStore::Path(dir.path().to_path_buf()),
+        &ZarrLayer {
+            value_kind: ValueKind::Categorical,
+            ..layer("t")
+        },
+    )
+    .unwrap();
+    assert_eq!(stored.geotransform, [9.0, 2.0, 0.0, 50.5, 0.0, -1.0]);
+    let source = stored.on_square_grid().unwrap();
+    let resolution = source.grid().base_resolution;
+    // 8 by 8 degrees over 4 by 8 cells
+    assert!((resolution - 128f64.sqrt() / 80f64.sqrt()).abs() < 1e-12);
+    let extent = source.extent().unwrap();
+    let request = WindowReq {
+        bbox: extent,
+        resolution,
+        time: None,
+    };
+    let chunk = source.read(&request).await.unwrap().into_raster().unwrap();
+    let band = chunk.bands.bands()[0].to_raster();
+    let (columns, rows) = (band.width(), band.height());
+    assert_eq!((columns, rows), (6, 6));
+    for (index, value) in band.data().iter().enumerate() {
+        let lon = extent.min_x + ((index % columns) as f64 + 0.5) * resolution;
+        let lat = extent.max_y - ((index / columns) as f64 + 0.5) * resolution;
+        let (column, row) = (((lon - 9.0) / 2.0) as usize, (50.5 - lat) as usize);
+        assert_eq!(*value, (row * 4 + column) as f64, "({lon}, {lat})");
+    }
+}

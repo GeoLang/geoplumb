@@ -1583,3 +1583,143 @@ fn geoplumb_convert_copies_each_geodatabase_layer_into_a_geopackage() {
     );
     assert_eq!(feature_tables(&output).unwrap(), ["parcels", "roads"]);
 }
+
+fn write_wide_cells(dir: &Path) -> String {
+    let (columns, rows) = (40, 60);
+    let values = (0..columns * rows).map(|cell| cell as f64).collect();
+    let raster = Raster::from_vec(columns, rows, values, 1.0, f64::NAN).unwrap();
+    let params = CogParams {
+        overview_levels: 0,
+        geo_keys: GeoKeyDirectory::geographic(4326),
+        origin_x: 7.0,
+        origin_y: 61.0,
+        pixel_width: 0.002,
+        pixel_height: 0.001,
+        ..CogParams::default()
+    };
+    let path = dir.join("wide.tif");
+    let mut file = std::fs::File::create(&path).unwrap();
+    write_cog(&raster, &params, &mut file).unwrap();
+    let path = path.display().to_string().replace('\\', "/");
+    let layers = dir.join("wide.toml");
+    std::fs::write(
+        &layers,
+        format!("[[layer]]\nname = \"wide\"\nsource = {{ kind = \"cog\", path = \"{path}\" }}\n"),
+    )
+    .unwrap();
+    layers.display().to_string()
+}
+
+fn run_wide_cells(layers: &str, out: &Path, options: &[&str]) -> CogReader<std::fs::File> {
+    let mut arguments = vec!["run", layers, "wide", "-o", out.to_str().unwrap()];
+    arguments.extend(options);
+    let output = geoplumb(&arguments);
+    assert!(output.status.success(), "{}", stderr(&output));
+    CogReader::open(std::fs::File::open(out).unwrap()).unwrap()
+}
+
+#[test]
+fn geoplumb_run_copies_cells_wider_than_high_without_resampling() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = write_wide_cells(dir.path());
+    let out = dir.path().join("out.tif");
+    let cell = |column: usize, row: usize| (row * 40 + column) as f64;
+    struct Copy {
+        options: &'static [&'static str],
+        origin: (f64, f64),
+        size: (usize, usize),
+        first_cell: (usize, usize),
+    }
+    let part = |options| Copy {
+        options,
+        origin: (7.02, 60.98),
+        size: (5, 30),
+        first_cell: (10, 20),
+    };
+    let copies = [
+        Copy {
+            options: &[],
+            origin: (7.0, 61.0),
+            size: (40, 60),
+            first_cell: (0, 0),
+        },
+        part(&["--srcwin", "10,20,5,30"]),
+        part(&["--bbox", "7.0201,60.9501,7.0299,60.9799"]),
+    ];
+    for Copy {
+        options,
+        origin,
+        size,
+        first_cell,
+    } in copies
+    {
+        let reader = run_wide_cells(&layers, &out, options);
+        let meta = reader.meta().unwrap();
+        for (got, want) in [
+            (meta.origin_x, origin.0),
+            (meta.origin_y, origin.1),
+            (meta.pixel_width, 0.002),
+            (meta.pixel_height, 0.001),
+        ] {
+            assert!((got - want).abs() < 1e-12, "{options:?}: {got}, {want}");
+        }
+        let base = &reader.levels()[0];
+        assert_eq!((base.width, base.height), size, "{options:?}");
+        let read = reader.read_window(0, 0, 0, size.0, size.1).unwrap();
+        for (index, value) in read.data().iter().enumerate() {
+            let (column, row) = (index % size.0, index / size.0);
+            assert_eq!(*value, cell(first_cell.0 + column, first_cell.1 + row));
+        }
+    }
+
+    let halved = run_wide_cells(
+        &layers,
+        &out,
+        &["--outsize", "50%,50%", "--resampling", "average"],
+    );
+    let meta = halved.meta().unwrap();
+    assert!((meta.pixel_width - 0.004).abs() < 1e-12 && (meta.pixel_height - 0.002).abs() < 1e-12);
+    let read = halved.read_window(0, 0, 0, 20, 30).unwrap();
+    for (index, value) in read.data().iter().enumerate() {
+        // four cells average to the corner they share
+        let (column, row) = (2 * (index % 20), 2 * (index / 20));
+        assert_eq!(
+            *value,
+            (cell(column, row) + cell(column + 1, row + 1)) / 2.0
+        );
+    }
+}
+
+#[test]
+fn geoplumb_run_refuses_a_geotiff_of_rotated_cells_and_writes_them_to_a_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = write_wide_cells(dir.path());
+    let rotated = "7, 0.002, -0.0001, 61, -0.0002, -0.001";
+    std::fs::write(
+        dir.path().join("wide.tif.aux.xml"),
+        format!("<PAMDataset><GeoTransform>{rotated}</GeoTransform></PAMDataset>"),
+    )
+    .unwrap();
+    let tif = dir.path().join("out.tif");
+    let refused = geoplumb(&["run", &layers, "wide", "-o", tif.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("rotated"), "{}", stderr(&refused));
+    assert!(!tif.exists());
+
+    let png = dir.path().join("out.png");
+    let written = geoplumb(&[
+        "run",
+        &layers,
+        "wide",
+        "--dtype",
+        "u16",
+        "-o",
+        png.to_str().unwrap(),
+    ]);
+    assert!(written.status.success(), "{}", stderr(&written));
+    let aux = std::fs::read_to_string(dir.path().join("out.png.aux.xml")).unwrap();
+    assert!(
+        aux.contains(&format!("<GeoTransform>{rotated}</GeoTransform>")),
+        "{aux}"
+    );
+}

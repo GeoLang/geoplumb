@@ -418,3 +418,45 @@ fn projected_grids_sit_where_gdal_places_them() {
         assert_eq!(grid.base_resolution, 3000.0);
     }
 }
+
+#[tokio::test]
+async fn a_gaussian_grid_spaces_its_rows_evenly_from_the_first_to_the_last() {
+    let mut grid = grid_section(&Grid {
+        template: 40,
+        first_lat: 3 * MICRODEGREES,
+        first_lon: 358 * MICRODEGREES,
+        scanning_mode: 0,
+    });
+    // a section starts with five bytes of length and number, and the last point follows the first point and flags
+    grid[5 + 50..5 + 54].copy_from_slice(&sign_magnitude_32(MICRODEGREES));
+    grid[5 + 54..5 + 58].copy_from_slice(&(4 * MICRODEGREES as u32).to_be_bytes());
+    let packing = Packing {
+        template: 0,
+        packed_count: POINTS,
+        reference: 0.0,
+        binary_scale: 0,
+        decimal_scale: 0,
+        bits: 8,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gaussian.grib2");
+    let values: Vec<u64> = (0..POINTS as u64).collect();
+    let bytes = message(&[
+        grid,
+        section(4, &[0u8; 29]),
+        packing_section(&packing),
+        section(6, &[255]),
+        section(7, &pack(&values, 8)),
+    ]);
+    std::fs::write(&path, bytes).unwrap();
+
+    let stored = RasterSrc::from_grib_cells(&path, 1, ValueKind::Categorical).unwrap();
+    // columns from 358 to 4 degrees east over the meridian are 2 degrees apart, rows from 3 to 1 north 1 degree
+    assert_eq!(stored.geotransform, [-3.0, 2.0, 0.0, 3.5, 0.0, -1.0]);
+    assert_values(
+        &read_all(&stored.cells).await,
+        &values.iter().map(|&value| value as f64).collect::<Vec<_>>(),
+    );
+    let source = stored.on_square_grid().unwrap();
+    assert!((source.grid().base_resolution - 73f64.sqrt() / 5.0).abs() < 1e-12);
+}

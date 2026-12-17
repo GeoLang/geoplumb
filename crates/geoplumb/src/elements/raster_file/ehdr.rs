@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use terrano_core::SampleFormat;
 
 use super::{
-    RasterFile, arc_info_crs, cell_count, decoded_sample, leading_integer, number, prj_crs,
-    square_cell_size, typed_band,
+    DecodedFile, arc_info_crs, cell_count, cell_sides, decoded_sample, leading_integer, number,
+    prj_crs, typed_band,
 };
 use crate::caps::Crs;
+use crate::elements::square_grid::served_grid;
 
 fn header_lines(text: &str) -> impl Iterator<Item = Vec<&str>> {
     // gdal's EHdr driver reads at most 50 lines and stops at one longer than 1000 bytes
@@ -181,13 +182,7 @@ fn positive(key: &str, value: Option<i64>) -> Result<usize, String> {
         .ok_or_else(|| format!("{key} {value} is not a positive count"))
 }
 
-struct Grid {
-    origin_x: f64,
-    origin_y: f64,
-    cell_size: f64,
-}
-
-fn grid(header: &Header, rows: usize) -> Result<Grid, String> {
+fn geotransform(header: &Header, rows: usize) -> Result<[f64; 6], String> {
     let upper_left_y = match (header.lower_left_y, header.centered) {
         (None, _) => header.upper_left_y,
         (Some(lower_left_y), true) => lower_left_y + (rows - 1) as f64 * header.cell_height,
@@ -201,19 +196,22 @@ fn grid(header: &Header, rows: usize) -> Result<Grid, String> {
     if !given {
         return Err("the header gives no grid, and world files are not read".into());
     }
-    let cell_size = square_cell_size(header.cell_width, header.cell_height)?;
+    let (cell_width, cell_height) = cell_sides(header.cell_width, header.cell_height)?;
     let half_cell = match header.centered {
         true => 0.5,
         false => 0.0,
     };
-    Ok(Grid {
-        origin_x: header.upper_left_x - header.cell_width * half_cell,
-        origin_y: upper_left_y + header.cell_height * half_cell,
-        cell_size,
-    })
+    Ok([
+        header.upper_left_x - header.cell_width * half_cell,
+        cell_width,
+        0.0,
+        upper_left_y + header.cell_height * half_cell,
+        0.0,
+        -cell_height,
+    ])
 }
 
-pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFile, String> {
     let extension = path.extension().and_then(|extension| extension.to_str());
     if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("hdr")) {
         return Err("this is an ESRI header, open the data file beside it".into());
@@ -236,7 +234,8 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
         (columns, rows, band_count),
         extension_is_flt,
     )?;
-    let grid = grid(&header, rows)?;
+    let geotransform = geotransform(&header, rows)?;
+    let cell_size = served_grid(geotransform).pixel_size;
     let crs = match (configured_crs, prj_crs(path)?) {
         (Some(crs), _) => Some(crs),
         (None, Some(crs)) => Some(crs),
@@ -272,21 +271,13 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
                     decoded_sample(&data[at..at + size], format, !header.little_endian)
                 })
                 .collect();
-            typed_band(
-                format,
-                header.nodata,
-                (columns, rows),
-                grid.cell_size,
-                values,
-            )
+            typed_band(format, header.nodata, (columns, rows), cell_size, values)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(RasterFile {
+    Ok(DecodedFile {
         nodata: vec![header.nodata; bands.len()],
         bands,
-        origin_x: grid.origin_x,
-        origin_y: grid.origin_y,
-        cell_size: grid.cell_size,
+        geotransform,
         crs,
     })
 }

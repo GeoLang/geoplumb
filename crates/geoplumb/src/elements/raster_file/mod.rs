@@ -15,6 +15,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::cog::LevelSampling;
 use crate::elements::file_stamp;
+use crate::elements::square_grid::{StoredRaster, served_grid};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, GridSpec, WindowReq};
 
@@ -94,6 +95,16 @@ impl RasterFile {
         format: RasterFileFormat,
         configured_crs: Option<Crs>,
     ) -> Result<RasterFile> {
+        RasterFile::read_cells(path, format, configured_crs)?
+            .square_cells()
+            .map_err(|e| Error::Source(format!("{}: {e}", path.display())))
+    }
+
+    pub fn read_cells(
+        path: &Path,
+        format: RasterFileFormat,
+        configured_crs: Option<Crs>,
+    ) -> Result<StoredRaster<RasterFile>> {
         let read = match format {
             RasterFileFormat::Aaigrid => aaigrid::read(path, configured_crs),
             RasterFileFormat::Xyz => xyz::read(path, configured_crs),
@@ -102,7 +113,8 @@ impl RasterFile {
             RasterFileFormat::Srtmhgt => srtmhgt::read(path, configured_crs),
             RasterFileFormat::Ehdr => ehdr::read(path, configured_crs),
         };
-        read.map_err(|detail| Error::Source(format!("{}: {detail}", path.display())))
+        read.map(DecodedFile::into_stored_raster)
+            .map_err(|detail| Error::Source(format!("{}: {detail}", path.display())))
     }
 
     pub fn width(&self) -> usize {
@@ -148,13 +160,38 @@ impl RasterFile {
     }
 }
 
-fn square_cell_size(width: f64, height: f64) -> core::result::Result<f64, String> {
-    if width <= 0.0 || (width - height).abs() > SQUARE_CELL_TOLERANCE * width {
-        return Err(format!(
-            "cells are {width} by {height}, the engine takes square cells"
-        ));
+fn cell_sides(width: f64, height: f64) -> core::result::Result<(f64, f64), String> {
+    if !(width > 0.0 && height > 0.0) {
+        return Err(format!("cells of {width} by {height} have no area"));
     }
-    Ok(width)
+    match (width - height).abs() <= SQUARE_CELL_TOLERANCE * width {
+        true => Ok((width, width)),
+        false => Ok((width, height)),
+    }
+}
+
+struct DecodedFile {
+    bands: Vec<TypedBand>,
+    nodata: Vec<Option<f64>>,
+    geotransform: [f64; 6],
+    crs: Option<Crs>,
+}
+
+impl DecodedFile {
+    fn into_stored_raster(self) -> StoredRaster<RasterFile> {
+        let grid = served_grid(self.geotransform);
+        StoredRaster {
+            cells: RasterFile {
+                bands: self.bands,
+                nodata: self.nodata,
+                origin_x: grid.origin_x,
+                origin_y: grid.origin_y,
+                cell_size: grid.pixel_size,
+                crs: self.crs,
+            },
+            geotransform: self.geotransform,
+        }
+    }
 }
 
 fn cell_count(width: usize, height: usize) -> core::result::Result<usize, String> {
@@ -317,10 +354,22 @@ impl RasterFileSrc {
         crs: Option<Crs>,
         value_kinds: impl Into<BandKinds>,
     ) -> Result<RasterFileSrc> {
+        RasterFileSrc::open_cells(path, format, crs, value_kinds)?.square_cells()
+    }
+
+    pub fn open_cells(
+        path: &Path,
+        format: RasterFileFormat,
+        crs: Option<Crs>,
+        value_kinds: impl Into<BandKinds>,
+    ) -> Result<StoredRaster<RasterFileSrc>> {
         let value_kinds = value_kinds.into();
         let named = |detail: String| Error::Source(format!("{}: {detail}", path.display()));
         let stamp = file_stamp(path);
-        let file = RasterFile::read(path, format, crs)?;
+        let StoredRaster {
+            cells: file,
+            geotransform,
+        } = RasterFile::read_cells(path, format, crs)?;
         let band_count = u16::try_from(file.bands.len()).map_err(|_| {
             named(format!(
                 "{} bands is more than a chunk carries",
@@ -342,12 +391,15 @@ impl RasterFileSrc {
         let identity = format!(
             "RasterFileSrc path={path:?} format={format:?} crs={crs:?} value_kinds={value_kinds:?} {stamp}"
         );
-        Ok(RasterFileSrc {
-            file: Arc::new(file),
-            band_count,
-            crs,
-            value_kinds,
-            identity,
+        Ok(StoredRaster {
+            cells: RasterFileSrc {
+                file: Arc::new(file),
+                band_count,
+                crs,
+                value_kinds,
+                identity,
+            },
+            geotransform,
         })
     }
 }

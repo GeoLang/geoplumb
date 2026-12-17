@@ -28,7 +28,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::{CogRead, band_count, cog_dtype, pixel_grid, read_chunk};
+use crate::elements::cog::{CogGrid, CogRead, band_count, cog_dtype, pixel_grid, read_chunk};
 use crate::elements::mask::mask_by_quality;
 use crate::elements::remote::RemoteRange;
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
@@ -1059,7 +1059,7 @@ impl Inner {
             None => read_chunk(
                 reader,
                 req,
-                (meta.origin_x, meta.origin_y),
+                CogGrid::in_crs_units(meta.origin_x, meta.origin_y),
                 self.crs.clone(),
                 &value_kinds,
                 CogRead::Typed(None),
@@ -1146,7 +1146,7 @@ fn read_resampled(
     let chunk = read_chunk(
         reader,
         &req.with_window(region, resolution),
-        (origin_x, origin_y),
+        CogGrid::in_crs_units(origin_x, origin_y),
         crs,
         value_kinds,
         CogRead::Typed(None),
@@ -1196,7 +1196,7 @@ fn read_warped(
     let chunk = read_chunk(
         reader,
         &source,
-        (origin_x, origin_y),
+        CogGrid::in_crs_units(origin_x, origin_y),
         reprojection.crs.clone(),
         value_kinds,
         CogRead::Typed(None),

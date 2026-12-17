@@ -625,7 +625,7 @@ fn transform_from_wgs84(
     Ok((!moves_none).then_some(transform))
 }
 
-fn apply_geotransform(geotransform: &[f64; 6], x: f64, y: f64) -> (f64, f64) {
+pub(crate) fn apply_geotransform(geotransform: &[f64; 6], x: f64, y: f64) -> (f64, f64) {
     (
         geotransform[0] + x * geotransform[1] + y * geotransform[2],
         geotransform[3] + x * geotransform[4] + y * geotransform[5],
@@ -1930,7 +1930,7 @@ fn polynomial(terms: &[f64; 20], coefficients: &[f64; 20]) -> f64 {
     even + odd
 }
 
-fn inverted_geotransform(geotransform: &[f64; 6]) -> Option<[f64; 6]> {
+pub(crate) fn inverted_geotransform(geotransform: &[f64; 6]) -> Option<[f64; 6]> {
     let [
         x_origin,
         x_per_column,

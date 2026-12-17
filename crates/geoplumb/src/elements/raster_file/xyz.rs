@@ -2,8 +2,9 @@ use std::path::Path;
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, cell_count, reserved_values, square_cell_size, typed_band};
+use super::{DecodedFile, cell_count, cell_sides, reserved_values, typed_band};
 use crate::caps::Crs;
+use crate::elements::square_grid::served_grid;
 
 // gdal's XYZ driver allows a coordinate this many steps off the grid
 const RELATIVE_ERROR: f64 = 1e-3;
@@ -238,7 +239,7 @@ fn widening_rank(z: f64) -> usize {
     }
 }
 
-pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFile, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let points = points(&text)?;
     if points.is_empty() {
@@ -250,7 +251,7 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
     let y: Vec<f64> = points.iter().map(|point| point.y).collect();
     let columns = axis("x", &x)?;
     let rows = axis("y", &y)?;
-    let cell_size = square_cell_size(columns.step, rows.step)?;
+    let (cell_width, cell_height) = cell_sides(columns.step, rows.step)?;
     let cells = cell_count(columns.count, rows.count)?;
     let complete = points.len() == cells;
     if column_organized && !complete {
@@ -298,18 +299,24 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
             _ => point.z,
         };
     }
-    Ok(RasterFile {
+    let geotransform = [
+        columns.first - cell_width / 2.0,
+        cell_width,
+        0.0,
+        north + cell_height / 2.0,
+        0.0,
+        -cell_height,
+    ];
+    Ok(DecodedFile {
         bands: vec![typed_band(
             format,
             nodata,
             (columns.count, rows.count),
-            cell_size,
+            served_grid(geotransform).pixel_size,
             values,
         )?],
         nodata: vec![nodata],
-        origin_x: columns.first - cell_size / 2.0,
-        origin_y: north + cell_size / 2.0,
-        cell_size,
+        geotransform,
         crs: configured_crs,
     })
 }

@@ -86,6 +86,30 @@ pub(crate) fn projected_window(bbox: &Bbox, image: &SourceImage) -> PixelWindow 
     }
 }
 
+pub(crate) fn bbox_in_cells(bbox: &Bbox, cell_geotransform: &[f64; 6]) -> Result<Bbox, String> {
+    let [
+        west,
+        cell_width,
+        row_rotation,
+        first_row_y,
+        column_rotation,
+        row_step,
+    ] = *cell_geotransform;
+    if row_rotation != 0.0 || column_rotation != 0.0 {
+        return Err(
+            "the layer's cells are rotated, and --bbox cuts an unrotated grid, as gdal_translate's -projwin does".into(),
+        );
+    }
+    let columns = [bbox.min_x, bbox.max_x].map(|x| (x - west) / cell_width);
+    let rows = [bbox.min_y, bbox.max_y].map(|y| (y - first_row_y) / row_step);
+    Ok(Bbox::new(
+        columns[0].min(columns[1]),
+        -rows[0].max(rows[1]),
+        columns[0].max(columns[1]),
+        -rows[0].min(rows[1]),
+    ))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum OutputSide {
     Pixels(usize),

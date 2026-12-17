@@ -37,8 +37,33 @@ struct ConfiguredReprojection {
     from: Crs,
     data_bounds: Option<Bbox>,
     kind: ReprojectedKind,
-    forward: projicio_core::Transform,
-    inverse: projicio_core::Transform,
+    forward: CrsTransform,
+    inverse: CrsTransform,
+}
+
+pub(crate) trait PointTransform: Sync {
+    fn convert(&self, point: Coord3d) -> std::result::Result<Coord3d, projicio_core::Error>;
+}
+
+impl PointTransform for projicio_core::Transform {
+    fn convert(&self, point: Coord3d) -> std::result::Result<Coord3d, projicio_core::Error> {
+        projicio_core::Transform::convert(self, point)
+    }
+}
+
+enum CrsTransform {
+    // projicio checks latitudes even between equal crs, and stored cells count past 90
+    SameCrs,
+    Projected(Box<projicio_core::Transform>),
+}
+
+impl PointTransform for CrsTransform {
+    fn convert(&self, point: Coord3d) -> std::result::Result<Coord3d, projicio_core::Error> {
+        match self {
+            CrsTransform::SameCrs => Ok(point),
+            CrsTransform::Projected(transform) => transform.convert(point),
+        }
+    }
 }
 
 enum ReprojectedKind {
@@ -188,7 +213,7 @@ struct TransformedSamples {
     failed: usize,
 }
 
-fn transformed_samples(t: &projicio_core::Transform, points: &[Coord3d]) -> TransformedSamples {
+fn transformed_samples(t: &impl PointTransform, points: &[Coord3d]) -> TransformedSamples {
     let mut envelope = Bbox::new(
         f64::INFINITY,
         f64::INFINITY,
@@ -211,7 +236,7 @@ fn transformed_samples(t: &projicio_core::Transform, points: &[Coord3d]) -> Tran
     }
 }
 
-fn envelope(t: &projicio_core::Transform, b: &Bbox, edge_inset: f64) -> Result<Bbox> {
+fn envelope(t: &impl PointTransform, b: &Bbox, edge_inset: f64) -> Result<Bbox> {
     // adapted from gdal 3.12's GDALWarpOperation::ComputeSourceWindow, without its special points and retries
     let edges = transformed_samples(t, &edge_samples(b));
     if edges.failed == 0 {
@@ -230,7 +255,7 @@ fn envelope(t: &projicio_core::Transform, b: &Bbox, edge_inset: f64) -> Result<B
 
 /// ground distance a `step` at (x, y) maps to under `t`, the local scale
 /// factor that rescales a resolution across the projection
-pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f64) -> Result<f64> {
+pub(crate) fn local_scale(t: &impl PointTransform, x: f64, y: f64, step: f64) -> Result<f64> {
     let convert = |x: f64| {
         t.convert(Coord3d::new(x, y, 0.0)).map_err(|e| {
             Error::Projection(format!("the scale of a {step} step at ({x}, {y}): {e}"))
@@ -245,7 +270,7 @@ pub(crate) fn local_scale(t: &projicio_core::Transform, x: f64, y: f64, step: f6
 /// inverse-projected envelope widened by `margin_cells` for the kernel, and
 /// the source resolution the local scale factor asks for
 pub(crate) fn inverse_window(
-    inverse: &projicio_core::Transform,
+    inverse: &impl PointTransform,
     bbox: &Bbox,
     resolution: f64,
     margin_cells: f64,
@@ -263,7 +288,7 @@ pub(crate) fn inverse_window(
 pub(crate) fn warp_to_grid(
     input: &RasterChunk,
     out: &WindowReq,
-    inverse: &projicio_core::Transform,
+    inverse: &impl PointTransform,
     to: &Crs,
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
@@ -310,7 +335,7 @@ pub(crate) fn warp_to_grid(
 fn warp_by_method(
     input: &RasterChunk,
     out: &WindowReq,
-    inverse: &projicio_core::Transform,
+    inverse: &impl PointTransform,
     to: &Crs,
     resampling: GridResampling,
 ) -> Result<RasterChunk> {
@@ -402,7 +427,11 @@ impl Transform for Reproject {
             }
         };
         let mk = |a: &Crs, b: &Crs| {
+            if a == b {
+                return Ok(CrsTransform::SameCrs);
+            }
             projicio_core::Transform::new(&a.transform_input(), &b.transform_input())
+                .map(|transform| CrsTransform::Projected(Box::new(transform)))
                 .map_err(|e| Error::Projection(e.to_string()))
         };
         self.configured = Some(ConfiguredReprojection {
@@ -547,11 +576,7 @@ impl Transform for Reproject {
     }
 }
 
-fn output_origin(
-    forward: &projicio_core::Transform,
-    to: &Crs,
-    input: &GridSpec,
-) -> Result<(f64, f64)> {
+fn output_origin(forward: &impl PointTransform, to: &Crs, input: &GridSpec) -> Result<(f64, f64)> {
     if let Some(origin) = canonical_origin(to) {
         return Ok(origin);
     }
@@ -567,7 +592,7 @@ fn output_origin(
 }
 
 fn probed_vector_grid(
-    forward: &projicio_core::Transform,
+    forward: &impl PointTransform,
     to: &Crs,
     input: &GridSpec,
 ) -> Result<GridSpec> {
@@ -595,8 +620,8 @@ pub(crate) trait ImagePixelTransform {
 }
 
 struct ReprojectedInputPixels<'a> {
-    forward: &'a projicio_core::Transform,
-    inverse: &'a projicio_core::Transform,
+    forward: &'a CrsTransform,
+    inverse: &'a CrsTransform,
     min_x: f64,
     max_y: f64,
     resolution: f64,
@@ -623,7 +648,7 @@ impl ImagePixelTransform for ReprojectedInputPixels<'_> {
 // gdal's GDALSuggestedWarpOutput2 retries a sign change or a failed point between two samples this many times
 const BOUNDARY_SEARCH_STEPS: usize = 16;
 
-pub(crate) fn converted(t: &projicio_core::Transform, point: Coord3d) -> Option<(f64, f64)> {
+pub(crate) fn converted(t: &impl PointTransform, point: Coord3d) -> Option<(f64, f64)> {
     t.convert(point).ok().map(|point| (point.x, point.y))
 }
 
@@ -750,7 +775,7 @@ fn is_greenwich_mercator_1sp(crs: &iso19111::Crs) -> bool {
 }
 
 fn resolution_over_target_extent(
-    inverse: &projicio_core::Transform,
+    inverse: &impl PointTransform,
     target: &Bbox,
     source_pixel: f64,
 ) -> Option<f64> {
@@ -815,7 +840,7 @@ fn resolution_over_target_extent(
 fn mercator_clamped_extent(
     from: &Crs,
     to: &Crs,
-    forward: &projicio_core::Transform,
+    forward: &impl PointTransform,
     extent: &Bbox,
 ) -> Result<Option<Bbox>> {
     // adapted from gdalwarp's clamp of a geographic source to the latitudes where mercator northings stay finite
@@ -994,7 +1019,7 @@ pub(crate) fn suggested_warp_output(
 fn project_features(
     input: &VectorChunk,
     out: &WindowReq,
-    forward: &projicio_core::Transform,
+    forward: &impl PointTransform,
     latitude_band: Option<LatitudeBand>,
     to: &Crs,
 ) -> Result<VectorChunk> {
@@ -1033,8 +1058,10 @@ fn project_features(
         collect_coords(geometry, &mut coords);
     }
     // vertices only, no densification, the same trade geodukt's reproject makes
-    let projected = forward
-        .convert_batch(&coords)
+    let projected = coords
+        .into_iter()
+        .map(|point| forward.convert(point))
+        .collect::<std::result::Result<Vec<Coord3d>, _>>()
         .map_err(|e| Error::Projection(e.to_string()))?;
     let mut src = projected
         .into_iter()

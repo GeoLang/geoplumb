@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use terrano_core::{CogReader, RangeRead};
 
 use crate::caps::Crs;
-use crate::elements::vrt::{SquarePixelGrid, geotransform_numbers, number, square_pixel_grid};
+use crate::elements::vrt::{geotransform_numbers, number};
 use crate::elements::xml::parse_xml;
 
 pub(crate) fn sidecar_path(path: &Path, extension: &str) -> PathBuf {
@@ -14,23 +14,16 @@ pub(crate) fn sidecar_path(path: &Path, extension: &str) -> PathBuf {
 
 pub struct PamDataset {
     pub crs: Option<Crs>,
-    pub(crate) grid: Option<SquarePixelGrid>,
+    pub(crate) geotransform: Option<[f64; 6]>,
     pub nodata: Vec<Option<f64>>,
 }
 
 impl PamDataset {
     pub fn georeference<R: RangeRead>(&self, reader: CogReader<R>) -> CogReader<R> {
         // gdal GTiff GEOREF_SOURCES lists PAM before INTERNAL by default
-        match &self.grid {
+        match self.geotransform {
             None => reader,
-            Some(grid) => reader.with_geotransform([
-                grid.origin_x,
-                grid.pixel_size,
-                0.0,
-                grid.origin_y,
-                0.0,
-                -grid.pixel_size,
-            ]),
+            Some(geotransform) => reader.with_geotransform(geotransform),
         }
     }
 }
@@ -42,7 +35,7 @@ pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, St
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(PamDataset {
                 crs: None,
-                grid: None,
+                geotransform: None,
                 nodata: vec![None; bands],
             });
         }
@@ -58,9 +51,9 @@ pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, St
         .map(|srs| Crs::parse(&srs.text))
         .transpose()
         .map_err(|e| in_pam(e.to_string()))?;
-    let grid = root
+    let geotransform = root
         .child("GeoTransform")
-        .map(|geotransform| geotransform_numbers(&geotransform.text).and_then(square_pixel_grid))
+        .map(|geotransform| geotransform_numbers(&geotransform.text))
         .transpose()
         .map_err(in_pam)?;
     let mut nodata = vec![None; bands];
@@ -76,5 +69,9 @@ pub fn read_pam(path: &Path, bands: usize) -> std::result::Result<PamDataset, St
             .transpose()
             .map_err(in_pam)?;
     }
-    Ok(PamDataset { crs, grid, nodata })
+    Ok(PamDataset {
+        crs,
+        geotransform,
+        nodata,
+    })
 }

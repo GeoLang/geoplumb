@@ -7,7 +7,7 @@ use geoplumb::caps::ValueKind;
 use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, SceneFormat, rpc_coefficients};
 use geoplumb::encode::png_overview;
-use geoplumb::export::{TiffLayout, TiffOptions, encoded_image, write_geotiff};
+use geoplumb::export::{GeoreferencedGrid, TiffLayout, TiffOptions, encoded_image, write_geotiff};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::XyzTile;
 use geoplumb::{Caps, Crs, Engine, NodeId, Source, TimeInterval, VectorChunk, WindowReq};
@@ -15,16 +15,17 @@ use terrano_core::{Compression, Georeferencing, Predictor};
 
 use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox, refuse_vertical_part};
+use crate::info::geotransform_line;
 use crate::output::{
     OutputFormat, output_format, replace_output, temporary_output, write_vector_output,
 };
 use crate::translate::{
-    SourceImage, TranslateQuery, layer_translate, output_size, parse_outsize, parse_source_window,
-    projected_window, source_grid,
+    SourceImage, TranslateQuery, bbox_in_cells, layer_translate, output_size, parse_outsize,
+    parse_source_window, projected_window, source_grid,
 };
 use crate::{
-    DEFAULT_CACHE_BYTES, DEFAULT_GPU_CACHE_BYTES, Layer, LayerOutput, MAX_ZOOM, TileError,
-    TileFormat, build_layer_graph, encode_tile, open_cuda_graphs, parse_time,
+    DEFAULT_CACHE_BYTES, DEFAULT_GPU_CACHE_BYTES, Layer, LayerGraph, LayerOutput, MAX_ZOOM,
+    TileError, TileFormat, build_layer_graph, encode_tile, open_cuda_graphs, parse_time,
 };
 
 #[derive(Clone, Copy)]
@@ -107,6 +108,22 @@ struct LayerJob {
     engine: Engine,
     node: NodeId,
     plan: Plan,
+    cell_geotransform: Option<[f64; 6]>,
+}
+
+impl LayerJob {
+    fn output_grid(&self) -> GeoreferencedGrid {
+        match &self.cell_geotransform {
+            Some(geotransform) => GeoreferencedGrid::of_stored_cells(self.plan.grid, geotransform),
+            None => self.plan.grid.into(),
+        }
+    }
+}
+
+fn read_stored_cells(layer_graph: &mut LayerGraph) -> Option<[f64; 6]> {
+    let cells = layer_graph.graph.stored_cells(layer_graph.node)?;
+    layer_graph.node = layer_graph.graph.add_shared_source(cells.source);
+    Some(cells.geotransform)
 }
 
 async fn features(job: &LayerJob) -> Result<VectorChunk, String> {
@@ -152,12 +169,22 @@ pub struct RunQuery {
     pub translate: TranslateQuery,
 }
 
+struct LayerProbe {
+    engine: Engine,
+    node: NodeId,
+    cell_geotransform: Option<[f64; 6]>,
+}
+
 fn translate_window(
     query: &RunQuery,
-    engine: &Engine,
-    node: NodeId,
+    LayerProbe {
+        engine,
+        node,
+        cell_geotransform,
+    }: &LayerProbe,
     time: Option<TimeInterval>,
 ) -> Result<Plan, String> {
+    let node = *node;
     let (Some(extent), Caps::Raster(_)) = (engine.extent(node), engine.caps(node)) else {
         return Err(
             "without --crs and --resolution the output is the layer's own raster grid, and \
@@ -172,7 +199,14 @@ fn translate_window(
     };
     let window = match (&query.translate.srcwin, &query.bbox) {
         (Some(srcwin), _) => parse_source_window(srcwin)?,
-        (None, Some(bbox)) => projected_window(&parse_bbox(bbox)?, &image),
+        (None, Some(bbox)) => {
+            let bbox = parse_bbox(bbox)?;
+            let bbox = match cell_geotransform {
+                Some(geotransform) => bbox_in_cells(&bbox, geotransform)?,
+                None => bbox,
+            };
+            projected_window(&bbox, &image)
+        }
         (None, None) => projected_window(&extent, &image),
     };
     let outsize = query
@@ -221,19 +255,28 @@ pub async fn write_layer(
         (_, None, None) => None,
         _ => return Err("--crs and --resolution go together, and with --bbox".into()),
     };
-    let probed = warp.is_none() || query.translate.changes_values();
+    let on_own_grid = warp.is_none();
+    let probed = on_own_grid || query.translate.changes_values();
 
     // opening sources blocks: a stac layer searches its anchor bbox and a cog layer reads a file header
     let (layer_config, layer_file, cuda_graphs, probe) = tokio::task::spawn_blocking(move || {
         let cuda_graphs = open_cuda_graphs(&layer_file, DEFAULT_GPU_CACHE_BYTES)?;
         let probe = match probed {
             true => {
-                let layer_graph =
+                let mut layer_graph =
                     build_layer_graph(&layer_config, &layer_file, None, cuda_graphs.as_ref())
                         .map_err(|e| format!("layer {}: {e}", layer_config.name))?;
+                let cell_geotransform = match on_own_grid {
+                    true => read_stored_cells(&mut layer_graph),
+                    false => None,
+                };
                 let engine = Engine::new(layer_graph.graph, DEFAULT_CACHE_BYTES)
                     .map_err(|e| e.to_string())?;
-                Some((engine, layer_graph.node))
+                Some(LayerProbe {
+                    engine,
+                    node: layer_graph.node,
+                    cell_geotransform,
+                })
             }
             false => None,
         };
@@ -243,14 +286,16 @@ pub async fn write_layer(
     .map_err(|e| e.to_string())??;
 
     let (translate, own_plan) = match &probe {
-        Some((engine, node)) => {
+        Some(probe) => {
             let translate = match query.translate.changes_values() {
-                true => Some(layer_translate(&query.translate, engine, *node, time).await?),
+                true => {
+                    Some(layer_translate(&query.translate, &probe.engine, probe.node, time).await?)
+                }
                 false => None,
             };
             let own_plan = match warp {
                 Some(_) => None,
-                None => Some(translate_window(&query, engine, *node, time)?),
+                None => Some(translate_window(&query, probe, time)?),
             };
             (translate, own_plan)
         }
@@ -267,13 +312,22 @@ pub async fn write_layer(
             (None, Some(warp)) => Plan::from_query(&warp, &layer_graph.chain_crs)?,
             (None, None) => unreachable!("a run without --crs probes its layer for a plan"),
         };
+        let cell_geotransform = match on_own_grid {
+            true => read_stored_cells(&mut layer_graph),
+            false => None,
+        };
         if let Some(translate) = translate {
             layer_graph.node = layer_graph
                 .graph
                 .add_transform(layer_graph.node, Box::new(translate));
         }
         let (engine, node) = engine_onto_grid(layer_graph, &plan, DEFAULT_CACHE_BYTES)?;
-        Ok::<_, String>(LayerJob { engine, node, plan })
+        Ok::<_, String>(LayerJob {
+            engine,
+            node,
+            plan,
+            cell_geotransform,
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -294,11 +348,17 @@ pub async fn write_layer(
         (LayerKind::Raster, OutputFormat::Tiff) => {
             let options = tiff_options(&tiff_arguments)?;
             let file = temporary_output(output)?;
-            let LayerJob { engine, node, plan } = job;
-            let written =
-                write_geotiff(Arc::new(engine), node, plan.grid, plan.time, options, file)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let grid = job.output_grid();
+            let written = write_geotiff(
+                Arc::new(job.engine),
+                job.node,
+                grid,
+                job.plan.time,
+                options,
+                file,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             replace_output(output, written.tiff, written.aux_xml)
         }
         (LayerKind::Raster, OutputFormat::Image(image_format)) => {
@@ -306,7 +366,7 @@ pub async fn write_layer(
             let encoded = encoded_image(
                 &job.engine,
                 job.node,
-                job.plan.grid,
+                job.output_grid(),
                 job.plan.time,
                 image_format,
             )
@@ -533,20 +593,7 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
             "geotransform: {}, {}, 0, {}, 0, {}",
             meta.origin_x, meta.pixel_width, meta.origin_y, -meta.pixel_height
         )],
-        Georeferencing::Rotated(
-            [
-                origin_x,
-                pixel_width,
-                row_rotation,
-                origin_y,
-                column_rotation,
-                pixel_height,
-            ],
-        ) => {
-            vec![format!(
-                "geotransform: {origin_x}, {pixel_width}, {row_rotation}, {origin_y}, {column_rotation}, {pixel_height}"
-            )]
-        }
+        Georeferencing::Rotated(geotransform) => vec![geotransform_line(geotransform)],
         Georeferencing::Tiepoints(tiepoints) => vec![
             "geotransform: none".to_string(),
             format!("ground control points: {}", tiepoints.len()),

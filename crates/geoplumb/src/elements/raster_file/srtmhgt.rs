@@ -4,8 +4,9 @@ use std::path::Path;
 
 use terrano_core::SampleFormat;
 
-use super::{RasterFile, decoded_sample, square_cell_size, typed_band};
+use super::{DecodedFile, cell_sides, decoded_sample, typed_band};
 use crate::caps::Crs;
+use crate::elements::square_grid::served_grid;
 
 // gdal's SRTMHGT driver opens a tile only at one of these columns, rows and sample formats
 const TILE_LAYOUTS: [(usize, usize, SampleFormat); 6] = [
@@ -122,7 +123,7 @@ fn archive_member_bytes(path: &Path, member: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFile, String> {
+pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<DecodedFile, String> {
     let name = tile_name(path).ok_or(
         "the name is not an SRTM tile name such as N46E007.hgt, which gives the tile's corner",
     )?;
@@ -132,7 +133,18 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
     };
     let (columns, rows, format) = tile_layout(data.len() as u64)
         .ok_or_else(|| format!("{} bytes is not the size of an SRTM tile", data.len()))?;
-    let cell_size = square_cell_size(1.0 / (columns - 1) as f64, 1.0 / (rows - 1) as f64)?;
+    let (cell_width, cell_height) =
+        cell_sides(1.0 / (columns - 1) as f64, 1.0 / (rows - 1) as f64)?;
+    // srtm cell centers sit on whole degrees, so the grid reaches half a cell past the tile's edges
+    let geotransform = [
+        f64::from(name.south_west_lon) - 0.5 / (columns - 1) as f64,
+        cell_width,
+        0.0,
+        f64::from(name.south_west_lat) + 1.0 + 0.5 / (rows - 1) as f64,
+        0.0,
+        -cell_height,
+    ];
+    let cell_size = served_grid(geotransform).pixel_size;
     let nodata = (format != SampleFormat::U8).then_some(SRTM_NODATA);
     let values = data
         .chunks_exact(format.bytes() as usize)
@@ -143,13 +155,10 @@ pub(super) fn read(path: &Path, configured_crs: Option<Crs>) -> Result<RasterFil
         Some(crs) => crs,
         None => Crs::from_epsg(4326).map_err(|e| e.to_string())?,
     };
-    Ok(RasterFile {
+    Ok(DecodedFile {
         bands: vec![band],
         nodata: vec![nodata],
-        // srtm cell centers sit on whole degrees, so the grid reaches half a cell past the tile's edges
-        origin_x: f64::from(name.south_west_lon) - 0.5 / (columns - 1) as f64,
-        origin_y: f64::from(name.south_west_lat) + 1.0 + 0.5 / (rows - 1) as f64,
-        cell_size,
+        geotransform,
         crs: Some(crs),
     })
 }

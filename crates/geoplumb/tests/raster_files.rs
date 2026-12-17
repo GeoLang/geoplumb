@@ -833,3 +833,27 @@ fn hfa_refuses_object_instances_of_zero_bytes() {
     let error = hfa_read_error_within_a_minute(dictionary, root, blocks);
     assert!(error.contains("zero bytes"), "{error}");
 }
+
+#[test]
+fn files_of_cells_wider_than_high_keep_their_cells_and_geotransform() {
+    let dir = tempfile::tempdir().unwrap();
+    let aaigrid = write(
+        &dir,
+        "grid.asc",
+        "ncols 2\nnrows 3\nxllcorner 10\nyllcorner 50\ndx 2.0\ndy 0.5\n1 2\n3 4\n5 6\n",
+    );
+    let xyz = write(
+        &dir,
+        "grid.xyz",
+        "11 51.25 1\n13 51.25 2\n11 50.75 3\n13 50.75 4\n11 50.25 5\n13 50.25 6\n",
+    );
+    for (path, format) in [
+        (aaigrid, RasterFileFormat::Aaigrid),
+        (xyz, RasterFileFormat::Xyz),
+    ] {
+        let stored = RasterFile::read_cells(&path, format, None).unwrap();
+        assert_eq!(stored.geotransform, [10.0, 2.0, 0.0, 51.5, 0.0, -0.5]);
+        assert_values(&stored.cells.bands[0], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_grid(&stored.cells, (0.0, 0.0), 1.0);
+    }
+}

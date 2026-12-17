@@ -205,6 +205,14 @@ impl Crs {
         })
     }
 
+    pub(crate) fn unreferenced() -> Crs {
+        const UNREFERENCED: &str = r#"{"type":"EngineeringCRS","name":"none","datum":{"name":"none"},"coordinate_system":{"subtype":"Cartesian","axis":[{"name":"Easting","abbreviation":"E","direction":"east","unit":"metre"},{"name":"Northing","abbreviation":"N","direction":"north","unit":"metre"}]}}"#;
+        Crs {
+            definition: UNREFERENCED.into(),
+            epsg: None,
+        }
+    }
+
     pub fn from_geo_keys(keys: &GeoKeyDirectory) -> crate::error::Result<Crs> {
         if let Some(code) = keys.epsg() {
             // gdal's GTIFGetOGISDefnAsOSR reads the projected and geographic crs codes through importFromEPSG
@@ -281,6 +289,9 @@ impl Crs {
     }
 
     pub fn geo_keys(&self) -> crate::error::Result<Option<GeoKeyDirectory>> {
+        if *self == Crs::unreferenced() {
+            return Ok(Some(GeoKeyDirectory::default()));
+        }
         let Some(epsg) = self.epsg else {
             return self
                 .projicio()?

@@ -10,6 +10,7 @@ use terrano_core::{
 
 use crate::caps::{BandKinds, Caps, Crs, Dtype};
 use crate::chunk::RasterChunk;
+use crate::elements::rpc::apply_geotransform;
 use crate::encode::{jpeg_image, png_image, webp_image};
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -86,6 +87,47 @@ impl ExportGrid {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeoreferencedGrid {
+    pub grid: ExportGrid,
+    pub geotransform: [f64; 6],
+}
+
+impl From<ExportGrid> for GeoreferencedGrid {
+    fn from(grid: ExportGrid) -> GeoreferencedGrid {
+        GeoreferencedGrid {
+            grid,
+            geotransform: [
+                grid.origin_x,
+                grid.pixel_size,
+                0.0,
+                grid.origin_y,
+                0.0,
+                -grid.pixel_size,
+            ],
+        }
+    }
+}
+
+impl GeoreferencedGrid {
+    pub fn of_stored_cells(grid: ExportGrid, cell_geotransform: &[f64; 6]) -> GeoreferencedGrid {
+        let [_, x_per_column, x_per_row, _, y_per_column, y_per_row] = *cell_geotransform;
+        let (origin_x, origin_y) =
+            apply_geotransform(cell_geotransform, grid.origin_x, -grid.origin_y);
+        GeoreferencedGrid {
+            grid,
+            geotransform: [
+                origin_x,
+                x_per_column * grid.pixel_size,
+                x_per_row * grid.pixel_size,
+                origin_y,
+                y_per_column * grid.pixel_size,
+                y_per_row * grid.pixel_size,
+            ],
+        }
+    }
+}
+
 const MAX_OVERVIEW_LEVELS: f64 = 5.0;
 
 pub fn overview_levels(cols: usize, rows: usize) -> u32 {
@@ -144,11 +186,26 @@ pub struct WrittenGeotiff<W> {
 pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     engine: Arc<Engine>,
     node: NodeId,
-    grid: ExportGrid,
+    georeferenced: impl Into<GeoreferencedGrid>,
     time: Option<TimeInterval>,
     options: TiffOptions,
     mut writer: W,
 ) -> Result<WrittenGeotiff<W>> {
+    let GeoreferencedGrid { grid, geotransform } = georeferenced.into();
+    let [
+        origin_x,
+        pixel_width,
+        row_rotation,
+        origin_y,
+        column_rotation,
+        row_step,
+    ] = geotransform;
+    if row_rotation != 0.0 || column_rotation != 0.0 || pixel_width <= 0.0 || row_step >= 0.0 {
+        return Err(Error::Write(format!(
+            "the cells have the geotransform {geotransform:?}, and a geotiff is written with a \
+             ModelPixelScale, which holds no rotated, flipped or south-up cells"
+        )));
+    }
     let Caps::Raster(caps) = engine.caps(node) else {
         return Err(Error::Kind("raster"));
     };
@@ -156,7 +213,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     // gdal writes a crs with no geokeys to the .aux.xml with the geotransform, and no geokeys to the tiff
     let aux_xml = geo_keys
         .is_none()
-        .then(|| pam_dataset_xml(&grid, &caps.crs, &[]));
+        .then(|| pam_dataset_xml(&geotransform, &caps.crs, &[]));
     let bands = usize::from(caps.bands);
     let value_kinds = caps.value_kinds.clone();
     let first = caps.dtypes.band(0);
@@ -188,10 +245,10 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         tile_height: block_height as u32,
         overview_levels: levels,
         geo_keys: geo_keys.unwrap_or_default(),
-        origin_x: grid.origin_x,
-        origin_y: grid.origin_y,
-        pixel_width: grid.pixel_size,
-        pixel_height: grid.pixel_size,
+        origin_x,
+        origin_y,
+        pixel_width,
+        pixel_height: -row_step,
         compression: options.compression,
         predictor: options.predictor,
         striped: options.layout == TiffLayout::Striped,
@@ -353,10 +410,11 @@ pub struct EncodedImage {
 pub async fn encoded_image(
     engine: &Engine,
     node: NodeId,
-    grid: ExportGrid,
+    georeferenced: impl Into<GeoreferencedGrid>,
     time: Option<TimeInterval>,
     format: ImageFormat,
 ) -> Result<EncodedImage> {
+    let GeoreferencedGrid { grid, geotransform } = georeferenced.into();
     let Caps::Raster(caps) = engine.caps(node) else {
         return Err(Error::Kind("raster"));
     };
@@ -379,19 +437,19 @@ pub async fn encoded_image(
     };
     Ok(EncodedImage {
         image,
-        aux_xml: pam_dataset_xml(&grid, &caps.crs, chunk.bands.bands()),
+        aux_xml: pam_dataset_xml(&geotransform, &caps.crs, chunk.bands.bands()),
     })
 }
 
-fn pam_dataset_xml(grid: &ExportGrid, crs: &Crs, bands: &[TypedBand]) -> String {
+fn pam_dataset_xml(geotransform: &[f64; 6], crs: &Crs, bands: &[TypedBand]) -> String {
     let srs = crs
         .transform_input()
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     let mut xml = format!(
-        "<PAMDataset>\n  <SRS>{srs}</SRS>\n  <GeoTransform>{}, {}, 0, {}, 0, {}</GeoTransform>\n",
-        grid.origin_x, grid.pixel_size, grid.origin_y, -grid.pixel_size
+        "<PAMDataset>\n  <SRS>{srs}</SRS>\n  <GeoTransform>{}</GeoTransform>\n",
+        geotransform.map(|number| number.to_string()).join(", ")
     );
     for (index, band) in bands.iter().enumerate() {
         if let Some(nodata) = band.integer_nodata() {
