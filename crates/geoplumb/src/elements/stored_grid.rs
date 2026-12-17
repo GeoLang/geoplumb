@@ -12,14 +12,16 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::decimate_band;
 use crate::elements::netcdf::{TimeSteps, step_in};
 use crate::elements::square_grid::{StoredRaster, served_grid, square_pixel_grid};
 use crate::elements::{RasterSrc, file_stamp};
 use crate::error::{Error, Result};
+use crate::resample::reduce_block;
 use crate::window::{Bbox, GridSpec, WindowReq};
 
 pub(crate) const CELL_TOLERANCE: f64 = 1e-3;
+
+const MOST_CELLS_PER_READ: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StoredGrid {
@@ -357,20 +359,13 @@ impl<B: StoredBlocks> Source for GridArraySrc<B> {
 
 impl<B: StoredBlocks> GridArray<B> {
     fn read_window(&self, req: &WindowReq, step: Option<usize>) -> Result<RasterChunk> {
-        let factor = (req.resolution / self.grid.cell_width).round().max(1.0) as usize;
         let columns = (req.bbox.width() / req.resolution).round() as usize;
         let rows = (req.bbox.height() / req.resolution).round() as usize;
-        let (fine_columns, fine_rows) = (columns * factor, rows * factor);
-        let fine_cell = req.resolution / factor as f64;
-        let fine = match step {
-            None => vec![f64::NAN; fine_columns * fine_rows],
-            Some(step) => self.window_values(req, step, (fine_columns, fine_rows), fine_cell)?,
+        let values = match step {
+            None => vec![f64::NAN; columns * rows],
+            Some(step) => self.window_values(req, step, columns, rows)?,
         };
-        let band = narrowed(self.dtype, fine_columns, fine_rows, fine_cell, fine);
-        let band = match factor {
-            1 => band,
-            _ => decimate_band(&band, factor, self.value_kind, req.resolution),
-        };
+        let band = narrowed(self.dtype, columns, rows, req.resolution, values);
         Ok(RasterChunk {
             bands: RasterBands::new(vec![band])?,
             bbox: req.bbox,
@@ -383,58 +378,84 @@ impl<B: StoredBlocks> GridArray<B> {
         &self,
         req: &WindowReq,
         step: usize,
-        (fine_columns, fine_rows): (usize, usize),
-        fine_cell: f64,
+        columns: usize,
+        rows: usize,
     ) -> Result<Vec<f64>> {
-        let stored_columns: Vec<Option<usize>> = (0..fine_columns)
-            .map(|column| {
-                stored_column(
-                    &self.grid,
-                    req.bbox.min_x + (column as f64 + 0.5) * fine_cell,
-                )
-            })
-            .collect();
-        let stored_rows: Vec<Option<usize>> = (0..fine_rows)
-            .map(|row| stored_row(&self.grid, req.bbox.max_y - (row as f64 + 0.5) * fine_cell))
-            .collect();
-        let first_row = stored_rows.iter().flatten().min();
-        let last_row = stored_rows.iter().flatten().max();
+        let factor = (req.resolution / self.grid.cell_width).round().max(1.0) as usize;
+        let fine_cell = req.resolution / factor as f64;
+        let centre = |fine: usize| (fine as f64 + 0.5) * fine_cell;
+        let stored_columns = stored_under(columns, factor, |fine| {
+            stored_column(&self.grid, req.bbox.min_x + centre(fine))
+        });
+        let stored_rows = stored_under(rows, factor, |fine| {
+            stored_row(&self.grid, req.bbox.max_y - centre(fine))
+        });
         let column_runs = contiguous_runs(&stored_columns);
-        let (Some(&first_row), Some(&last_row)) = (first_row, last_row) else {
-            return Ok(vec![f64::NAN; fine_columns * fine_rows]);
-        };
-        let row_span = first_row..last_row + 1;
-        let blocks = column_runs
+        let columns_read: usize = column_runs.iter().map(Range::len).sum();
+        let column_slots: Vec<Vec<(usize, usize)>> = stored_columns
             .iter()
-            .map(|run| self.read_block(step, &row_span, run))
-            .collect::<Result<Vec<Vec<f64>>>>()?;
-        let column_slots: Vec<Option<(usize, usize)>> = stored_columns
-            .iter()
-            .map(|column| {
-                column.map(|column| {
-                    let run = column_runs
-                        .iter()
-                        .position(|run| run.contains(&column))
-                        .expect("every stored column is in a run");
-                    (run, column - column_runs[run].start)
-                })
+            .map(|under| {
+                under
+                    .iter()
+                    .map(|column| {
+                        let run = column_runs
+                            .iter()
+                            .position(|run| run.contains(column))
+                            .expect("every stored column is in a run");
+                        (run, column - column_runs[run].start)
+                    })
+                    .collect()
             })
             .collect();
-        let mut values = Vec::with_capacity(fine_columns * fine_rows);
-        for row in &stored_rows {
-            for slot in &column_slots {
-                let value = match (row, slot) {
-                    (Some(row), Some((run, offset))) => {
-                        let width = column_runs[*run].len();
-                        self.packing
-                            .unpack(blocks[*run][(row - row_span.start) * width + offset])
+
+        let mut values = Vec::with_capacity(columns * rows);
+        let mut under_pixel = Vec::new();
+        for group in row_groups(&stored_rows, columns_read, MOST_CELLS_PER_READ) {
+            let row_span = row_span(&stored_rows[group.clone()]);
+            let blocks = column_runs
+                .iter()
+                .map(|run| self.unpacked_block(step, &row_span, run, fine_cell))
+                .collect::<Result<Vec<Vec<f64>>>>()?;
+            for rows_under in &stored_rows[group] {
+                for columns_under in &column_slots {
+                    under_pixel.clear();
+                    for row in rows_under {
+                        for &(run, offset) in columns_under {
+                            let width = column_runs[run].len();
+                            under_pixel.push(blocks[run][(row - row_span.start) * width + offset]);
+                        }
                     }
-                    _ => f64::NAN,
-                };
-                values.push(value);
+                    let value = match factor {
+                        1 => under_pixel.first().copied(),
+                        _ => {
+                            under_pixel.retain(|value| value.is_finite());
+                            reduce_block(self.value_kind, &mut under_pixel)
+                        }
+                    };
+                    values.push(value.unwrap_or(f64::NAN));
+                }
             }
         }
         Ok(values)
+    }
+
+    fn unpacked_block(
+        &self,
+        step: usize,
+        rows: &Range<usize>,
+        columns: &Range<usize>,
+        cell_size: f64,
+    ) -> Result<Vec<f64>> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unpacked = self
+            .read_block(step, rows, columns)?
+            .into_iter()
+            .map(|raw| self.packing.unpack(raw))
+            .collect();
+        let band = narrowed(self.dtype, columns.len(), rows.len(), cell_size, unpacked);
+        Ok(band.to_raster().into_owned().into_data())
     }
 
     fn read_block(
@@ -484,7 +505,49 @@ fn stored_row(grid: &StoredGrid, y: f64) -> Option<usize> {
     stored_index(grid.first_row_y, step, grid.rows, y)
 }
 
-fn contiguous_runs(indices: &[Option<usize>]) -> Vec<Range<usize>> {
+fn stored_under(
+    pixels: usize,
+    factor: usize,
+    stored: impl Fn(usize) -> Option<usize>,
+) -> Vec<Vec<usize>> {
+    (0..pixels)
+        .map(|pixel| {
+            (pixel * factor..(pixel + 1) * factor)
+                .filter_map(&stored)
+                .collect()
+        })
+        .collect()
+}
+
+fn row_span(stored_rows: &[Vec<usize>]) -> Range<usize> {
+    let rows = || stored_rows.iter().flatten().copied();
+    match (rows().min(), rows().max()) {
+        (Some(first), Some(last)) => first..last + 1,
+        _ => 0..0,
+    }
+}
+
+fn row_groups(
+    stored_rows: &[Vec<usize>],
+    columns_read: usize,
+    most_cells: usize,
+) -> Vec<Range<usize>> {
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for row in 0..stored_rows.len() {
+        match groups.last_mut() {
+            Some(group)
+                if row_span(&stored_rows[group.start..row + 1]).len() * columns_read
+                    <= most_cells =>
+            {
+                group.end = row + 1;
+            }
+            _ => groups.push(row..row + 1),
+        }
+    }
+    groups
+}
+
+fn contiguous_runs(indices: &[Vec<usize>]) -> Vec<Range<usize>> {
     let mut sorted: Vec<usize> = indices.iter().flatten().copied().collect();
     sorted.sort_unstable();
     sorted.dedup();
@@ -496,4 +559,91 @@ fn contiguous_runs(indices: &[Option<usize>]) -> Vec<Range<usize>> {
         }
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RowTimesTenPlusColumn;
+
+    impl StoredBlocks for RowTimesTenPlusColumn {
+        fn read_block(&self, subset: &[Range<usize>]) -> core::result::Result<Vec<f64>, String> {
+            let (rows, columns) = (subset[0].clone(), subset[1].clone());
+            Ok(rows
+                .flat_map(|row| {
+                    columns
+                        .clone()
+                        .map(move |column| (row * 10 + column) as f64)
+                })
+                .collect())
+        }
+    }
+
+    fn eight_by_eight_cells_of_a_hundredth_degree() -> GridArray<RowTimesTenPlusColumn> {
+        GridArray {
+            label: "test".into(),
+            blocks: RowTimesTenPlusColumn,
+            grid: StoredGrid {
+                columns: 8,
+                rows: 8,
+                cell_width: 0.01,
+                cell_height: 0.01,
+                first_column_x: 0.005,
+                first_row_y: -0.005,
+                columns_run_west: false,
+                rows_run_north: false,
+                longitude_turn: None,
+            },
+            extent: Bbox::new(0.0, -0.08, 0.08, 0.0),
+            crs: Crs::wgs84(),
+            value_kind: ValueKind::Continuous,
+            dtype: Dtype::F64,
+            packing: Packing {
+                scale_factor: None,
+                add_offset: None,
+                missing_values: Vec::new(),
+            },
+            fixed_indices: Vec::new(),
+            time_position: None,
+        }
+    }
+
+    fn values_of(bbox: Bbox, resolution: f64) -> Vec<f64> {
+        let request = WindowReq {
+            bbox,
+            resolution,
+            time: None,
+        };
+        let chunk = eight_by_eight_cells_of_a_hundredth_degree()
+            .read_window(&request, Some(0))
+            .unwrap();
+        chunk.bands.bands()[0].to_raster().into_owned().into_data()
+    }
+
+    #[test]
+    fn a_tile_of_the_world_over_a_small_fine_grid_is_the_mean_of_the_grid() {
+        // the 256 pixel tile is 32768 cells of this grid on each side, 8.6 GB as f64
+        let values = values_of(Bbox::new(-163.84, -163.84, 163.84, 163.84), 1.28);
+
+        let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        assert_eq!(values.len(), 256 * 256);
+        assert_eq!(finite, [38.5]);
+    }
+
+    #[test]
+    fn each_coarse_pixel_is_the_mean_of_the_cells_under_it() {
+        let values = values_of(Bbox::new(0.0, -0.08, 0.08, 0.0), 0.04);
+
+        assert_eq!(values, [16.5, 20.5, 56.5, 60.5]);
+    }
+
+    #[test]
+    fn rows_are_read_in_groups_under_the_cell_limit() {
+        let stored_rows: Vec<Vec<usize>> = (0..6).map(|row| vec![row * 2, row * 2 + 1]).collect();
+
+        assert_eq!(row_groups(&stored_rows, 10, 40), [0..2, 2..4, 4..6]);
+        assert_eq!(row_groups(&stored_rows, 10, 1000).len(), 1);
+        assert_eq!(row_groups(&stored_rows, 100, 40).len(), 6);
+    }
 }

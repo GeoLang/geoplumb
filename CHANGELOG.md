@@ -2,6 +2,7 @@
 
 ## 2026-12-17
 
+- A zoomed-out tile, export or zonal request over a fine `netcdf` or `zarr` layer reads only cells of the file, 16 million at a time. It made an array of every cell the window would have at the file's cell size, 8.6 GB for a tile of the world over 0.01 degree cells, so one request could stop the server
 - A tile or window that crosses the antimeridian keeps the data beside it. The part of the source it reads ended at a sample up to a twentieth of the window away from 180 degrees, so Fiji and the far east of Russia were missing from vector tiles
 - The `netcdf` source reads an integer variable with `_Unsigned = "true"` as unsigned, its fill and missing values included. A byte over 127 in a classic file GDAL wrote read as negative
 - A `vrt` layer over a GeoTIFF whose rows run from south to north reads its rows in the file's order, as GDAL does. They came out upside down. `geoplumb build-vrt` refuses such a file, where `gdalbuildvrt` leaves it out with a warning: the VRT it wrote was upside down in GDAL
