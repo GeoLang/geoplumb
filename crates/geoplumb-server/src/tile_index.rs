@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use geoplumb::elements::write_geopackage;
+use geoplumb::elements::{write_geojson_layer, write_geopackage};
 use geoplumb::{Crs, VectorFeature};
 use terrano_core::CogReader;
-use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry, write_geojson};
+use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon, Ring};
 
 fn footprint(path: &Path) -> Result<(FeatureGeometry, Crs), String> {
@@ -58,31 +58,18 @@ pub fn write_tile_index(files: &[PathBuf], output: &Path) -> Result<(), String> 
         });
     }
     let crs = index_crs.ok_or("a tile index needs at least one file")?;
+    // gdaltindex names the layer after the output file
+    let layer = output
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| format!("{} has no file name", output.display()))?;
     let extension = output.extension().and_then(|extension| extension.to_str());
     match extension.map(str::to_ascii_lowercase).as_deref() {
-        Some("gpkg") => {
-            // gdaltindex names the layer after the output file
-            let layer = output
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .ok_or_else(|| format!("{} has no file name", output.display()))?;
-            write_geopackage(output, layer, &features, &crs).map_err(|e| e.to_string())
-        }
-        Some("geojson") if crs != Crs::wgs84() => Err(format!(
-            "geojson coordinates are lon/lat (rfc 7946), and the files are in {crs}, write a .gpkg"
-        )),
+        Some("gpkg") => write_geopackage(output, layer, &features, &crs).map_err(|e| e.to_string()),
         Some("geojson") => {
-            let collection = FeatureCollection {
-                features: features
-                    .into_iter()
-                    .map(|feature| Feature {
-                        geometry: Some(feature.geometry),
-                        properties: feature.properties,
-                    })
-                    .collect(),
-            };
-            std::fs::write(output, write_geojson(&collection))
-                .map_err(|e| format!("{}: {e}", output.display()))
+            let mut text = Vec::new();
+            write_geojson_layer(&mut text, layer, features, &crs).map_err(|e| e.to_string())?;
+            std::fs::write(output, text).map_err(|e| format!("{}: {e}", output.display()))
         }
         _ => Err(format!(
             "{}: a tile index is a .gpkg or a .geojson",

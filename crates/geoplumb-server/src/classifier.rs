@@ -2,7 +2,7 @@ use geoplumb::Crs;
 use geoplumb::classifier::{
     ForestClassifier, OutOfBagAccuracy, TRAINING_CLASS_CODES, train_forest, training_samples,
 };
-use geoplumb::elements::{GpkgSrc, read_csv, read_shapefile};
+use geoplumb::elements::{GpkgSrc, geojson_crs, read_csv, read_shapefile};
 use geoplumb::labels::labels_from_features;
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
@@ -25,8 +25,8 @@ fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let collection = read_geojson(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            // rfc 7946 puts geojson coordinates in lon/lat
-            Ok((collection, Crs::wgs84()))
+            let crs = geojson_crs(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok((collection, crs))
         }
         SourceConfig::Gpkg { path, table, crs } => {
             let source = GpkgSrc::open(

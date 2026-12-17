@@ -3,10 +3,14 @@ use std::str::FromStr;
 
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
-use geoplumb::elements::{FeatureQuery, PostgisLayer, PostgisRasterSrc, PostgisSrc};
-use geoplumb::{Bbox, Crs, Engine, Graph, VectorChunk, WindowReq};
+use geoplumb::elements::{
+    FeatureQuery, PostgisLayer, PostgisRasterSrc, PostgisSrc, write_postgis_table,
+};
+use geoplumb::{Bbox, Crs, Engine, Graph, VectorChunk, VectorFeature, WindowReq};
 use serde_json::{Value, json};
 use terrano_core::TypedBand;
+use topoi_core::Point;
+use topoi_core::geojson::FeatureGeometry;
 
 const CELLS_PER_SIDE: usize = 20;
 const CELL_SIDE: f64 = 2.0;
@@ -380,4 +384,150 @@ fn a_band_without_nodata_fills_missing_tiles_with_zero_and_float_nodata_reads_as
             }
         }
     }
+}
+
+fn written_feature(id: u64, x: f64, properties: Value) -> VectorFeature {
+    VectorFeature {
+        id,
+        geometry: FeatureGeometry::Point(Point::new(x, 5_200_000.0)),
+        properties: serde_json::from_value(properties).unwrap(),
+    }
+}
+
+#[test]
+fn a_written_table_reads_back_with_ids_types_and_every_character_of_its_text() {
+    let Some(connection) = test_database("geoplumb_written", "") else {
+        return;
+    };
+    let utm = Crs::from_epsg(32632).unwrap();
+    let text = "O'Brien\t\\N \"quoted\"\r\n; DROP TABLE x; --";
+    let features = [
+        written_feature(
+            0,
+            500_000.0,
+            json!({"Na-me": text, "whole": 3, "big": 5_000_000_000_i64, "real": 0.1, "flag": true,
+                   "list": [1, 2], "a\"b": "quote"}),
+        ),
+        written_feature(5_000_000_000, 500_100.0, json!({"Na-me": null, "real": 2})),
+    ];
+    let layer = "geoplumb_written.My-Sites";
+    write_postgis_table(&connection, layer, &features, &utm).unwrap();
+
+    let source = PostgisSrc::open(&table_layer(&connection, "geoplumb_written.my_sites")).unwrap();
+    assert_eq!(source.crs(), &utm);
+    assert_eq!(
+        source.ogr_field_types(),
+        [
+            ("na_me", "String"),
+            ("a\"b", "String"),
+            ("big", "Integer64"),
+            ("flag", "Integer(Boolean)"),
+            ("list", "String(JSON)"),
+            ("real", "Real"),
+            ("whole", "Integer"),
+        ]
+    );
+    let chunk = pull_whole(&runtime(), Box::new(source));
+    let ids: Vec<u64> = chunk.features.iter().map(|feature| feature.id).collect();
+    assert_eq!(ids, [0, 5_000_000_000]);
+    assert_eq!(chunk.features[0].geometry, features[0].geometry);
+    let properties = &chunk.features[0].properties;
+    assert_eq!(properties["na_me"], json!(text));
+    assert_eq!(properties["a\"b"], json!("quote"));
+    assert_eq!(properties["big"], json!(5_000_000_000_i64));
+    assert_eq!(properties["list"], json!([1, 2]));
+    assert_eq!(chunk.features[1].properties["real"], json!(2.0));
+    assert_eq!(chunk.features[1].properties["na_me"], Value::Null);
+}
+
+#[test]
+fn a_failed_write_leaves_the_database_as_it_was() {
+    let setup = "CREATE TABLE sites (id serial PRIMARY KEY, geom geometry(Point, 4326));
+         INSERT INTO sites (geom) VALUES (ST_Point(1, 2, 4326)), (ST_Point(3, 4, 4326));";
+    let Some(connection) = test_database("geoplumb_failed", setup) else {
+        return;
+    };
+    let wgs84 = Crs::wgs84();
+    let write = |layer: &str, features: &[VectorFeature]| {
+        write_postgis_table(&connection, layer, features, &wgs84)
+            .unwrap_err()
+            .to_string()
+    };
+    let exists = write(
+        "geoplumb_failed.sites",
+        &[written_feature(0, 1.0, json!({}))],
+    );
+    assert!(exists.contains("already exists"), "{exists}");
+    let sites = PostgisSrc::open(&table_layer(&connection, "geoplumb_failed.sites")).unwrap();
+    assert_eq!(sites.features_count().unwrap(), 2);
+
+    // postgres text has no NUL, so the copy fails after the table is created
+    let nul = write(
+        "geoplumb_failed.fresh",
+        &[written_feature(0, 1.0, json!({"a": "x\0y"}))],
+    );
+    assert!(nul.contains("0x00"), "{nul}");
+    let fresh = PostgisSrc::open(&table_layer(&connection, "geoplumb_failed.fresh"))
+        .err()
+        .expect("the table is rolled back")
+        .to_string();
+    assert!(fresh.contains("does not exist"), "{fresh}");
+
+    let schema = "geoplumb_failed";
+    let long = write(
+        &format!("{schema}.{}", "t".repeat(64)),
+        &[written_feature(0, 1.0, json!({}))],
+    );
+    assert!(long.contains("is 64 bytes"), "{long}");
+    write_postgis_table(
+        &connection,
+        &format!("{schema}.{}", "t".repeat(63)),
+        &[written_feature(0, 1.0, json!({}))],
+        &wgs84,
+    )
+    .unwrap();
+
+    for (properties, problem) in [
+        (json!({"Name": 1, "name": 2}), "both named name"),
+        (json!({"ogc_fid": 1}), "both named ogc_fid"),
+    ] {
+        let error = write(
+            "geoplumb_failed.fresh",
+            &[written_feature(0, 1.0, properties)],
+        );
+        assert!(error.contains(problem), "{error}");
+    }
+}
+
+#[test]
+fn a_crs_postgis_lacks_gets_a_new_srid_that_a_second_table_shares() {
+    let Some(connection) = test_database("geoplumb_srid", "") else {
+        return;
+    };
+    let local = Crs::parse("+proj=laea +lat_0=51.5 +lon_0=10.5 +datum=WGS84 +units=m").unwrap();
+    let srid_of = |table: &str| {
+        let layer = format!("geoplumb_srid.{table}");
+        let features = [
+            written_feature(1, 0.0, json!({})),
+            written_feature(2, 1000.0, json!({})),
+        ];
+        write_postgis_table(&connection, &layer, &features, &local).unwrap();
+        let source = PostgisSrc::open(&table_layer(&connection, &layer)).unwrap();
+        assert_eq!(source.crs().epsg(), None);
+        let mut config = postgres::Config::from_str(&connection).unwrap();
+        if let Ok(password) = std::env::var("PGPASSWORD") {
+            config.password(password);
+        }
+        let mut client = config.connect(postgres::NoTls).unwrap();
+        let row = client
+            .query_one(
+                "SELECT Find_SRID('geoplumb_srid', $1, 'wkb_geometry')",
+                &[&table],
+            )
+            .unwrap();
+        row.get::<_, i32>(0)
+    };
+    let first = srid_of("first");
+    assert!(first > 0);
+    assert_eq!(srid_of("second"), first);
 }

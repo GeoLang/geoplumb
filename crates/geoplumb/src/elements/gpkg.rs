@@ -599,6 +599,16 @@ fn geometry_type_name(geometry: &FeatureGeometry) -> &'static str {
     }
 }
 
+pub(crate) fn shared_geometry_type_name(features: &[VectorFeature]) -> &'static str {
+    let mut kinds = features
+        .iter()
+        .map(|feature| geometry_type_name(&feature.geometry));
+    match kinds.next() {
+        Some(first) if kinds.all(|kind| kind == first) => first,
+        _ => "GEOMETRY",
+    }
+}
+
 fn rtree_triggers(
     table: &str,
     rtree: &str,
@@ -935,13 +945,15 @@ pub(crate) struct TableRow<'a> {
     pub values: Vec<rusqlite::types::Value>,
 }
 
-struct SrsRegistration {
-    epsg_srs_id: Option<i32>,
+pub(crate) struct SrsRegistration {
+    pub epsg_srs_id: Option<i32>,
     reference: iso19111::Crs,
-    wkt1: Option<String>,
+    pub wkt1: Option<String>,
 }
 
-fn srs_registration(crs: &iso19111::Crs) -> std::result::Result<SrsRegistration, String> {
+pub(crate) fn srs_registration(
+    crs: &iso19111::Crs,
+) -> std::result::Result<SrsRegistration, String> {
     let missing_definition =
         |e: projicio_core::Error| format!("no definition for {}: {e}", crs.name());
     // gdal's GetSrsId runs AutoIdentifyEPSG on a crs without an authority, and imports a code it finds from EPSG
@@ -964,8 +976,7 @@ fn srs_registration(crs: &iso19111::Crs) -> std::result::Result<SrsRegistration,
     let reference = create_coordinate_reference_system(code).map_err(missing_definition)?;
     Ok(SrsRegistration {
         epsg_srs_id: Some(
-            i32::try_from(code)
-                .map_err(|_| format!("EPSG:{code} does not fit a geopackage srs_id"))?,
+            i32::try_from(code).map_err(|_| format!("EPSG:{code} does not fit an i32 srs id"))?,
         ),
         wkt1: wkt1_definition(&reference),
         reference,
@@ -1556,18 +1567,13 @@ pub fn write_geopackage(
 ) -> Result<()> {
     let columns = property_columns(features)
         .map_err(|message| Error::Write(format!("{}: {message}", path.display())))?;
-    let mut kinds = features.iter().map(|f| geometry_type_name(&f.geometry));
-    let geometry_type = match kinds.next() {
-        Some(first) if kinds.all(|kind| kind == first) => first,
-        _ => "GEOMETRY",
-    };
     let reference = crs.projicio()?;
     let definition = TableDefinition {
         name: table,
         fid_column: PRIMARY_KEY,
         geometry: Some(GeometryColumn {
             name: GEOMETRY_COLUMN,
-            type_name: geometry_type,
+            type_name: shared_geometry_type_name(features),
             has_z: false,
             has_m: false,
             not_null: false,

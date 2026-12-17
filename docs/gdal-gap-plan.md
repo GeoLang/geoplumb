@@ -883,6 +883,11 @@ section 12, and drivers past 12.13 are not read.
       and CDF-5) with CF georeferencing, Zarr v3 through zarrs, MBTiles and
       PMTiles from the `pyramid` and MVT tiles, a PostGIS table, and JPEG
       2000 through Grok behind the `jp2` feature. NetCDF-4 by demand.
+      Built, the vector half: `.shp`, `.geojson` in any CRS with an EPSG code
+      and `--rfc7946`, and `-o PG:<connection>`, with
+      `proofs/shapefile-write.sh`, `proofs/geojson-write.sh` and
+      `proofs/postgis-write.sh`. The `geojson` source and `info` read the
+      `crs` member. Left: the raster writers.
 - [ ] 13.6 Int64, UInt64 and complex samples as band kinds of their own.
       Read, windows, `translate` and export keep them bit for bit, and
       every other element refuses them naming the kind.

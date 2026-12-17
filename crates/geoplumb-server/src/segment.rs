@@ -204,7 +204,7 @@ pub async fn write_segments(
         let polygons = segment_polygons(&segments, classes.as_ref())
             .await
             .map_err(|e| e.to_string())?;
-        write_vector_output(output, vector_format, &query.layer, polygons, crs)?;
+        write_vector_output(output, vector_format, &query.layer, polygons, crs).await?;
     } else {
         let source = match &classes {
             Some(classes) => segment_class_source(Arc::clone(&segments), &classes.classes),

@@ -26,7 +26,7 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Write one layer of a layer TOML: a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON or a GeoPackage. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
+        about = "Write one layer of a layer TOML: a raster layer as a COG, a plain GeoTIFF, PNG, JPEG or WebP, a vector layer as GeoJSON, a GeoPackage, a shapefile, FlatGeobuf, GeoParquet, KML or a PostGIS table. With --crs and --resolution the output grid is the bbox at that pixel size, without them it is the raster layer's own grid, cut by --bbox or --srcwin as gdal_translate does"
     )]
     Run {
         #[arg(help = "the layer TOML geoplumb-server reads")]
@@ -102,9 +102,14 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .fgb, .parquet or .kml path, an existing .gpkg keeps its other layers"
+            help = "a .tif, .png, .jpg, .webp, .geojson, .gpkg, .shp, .fgb, .parquet or .kml path, an existing .gpkg keeps its other layers, or PG:<connection string> for a new PostGIS table named after the layer"
         )]
         output: PathBuf,
+        #[arg(
+            long,
+            help = "write a .geojson output as RFC 7946 sets it, in EPSG:4326 with no crs member and counterclockwise exterior rings, as ogr2ogr -lco RFC7946=YES"
+        )]
+        rfc7946: bool,
     },
     #[command(
         about = "Write the xyz tiles of one layer over a lon/lat bbox as <output>/z/x/y.png, or .mvt for a vector layer, the top zoom as geoplumb-server serves it and each png zoom below built from the one above as gdal2tiles builds it"
@@ -259,7 +264,7 @@ enum Command {
         #[arg(
             short = 'o',
             long = "output",
-            help = "a .tif, .geojson, .gpkg, .fgb, .parquet or .kml path"
+            help = "a .tif, .geojson, .gpkg, .shp, .fgb, .parquet or .kml path, or PG:<connection string>"
         )]
         output: PathBuf,
     },
@@ -398,6 +403,7 @@ async fn main() {
             resampling,
             tiff,
             output,
+            rfc7946,
         } => {
             let query = RunQuery {
                 bbox,
@@ -413,6 +419,7 @@ async fn main() {
                     scale,
                     nodata,
                 },
+                rfc7946,
             };
             write_layer(&layers, &layer, query, tiff, &output).await
         }

@@ -1,13 +1,14 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::write_geoparquet;
-use geoplumb::elements::{write_flatgeobuf, write_geopackage, write_kml};
+use geoplumb::elements::{
+    write_flatgeobuf, write_geojson_layer, write_geopackage, write_kml, write_postgis_table,
+    write_rfc7946_layer, write_shapefile,
+};
 use geoplumb::export::ImageFormat;
 use geoplumb::{Crs, VectorFeature};
 use tempfile::NamedTempFile;
-use topoi_core::geojson::{Feature, FeatureCollection, write_geojson_to};
 
 #[derive(Clone, Copy)]
 pub(crate) enum OutputFormat {
@@ -19,14 +20,24 @@ pub(crate) enum OutputFormat {
 #[derive(Clone, Copy)]
 pub(crate) enum VectorFormat {
     Geojson,
+    Rfc7946Geojson,
     Gpkg,
     Flatgeobuf,
     #[cfg(feature = "geoparquet")]
     Geoparquet,
     Kml,
+    Shapefile,
+    Postgis,
+}
+
+pub(crate) fn postgis_connection(path: &Path) -> Option<&str> {
+    path.to_str().and_then(|text| text.strip_prefix("PG:"))
 }
 
 pub(crate) fn output_format(output: &Path) -> Result<OutputFormat, String> {
+    if postgis_connection(output).is_some() {
+        return Ok(OutputFormat::Vector(VectorFormat::Postgis));
+    }
     let extension = output
         .extension()
         .and_then(|extension| extension.to_str())
@@ -44,9 +55,10 @@ pub(crate) fn output_format(output: &Path) -> Result<OutputFormat, String> {
         #[cfg(feature = "geoparquet")]
         Some("parquet") => Ok(OutputFormat::Vector(VectorFormat::Geoparquet)),
         Some("kml") => Ok(OutputFormat::Vector(VectorFormat::Kml)),
+        Some("shp") => Ok(OutputFormat::Vector(VectorFormat::Shapefile)),
         _ => Err(format!(
             "{}: the output is a .tif, .png, .jpg or .webp for a raster layer, or a .geojson, \
-             .gpkg, .fgb, .parquet or .kml for a vector layer",
+             .gpkg, .shp, .fgb, .parquet, .kml or PG:<connection> for a vector layer",
             output.display()
         )),
     }
@@ -84,81 +96,140 @@ pub(crate) fn replace_aux_xml(output: &Path, aux_xml: Option<String>) -> Result<
     written.map_err(|e| format!("{}: {e}", aux_path.display()))
 }
 
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn replace_output(
     output: &Path,
     file: NamedTempFile,
     aux_xml: Option<String>,
 ) -> Result<(), String> {
     // btrfs flushes a file that is renamed over an existing one
-    if let Err(e) = std::fs::remove_file(output)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(format!("{}: {e}", output.display()));
-    }
+    remove_if_present(output)?;
     file.persist(output)
         .map_err(|e| format!("{}: {}", output.display(), e.error))?;
     replace_aux_xml(output, aux_xml)
 }
 
+fn write_shapefile_output(
+    output: &Path,
+    features: &[VectorFeature],
+    crs: &Crs,
+) -> Result<(), String> {
+    let in_output = |message: String| format!("{}: {message}", output.display());
+    let directory = tempfile::tempdir_in(output_directory(output))
+        .map_err(|e| in_output(format!("no temp directory: {e}")))?;
+    let name = output
+        .file_name()
+        .ok_or_else(|| in_output("has no file name".into()))?;
+    let written = directory.path().join(name);
+    let renamed = write_shapefile(&written, features, crs).map_err(|e| e.to_string())?;
+    // gdal and esri software read these spatial indexes beside a .shp, and one of an earlier output hides features
+    for extension in ["qix", "sbn", "sbx"] {
+        remove_if_present(&output.with_extension(extension))?;
+    }
+    let side_files = ["shx", "dbf", "prj", "cpg"].map(|extension| {
+        (
+            written.with_extension(extension),
+            output.with_extension(extension),
+        )
+    });
+    for (from, to) in side_files
+        .into_iter()
+        .chain([(written, output.to_path_buf())])
+    {
+        remove_if_present(&to)?;
+        std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    for field in renamed {
+        eprintln!(
+            "geoplumb: property {} is field {} of {}",
+            field.property,
+            field.field,
+            output.display()
+        );
+    }
+    replace_aux_xml(output, None)
+}
+
 impl VectorFormat {
     pub(crate) fn check_crs(self, crs: &Crs) -> Result<(), String> {
         match self {
-            VectorFormat::Geojson if *crs != Crs::wgs84() => Err(format!(
-                "geojson coordinates are lon/lat (rfc 7946), so a .geojson output takes features \
-                 in EPSG:4326, not {crs}"
+            VectorFormat::Geojson if crs.epsg().is_none() => Err(format!(
+                "{crs} has no EPSG code, which the crs member of a .geojson output needs"
+            )),
+            VectorFormat::Rfc7946Geojson if *crs != Crs::wgs84() => Err(format!(
+                "rfc 7946 coordinates are lon/lat, so --rfc7946 takes features in EPSG:4326, \
+                 not {crs}, run takes --crs EPSG:4326"
             )),
             VectorFormat::Kml if *crs != Crs::wgs84() => Err(format!(
                 "kml coordinates are lon/lat, so a .kml output takes features in EPSG:4326, not \
-                 {crs}"
+                 {crs}, run takes --crs EPSG:4326"
             )),
             _ => Ok(()),
         }
     }
 }
 
-pub(crate) fn write_vector_output(
+fn write_file_output(
+    output: &Path,
+    write: impl FnOnce(&mut NamedTempFile) -> geoplumb::Result<()>,
+) -> Result<(), String> {
+    let mut file = temporary_output(output)?;
+    write(&mut file).map_err(|e| e.to_string())?;
+    replace_output(output, file, None)
+}
+
+pub(crate) async fn write_vector_output(
     output: &Path,
     format: VectorFormat,
     layer: &str,
     features: Vec<VectorFeature>,
     crs: &Crs,
 ) -> Result<(), String> {
-    let mut file = temporary_output(output)?;
     match format {
-        VectorFormat::Geojson => {
-            let collection = FeatureCollection {
-                features: features
-                    .into_iter()
-                    .map(|feature| Feature {
-                        geometry: Some(feature.geometry),
-                        properties: feature.properties,
-                    })
-                    .collect(),
-            };
-            let path = file.path().to_path_buf();
-            let mut writer = std::io::BufWriter::new(file.as_file_mut());
-            write_geojson_to(&collection, &mut writer)
-                .and_then(|()| writer.flush())
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+        VectorFormat::Geojson => write_file_output(output, |file| {
+            write_geojson_layer(file.as_file_mut(), layer, features, crs)
+        }),
+        VectorFormat::Rfc7946Geojson => write_file_output(output, |file| {
+            write_rfc7946_layer(file.as_file_mut(), layer, features)
+        }),
+        // sqlite rolls back a failed write to an existing geopackage
+        VectorFormat::Gpkg if output.exists() => {
+            write_geopackage(output, layer, &features, crs).map_err(|e| e.to_string())
         }
-        VectorFormat::Gpkg => {
-            // sqlite rolls back a failed write to an existing geopackage
-            if output.exists() {
-                return write_geopackage(output, layer, &features, crs).map_err(|e| e.to_string());
-            }
-            write_geopackage(file.path(), layer, &features, crs).map_err(|e| e.to_string())?;
-        }
-        VectorFormat::Flatgeobuf => {
+        VectorFormat::Gpkg => write_file_output(output, |file| {
+            write_geopackage(file.path(), layer, &features, crs)
+        }),
+        VectorFormat::Flatgeobuf => write_file_output(output, |file| {
             write_flatgeobuf(file.as_file_mut(), layer, &features, crs)
-                .map_err(|e| e.to_string())?;
-        }
+        }),
         #[cfg(feature = "geoparquet")]
         VectorFormat::Geoparquet => {
-            write_geoparquet(file.path(), &features, crs).map_err(|e| e.to_string())?;
+            write_file_output(output, |file| write_geoparquet(file.path(), &features, crs))
         }
-        VectorFormat::Kml => {
-            write_kml(file.as_file_mut(), layer, &features).map_err(|e| e.to_string())?;
+        VectorFormat::Kml => write_file_output(output, |file| {
+            write_kml(file.as_file_mut(), layer, &features)
+        }),
+        VectorFormat::Shapefile => write_shapefile_output(output, &features, crs),
+        VectorFormat::Postgis => {
+            let connection = postgis_connection(output)
+                .expect("output_format gives Postgis only for a PG: output")
+                .to_string();
+            let (layer, crs) = (layer.to_string(), crs.clone());
+            // postgres clients block on a runtime of their own, which panics on a tokio worker thread
+            tokio::task::spawn_blocking(move || {
+                write_postgis_table(&connection, &layer, &features, &crs)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
         }
     }
-    replace_output(output, file, None)
 }

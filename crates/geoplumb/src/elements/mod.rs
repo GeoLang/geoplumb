@@ -17,6 +17,7 @@ mod esrijson;
 pub mod fgb;
 pub mod filegdb;
 pub mod fill_nodata;
+mod geojson;
 #[cfg(feature = "geoparquet")]
 pub mod geoparquet;
 pub mod gml;
@@ -45,6 +46,7 @@ mod pansharpen;
 pub mod points;
 pub mod postgis;
 pub mod postgis_raster;
+mod postgis_writer;
 pub mod proximity;
 mod raster_file;
 pub mod raster_vector;
@@ -54,6 +56,7 @@ pub mod reproject;
 pub mod rpc;
 pub mod scene_image;
 mod shapefile_reader;
+mod shapefile_writer;
 pub mod sieve;
 pub mod source;
 mod sqlite;
@@ -108,6 +111,7 @@ pub use filegdb::{
     read_filegdb_layer, write_filegdb_geopackage,
 };
 pub use fill_nodata::FillNodata;
+pub use geojson::{geojson_crs, write_geojson_layer, write_rfc7946_layer};
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gml::{GmlFile, read_gml};
@@ -125,12 +129,14 @@ pub use pansharpen::Pansharpen;
 pub use points::{GridAlgorithm, IdwGrid, LasSrc, PointGrid, SearchEllipse};
 pub use postgis::{FeatureQuery, GeometryTable, PostgisLayer, PostgisSrc, geometry_tables};
 pub use postgis_raster::PostgisRasterSrc;
+pub use postgis_writer::write_postgis_table;
 pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
 pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use remote::RemoteRange;
 pub use reproject::{GridResampling, Reproject};
 pub use shapefile_reader::read_shapefile;
+pub use shapefile_writer::{RenamedField, write_shapefile};
 pub use sieve::{Connectedness, Sieve};
 pub use source::RasterSrc;
 pub use sqlite::{SqliteDatabase, is_sqlite};

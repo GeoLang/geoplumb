@@ -62,7 +62,7 @@ use geoplumb::elements::{
     TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor,
     VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
     Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
-    read_dxf, read_esrijson, read_esrijson_url,
+    geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -1053,8 +1053,9 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
         SourceConfig::Geojson { path } => {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            // rfc 7946 puts geojson coordinates in lon/lat
-            let src = VecSrc::from_geojson(&text, Crs::wgs84()).map_err(|e| e.to_string())?;
+            let in_file = |e: geoplumb::Error| format!("{}: {e}", path.display());
+            let crs = geojson_crs(&text).map_err(in_file)?;
+            let src = VecSrc::from_geojson(&text, crs).map_err(in_file)?;
             Ok((
                 Box::new(src),
                 LayerInfo {

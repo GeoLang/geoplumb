@@ -31,7 +31,7 @@ use topoi_core::geojson::FeatureGeometry;
 
 use super::file_stamp;
 use super::remote::RemoteRange;
-use super::vector::{geometry_envelope, window_fragments};
+use super::vector::{geometry_envelope, integer_value, real_value, text_value, window_fragments};
 use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern};
 use crate::chunk::{Chunk, VectorChunk, VectorFeature};
 use crate::element::Source;
@@ -631,18 +631,6 @@ fn property_array<'a>(
     values: impl Iterator<Item = Option<&'a Value>>,
 ) -> ArrayRef {
     let values = values.map(|value| value.filter(|value| !value.is_null()));
-    let integer = |value: &Value| {
-        value
-            .as_i64()
-            .or_else(|| value.as_bool().map(i64::from))
-            .expect("an integer column holds only integers and booleans")
-    };
-    let real = |value: &Value| {
-        value
-            .as_f64()
-            .or_else(|| value.as_bool().map(f64::from))
-            .expect("a real column holds only numbers and booleans")
-    };
     match kind {
         PropertyType::Boolean => Arc::new(BooleanArray::from(
             values
@@ -659,7 +647,7 @@ fn property_array<'a>(
             values
                 .map(|value| {
                     value.map(|value| {
-                        i16::try_from(integer(value))
+                        i16::try_from(integer_value(value))
                             .expect("an int16 column holds only int16 values")
                     })
                 })
@@ -669,31 +657,30 @@ fn property_array<'a>(
             values
                 .map(|value| {
                     value.map(|value| {
-                        i32::try_from(integer(value))
+                        i32::try_from(integer_value(value))
                             .expect("an integer column holds only i32 values")
                     })
                 })
                 .collect::<Vec<_>>(),
         )),
         PropertyType::Integer64 => Arc::new(Int64Array::from(
-            values.map(|value| value.map(integer)).collect::<Vec<_>>(),
+            values
+                .map(|value| value.map(integer_value))
+                .collect::<Vec<_>>(),
         )),
         PropertyType::Float32 => Arc::new(Float32Array::from(
             values
-                .map(|value| value.map(|value| real(value) as f32))
+                .map(|value| value.map(|value| real_value(value) as f32))
                 .collect::<Vec<_>>(),
         )),
         PropertyType::Real => Arc::new(Float64Array::from(
-            values.map(|value| value.map(real)).collect::<Vec<_>>(),
+            values
+                .map(|value| value.map(real_value))
+                .collect::<Vec<_>>(),
         )),
         PropertyType::String => Arc::new(StringArray::from(
             values
-                .map(|value| {
-                    value.map(|value| match value {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    })
-                })
+                .map(|value| value.map(text_value))
                 .collect::<Vec<_>>(),
         )),
     }

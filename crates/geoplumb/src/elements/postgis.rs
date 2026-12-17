@@ -24,6 +24,14 @@ pub(crate) struct Database {
     clients: Mutex<Vec<Client>>,
 }
 
+pub(crate) fn postgres_message(error: &postgres::Error) -> String {
+    // postgres prints a server error as "db error" and keeps the server's message in the source
+    match std::error::Error::source(error) {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    }
+}
+
 impl Database {
     pub(crate) fn open(connection: &str) -> Result<Database> {
         let mut config = postgres::Config::from_str(connection)
@@ -52,6 +60,12 @@ impl Database {
         Error::Source(format!("postgres {}: {message}", self.connection))
     }
 
+    pub(crate) fn connect(&self) -> Result<Client> {
+        self.config
+            .connect(NoTls)
+            .map_err(|e| self.error(postgres_message(&e)))
+    }
+
     fn with_client<T>(
         &self,
         run: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
@@ -59,9 +73,9 @@ impl Database {
         let pooled = self.clients.lock().unwrap().pop();
         let mut client = match pooled {
             Some(client) => client,
-            None => self.config.connect(NoTls).map_err(|e| self.error(e))?,
+            None => self.connect()?,
         };
-        let result = run(&mut client).map_err(|e| self.error(e))?;
+        let result = run(&mut client).map_err(|e| self.error(postgres_message(&e)))?;
         let mut pool = self.clients.lock().unwrap();
         if pool.len() < MAX_POOLED_CONNECTIONS {
             pool.push(client);

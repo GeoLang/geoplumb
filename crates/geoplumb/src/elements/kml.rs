@@ -9,7 +9,7 @@ use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
 
-use super::vector::{OgrFieldType, VecSrc};
+use super::vector::{OgrFieldType, VecSrc, property_types};
 use super::xml::{Element, parse_xml};
 use crate::caps::Crs;
 use crate::chunk::VectorFeature;
@@ -743,7 +743,7 @@ fn escape_xml(text: &str) -> String {
 }
 
 fn property_named<'a>(
-    field_types: &BTreeMap<&'a str, Option<OgrFieldType>>,
+    field_types: &BTreeMap<&'a str, OgrFieldType>,
     element: &str,
 ) -> std::result::Result<Option<&'a str>, String> {
     let mut names = field_types
@@ -775,20 +775,13 @@ pub fn write_kml(out: impl Write, layer: &str, features: &[VectorFeature]) -> Re
             }
         })
         .collect();
-    let mut field_types: BTreeMap<&str, Option<OgrFieldType>> = BTreeMap::new();
-    for feature in features {
-        for (name, value) in &feature.properties {
-            let seen = field_types.entry(name.as_str()).or_default();
-            *seen = (*seen).max(OgrFieldType::of(value));
-        }
-    }
+    let field_types = property_types(features);
     let name_property = property_named(&field_types, "name").map_err(write_error)?;
     let description_property = property_named(&field_types, "description").map_err(write_error)?;
-    // ogr types a field holding only nulls as a string
     let schema_fields: Vec<(&str, OgrFieldType)> = field_types
         .iter()
         .filter(|(name, _)| Some(**name) != name_property && Some(**name) != description_property)
-        .map(|(name, field_type)| (*name, field_type.unwrap_or(OgrFieldType::String)))
+        .map(|(name, field_type)| (*name, *field_type))
         .collect();
 
     let mut header = String::from(

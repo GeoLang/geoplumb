@@ -1027,9 +1027,9 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
             &layers,
             "contours",
             &utm_bbox,
-            "EPSG:32632",
+            "+proj=tmerc +lon_0=9 +x_0=500000 +ellps=GRS80 +units=m",
             "contours.geojson",
-            "--crs EPSG:4326",
+            "has no EPSG code",
         ),
         (
             &layers,

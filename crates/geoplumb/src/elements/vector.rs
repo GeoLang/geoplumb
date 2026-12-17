@@ -288,6 +288,43 @@ impl OgrFieldType {
     }
 }
 
+pub(crate) fn property_types(features: &[VectorFeature]) -> BTreeMap<&str, OgrFieldType> {
+    let mut types: BTreeMap<&str, Option<OgrFieldType>> = BTreeMap::new();
+    for feature in features {
+        for (name, value) in &feature.properties {
+            let seen = types.entry(name.as_str()).or_default();
+            // ogr's geojson driver widens a field's type in OgrFieldType's order
+            *seen = (*seen).max(OgrFieldType::of(value));
+        }
+    }
+    // ogr types a field holding only nulls as a string
+    types
+        .into_iter()
+        .map(|(name, field_type)| (name, field_type.unwrap_or(OgrFieldType::String)))
+        .collect()
+}
+
+pub(crate) fn integer_value(value: &Value) -> i64 {
+    value
+        .as_i64()
+        .or_else(|| value.as_bool().map(i64::from))
+        .expect("an integer field has only integers and booleans")
+}
+
+pub(crate) fn real_value(value: &Value) -> f64 {
+    value
+        .as_f64()
+        .or_else(|| value.as_bool().map(f64::from))
+        .expect("a real field has only numbers and booleans")
+}
+
+pub(crate) fn text_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 pub fn geometry_envelope(geometry: &FeatureGeometry) -> Envelope {
     let mut env = Envelope::new(
         f64::INFINITY,

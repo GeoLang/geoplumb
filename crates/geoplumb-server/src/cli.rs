@@ -17,7 +17,8 @@ use crate::config::{Config, LayerConfig};
 use crate::export::{ExportQuery, Plan, engine_onto_grid, parse_bbox, refuse_vertical_part};
 use crate::info::geotransform_line;
 use crate::output::{
-    OutputFormat, output_format, replace_output, temporary_output, write_vector_output,
+    OutputFormat, VectorFormat, output_format, replace_output, temporary_output,
+    write_vector_output,
 };
 use crate::translate::{
     SourceImage, TranslateQuery, bbox_in_cells, layer_translate, output_size, parse_outsize,
@@ -167,6 +168,7 @@ pub struct RunQuery {
     pub t: Option<String>,
     pub resampling: Option<String>,
     pub translate: TranslateQuery,
+    pub rfc7946: bool,
 }
 
 struct LayerProbe {
@@ -231,7 +233,18 @@ pub async fn write_layer(
     tiff_arguments: TiffArguments,
     output: &Path,
 ) -> Result<(), String> {
-    let format = output_format(output)?;
+    let format = match (output_format(output)?, query.rfc7946) {
+        (format, false) => format,
+        (OutputFormat::Vector(VectorFormat::Geojson), true) => {
+            OutputFormat::Vector(VectorFormat::Rfc7946Geojson)
+        }
+        (_, true) => {
+            return Err(format!(
+                "--rfc7946 applies to a .geojson output, not {}",
+                output.display()
+            ));
+        }
+    };
     let tiff_arguments_given = tiff_arguments.format.is_some()
         || tiff_arguments.compress.is_some()
         || tiff_arguments.predictor.is_some()
@@ -377,17 +390,17 @@ pub async fn write_layer(
             replace_output(output, file, Some(encoded.aux_xml))
         }
         (LayerKind::Vector, OutputFormat::Vector(vector_format)) => {
-            vector_format
-                .check_crs(&job.plan.crs)
-                .map_err(|e| format!("{e}, run takes --crs EPSG:4326"))?;
+            vector_format.check_crs(&job.plan.crs)?;
             let chunk = features(&job).await?;
-            write_vector_output(output, vector_format, layer, chunk.features, &job.plan.crs)
+            let features = chunk.features;
+            write_vector_output(output, vector_format, layer, features, &job.plan.crs).await
         }
         (LayerKind::Raster, OutputFormat::Vector(_)) => Err(format!(
             "layer {layer} is a raster layer, its output is a .tif, .png, .jpg or .webp"
         )),
         (LayerKind::Vector, OutputFormat::Tiff | OutputFormat::Image(_)) => Err(format!(
-            "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .fgb, a .parquet or a .kml"
+            "layer {layer} is a vector layer, its output is a .geojson, a .gpkg, a .shp, \
+             a .fgb, a .parquet, a .kml or PG:<connection>"
         )),
     }
 }

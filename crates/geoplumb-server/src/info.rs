@@ -13,14 +13,15 @@ use geoplumb::elements::{
     DomainKind, ESRIJSON_URL_LAYER, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc,
     GPX_LAYERS, Geodatabase, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound,
     RasterFile, RasterFileFormat, Relationship, SqliteDatabase, StoredRaster, VectorTileFormat,
-    VrtDataset, feature_tables, geometry_tables, is_esrijson, is_likely_esrijson_url, is_sqlite,
-    read_csv, read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml,
-    read_mapinfo, read_osm, read_shapefile, vector_tile_layers,
+    VrtDataset, feature_tables, geojson_crs, geometry_tables, is_esrijson, is_likely_esrijson_url,
+    is_sqlite, read_csv, read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer,
+    read_kml, read_mapinfo, read_osm, read_shapefile, vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
 
 use crate::cli::{cog_info, scene_info};
+use crate::output::postgis_connection;
 
 fn summary_text<'a>(
     name: &str,
@@ -431,7 +432,7 @@ fn sqlite_info(path: &Path) -> Result<String, String> {
 }
 
 pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<String, String> {
-    if let Some(connection) = path.to_str().and_then(|text| text.strip_prefix("PG:")) {
+    if let Some(connection) = postgis_connection(path) {
         if csv_coordinates.is_some() {
             return Err("--x and --y name the coordinate columns of a csv".to_string());
         }
@@ -486,7 +487,8 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
                 return Ok(ogr_layer_summary(stem()?, Ok(read)));
             }
             let collection = read_geojson(&text).map_err(|e| in_file(e.to_string()))?;
-            Ok(layer_summary(stem()?, &collection, Some(&Crs::wgs84())))
+            let crs = geojson_crs(&text).map_err(|e| in_file(e.to_string()))?;
+            Ok(layer_summary(stem()?, &collection, Some(&crs)))
         }
         (Some("shp"), None) => {
             let (collection, crs) = read_shapefile(path, None).map_err(|e| e.to_string())?;
