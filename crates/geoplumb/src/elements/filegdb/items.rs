@@ -9,6 +9,7 @@ use super::table::{FieldKind, RowValue, Table};
 pub struct CatalogItem {
     pub name: String,
     pub path: String,
+    pub uuid: String,
     pub type_uuid: String,
     pub definition: Option<String>,
     pub documentation: Option<String>,
@@ -20,6 +21,7 @@ pub(super) fn read_items(path: &Path, items_number: u64) -> Result<Vec<CatalogIt
     let column = |name: &str, kind: FieldKind| items.field_index(name, kind).map_err(in_items);
     let name = column("Name", FieldKind::String)?;
     let item_path = column("Path", FieldKind::String)?;
+    let uuid = column("UUID", FieldKind::GlobalId)?;
     let type_uuid = column("Type", FieldKind::Guid)?;
     let definition = column("Definition", FieldKind::Xml)?;
     let documentation = column("Documentation", FieldKind::Xml)?;
@@ -32,9 +34,11 @@ pub(super) fn read_items(path: &Path, items_number: u64) -> Result<Vec<CatalogIt
             RowValue::Text(text) => Some(text),
             _ => None,
         };
+        let uuid = text(uuid).ok_or_else(|| in_items(format!("row {object_id} has no UUID")))?;
         read.push(CatalogItem {
             name: text(name).unwrap_or_default(),
             path: text(item_path).unwrap_or_default(),
+            uuid,
             type_uuid: text(type_uuid).unwrap_or_default(),
             definition: text(definition),
             documentation: text(documentation),

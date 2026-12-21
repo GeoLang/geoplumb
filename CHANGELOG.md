@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-20
+
+- In the crate a file geodatabase `CatalogItem` has `uuid`, the item's `UUID` from `GDB_Items`, which an attribute rule names another class by
+
 ## 2026-12-17
 
 - After a restart with `GEOPLUMB_DISK_CACHE` set, layers whose data can change with no sign of it start with an empty cache: `postgis`, `postgis_raster`, `zarr`, `wms`, `wmts`, `xyz_tiles`, an `mvt` directory, and `copc`, `flatgeobuf` and `geoparquet` over a url. An edited parcel kept its old shape until you deleted the cache directory, and a `classifier`, `pca` or `kmeans` op reused training from the old data. Satellite images with `rpc` are read again when the image or its coefficients change

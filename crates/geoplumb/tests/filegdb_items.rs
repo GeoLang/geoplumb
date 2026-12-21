@@ -170,6 +170,24 @@ fn assert_relationship(relationship: &Relationship, expected: &Value) {
 }
 
 #[test]
+fn item_uuids_match_gdal() {
+    let geodatabase = geodatabase();
+    let read: Vec<[&str; 2]> = geodatabase
+        .items()
+        .iter()
+        .map(|item| [item.name.as_str(), item.uuid.as_str()])
+        .collect();
+    let expected = gdal_read_back();
+    let gdal: Vec<[&str; 2]> = expected["item_uuids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [text(&pair[0]), text(&pair[1])])
+        .collect();
+    assert_eq!(read, gdal);
+}
+
+#[test]
 fn relationships_match_gdal() {
     let relationships = geodatabase().relationships();
     let gdal = gdal_read_back();

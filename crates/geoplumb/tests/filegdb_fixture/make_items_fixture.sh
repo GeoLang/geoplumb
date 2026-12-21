@@ -185,6 +185,9 @@ expected = {
     "parcels_field_domains": {parcels.GetFieldDefn(index).GetName(): parcels.GetFieldDefn(index).GetDomainName()
                               for index in range(parcels.GetFieldCount())},
 }
+dataset = gdal.OpenEx("items.gdb", gdal.OF_VECTOR, open_options=["LIST_ALL_TABLES=YES"])
+expected["item_uuids"] = [[item.GetField("Name"), item.GetField("UUID")]
+                          for item in dataset.GetLayerByName("GDB_Items")]
 with open("items_expected.json", "w") as written:
     json.dump(expected, written, indent=1)
     written.write("\n")
