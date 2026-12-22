@@ -272,11 +272,16 @@ async fn cancelled_pull_leaves_no_wedged_chunk() {
         time: None,
     };
 
-    let cancelled = tokio::time::timeout(Duration::from_millis(5), engine.pull(src, req)).await;
-    assert!(
-        cancelled.is_err(),
-        "expected the first pull to be cancelled"
-    );
+    let read_started = async {
+        while reads.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = read_started => {}
+        _ = engine.pull(src, req) => panic!("expected the first pull to be cancelled"),
+    }
 
     let chunk = tokio::time::timeout(Duration::from_secs(5), engine.pull(src, req))
         .await
