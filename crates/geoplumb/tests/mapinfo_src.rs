@@ -5,7 +5,7 @@ use geoplumb::elements::read_mapinfo;
 use geoplumb::elements::vector::VecSrc;
 use serde_json::{Value, json};
 use topoi_core::Coord;
-use topoi_core::geojson::FeatureGeometry;
+use topoi_core::geojson::{FeatureGeometry, FeatureId};
 
 fn write_mif(directory: &Path, name: &str, mif: &[u8], mid: Option<&[u8]>) -> PathBuf {
     let path = directory.join(format!("{name}.mif"));
@@ -627,18 +627,23 @@ fn tables_other_than_native_ones_are_refused_naming_their_kind() {
 
 #[test]
 fn feature_ids_are_record_numbers_from_1() {
-    let ids = |path: &Path| -> Vec<Option<u64>> {
+    let ids = |path: &Path| -> Vec<Option<FeatureId>> {
         let layer = read_mapinfo(path).unwrap();
-        layer.collection.features.iter().map(|f| f.id).collect()
+        layer
+            .collection
+            .features
+            .iter()
+            .map(|f| f.id.clone())
+            .collect()
     };
     // objects.tab has a deleted record 9
     assert_eq!(
         ids(&fixture("objects.tab")),
-        [1, 2, 3, 4, 5, 6, 7, 8, 10].map(Some)
+        [1, 2, 3, 4, 5, 6, 7, 8, 10].map(|id| Some(FeatureId::from(id)))
     );
 
     let directory = tempfile::tempdir().unwrap();
     let mif = b"Version 300\nColumns 1\n  name Char(20)\nData\nNONE\nPoint 1 2\n";
     let path = write_mif(directory.path(), "pair", mif, None);
-    assert_eq!(ids(&path), [Some(1), Some(2)]);
+    assert_eq!(ids(&path), [1, 2].map(|id| Some(FeatureId::from(id))));
 }

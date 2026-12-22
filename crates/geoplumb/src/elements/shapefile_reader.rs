@@ -93,7 +93,7 @@ pub fn read_shapefile(path: &Path, crs: Option<Crs>) -> Result<(FeatureCollectio
     let features = rows
         .into_iter()
         .map(|row| Feature {
-            id: Some(row.record_number),
+            id: Some(row.record_number.into()),
             geometry: row.geometry,
             properties: row
                 .fields

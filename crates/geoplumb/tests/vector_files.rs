@@ -903,8 +903,8 @@ fn a_deleted_dbf_record_takes_its_shape_with_it_and_keeps_its_number() {
     assert_eq!(
         read,
         [
-            (Some(1), point(1.0), json!("b")),
-            (Some(3), point(3.0), json!("d"))
+            (Some(1.into()), point(1.0), json!("b")),
+            (Some(3.into()), point(3.0), json!("d"))
         ]
     );
 }

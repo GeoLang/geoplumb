@@ -53,7 +53,7 @@ pub fn read_csv(path: &Path, x_column: &str, y_column: &str) -> Result<FeatureCo
             .collect();
         features.push(Feature {
             // gdal's CSV driver counts fids from 1
-            id: Some(features.len() as u64 + 1),
+            id: Some((features.len() as u64 + 1).into()),
             geometry: Some(FeatureGeometry::Point(point)),
             properties,
         });

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::elements::{GPX_LAYERS, OgrLayer, VecSrc, read_gpx_layer};
 use serde_json::{Value, json};
-use topoi_core::geojson::FeatureGeometry;
+use topoi_core::geojson::{FeatureGeometry, FeatureId};
 use topoi_core::{Coord, LineString, MultiLineString, Point};
 
 fn fixture() -> PathBuf {
@@ -126,6 +126,11 @@ fn a_waypoint_without_a_position_takes_a_number() {
     )
     .unwrap();
     let waypoints = read_gpx_layer(&path, "waypoints").unwrap();
-    let ids: Vec<Option<u64>> = waypoints.collection.features.iter().map(|f| f.id).collect();
-    assert_eq!(ids, [Some(1), Some(3)]);
+    let ids: Vec<Option<FeatureId>> = waypoints
+        .collection
+        .features
+        .iter()
+        .map(|f| f.id.clone())
+        .collect();
+    assert_eq!(ids, [1, 3].map(|id| Some(FeatureId::from(id))));
 }

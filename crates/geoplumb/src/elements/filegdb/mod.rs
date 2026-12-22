@@ -89,7 +89,7 @@ pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<OgrLayer> {
             .map(|(field, value)| (field.name.clone(), value.json()))
             .collect();
         features.push(Feature {
-            id: Some(row.object_id),
+            id: Some(row.object_id.into()),
             geometry,
             properties,
         });

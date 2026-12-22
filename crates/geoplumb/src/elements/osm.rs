@@ -637,7 +637,7 @@ fn feature(
         );
     }
     Ok(Feature {
-        id: Some(feature_id),
+        id: Some(feature_id.into()),
         geometry: Some(geometry),
         properties,
     })

@@ -738,7 +738,7 @@ async fn features_keep_their_ids_and_the_others_get_the_next_free_number() {
 #[tokio::test]
 async fn the_last_feature_of_the_file_wins_a_pixel_when_ids_fall() {
     let stripe = |id: u64, min_x: f64, value: f64| Feature {
-        id: Some(id),
+        id: Some(id.into()),
         ..feature(
             FeatureGeometry::Polygon(unit_square(min_x, 0.0, 400)),
             props(value),

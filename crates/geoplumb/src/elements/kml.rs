@@ -571,7 +571,7 @@ fn read_placemark(
         .map(|(_, ((name, _), value))| (name.clone(), value.unwrap_or(Value::Null)))
         .collect();
     Ok(Feature {
-        id: Some(id),
+        id: Some(id.into()),
         geometry,
         properties,
     })

@@ -5,7 +5,7 @@ use geoplumb::Bbox;
 use geoplumb::elements::{OsmFile, OsmLayer, read_osm};
 use serde_json::Value;
 use topoi_core::Coord;
-use topoi_core::geojson::{Feature, FeatureGeometry};
+use topoi_core::geojson::{Feature, FeatureGeometry, FeatureId};
 
 fn fixture() -> PathBuf {
     // ogr2ogr 3.13.3 reads the values these tests expect from this file
@@ -194,11 +194,20 @@ fn reads_routes_as_multilinestrings_and_other_relations_as_collections() {
 #[test]
 fn the_osm_id_is_the_feature_id() {
     let file = read_osm(&fixture()).unwrap();
-    let ids = |layer| -> Vec<Option<u64>> {
+    let ids = |layer| -> Vec<Option<FeatureId>> {
         let features = &file.layer(layer).features;
-        features.iter().map(|feature| feature.id).collect()
+        features.iter().map(|feature| feature.id.clone()).collect()
     };
-    assert_eq!(ids(OsmLayer::Points), [1, 3].map(Some));
-    assert_eq!(ids(OsmLayer::Lines), [10, 12].map(Some));
-    assert_eq!(ids(OsmLayer::Multipolygons), [100, 101, 11].map(Some));
+    assert_eq!(
+        ids(OsmLayer::Points),
+        [1, 3].map(|id| Some(FeatureId::from(id)))
+    );
+    assert_eq!(
+        ids(OsmLayer::Lines),
+        [10, 12].map(|id| Some(FeatureId::from(id)))
+    );
+    assert_eq!(
+        ids(OsmLayer::Multipolygons),
+        [100, 101, 11].map(|id| Some(FeatureId::from(id)))
+    );
 }

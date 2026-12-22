@@ -5,7 +5,7 @@ use axum::extract::{Query, State};
 use axum::routing::get;
 use geoplumb::elements::{read_esrijson, read_esrijson_url};
 use serde_json::{Value, json};
-use topoi_core::geojson::FeatureGeometry;
+use topoi_core::geojson::{FeatureGeometry, FeatureId};
 
 #[test]
 fn a_feature_set_reads_typed_fields_and_nests_a_hole_wound_like_its_shell() {
@@ -223,6 +223,11 @@ fn the_object_id_is_the_feature_id() {
 
     let layer = read_esrijson(&path).unwrap();
 
-    let ids: Vec<Option<u64>> = layer.collection.features.iter().map(|f| f.id).collect();
-    assert_eq!(ids, [Some(30), Some(4), None, None]);
+    let ids: Vec<Option<FeatureId>> = layer
+        .collection
+        .features
+        .iter()
+        .map(|f| f.id.clone())
+        .collect();
+    assert_eq!(ids, [Some(30.into()), Some(4.into()), None, None]);
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use geoplumb::Crs;
 use geoplumb::elements::{OgrLayer, VecSrc, read_gml};
 use serde_json::{Value, json};
-use topoi_core::geojson::FeatureGeometry;
+use topoi_core::geojson::{FeatureGeometry, FeatureId};
 use topoi_core::{Coord, LineString, MultiPoint, Point, Polygon, Ring};
 
 fn fixture(name: &str) -> PathBuf {
@@ -191,7 +191,16 @@ fn a_gml_id_gives_the_feature_id_gdal_gives_it() {
         )
         .unwrap();
         let roads = read_gml(&path).unwrap().read_layer("road").unwrap();
-        let ids: Vec<Option<u64>> = roads.collection.features.iter().map(|f| f.id).collect();
-        assert_eq!(ids, expected.map(Some), "{gml_ids:?}");
+        let ids: Vec<Option<FeatureId>> = roads
+            .collection
+            .features
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            expected.map(|id| Some(FeatureId::from(id))),
+            "{gml_ids:?}"
+        );
     }
 }

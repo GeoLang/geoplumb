@@ -253,7 +253,7 @@ fn read_features(
             _ => None,
         };
         features.push(Feature {
-            id: Some(u64::from(feature_id.unsigned_abs())),
+            id: Some(u64::from(feature_id.unsigned_abs()).into()),
             geometry,
             properties,
         });

@@ -616,7 +616,7 @@ fn read_features(
         let geometry = read_object(object, line, &mut reader, &header.transform)?;
         features.push(Feature {
             // gdal's MIFFile counts fids from 1
-            id: Some(features.len() as u64 + 1),
+            id: Some((features.len() as u64 + 1).into()),
             geometry,
             properties,
         });

@@ -6,7 +6,7 @@ use geoplumb::VectorFeature;
 use geoplumb::elements::vector::OgrFieldType;
 use geoplumb::elements::{KmlLayer, VecSrc, read_kml, write_kml};
 use serde_json::{Value, json};
-use topoi_core::geojson::{Feature, FeatureGeometry};
+use topoi_core::geojson::{Feature, FeatureGeometry, FeatureId};
 use topoi_core::{Coord, LineString, MultiPoint, MultiPolygon, Point, Polygon, Ring};
 
 const NESTED: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -558,12 +558,15 @@ fn a_placemark_id_made_of_the_layer_name_and_a_number_gives_the_feature_id() {
         placemark("", "last"),
     );
     let layers = read_layers(&write_file(dir.path(), "pier.kml", &kml));
-    let ids: Vec<Option<u64>> = layer(&layers, "1st pier")
+    let ids: Vec<Option<FeatureId>> = layer(&layers, "1st pier")
         .features
         .features
         .iter()
-        .map(|feature| feature.id)
+        .map(|feature| feature.id.clone())
         .collect();
     // ogrinfo 3.13.3 gives these fids, the overlay being 1
-    assert_eq!(ids, [2, 40, 41, 12, 77, 78].map(Some));
+    assert_eq!(
+        ids,
+        [2, 40, 41, 12, 77, 78].map(|id| Some(FeatureId::from(id)))
+    );
 }

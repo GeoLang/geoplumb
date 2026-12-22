@@ -455,7 +455,7 @@ impl LayerReader<'_> {
             .map(|((name, _), value)| (name.clone(), value.unwrap_or(Value::Null)))
             .collect();
         self.features.push(Feature {
-            id: Some(self.opened_features - 1),
+            id: Some((self.opened_features - 1).into()),
             geometry,
             properties,
         });

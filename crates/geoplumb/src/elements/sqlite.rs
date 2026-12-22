@@ -668,7 +668,7 @@ impl SqliteDatabase {
                 false => features.len() as u64,
             };
             features.push(Feature {
-                id: Some(id),
+                id: Some(id.into()),
                 geometry,
                 properties,
             });

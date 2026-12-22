@@ -1002,7 +1002,7 @@ impl GmlFile {
                 properties.insert(property.name.clone(), field_value(property.kind, values));
             }
             features.push(Feature {
-                id: Some(id),
+                id: Some(id.into()),
                 geometry,
                 properties,
             });

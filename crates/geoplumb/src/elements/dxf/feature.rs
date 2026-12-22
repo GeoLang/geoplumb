@@ -174,7 +174,7 @@ impl DxfFeature {
         };
         properties.insert("PaperSpace".to_string(), paper_space);
         Feature {
-            id: Some(id),
+            id: Some(id.into()),
             geometry: self.shape.and_then(Shape::into_feature_geometry),
             properties,
         }

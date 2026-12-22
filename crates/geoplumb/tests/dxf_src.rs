@@ -4,7 +4,7 @@ use geoplumb::elements::vector::VecSrc;
 use geoplumb::elements::{DxfDrawing, read_dxf};
 use geoplumb::{Crs, Source};
 use serde_json::{Value, json};
-use topoi_core::geojson::{Feature, FeatureGeometry};
+use topoi_core::geojson::{Feature, FeatureGeometry, FeatureId};
 use topoi_core::{Coord, Polygon};
 
 fn groups(lines: &str) -> Vec<(i32, &str)> {
@@ -744,6 +744,6 @@ fn feature_ids_count_the_features_gdal_reads_from_0() {
     let features = features(read_entities(
         "0 3DSOLID\n5 1\n0 POINT\n10 1\n20 1\n0 INSERT\n2 Gone\n0 POINT\n10 2\n20 2",
     ));
-    let ids: Vec<Option<u64>> = features.iter().map(|feature| feature.id).collect();
-    assert_eq!(ids, [Some(0), Some(1)]);
+    let ids: Vec<Option<FeatureId>> = features.iter().map(|feature| feature.id.clone()).collect();
+    assert_eq!(ids, [0, 1].map(|id| Some(FeatureId::from(id))));
 }

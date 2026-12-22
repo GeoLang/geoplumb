@@ -18,7 +18,7 @@ use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use serde_json::Value;
 use terrano_core::Raster;
-use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
+use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry, FeatureId};
 use topoi_core::{
     Coord, Envelope, GridWindow, LineString, MultiLineString, MultiPolygon, Polygon, RTree, Ring,
     rasterize, simplify,
@@ -41,13 +41,20 @@ pub struct VecSrc {
     crs: Crs,
 }
 
+fn whole_number_id(feature: &Feature) -> Option<u64> {
+    match &feature.id {
+        Some(FeatureId::Number(number)) => number.as_u64(),
+        _ => None,
+    }
+}
+
 fn unique_ids(features: &[Feature]) -> Vec<u64> {
     let mut used = HashSet::with_capacity(features.len());
     let mut next_free = 0;
     features
         .iter()
         .map(|feature| {
-            if let Some(id) = feature.id
+            if let Some(id) = whole_number_id(feature)
                 && used.insert(id)
             {
                 return id;
@@ -65,7 +72,7 @@ fn unique_ids(features: &[Feature]) -> Vec<u64> {
 fn read_id_property(features: &mut [Feature]) {
     // gdal's GeoJSON driver takes the fid from a property named id when every value is an integer and no feature has an id
     let is_fid = features.iter().all(|feature| {
-        feature.id.is_none()
+        whole_number_id(feature).is_none()
             && feature
                 .properties
                 .get("id")
@@ -75,7 +82,11 @@ fn read_id_property(features: &mut [Feature]) {
         return;
     }
     for feature in features {
-        feature.id = feature.properties.get("id").and_then(Value::as_u64);
+        feature.id = feature
+            .properties
+            .get("id")
+            .and_then(Value::as_u64)
+            .map(FeatureId::from);
     }
 }
 

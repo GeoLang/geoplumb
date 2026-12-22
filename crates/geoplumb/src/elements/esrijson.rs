@@ -838,7 +838,7 @@ fn read_page(response: &Json, schema: &LayerSchema) -> std::result::Result<Page,
             geometry = read.geometry;
         }
         page.features.push(Feature {
-            id,
+            id: id.map(Into::into),
             geometry,
             properties,
         });

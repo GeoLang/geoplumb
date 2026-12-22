@@ -4,7 +4,7 @@ use geoplumb::elements::SqliteDatabase;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use topoi_core::Coord;
-use topoi_core::geojson::FeatureGeometry;
+use topoi_core::geojson::{FeatureGeometry, FeatureId};
 
 const WGS84_WKT: &str = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]"#;
 
@@ -309,8 +309,13 @@ fn the_row_id_is_the_feature_id_and_a_table_without_one_counts_its_rows() {
         ("last_rows", [0, 1]),
     ] {
         let layer = database.read_layer(name).unwrap();
-        let ids: Vec<Option<u64>> = layer.collection.features.iter().map(|f| f.id).collect();
-        assert_eq!(ids, expected.map(Some), "{name}");
+        let ids: Vec<Option<FeatureId>> = layer
+            .collection
+            .features
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        assert_eq!(ids, expected.map(|id| Some(FeatureId::from(id))), "{name}");
     }
 
     connection
