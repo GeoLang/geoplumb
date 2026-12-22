@@ -2,6 +2,7 @@
 
 ## 2026-12-22
 
+- A coarse read of a multi-page GeoTIFF returns its first page. It returned the pixels of another page. A JPEG or WebP block whose header size is not its tile's is refused before it is decoded
 - `sas_token_url` on a `stac` source reads files that need a shared access signature, such as Planetary Computer's Sentinel-1 RTC. One token is shared by all of the source's readers and replaced before it expires. `examples/sentinel1-rtc.toml` is a median of Sentinel-1 backscatter
 - `despeckle` filters radar speckle in linear power, with `lee`, `kuan`, `frost` or `gammamap`. A zoomed out tile is filtered for the larger number of looks its averaged pixels have
 - In the crate `InputArea` has the input's `grid`, which `FaninInput` had, and no longer implements `Default`
