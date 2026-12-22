@@ -22,8 +22,10 @@ fn gray_alpha_tile_repeating_block(block: [[u8; 2]; 4]) -> Option<Vec<u8>> {
 }
 
 fn pixel_at_the_middle_of_each_quarter(overview: &[u8]) -> [[u8; 2]; 4] {
-    let mut reader = png::Decoder::new(overview).read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(std::io::Cursor::new(overview))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     reader.next_frame(&mut pixels).unwrap();
     [(64, 64), (192, 64), (64, 192), (192, 192)].map(|(column, row)| {
         let start = (row * TILE_PX + column) * 2;

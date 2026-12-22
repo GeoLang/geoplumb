@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-21
+
+- A `wms`, `wmts` or `xyz_tiles` layer reads a png tile whose `tRNS` or other optional chunk is malformed, without that chunk. Such a tile failed. A tile with a malformed `tRNS` chunk is read as opaque
+
 ## 2026-12-20
 
 - In the crate a file geodatabase `CatalogItem` has `uuid`, the item's `UUID` from `GDB_Items`, which an attribute rule names another class by

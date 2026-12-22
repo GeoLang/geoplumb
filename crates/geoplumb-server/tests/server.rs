@@ -320,8 +320,10 @@ async fn get(app: &Router, uri: &str) -> (StatusCode, Vec<u8>) {
 
 /// every pixel of a grayscale-alpha png as gray beside alpha
 fn png_pixels(bytes: &[u8]) -> Vec<(u8, u8)> {
-    let mut reader = png::Decoder::new(bytes).read_info().expect("a png");
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .expect("a png");
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut buf).unwrap();
     assert_eq!(info.color_type, png::ColorType::GrayscaleAlpha);
     buf[..info.buffer_size()]
@@ -4056,8 +4058,10 @@ fn write_relief_fixture(dir: &Path) -> (String, String) {
 }
 
 fn rgba_pixels(bytes: &[u8]) -> Vec<[u8; 4]> {
-    let mut reader = png::Decoder::new(bytes).read_info().expect("a png");
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .expect("a png");
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut buf).unwrap();
     assert_eq!(info.color_type, png::ColorType::Rgba);
     buf[..info.buffer_size()].as_chunks::<4>().0.to_vec()

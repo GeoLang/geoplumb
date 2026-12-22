@@ -78,7 +78,10 @@ fn png_image(bytes: &[u8]) -> Result<InterleavedImage> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info().map_err(failed)?;
-    let mut samples = vec![0; reader.output_buffer_size()];
+    let buffer_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| Error::Source("png is too large to decode".into()))?;
+    let mut samples = vec![0; buffer_size];
     let frame = reader.next_frame(&mut samples).map_err(failed)?;
     if frame.bit_depth != png::BitDepth::Eight {
         return Err(Error::Source(format!(

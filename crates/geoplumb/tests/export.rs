@@ -256,7 +256,7 @@ async fn a_png_holds_every_cell_and_its_aux_xml_the_georeferencing() {
     let mut decoder = png::Decoder::new(Cursor::new(&encoded.image))
         .read_info()
         .unwrap();
-    let mut pixels = vec![0; decoder.output_buffer_size()];
+    let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
     let frame = decoder.next_frame(&mut pixels).unwrap();
     assert_eq!(
         (frame.width, frame.height, frame.color_type, frame.bit_depth),

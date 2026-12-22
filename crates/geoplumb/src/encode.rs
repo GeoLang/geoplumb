@@ -23,6 +23,9 @@ fn encoded_png(
         let mut enc = png::Encoder::new(&mut out, width as u32, height as u32);
         enc.set_color(color);
         enc.set_depth(depth);
+        // png's default compression takes up to 12 ms for a 256 px tile, these two take 0.2 ms
+        enc.set_compression(png::Compression::Fast);
+        enc.set_filter(png::Filter::Sub);
         if let Some(palette) = palette {
             enc.set_palette(palette);
         }
@@ -116,10 +119,13 @@ pub fn png_rgba(chunk: &RasterChunk) -> Result<Vec<u8>> {
 }
 
 fn decoded_tile(png_bytes: &[u8]) -> Result<(png::ColorType, Vec<u8>)> {
-    let mut reader = png::Decoder::new(png_bytes)
+    let mut reader = png::Decoder::new(Cursor::new(png_bytes))
         .read_info()
         .map_err(|e| Error::Source(format!("png header: {e}")))?;
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let buffer_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| Error::Source("png is too large to decode".into()))?;
+    let mut pixels = vec![0; buffer_size];
     let info = reader
         .next_frame(&mut pixels)
         .map_err(|e| Error::Source(format!("png data: {e}")))?;
