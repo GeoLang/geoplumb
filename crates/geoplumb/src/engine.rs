@@ -761,13 +761,10 @@ impl Engine {
         }
     }
 
-    pub fn advise_read(&self, node: NodeId, window: Option<&WindowReq>) {
-        if let Some(batch_reader) = self.batch_reader(node) {
-            batch_reader.advise_read(window);
-            self.nodes[node.0]
-                .advised_read
-                .store(window.is_some(), Ordering::Relaxed);
-        }
+    pub fn advise_read(&self, node: NodeId, advised: bool) {
+        self.nodes[node.0]
+            .advised_read
+            .store(advised, Ordering::Relaxed);
     }
 
     async fn chunk(&self, node: usize, key: ChunkKey) -> Result<Arc<Chunk>> {

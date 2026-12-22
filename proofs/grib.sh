@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# usage: GEOPLUMB_BIN=<geoplumb built with --features jp2> GEOPLUMB_PROOF_DATA=<directory> proofs/grib.sh
+# usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/grib.sh
 # the grib source against gdal_translate --config GRIB_NORMALIZE_UNITS NO -b <message> on hrrr (lambert conformal), hrrr alaska (polar stereographic),
 # gfs 0.25 degree (regular lat/lon), ecmwf ifs (ccsds packing) and mrms (png packing), then on gdal_translate -of GRIB
 # rewrites of gfs 2 m temperature as simple, complex, ieee and jpeg 2000 packing, and of gfs soil moisture as jpeg
-# 2000, which hayro refuses and grok decodes. a pair passes when size, geotransform and every cell are equal, a nan
+# 2000. a pair passes when size, geotransform and every cell are equal, a nan
 # standing for gdal's nodata, with the projected origins within a millimetre and the crs equivalent. gdal reads a
 # lat/lon grid on the sphere the file names and geoplumb on wgs 84, so lat/lon pairs only check both are geographic.
 # gdal leaves the gfs gaussian grid at 0 to 360 degrees east, so its columns are turned half way round before they are
@@ -11,7 +11,7 @@
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
-geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb --features jp2}
+geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 require_inputs "${grib_files[@]}"

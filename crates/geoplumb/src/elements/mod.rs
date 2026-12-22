@@ -27,9 +27,7 @@ pub mod gpkg;
 pub mod gpx;
 mod grib;
 pub mod hydrology;
-#[cfg(feature = "jp2")]
 pub mod jp2;
-#[cfg(feature = "jp2")]
 mod jp2_writer;
 mod json_c;
 pub mod kml;
@@ -95,9 +93,7 @@ mod zarr_writer;
 
 #[cfg(feature = "cuda")]
 pub use self::cuda::{CudaDownload, CudaUpload};
-#[cfg(feature = "jp2")]
 pub use self::jp2::{Jp2Dataset, Jp2Level, Jp2Src};
-#[cfg(feature = "jp2")]
 pub use self::jp2_writer::write_jp2;
 #[cfg(feature = "onnx")]
 pub use self::onnx::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider};

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: GEOPLUMB_BIN=<geoplumb built with --features jp2> GEOPLUMB_PROOF_DATA=<directory> proofs/rpc-ortho.sh
+# usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/rpc-ortho.sh
 # an rpc layer against gdalwarp -rpc -et 0 on a synthetic scene over lauterbrunnen and the jungfrau, 900 m to 4158 m.
 # the scene is worldcover n45e006 cut to the scene's ground and resampled to 3400 by 3248 pixels, with overviews at 3
 # and 9, given md_dg.RPB's coefficients with its ground, image and height scales doubled from the image size and its
@@ -36,7 +36,7 @@
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
-geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb --features jp2}
+geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 require_inputs "$dem" "$worldcover" "$gdal_rpc_byte" "$gdal_rpc_text" "$gdal_rpc_unstable" "$gdal_rpc_unstable_dem" \

@@ -167,8 +167,7 @@ touches:
   with zstd chunks through `ruzstd` and bzip2 chunks through `bzip2-rs`
   (13.2). HDF5 blosc chunks stay on GDAL. `ZarrSrc` over `zarrs` is built
   (8.8), with zstd through `ruzstd` and blosc through `blusc` (13.2).
-- GRIB2 complex and JPEG 2000 packing. JPEG 2000 has no pure-Rust decoder
-  that I know of, so GRIB2 JPEG 2000 messages stay on a C codec or GDAL.
+- GRIB2 complex and JPEG 2000 packing, built in 13.2.
 - FileGDB, the one verne needs. OpenFileGDB is a documented
   reverse-engineered format and GDAL's driver is the reference. A Rust reader
   for tables, geometry and the catalogue XML is two to four months, and it
@@ -621,10 +620,9 @@ readers.
       `--bbox` and `-clipsrc` `vec_clip`. In a projected CRS geoplumb keeps
       its tile cut points on the projected curve, up to 0.3% of a
       country's area away from ogr2ogr's chords.
-- [x] 10.15 JPEG 2000 read through Grok, the library tiletopia's `jp2`
-      feature binds. One to two weeks.
-      Built: a `jp2` source behind the `jp2` feature, reading `.jp2` and
-      `.j2k` window by window through grokj2k-sys at Grok v21.3.0, u8, u16
+- [x] 10.15 JPEG 2000 read through primejpeg. One to two weeks.
+      Built: a `jp2` source reading `.jp2` and
+      `.j2k` window by window through primejpeg 0.1.5, u8, u16
       and i16 bands, georeferencing from the `.aux.xml`, the GeoJP2 box or
       the GMLJP2 grid in GDAL's order, nodata from the `.aux.xml`, palettes,
       and GDAL's overviews as resolution levels, and `geoplumb info` on
@@ -844,8 +842,7 @@ section 12, and drivers past 12.13 are not read.
       Built for GRIB2: grib-rs 0.21 equals GDAL bit for bit on every message
       it decodes, grib-reader 0.8 is within 2.2e-5 and terrano reads 5.0
       only, so the `grib` source reads through grib-rs. geoplumb decodes 5.4
-      itself, and sends a JPEG 2000 codestream hayro-jpeg2000 refuses to
-      Grok behind `jp2` (LaurenzV/hayro#1972). Gaussian grids read
+      itself, and 5.40 through primejpeg. Gaussian grids read
       through 13.7. `proofs/grib.sh` passes 15 of 15, every field equal to
       GDAL in every cell. Zarr blosc, pure
       Rust only if a crate reads the Blosc1 chunks zarr-python writes. HDF5
@@ -882,7 +879,7 @@ section 12, and drivers past 12.13 are not read.
 - [x] 13.5 Writers. Shapefile, GeoJSON in any CRS, NetCDF classic (CDF-2
       and CDF-5) with CF georeferencing, Zarr v3 through zarrs, MBTiles and
       PMTiles from the `pyramid` and MVT tiles, a PostGIS table, and JPEG
-      2000 through Grok behind the `jp2` feature. NetCDF-4 by demand.
+      2000 through primejpeg. NetCDF-4 by demand.
       Built, the vector half: `.shp`, `.geojson` in any CRS with an EPSG code
       and `--rfc7946`, and `-o PG:<connection>`, with
       `proofs/shapefile-write.sh`, `proofs/geojson-write.sh` and

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: GEOPLUMB_BIN=<geoplumb built with --features jp2> GEOPLUMB_PROOF_DATA=<directory> OTB_DIR=<otb 10.0.0> proofs/reflectance.sh
+# usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> OTB_DIR=<otb 10.0.0> proofs/reflectance.sh
 # dimap and til layers with toa_reflectance = true against OTB 10.0.0's OpticalCalibration -level toa -clamp false.
 # no complete digital number product of these satellites is free, so every product metadata file here is edited or
 # written by this script, and geoplumb and otb read the same one:
@@ -25,7 +25,7 @@ set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
 source "$(dirname "$0")/otb.sh"
-geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb --features jp2}
+geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 declare -A dim

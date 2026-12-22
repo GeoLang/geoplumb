@@ -9,6 +9,7 @@ use projicio_core::Coord3d;
 
 use crate::caps::{Crs, ValueKind};
 use crate::elements::RasterSrc;
+use crate::elements::jp2::decoded_codestream;
 use crate::elements::square_grid::StoredRaster;
 use crate::elements::stored_grid::{FULL_TURN_DEGREES, StoredGrid, north_up_source};
 use crate::error::{Error, Result};
@@ -123,10 +124,10 @@ fn decoded_values(packed: PackedSections) -> core::result::Result<Vec<f64>, Stri
     let template = &decoder.section5().payload.template;
     let present = match template {
         DataRepresentationTemplate::_5_4(template) => ieee_values(payload, template.precision.0)?,
-        DataRepresentationTemplate::_5_40(template) => match decoder.dispatch() {
-            Ok(values) => return Ok(values.map(f64::from).collect()),
-            Err(hayro) => grok_values(payload, &template.simple, &hayro.to_string())?,
-        },
+        DataRepresentationTemplate::_5_40(template) => {
+            let encoded_points = decoder.section5().payload.num_encoded_points as usize;
+            jpeg_2000_values(payload, &template.simple, encoded_points)?
+        }
         _ => {
             let values = decoder.dispatch().map_err(|e| e.to_string())?;
             return Ok(values.map(f64::from).collect());
@@ -157,14 +158,16 @@ fn ieee_values(payload: &[u8], precision: u8) -> core::result::Result<Vec<f64>, 
     }
 }
 
-#[cfg(feature = "jp2")]
-fn grok_values(
+fn jpeg_2000_values(
     codestream: &[u8],
     packing: &SimplePacking,
-    hayro: &str,
+    encoded_points: usize,
 ) -> core::result::Result<Vec<f64>, String> {
-    let samples = crate::elements::jp2::decoded_codestream(codestream)
-        .map_err(|grok| format!("hayro: {hayro}, Grok: {grok}"))?;
+    let samples = match packing.num_bits {
+        // fields of one value have no codestream
+        0 => vec![0; encoded_points],
+        _ => decoded_codestream(codestream, encoded_points)?,
+    };
     // grib's simple packing in f32 as grib-rs computes it, which matches gdal bit for bit
     let binary_factor = 2_f32.powi(packing.exp.into());
     let decimal_factor = 10_f32.powi(-i32::from(packing.dec));
@@ -172,17 +175,6 @@ fn grok_values(
         .into_iter()
         .map(|sample| f64::from((packing.ref_val + sample as f32 * binary_factor) * decimal_factor))
         .collect())
-}
-
-#[cfg(not(feature = "jp2"))]
-fn grok_values(
-    _codestream: &[u8],
-    _packing: &SimplePacking,
-    hayro: &str,
-) -> core::result::Result<Vec<f64>, String> {
-    Err(format!(
-        "{hayro}, and only a build with the jp2 feature decodes the JPEG 2000 field through Grok"
-    ))
 }
 
 fn spread_over_bitmap(

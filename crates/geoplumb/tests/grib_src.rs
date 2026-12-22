@@ -460,3 +460,67 @@ async fn a_gaussian_grid_spaces_its_rows_evenly_from_the_first_to_the_last() {
     let source = stored.on_square_grid().unwrap();
     assert!((source.grid().base_resolution - 73f64.sqrt() / 5.0).abs() < 1e-12);
 }
+
+fn jpeg_2000_message(bits: u8, codestream: &[u8]) -> Vec<u8> {
+    let mut packing = packing_section(&Packing {
+        template: 40,
+        packed_count: POINTS - 1,
+        reference: 10.0,
+        binary_scale: -1,
+        decimal_scale: 1,
+        bits,
+    });
+    // wmo template 5.40 ends with the compression type, 0 for lossless, and its ratio
+    packing.extend([0, 255]);
+    let section_length = packing.len() as u32;
+    packing[..4].copy_from_slice(&section_length.to_be_bytes());
+    let all_but_the_first_point = [0, 0x7f, 0xf0];
+    message(&[
+        grid_section(&Grid {
+            template: 0,
+            first_lat: MICRODEGREES,
+            first_lon: 0,
+            scanning_mode: 0,
+        }),
+        section(4, &[0u8; 29]),
+        packing,
+        section(6, &all_but_the_first_point),
+        section(7, codestream),
+    ])
+}
+
+#[tokio::test]
+async fn jpeg_2000_values_spread_over_the_bitmap_and_a_damaged_codestream_fails() {
+    let packed: Vec<i32> = (0..POINTS as i32 - 1).map(|index| index * 300).collect();
+    let image =
+        primejpeg::api::image_from_samples(packed.len() as u32, 1, 1, 12, false, false, &packed)
+            .unwrap();
+    let codestream = primejpeg::encode::encode(&image, &Default::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jpeg2000.grib2");
+    let read = |message: Vec<u8>| {
+        std::fs::write(&path, message).unwrap();
+        RasterSrc::from_grib(&path, 1, ValueKind::Continuous)
+    };
+    let value = |packed: i32| f64::from((10.0 + packed as f32 * 0.5) * 0.1);
+    let with_hole = |values: Vec<f64>| [vec![f64::NAN], values].concat();
+
+    let source = read(jpeg_2000_message(12, &codestream)).unwrap();
+    let expected = packed.iter().map(|&packed| value(packed)).collect();
+    assert_values(&read_all(&source).await, &with_hole(expected));
+
+    // fields of one value have zero bits and no codestream
+    let source = read(jpeg_2000_message(0, &[])).unwrap();
+    let expected = vec![value(0); POINTS - 1];
+    assert_values(&read_all(&source).await, &with_hole(expected));
+
+    assert!(read(jpeg_2000_message(12, &codestream[..codestream.len() - 6])).is_err());
+    let one_more =
+        primejpeg::api::image_from_samples(POINTS as u32, 1, 1, 12, false, false, &[0; POINTS]);
+    let too_long = primejpeg::encode::encode(&one_more.unwrap(), &Default::default()).unwrap();
+    let error = read(jpeg_2000_message(12, &too_long))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("12 samples for 11 values"), "{error}");
+}

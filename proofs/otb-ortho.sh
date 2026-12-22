@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: GEOPLUMB_BIN=<geoplumb built with --features jp2> GEOPLUMB_PROOF_DATA=<directory> OTB_DIR=<directory> proofs/otb-ortho.sh
+# usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> OTB_DIR=<directory> proofs/otb-ortho.sh
 # dimap layers against orfeo toolbox 10.0.0's OrthoRectification on esa's pleiades neo, spot 6 and pleiades 1b sensor
 # products, multispectral and panchromatic. each runs on the layer's own grid with interpolator nn against a layer
 # declared categorical, linear against one declared continuous and bco against one with resampling = "cubic", at
@@ -16,7 +16,7 @@ set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
 source "$(dirname "$0")/otb.sh"
-geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb --features jp2}
+geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 require_inputs "${esa_dimaps[@]#*|}" "${crau_dems[@]}"

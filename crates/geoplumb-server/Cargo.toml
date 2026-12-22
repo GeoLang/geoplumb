@@ -41,7 +41,6 @@ geoparquet = ["geoplumb/geoparquet"]
 webp = ["geoplumb/webp"]
 onnx = ["geoplumb/onnx"]
 cuda = ["onnx", "geoplumb/cuda"]
-jp2 = ["geoplumb/jp2"]
 
 [dev-dependencies]
 nubis-core.workspace = true

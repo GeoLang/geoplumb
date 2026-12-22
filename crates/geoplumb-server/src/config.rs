@@ -336,7 +336,7 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
     },
-    // a JPEG 2000 file, .jp2 or .j2k, read window by window, in a server built with the jp2 feature
+    // a JPEG 2000 file, .jp2 or .j2k, read window by window
     Jp2 {
         path: PathBuf,
         #[serde(default)]
@@ -1219,9 +1219,6 @@ pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
 pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
     "the netcdf source names exactly one of path and url";
 
-pub(crate) const JP2_NOT_BUILT: &str =
-    "the jp2 source needs a geoplumb built with the jp2 feature, this one was built without it";
-
 pub(crate) const TRAINED_OP_IN_INPUT: &str = "classifier, pca and kmeans train on the layer's chain, so they go in the layer's own ops, after the fanin";
 
 pub(crate) const ONNX_NOT_BUILT: &str =
@@ -1390,9 +1387,6 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         SourceConfig::Geoparquet { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(GEOPARQUET_NEEDS_ONE_LOCATION.into());
-        }
-        SourceConfig::Jp2 { .. } if cfg!(not(feature = "jp2")) => {
-            return Err(JP2_NOT_BUILT.into());
         }
         SourceConfig::Netcdf { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(NETCDF_NEEDS_ONE_LOCATION.into());

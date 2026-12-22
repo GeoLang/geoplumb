@@ -372,22 +372,18 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         })
     };
     // gdal_translate reads a source in full width strips, in order, after advising it of the whole image
+    engine.advise_read(node, true);
     let pull_strip = |strip: Vec<CogTile>| {
         let (engine, params) = (&engine, &params);
         async move {
             let level_grid = grid.level(strip[0].level);
-            if strip[0].row == 0 {
-                let level_request = WindowReq {
-                    bbox: level_grid.bbox(),
-                    resolution: level_grid.pixel_size,
-                    time,
-                };
-                engine.advise_read(node, Some(&level_request));
-            }
+            let first_row = strip[0].row;
             let first_tile = level_grid.block(params, strip[0]);
+            let last_tile = strip[strip.len() - 1];
             let strip_grid = ExportGrid {
                 origin_y: first_tile.origin_y,
-                rows: first_tile.rows,
+                rows: (last_tile.row - first_row) * block_height
+                    + level_grid.block(params, last_tile).rows,
                 ..level_grid
             };
             let exact = pull_onto_grid(engine, node, &strip_grid, time, caps).await?;
@@ -395,6 +391,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
             let mask = mask.map(TypedBand::to_raster).transpose()?;
             let valid = mask.map(|mask| mask.data().iter().map(|&value| value != 0.0).collect());
             let strip_bands = StripBands {
+                first_row,
                 bands: typed_bands(exact, dtype)?,
                 valid,
             };
@@ -404,13 +401,14 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
     let encode_tile = |strip: Arc<StripBands>, tile: CogTile| {
         let params = Arc::clone(&params);
         let (task, handle) = async move {
+            let row = tile.row - strip.first_row;
             // typed_tile_bytes fills cells past the band edge with nodata, or nan for floats
-            let raw = typed_tile_bytes(&strip.bands, tile.col, 0, &params)?;
+            let raw = typed_tile_bytes(&strip.bands, tile.col, row, &params)?;
             let width = strip.bands[0].width();
             let mask = strip
                 .valid
                 .as_ref()
-                .map(|valid| encoded_mask_tile(valid, width, tile.col, 0, &params))
+                .map(|valid| encoded_mask_tile(valid, width, tile.col, row, &params))
                 .transpose()?;
             Ok::<_, Error>(EncodedTile {
                 image: encoded_tile(raw, bands, &params)?,
@@ -421,8 +419,11 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         tokio::spawn(task);
         handle.boxed()
     };
+    // wavelet and deflate blocks of a source are decoded again for every pull that takes some of their rows
+    let block_rows_per_pull = (COG_TILE_PX / block_height).max(1);
+    let pull_of = |tile: &CogTile| (tile.level, tile.row / block_rows_per_pull);
     let strips: Vec<Vec<CogTile>> = order
-        .chunk_by(|a, b| (a.level, a.row) == (b.level, b.row))
+        .chunk_by(|a, b| pull_of(a) == pull_of(b))
         .map(<[CogTile]>::to_vec)
         .collect();
     // futures cancels a remote_handle task when its handle is dropped, so a dropped export stops pulling
@@ -453,7 +454,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
         }
     }
     drop(tiles);
-    engine.advise_read(node, None);
+    engine.advise_read(node, false);
     drop(sender);
     let written = writing.await.expect("geotiff export task panicked");
     if let Some(error) = failed_tile {
@@ -463,6 +464,7 @@ pub async fn write_geotiff<W: Write + Seek + Send + 'static>(
 }
 
 struct StripBands {
+    first_row: usize,
     bands: Vec<TypedBand>,
     valid: Option<Vec<bool>>,
 }

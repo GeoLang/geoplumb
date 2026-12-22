@@ -51,7 +51,7 @@ fails at startup naming the file and the value.
       `numColumns` by `numRows`. RPCs from the `.RPB` or `<isd>` XML of
       the `.TIL`'s name. GDAL never reads tile overviews for a `.TIL`, and
       geoplumb does as for DIMAP.
-- [x] JPEG 2000 tiles in a build with the `jp2` feature, read by pixel
+- [x] JPEG 2000 tiles, read by pixel
       window through the decoder the `jp2` source uses, with the
       resolution levels as tile overviews.
 - [x] `geoplumb info` on a `DIM_*.XML` or `.TIL`: size, bands, sample

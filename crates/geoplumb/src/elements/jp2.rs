@@ -1,24 +1,19 @@
-use std::ffi::{CStr, c_char, c_void};
+use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::ptr;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use grokj2k_sys::{
-    _GRK_COLOR_SPACE_GRK_CLRSPC_CMYK, _GRK_COLOR_SPACE_GRK_CLRSPC_CUSTOM_CIE,
-    _GRK_COLOR_SPACE_GRK_CLRSPC_DEFAULT_CIE, _GRK_COLOR_SPACE_GRK_CLRSPC_EYCC,
-    _GRK_COLOR_SPACE_GRK_CLRSPC_SYCC, _grk_data_type_GRK_INT_16 as GRK_INT_16,
-    _grk_data_type_GRK_INT_32 as GRK_INT_32, GRK_COLOR_SPACE, GRK_TILE_CACHE_NONE, grk_decompress,
-    grk_decompress_get_image, grk_decompress_init, grk_decompress_parameters,
-    grk_decompress_read_header, grk_decompress_schedule_swath_copy, grk_decompress_update,
-    grk_decompress_wait, grk_decompress_wait_swath_copy, grk_header_info, grk_image,
-    grk_image_comp, grk_initialize, grk_msg_handlers, grk_object, grk_object_unref,
-    grk_palette_data, grk_set_msg_handlers, grk_stream_params, grk_swath_buffer, grk_wait_swath,
-};
-use rayon::prelude::*;
+use memmap2::Mmap;
+use primejpeg::api::{Info, Region, View};
+use primejpeg::codestream::TilePart;
+use primejpeg::decode::Image;
+use primejpeg::decode::geom::{self, CodingShape};
+use primejpeg::decode::t2::tile_coding;
+use primejpeg::jp2::{Colour, JBox, Jp2, Meta, Palette, Stream, is_jp2};
+use primejpeg::{Codestream, Document};
 use terrano_core::{CogReader, Nodata, SampleFormat, TypedBand};
 
 use crate::bands::{RasterBands, Sample};
@@ -62,490 +57,405 @@ pub struct Jp2Dataset {
     pub palette: Option<Vec<[u16; 3]>>,
 }
 
-// grok calls the error handler from its worker threads during an asynchronous decode
-static GROK_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub(crate) const GEOJP2_UUID: [u8; 16] = [
+    0xb1, 0x4b, 0xf8, 0xbd, 0x08, 0x3d, 0x4b, 0x43, 0xa5, 0xae, 0x8c, 0xd7, 0xd5, 0xa6, 0xce, 0x03,
+];
 
-unsafe extern "C" fn collect_grok_error(message: *const c_char, _client_data: *mut c_void) {
-    let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
-    GROK_ERRORS
-        .lock()
-        .unwrap()
-        .push(message.trim_end().to_string());
+pub(crate) fn on_rayon_threads<R: Send>(codec_call: impl FnOnce() -> R + Send) -> R {
+    // primejpeg starts one more thread per core when a call does not come from a rayon thread
+    rayon::scope(|_| codec_call())
 }
 
-unsafe extern "C" fn drop_grok_message(_message: *const c_char, _client_data: *mut c_void) {}
-
-static INITIALIZE_GROK: Once = Once::new();
-
-pub(crate) fn initialize_grok() {
-    INITIALIZE_GROK.call_once(|| unsafe {
-        // grok starts one decode worker per logical CPU for 0 threads
-        grk_initialize(ptr::null(), 0, ptr::null_mut());
-        // grok prints messages with no handler to the terminal, and grk_initialize replaces handlers set before it
-        let mut handlers: grk_msg_handlers = std::mem::zeroed();
-        handlers.info_callback = Some(drop_grok_message);
-        handlers.debug_callback = Some(drop_grok_message);
-        handlers.trace_callback = Some(drop_grok_message);
-        handlers.warn_callback = Some(drop_grok_message);
-        handlers.error_callback = Some(collect_grok_error);
-        grk_set_msg_handlers(handlers);
-    });
-}
-
-pub(crate) fn grok_failure(what: &str) -> String {
-    let reasons = std::mem::take(&mut *GROK_ERRORS.lock().unwrap());
-    match reasons.is_empty() {
-        true => what.to_string(),
-        false => format!("{what}: {}", reasons.join(", ")),
+fn tile_part_count(codestream: &[u8]) -> usize {
+    const START_OF_CODESTREAM_BYTES: usize = 2;
+    const START_OF_TILE_PART: u16 = 0xff90;
+    let mut marker_offset = START_OF_CODESTREAM_BYTES;
+    let mut tile_parts = 0;
+    while let Some(segment) = codestream.get(marker_offset..)
+        && let Some(&[marker_high, marker_low, length_high, length_low]) = segment.first_chunk()
+    {
+        if u16::from_be_bytes([marker_high, marker_low]) != START_OF_TILE_PART {
+            marker_offset += 2 + usize::from(u16::from_be_bytes([length_high, length_low]));
+            continue;
+        }
+        tile_parts += 1;
+        let tile_part_bytes = segment.get(6..10).map_or(0, |bytes| {
+            u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        });
+        // tile-parts of length 0 run to the end of the codestream
+        if tile_part_bytes == 0 {
+            break;
+        }
+        marker_offset += tile_part_bytes as usize;
     }
+    tile_parts
 }
 
-struct Codec(*mut grk_object);
+fn has_every_tile_part(codestream: &Codestream, bytes: &[u8]) -> bool {
+    let declares_its_length = |part: &TilePart| bytes[part.offset + 6..part.offset + 10] != [0; 4];
+    (0..codestream.siz.tile_count() as u32).all(|tile| {
+        let parts: Vec<&TilePart> = codestream.parts(tile).collect();
+        let declared_count = parts.iter().map(|part| usize::from(part.parts)).max();
+        match codestream.has_eoc {
+            true => declared_count.is_some_and(|count| count <= parts.len()),
+            false => {
+                declared_count == Some(parts.len()) && parts.into_iter().all(declares_its_length)
+            }
+        }
+    })
+}
 
-// grok codecs move between threads, as long as calls on one codec never overlap
-unsafe impl Send for Codec {}
+// primejpeg takes about 350 bytes for a code-block, so 1.5 GB at this limit
+const MAX_TABLE_ENTRIES: u64 = 1 << 22;
 
-impl Drop for Codec {
-    fn drop(&mut self) {
-        unsafe { grk_object_unref(self.0) };
+fn table_entries(codestream: &Codestream, tile: u32) -> std::result::Result<u64, String> {
+    let tile_rect = geom::tile_rect(&codestream.siz, tile);
+    let mut entries = 0;
+    for (index, component) in codestream.siz.components.iter().enumerate() {
+        let (coding, levels) =
+            tile_coding(codestream, tile, index as u16).map_err(|e| e.to_string())?;
+        let resolutions = geom::shaped_resolutions(
+            geom::tile_component_rect(tile_rect, component.dx, component.dy),
+            &CodingShape {
+                anchor: (0, 0),
+                levels: &levels,
+                precincts: &coding.precincts,
+                xcb: u32::from(coding.block_width_exp),
+                ycb: u32::from(coding.block_height_exp),
+            },
+        );
+        for resolution in &resolutions {
+            entries += u64::from(resolution.precinct_count());
+            entries += resolution
+                .bands
+                .iter()
+                .map(|band| {
+                    let across = band.rect.width().div_ceil(1 << band.cb_w);
+                    let down = band.rect.height().div_ceil(1 << band.cb_h);
+                    u64::from(across) * u64::from(down)
+                })
+                .sum::<u64>();
+        }
+        if entries > MAX_TABLE_ENTRIES {
+            break;
+        }
     }
+    Ok(entries)
 }
 
-pub(crate) fn file_stream(path: &Path) -> std::result::Result<grk_stream_params, String> {
-    let path_text = path.to_str().ok_or("the path is not UTF-8")?;
-    let mut stream: grk_stream_params = unsafe { std::mem::zeroed() };
-    if path_text.len() >= stream.file.len() {
+fn check_table_sizes(codestream: &Codestream) -> std::result::Result<(), String> {
+    let tiles = codestream.siz.tile_count() as u32;
+    let across = codestream.siz.tiles_across();
+    // primejpeg holds the tables of a row of tiles at a time
+    for first_tile in (0..tiles).step_by(across as usize) {
+        let mut entries = 0;
+        for tile in first_tile..first_tile + across {
+            entries += table_entries(codestream, tile)?;
+            if entries > MAX_TABLE_ENTRIES {
+                return Err(format!(
+                    "a row of tiles has over {MAX_TABLE_ENTRIES} precincts and code-blocks"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_codestream(bytes: &[u8]) -> std::result::Result<Document, String> {
+    // primejpeg takes about 600 bytes for each tile-part, and empty ones are 14 bytes in the file
+    const MAX_TILE_PARTS: usize = 1 << 18;
+    let tile_parts = tile_part_count(bytes);
+    if tile_parts > MAX_TILE_PARTS {
         return Err(format!(
-            "the path is longer than Grok's limit of {} bytes",
-            stream.file.len() - 1
+            "the codestream has {tile_parts} tile-parts, more than {MAX_TILE_PARTS}"
         ));
     }
-    for (slot, byte) in stream.file.iter_mut().zip(path_text.bytes()) {
-        *slot = byte as c_char;
+    let codestream = Codestream::parse_strict(bytes).map_err(|e| e.to_string())?;
+    // primejpeg decodes tiles and tile-parts the file does not have as zeros, with no error
+    let has_every_tile = codestream.tiles_seen() as u64 == codestream.siz.tile_count();
+    if !has_every_tile || !has_every_tile_part(&codestream, bytes) {
+        return Err("the codestream is cut short, some of its tiles are missing".into());
     }
-    Ok(stream)
+    check_table_sizes(&codestream)?;
+    Ok(Document {
+        jp2: None,
+        codestream,
+        codestream_offset: 0,
+        assembled: None,
+    })
 }
 
-fn open_codec(path: &Path, header: &mut grk_header_info) -> std::result::Result<Codec, String> {
-    open_stream(file_stream(path)?, header)
-}
-
-fn open_stream(
-    mut stream: grk_stream_params,
-    header: &mut grk_header_info,
-) -> std::result::Result<Codec, String> {
-    initialize_grok();
-    let mut parameters: grk_decompress_parameters = unsafe { std::mem::zeroed() };
-    let codec = unsafe { grk_decompress_init(&mut stream, &mut parameters) };
-    if codec.is_null() {
-        return Err(grok_failure("Grok cannot open the stream"));
-    }
-    let codec = Codec(codec);
-    if !unsafe { grk_decompress_read_header(codec.0, header) } {
-        return Err(grok_failure("Grok cannot read the JPEG 2000 header"));
-    }
-    Ok(codec)
-}
-
-pub(crate) fn decoded_codestream(codestream: &[u8]) -> std::result::Result<Vec<i32>, String> {
-    let mut stream: grk_stream_params = unsafe { std::mem::zeroed() };
-    // grok only reads a decompression buffer
-    stream.buf = codestream.as_ptr().cast_mut();
-    stream.buf_len = codestream.len();
-    let mut header: grk_header_info = unsafe { std::mem::zeroed() };
-    let codec = open_stream(stream, &mut header)?;
-    if !unsafe { grk_decompress(codec.0, ptr::null_mut()) } {
-        return Err(grok_failure("Grok cannot decode the codestream"));
-    }
-    let image = codec_image(&codec)?;
-    let [component] = image_components(image)? else {
+pub(crate) fn decoded_codestream(
+    codestream: &[u8],
+    expected_samples: usize,
+) -> std::result::Result<Vec<i32>, String> {
+    let document = parse_codestream(codestream)?;
+    let info = document.info();
+    let samples = u64::from(info.width) * u64::from(info.height);
+    if info.components.len() != 1 || samples != expected_samples as u64 {
         return Err(format!(
-            "the codestream holds {} components",
-            image.numcomps
+            "the codestream has {} components of {samples} samples for {expected_samples} values",
+            info.components.len()
         ));
-    };
-    if component.data.is_null() {
-        return Err("Grok returned no samples".into());
     }
-    let (columns, rows, stride) = (
-        component.w as usize,
-        component.h as usize,
-        component.stride as usize,
-    );
-    let samples: Vec<i32> = match component.data_type {
-        GRK_INT_32 => {
-            let data =
-                unsafe { std::slice::from_raw_parts(component.data.cast::<i32>(), stride * rows) };
-            data.chunks(stride)
-                .flat_map(|row| &row[..columns])
-                .copied()
-                .collect()
-        }
-        GRK_INT_16 => {
-            let data =
-                unsafe { std::slice::from_raw_parts(component.data.cast::<i16>(), stride * rows) };
-            data.chunks(stride)
-                .flat_map(|row| &row[..columns])
-                .map(|&sample| i32::from(sample))
-                .collect()
-        }
-        other => return Err(format!("Grok returned samples of data type {other}")),
+    let mut image = on_rayon_threads(|| document.decode(codestream)).map_err(|e| e.to_string())?;
+    Ok(image.components.remove(0).data)
+}
+
+fn unread_colour_space(colour: &Colour) -> Option<&'static str> {
+    let Colour::Enumerated { space, .. } = colour else {
+        return None;
     };
-    Ok(samples)
-}
-
-fn codec_image(codec: &Codec) -> std::result::Result<&grk_image, String> {
-    let image = unsafe { grk_decompress_get_image(codec.0) };
-    // grok's image lasts until the codec is released
-    unsafe { image.as_ref() }.ok_or_else(|| "Grok returned no image".to_string())
-}
-
-fn image_components(image: &grk_image) -> std::result::Result<&[grk_image_comp], String> {
-    if image.comps.is_null() || image.numcomps == 0 {
-        return Err("the image has no components".into());
-    }
-    Ok(unsafe { std::slice::from_raw_parts(image.comps, usize::from(image.numcomps)) })
-}
-
-fn unread_colour_space(colour_space: GRK_COLOR_SPACE) -> Option<&'static str> {
-    match colour_space {
-        _GRK_COLOR_SPACE_GRK_CLRSPC_SYCC => Some("sYCC"),
-        _GRK_COLOR_SPACE_GRK_CLRSPC_EYCC => Some("eYCC"),
-        _GRK_COLOR_SPACE_GRK_CLRSPC_CMYK => Some("CMYK"),
-        _GRK_COLOR_SPACE_GRK_CLRSPC_DEFAULT_CIE | _GRK_COLOR_SPACE_GRK_CLRSPC_CUSTOM_CIE => {
-            Some("CIE Lab")
-        }
+    // EnumCS values of ISO 15444-1 and 15444-2
+    match space {
+        12 => Some("CMYK"),
+        14 => Some("CIE Lab"),
+        18 => Some("sYCC"),
+        24 => Some("eYCC"),
         _ => None,
     }
 }
 
-fn palette_colours(palette: &grk_palette_data) -> std::result::Result<Vec<[u16; 3]>, String> {
-    let channels = usize::from(palette.num_channels);
-    if channels == 0 || palette.channel_prec.is_null() || palette.channel_sign.is_null() {
-        return Err("the palette has no channels".into());
-    }
-    let precisions = unsafe { std::slice::from_raw_parts(palette.channel_prec, channels) };
-    let signs = unsafe { std::slice::from_raw_parts(palette.channel_sign, channels) };
+fn palette_colours(palette: &Palette) -> std::result::Result<Vec<[u16; 3]>, String> {
+    let channels = palette.columns.len();
     if !(3..=4).contains(&channels)
-        || precisions.iter().any(|&bits| bits != 8)
-        || signs.contains(&true)
+        || palette
+            .columns
+            .iter()
+            .any(|depth| depth.bits != 8 || depth.signed)
     {
+        let depths: Vec<u8> = palette.columns.iter().map(|depth| depth.bits).collect();
         return Err(format!(
-            "a palette of {channels} channels of {precisions:?} bits is not read, only 3 or 4 unsigned 8 bit channels"
+            "a palette of {channels} channels of {depths:?} bits is not read, only 3 or 4 unsigned 8 bit channels"
         ));
     }
-    let entries = usize::from(palette.num_entries);
-    let lut = unsafe { std::slice::from_raw_parts(palette.lut, entries * channels) };
     // tiff ColorMap entries, which Source::palette holds, run to 65535 and have no alpha
-    Ok(lut
-        .chunks_exact(channels)
-        .map(|entry| [0, 1, 2].map(|channel| entry[channel] as u16 * 257))
+    Ok((0..usize::from(palette.entries))
+        .map(|entry| [0, 1, 2].map(|channel| palette.values[channel][entry] as u16 * 257))
         .collect())
 }
 
-struct Codestream {
-    columns: usize,
-    rows: usize,
-    bands: usize,
-    precision: u8,
-    signed: bool,
-    lossy: bool,
-    tile_columns: usize,
-    tile_rows: usize,
-    resolution_levels: u8,
-    geotiff: Option<Vec<u8>>,
-    gml: Option<Vec<u8>>,
-    palette: Option<Vec<[u16; 3]>>,
-    codec: Codec,
-}
-
-fn read_codestream(path: &Path) -> std::result::Result<Codestream, String> {
-    let mut header: grk_header_info = unsafe { std::mem::zeroed() };
-    let codec = open_codec(path, &mut header)?;
-    let image = codec_image(&codec)?;
-    let components = image_components(image)?;
-    if image.x0 != 0 || image.y0 != 0 {
-        return Err(format!(
-            "an image offset of {} by {} on the reference grid is not read",
-            image.x0, image.y0
-        ));
-    }
-    if let Some(name) = unread_colour_space(image.color_space) {
-        return Err(format!("the {name} colour space is not read"));
-    }
-    if components.iter().any(|c| c.dx != 1 || c.dy != 1) {
-        return Err("subsampled components are not read".into());
-    }
-    let first = &components[0];
-    if components
-        .iter()
-        .any(|c| c.prec != first.prec || c.sgnd != first.sgnd)
-    {
-        return Err("components of different precision or sign are not read".into());
-    }
-    let meta = unsafe { image.meta.as_ref() };
-    let palette = meta
-        .and_then(|meta| unsafe { meta.color.palette.as_ref() })
-        .map(palette_colours)
-        .transpose()?;
-    let geotiff = meta
-        .filter(|meta| !meta.geotiff_buf.is_null() && meta.geotiff_len > 0)
-        .map(|meta| {
-            unsafe { std::slice::from_raw_parts(meta.geotiff_buf, meta.geotiff_len) }.to_vec()
-        });
-    // gdal's GMLJP2 reader takes the xml of the association box labelled gml.root-instance
-    let gml = header.asocs[..header.num_asocs as usize]
-        .iter()
-        .find(|asoc| {
-            !asoc.label.is_null()
-                && unsafe { CStr::from_ptr(asoc.label) }.to_bytes() == b"gml.root-instance"
-        })
-        .filter(|asoc| !asoc.xml.is_null() && asoc.xml_len > 0)
-        .map(|asoc| {
-            unsafe { std::slice::from_raw_parts(asoc.xml, asoc.xml_len as usize) }.to_vec()
-        });
-    Ok(Codestream {
-        columns: (image.x1 - image.x0) as usize,
-        rows: (image.y1 - image.y0) as usize,
-        bands: components.len(),
-        precision: first.prec,
-        signed: first.sgnd,
-        lossy: header.irreversible,
-        tile_columns: header.t_width as usize,
-        tile_rows: header.t_height as usize,
-        resolution_levels: header.numresolutions,
-        geotiff,
-        gml,
-        palette,
-        codec,
+fn labelled_xml<'a>(boxes: &'a [JBox], bytes: &[u8], label: &[u8]) -> Option<&'a JBox> {
+    boxes.iter().find_map(|parent| {
+        let is_labelled = parent
+            .find(b"lbl ")
+            .is_some_and(|label_box| bytes[label_box.payload.clone()] == *label);
+        parent
+            .find(b"xml ")
+            .filter(|_| is_labelled)
+            .or_else(|| labelled_xml(&parent.children, bytes, label))
     })
 }
 
-trait SwathSample: Sample + Default {
-    const PRECISION: u8;
-    const SIGNED: bool;
+struct Jp2Reader {
+    path: PathBuf,
+    bytes: Mmap,
+    boxes: Option<Jp2>,
+    codestream: Range<usize>,
+    document: Document,
+    info: Info,
+    palette: Option<Vec<[u16; 3]>>,
 }
 
-impl SwathSample for u8 {
-    const PRECISION: u8 = 8;
-    const SIGNED: bool = false;
+impl Jp2Reader {
+    fn open(path: &Path) -> std::result::Result<Jp2Reader, String> {
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        // primejpeg 0.1.5 decodes some tiles of a file mapped by its io::Source as zeros, with no error
+        let bytes = unsafe { Mmap::map(&file) }.map_err(|e| e.to_string())?;
+        let boxes = is_jp2(&bytes)
+            .then(|| Jp2::parse(&bytes))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let codestream = match boxes.as_ref().map(|boxes| boxes.codestreams.first()) {
+            None => 0..bytes.len(),
+            Some(Some(Stream::Box(codestream))) => codestream.clone(),
+            Some(Some(_)) => return Err("a codestream in fragments is not read".into()),
+            Some(None) => return Err("there is no codestream box".into()),
+        };
+        let document = parse_codestream(&bytes[codestream.clone()])?;
+        let info = document.info();
+        if info.x0 != 0 || info.y0 != 0 {
+            return Err(format!(
+                "an image offset of {} by {} on the reference grid is not read",
+                info.x0, info.y0
+            ));
+        }
+        let mut palette = None;
+        if let Some(boxes) = &boxes {
+            if let Some(name) = boxes.colours.first().and_then(unread_colour_space) {
+                return Err(format!("the {name} colour space is not read"));
+            }
+            palette = boxes.codestream_headers[0]
+                .palette
+                .as_deref()
+                .map(palette_colours)
+                .transpose()?;
+        }
+        if info.components.iter().any(|c| c.dx != 1 || c.dy != 1) {
+            return Err("subsampled components are not read".into());
+        }
+        let first = &info.components[0];
+        if info
+            .components
+            .iter()
+            .any(|c| c.precision != first.precision || c.signed != first.signed)
+        {
+            return Err("components of different precision or sign are not read".into());
+        }
+        Ok(Jp2Reader {
+            path: path.to_path_buf(),
+            bytes,
+            boxes,
+            codestream,
+            document,
+            info,
+            palette,
+        })
+    }
+
+    fn columns(&self) -> usize {
+        self.info.width as usize
+    }
+
+    fn rows(&self) -> usize {
+        self.info.height as usize
+    }
+
+    fn bands(&self) -> usize {
+        self.info.components.len()
+    }
+
+    fn resolution_levels(&self) -> u8 {
+        self.info.levels + 1
+    }
+
+    fn sample_format(&self) -> std::result::Result<SampleFormat, String> {
+        let first = &self.info.components[0];
+        sample_format(first.precision, first.signed)
+    }
+
+    fn geotiff(&self) -> Option<&[u8]> {
+        self.boxes
+            .as_ref()?
+            .metadata
+            .iter()
+            .find_map(|item| match item {
+                Meta::Uuid {
+                    id: GEOJP2_UUID,
+                    data,
+                } => Some(&self.bytes[data.clone()]),
+                _ => None,
+            })
+    }
+
+    fn gml(&self) -> Option<&[u8]> {
+        let boxes = &self.boxes.as_ref()?.boxes;
+        // gdal's GMLJP2 reader takes the xml of the association box labelled gml.root-instance
+        let xml = labelled_xml(boxes, &self.bytes, b"gml.root-instance")?;
+        Some(&self.bytes[xml.payload.clone()])
+    }
+
+    fn decode_parts<T: DecodedSample>(
+        &self,
+        reduce: u8,
+        parts: &[PixelWindow],
+        finished: &mut (dyn FnMut(usize, Vec<Vec<T>>) + Send),
+    ) -> std::result::Result<(), String> {
+        let window = bounding_window(parts);
+        let full_resolution = |pixels: &Range<usize>, size: usize| {
+            let start = pixels.start << reduce;
+            (
+                start as u32,
+                ((pixels.end << reduce).min(size) - start) as u32,
+            )
+        };
+        let (x, width) = full_resolution(&window.columns, self.columns());
+        let (y, height) = full_resolution(&window.rows, self.rows());
+        let view = View {
+            reduce: u32::from(reduce),
+            layers: None,
+            region: Some(Region {
+                x,
+                y,
+                width,
+                height,
+            }),
+        };
+        let mut samples: Vec<Vec<Vec<T>>> = vec![vec![Vec::new(); self.bands()]; parts.len()];
+        let mut decoded_rows = window.rows.start;
+        let mut copy_rows = |stripe: &mut Image| {
+            let stripe_width = stripe.components[0].width as usize;
+            let stripe_start = decoded_rows;
+            decoded_rows += stripe.components[0].height as usize;
+            for (index, part) in parts.iter().enumerate() {
+                let rows = part.rows.start.max(stripe_start)..part.rows.end.min(decoded_rows);
+                if rows.is_empty() {
+                    continue;
+                }
+                let first_column = part.columns.start - window.columns.start;
+                for (band, component) in samples[index].iter_mut().zip(&stripe.components) {
+                    if band.is_empty() {
+                        band.reserve_exact(part.columns.len() * part.rows.len());
+                    }
+                    for row in rows.clone() {
+                        let from = (row - stripe_start) * stripe_width + first_column;
+                        let row_samples = &component.data[from..from + part.columns.len()];
+                        band.extend(row_samples.iter().map(|&sample| T::from_decoded(sample)));
+                    }
+                }
+                if rows.end == part.rows.end {
+                    finished(index, std::mem::take(&mut samples[index]));
+                }
+            }
+            Ok(())
+        };
+        let codestream = &self.bytes[self.codestream.clone()];
+        let skipped_damage = on_rayon_threads(|| {
+            self.document
+                .decode_view_stripes(codestream, &view, &mut copy_rows)
+        });
+        match skipped_damage.map(|damage| damage.into_iter().next()) {
+            Ok(None) => Ok(()),
+            Ok(Some(error)) | Err(error) => Err(format!(
+                "columns {:?} and rows {:?} of resolution level {reduce}: {error}",
+                window.columns, window.rows
+            )),
+        }
+    }
 }
 
-impl SwathSample for u16 {
-    const PRECISION: u8 = 16;
-    const SIGNED: bool = false;
+trait DecodedSample: Sample {
+    fn from_decoded(sample: i32) -> Self;
 }
 
-impl SwathSample for i16 {
-    const PRECISION: u8 = 16;
-    const SIGNED: bool = true;
+macro_rules! decoded_sample {
+    ($($sample:ty),*) => {$(
+        impl DecodedSample for $sample {
+            fn from_decoded(sample: i32) -> Self {
+                // primejpeg clamps samples to the precision of their component
+                sample as $sample
+            }
+        }
+    )*};
 }
 
-#[derive(Clone, PartialEq)]
+decoded_sample!(u8, u16, i16);
+
+#[derive(Clone)]
 struct PixelWindow {
     columns: Range<usize>,
     rows: Range<usize>,
 }
 
-impl PixelWindow {
-    fn contains(&self, other: &PixelWindow) -> bool {
-        self.columns.start <= other.columns.start
-            && other.columns.end <= self.columns.end
-            && self.rows.start <= other.rows.start
-            && other.rows.end <= self.rows.end
-    }
-
-    fn swath(&self) -> grk_wait_swath {
-        let mut swath: grk_wait_swath = unsafe { std::mem::zeroed() };
-        swath.x0 = self.columns.start as u32;
-        swath.y0 = self.rows.start as u32;
-        swath.x1 = self.columns.end as u32;
-        swath.y1 = self.rows.end as u32;
-        swath
-    }
-}
-
-fn copy_swath(codec: &Codec, swath: &grk_wait_swath, buffer: &mut grk_swath_buffer) {
-    // grok keys a scheduled copy by the swath's first tile, so a second schedule before the wait replaces the first
-    unsafe {
-        grk_decompress_schedule_swath_copy(codec.0, swath, buffer);
-        grk_decompress_wait_swath_copy(codec.0);
-    }
-}
-
-#[derive(Clone, Copy)]
-struct TileLayout {
-    columns: usize,
-    rows: usize,
-    tile_columns: usize,
-    tile_rows: usize,
-}
-
-impl TileLayout {
-    fn single_tile(&self) -> bool {
-        self.tile_columns == self.columns && self.tile_rows == self.rows
-    }
-}
-
-struct Decode {
-    window: PixelWindow,
-    first_resident_row: usize,
-    waited_through_row: usize,
-}
-
-#[derive(Default)]
-struct LevelDecoder {
-    codec: Option<Codec>,
-    advised: Option<PixelWindow>,
-    decode: Option<Decode>,
-    cached: bool,
-}
-
-impl LevelDecoder {
-    // jp2grok rebuilds a codec whose wait failed
-    fn forget_failed_read(&mut self) {
-        *self = LevelDecoder {
-            advised: self.advised.take(),
-            ..LevelDecoder::default()
-        };
-    }
-
-    fn retarget(&mut self, path: &Path) -> std::result::Result<(), String> {
-        let decode = self
-            .decode
-            .take()
-            .expect("a cached decode ran on the codec");
-        self.cached = false;
-        let codec = self.codec.as_ref().expect("a decode runs on a codec");
-        // grok has no cancel, a null swath wait decodes the rest of the window
-        let joined = decode.waited_through_row >= decode.window.rows.end
-            && unsafe { grk_decompress_wait(codec.0, ptr::null_mut()) };
-        if !joined {
-            let mut header: grk_header_info = unsafe { std::mem::zeroed() };
-            self.codec = Some(open_codec(path, &mut header)?);
-        }
-        Ok(())
-    }
-
-    // a wait releases the tile rows above the one containing swath.y0, and the decoded rows above swath.y0 of a single tile
-    fn wait_for_swath(
-        &mut self,
-        swath: &mut grk_wait_swath,
-        tile_height: usize,
-        single_tile: bool,
-    ) -> std::result::Result<(), String> {
-        let codec = self.codec.as_ref().expect("a decode runs on a codec");
-        if !unsafe { grk_decompress_wait(codec.0, swath) } {
-            return Err(grok_failure(&format!(
-                "Grok cannot decode rows {} to {}",
-                swath.y0, swath.y1
-            )));
-        }
-        let decode = self.decode.as_mut().expect("a wait follows a decode");
-        let resident_top = match single_tile {
-            true => swath.y0 as usize,
-            false => swath.y0 as usize / tile_height * tile_height,
-        };
-        decode.first_resident_row = decode.first_resident_row.max(resident_top);
-        decode.waited_through_row = decode.waited_through_row.max(swath.y1 as usize);
-        Ok(())
-    }
-
-    fn read(
-        &mut self,
-        path: &Path,
-        layout: TileLayout,
-        reduce: u8,
-        window: &PixelWindow,
-        mut copy_tiles: impl FnMut(&Codec, &grk_wait_swath),
-    ) -> std::result::Result<(), String> {
-        let single_tile = layout.single_tile();
-        let tile_height = layout.tile_rows.div_ceil(1 << reduce);
-        if self.codec.is_none() {
-            let mut header: grk_header_info = unsafe { std::mem::zeroed() };
-            self.codec = Some(open_codec(path, &mut header)?);
-        }
-        if self.cached {
-            let decode = self
-                .decode
-                .as_ref()
-                .expect("a cached decode ran on the codec");
-            let reusable =
-                decode.window.contains(window) && window.rows.start >= decode.first_resident_row;
-            if !reusable {
-                self.retarget(path)?;
-            }
-        }
-        if self.cached {
-            let mut swath = window.swath();
-            self.wait_for_swath(&mut swath, tile_height, single_tile)?;
-            let codec = self.codec.as_ref().expect("a decode runs on a codec");
-            copy_tiles(codec, &swath);
-            return Ok(());
-        }
-        if self.decode.is_some() {
-            self.retarget(path)?;
-        }
-        let level = PixelWindow {
-            columns: 0..layout.columns.div_ceil(1 << reduce),
-            rows: 0..layout.rows.div_ceil(1 << reduce),
-        };
-        // jp2grok compares the advised window with the full resolution image, so only level 0 decodes without a window
-        let full_decompress = reduce == 0 && self.advised.as_ref() == Some(&level);
-        let single_tile_strip = single_tile && window.columns == level.columns;
-        let mut parameters: grk_decompress_parameters = unsafe { std::mem::zeroed() };
-        parameters.asynchronous = true;
-        parameters.simulate_synchronous = true;
-        parameters.core.tile_cache_strategy = GRK_TILE_CACHE_NONE;
-        // grok keeps a single tile's pixels in the composite image
-        parameters.core.skip_allocate_composite = !single_tile;
-        parameters.core.reduce = reduce;
-        let decoded = match (full_decompress, &self.advised) {
-            (true, _) => level,
-            (false, None) if single_tile_strip => level,
-            (false, None) => window.clone(),
-            (false, Some(advised)) => advised.clone(),
-        };
-        if !full_decompress {
-            parameters.dw_reduced = true;
-            parameters.dw_x0 = decoded.columns.start as f64;
-            parameters.dw_x1 = decoded.columns.end as f64;
-            parameters.dw_y0 = decoded.rows.start as f64;
-            parameters.dw_y1 = decoded.rows.end as f64;
-        }
-        let codec = self.codec.as_ref().expect("a decode runs on a codec");
-        let started = unsafe {
-            grk_decompress_update(&mut parameters, codec.0)
-                && grk_decompress(codec.0, ptr::null_mut())
-        };
-        if !started {
-            return Err(grok_failure(&format!(
-                "Grok cannot decode columns {:?} and rows {:?} of resolution level {reduce}",
-                decoded.columns, decoded.rows
-            )));
-        }
-        self.decode = Some(Decode {
-            window: decoded,
-            first_resident_row: 0,
-            waited_through_row: 0,
-        });
-        let swath_rows = match single_tile {
-            true => window.rows.len(),
-            // grok's scheduler holds back new tiles until earlier tile rows are released, so a multi-tile window is waited on row by row
-            false => tile_height,
-        };
-        for top in window.rows.clone().step_by(swath_rows) {
-            let mut swath = PixelWindow {
-                columns: window.columns.clone(),
-                rows: top..(top + swath_rows).min(window.rows.end),
-            }
-            .swath();
-            self.wait_for_swath(&mut swath, tile_height, single_tile)?;
-            let codec = self.codec.as_ref().expect("a decode runs on a codec");
-            copy_tiles(codec, &swath);
-        }
-        self.cached = true;
-        Ok(())
+fn bounding_window(parts: &[PixelWindow]) -> PixelWindow {
+    let bounds = |axis: fn(&PixelWindow) -> &Range<usize>| {
+        let start = parts.iter().map(|part| axis(part).start).min();
+        let end = parts.iter().map(|part| axis(part).end).max();
+        start.expect("a decode has a part")..end.expect("a decode has a part")
+    };
+    PixelWindow {
+        columns: bounds(|part| &part.columns),
+        rows: bounds(|part| &part.rows),
     }
 }
 
@@ -715,9 +625,9 @@ fn gml_georeferencing(xml: &[u8]) -> std::result::Result<Georeferencing, String>
     })
 }
 
-fn internal_georeferencing(codestream: &Codestream) -> std::result::Result<Georeferencing, String> {
+fn internal_georeferencing(reader: &Jp2Reader) -> std::result::Result<Georeferencing, String> {
     // gdal's JP2 drivers take the GeoJP2 box before the GMLJP2 box
-    match (&codestream.geotiff, &codestream.gml) {
+    match (reader.geotiff(), reader.gml()) {
         (Some(geotiff), _) => geojp2_georeferencing(geotiff),
         (None, Some(gml)) => gml_georeferencing(gml),
         (None, None) => Err(
@@ -726,10 +636,9 @@ fn internal_georeferencing(codestream: &Codestream) -> std::result::Result<Geore
     }
 }
 
-fn read_dataset(path: &Path) -> std::result::Result<(Jp2Dataset, Codec), String> {
-    let codestream = read_codestream(path)?;
-    let format = sample_format(codestream.precision, codestream.signed)?;
-    let pam = read_pam(path, codestream.bands, format)?;
+fn read_dataset(reader: &Jp2Reader) -> std::result::Result<Jp2Dataset, String> {
+    let format = reader.sample_format()?;
+    let pam = read_pam(&reader.path, reader.bands(), format)?;
     // gdal's PAM georeferencing in the .aux.xml comes before the file's own
     let pam_grid = pam
         .geotransform
@@ -739,24 +648,20 @@ fn read_dataset(path: &Path) -> std::result::Result<(Jp2Dataset, Codec), String>
     let (crs, grid) = match (pam.crs, pam_grid) {
         (Some(crs), Some(grid)) => (crs, grid),
         (crs, grid) => {
-            let internal = internal_georeferencing(&codestream)?;
+            let internal = internal_georeferencing(reader)?;
             (crs.unwrap_or(internal.crs), grid.unwrap_or(internal.grid))
         }
     };
     // gdal reads no lower resolutions of a paletted file
-    let overviews = match codestream.palette {
+    let overviews = match reader.palette {
         Some(_) => Vec::new(),
-        None => overview_levels(
-            codestream.columns,
-            codestream.rows,
-            codestream.resolution_levels,
-        ),
+        None => overview_levels(reader.columns(), reader.rows(), reader.resolution_levels()),
     };
-    let dataset = Jp2Dataset {
-        columns: codestream.columns,
-        rows: codestream.rows,
+    Ok(Jp2Dataset {
+        columns: reader.columns(),
+        rows: reader.rows(),
         format,
-        bits: codestream.precision,
+        bits: reader.info.components[0].precision,
         nodata: pam
             .nodata
             .into_iter()
@@ -766,34 +671,31 @@ fn read_dataset(path: &Path) -> std::result::Result<(Jp2Dataset, Codec), String>
         origin_x: grid.origin_x,
         origin_y: grid.origin_y,
         pixel_size: grid.pixel_size,
-        lossy: codestream.lossy,
-        tile_columns: codestream.tile_columns,
-        tile_rows: codestream.tile_rows,
-        resolution_levels: codestream.resolution_levels,
+        lossy: !reader.info.reversible,
+        tile_columns: reader.info.tile_width as usize,
+        tile_rows: reader.info.tile_height as usize,
+        resolution_levels: reader.resolution_levels(),
         overviews,
-        palette: codestream.palette,
-    };
-    Ok((dataset, codestream.codec))
+        palette: reader.palette.clone(),
+    })
+}
+
+fn open_dataset(path: &Path) -> Result<(Jp2Reader, Jp2Dataset)> {
+    Jp2Reader::open(path)
+        .and_then(|reader| {
+            let dataset = read_dataset(&reader)?;
+            Ok((reader, dataset))
+        })
+        .map_err(|message| Error::Source(format!("{}: {message}", path.display())))
 }
 
 impl Jp2Dataset {
     pub fn read(path: &Path) -> Result<Jp2Dataset> {
-        read_dataset(path)
-            .map(|(dataset, _codec)| dataset)
-            .map_err(|message| Error::Source(format!("{}: {message}", path.display())))
+        open_dataset(path).map(|(_reader, dataset)| dataset)
     }
 
     pub fn bands(&self) -> usize {
         self.nodata.len()
-    }
-
-    fn layout(&self) -> TileLayout {
-        TileLayout {
-            columns: self.columns,
-            rows: self.rows,
-            tile_columns: self.tile_columns,
-            tile_rows: self.tile_rows,
-        }
     }
 
     fn levels(&self) -> impl Iterator<Item = Jp2Level> + '_ {
@@ -831,10 +733,9 @@ fn level_for(dataset: &Jp2Dataset, resolution: f64) -> LevelGrid {
 }
 
 struct Jp2File {
-    path: PathBuf,
+    reader: Jp2Reader,
     dataset: Jp2Dataset,
     dtypes: Vec<Dtype>,
-    decoders: Vec<Mutex<LevelDecoder>>,
 }
 
 fn level_sampling(dataset: &Jp2Dataset, grid: &LevelGrid, req: &WindowReq) -> LevelSampling {
@@ -865,41 +766,11 @@ fn window_is_output(sampling: &LevelSampling) -> bool {
     })
 }
 
-fn copy_window_swath<T: SwathSample>(
-    codec: &Codec,
-    swath: &grk_wait_swath,
-    window: &PixelWindow,
-    bands: &mut [Vec<T>],
-) {
-    let sample_bytes = size_of::<T>();
-    let width = window.columns.len();
-    let plane = width * window.rows.len();
-    for (band, samples) in bands.iter_mut().enumerate() {
-        let mut component = band as i32 + 1;
-        let mut buffer = grk_swath_buffer {
-            data: samples.as_mut_ptr().cast(),
-            prec: T::PRECISION,
-            sgnd: T::SIGNED,
-            numcomps: 1,
-            pixel_space: sample_bytes as i64,
-            line_space: (width * sample_bytes) as i64,
-            band_space: (plane * sample_bytes) as i64,
-            band_map: &mut component,
-            promote_alpha: -1,
-            x0: window.columns.start as u32,
-            y0: window.rows.start as u32,
-            x1: window.columns.end as u32,
-            y1: window.rows.end as u32,
-        };
-        copy_swath(codec, swath, &mut buffer);
-    }
-}
-
-fn read_typed_batch<T: SwathSample>(
+fn read_typed_batch<T: DecodedSample>(
     file: &Jp2File,
     reqs: &[WindowReq],
     value_kinds: &BandKinds,
-    send: &mut impl FnMut(usize, Result<Chunk>),
+    send: &mut (impl FnMut(usize, Result<Chunk>) + Send),
 ) {
     let dataset = &file.dataset;
     let grid = level_for(dataset, reqs[0].resolution);
@@ -956,64 +827,19 @@ fn read_typed_batch<T: SwathSample>(
     if parts.is_empty() {
         return;
     }
-    let window = PixelWindow {
-        columns: parts.iter().map(|p| p.columns.start).min().unwrap_or(0)
-            ..parts.iter().map(|p| p.columns.end).max().unwrap_or(0),
-        rows: parts.iter().map(|p| p.rows.start).min().unwrap_or(0)
-            ..parts.iter().map(|p| p.rows.end).max().unwrap_or(0),
+    let mut sent = vec![false; parts.len()];
+    let mut finished = |position: usize, samples: Vec<Vec<T>>| {
+        sent[position] = true;
+        let index = indices[position];
+        send(index, chunk(index, &parts[position], samples));
     };
-    let width = window.columns.len();
-    let plane = width * window.rows.len();
-    let mut window_bands: Vec<Vec<T>> = vec![vec![T::default(); plane]; dataset.bands()];
-    let mut sent = vec![false; reqs.len()];
-    let mut unfinished: Vec<bool> = vec![true; parts.len()];
-    let copy_tiles = |codec: &Codec, swath: &grk_wait_swath| {
-        copy_window_swath(codec, swath, &window, &mut window_bands);
-        let mut finishing: Vec<usize> = (0..parts.len())
-            .filter(|&index| unfinished[index] && parts[index].rows.end <= swath.y1 as usize)
-            .collect();
-        // the part covering the whole window takes its buffer, so it finishes after the parts copied out of it
-        finishing.sort_by_key(|&index| parts[index] == window);
-        for position in finishing {
-            let part = &parts[position];
-            unfinished[position] = false;
-            let samples = match *part == window {
-                true => std::mem::take(&mut window_bands),
-                false => window_bands
-                    .par_iter()
-                    .map(|samples| {
-                        let column = part.columns.start - window.columns.start;
-                        let mut part_samples =
-                            Vec::with_capacity(part.columns.len() * part.rows.len());
-                        for row in part.rows.clone() {
-                            let from = (row - window.rows.start) * width + column;
-                            part_samples
-                                .extend_from_slice(&samples[from..from + part.columns.len()]);
-                        }
-                        part_samples
-                    })
-                    .collect(),
-            };
-            let index = indices[position];
-            sent[index] = true;
-            send(index, chunk(index, part, samples));
-        }
-    };
-    let mut decoder = file.decoders[usize::from(grid.reduce)].lock().unwrap();
-    let read = decoder.read(
-        &file.path,
-        dataset.layout(),
-        grid.reduce,
-        &window,
-        copy_tiles,
-    );
-    let Err(message) = read else {
+    let decoded = file.reader.decode_parts(grid.reduce, &parts, &mut finished);
+    let Err(message) = decoded else {
         return;
     };
-    decoder.forget_failed_read();
-    let error = format!("{}: {message}", file.path.display());
-    for index in indices.into_iter().filter(|index| !sent[*index]) {
-        send(index, Err(Error::Source(error.clone())));
+    let error = format!("{}: {message}", file.reader.path.display());
+    for (index, _) in indices.iter().zip(&sent).filter(|(_, sent)| !**sent) {
+        send(*index, Err(Error::Source(error.clone())));
     }
 }
 
@@ -1021,7 +847,7 @@ fn read_batch(
     file: &Jp2File,
     reqs: &[WindowReq],
     value_kinds: &BandKinds,
-    mut send: impl FnMut(usize, Result<Chunk>),
+    mut send: impl FnMut(usize, Result<Chunk>) + Send,
 ) {
     match file.dataset.format {
         SampleFormat::U8 => read_typed_batch::<u8>(file, reqs, value_kinds, &mut send),
@@ -1031,60 +857,31 @@ fn read_batch(
     }
 }
 
-fn level_decoders(codec: Codec, overviews: usize) -> Vec<Mutex<LevelDecoder>> {
-    // jp2grok decodes full resolution reads on the codec that read the header
-    std::iter::once(LevelDecoder {
-        codec: Some(codec),
-        ..LevelDecoder::default()
-    })
-    .chain((0..overviews).map(|_| LevelDecoder::default()))
-    .map(Mutex::new)
-    .collect()
-}
-
 pub(crate) struct Jp2Tile {
-    path: PathBuf,
-    layout: TileLayout,
+    reader: Jp2Reader,
     format: SampleFormat,
-    bands: usize,
     levels: Vec<Jp2Level>,
-    decoders: Vec<Mutex<LevelDecoder>>,
 }
 
 impl Jp2Tile {
     pub(crate) fn open(path: &Path) -> Result<Jp2Tile> {
         let in_file = |message: String| Error::Source(format!("{}: {message}", path.display()));
-        let codestream = read_codestream(path).map_err(in_file)?;
-        if codestream.palette.is_some() {
+        let reader = Jp2Reader::open(path).map_err(in_file)?;
+        if reader.palette.is_some() {
             return Err(in_file(
                 "has a palette, and a scene tile reads no palette".to_string(),
             ));
         }
-        let format = sample_format(codestream.precision, codestream.signed).map_err(in_file)?;
+        let format = reader.sample_format().map_err(in_file)?;
         let base = Jp2Level {
-            columns: codestream.columns,
-            rows: codestream.rows,
+            columns: reader.columns(),
+            rows: reader.rows(),
         };
-        let levels: Vec<Jp2Level> = std::iter::once(base)
-            .chain(overview_levels(
-                codestream.columns,
-                codestream.rows,
-                codestream.resolution_levels,
-            ))
-            .collect();
-        let decoders = level_decoders(codestream.codec, levels.len() - 1);
+        let overviews = overview_levels(base.columns, base.rows, reader.resolution_levels());
         Ok(Jp2Tile {
-            path: path.to_path_buf(),
-            layout: TileLayout {
-                columns: codestream.columns,
-                rows: codestream.rows,
-                tile_columns: codestream.tile_columns,
-                tile_rows: codestream.tile_rows,
-            },
+            reader,
             format,
-            bands: codestream.bands,
-            levels,
-            decoders,
+            levels: std::iter::once(base).chain(overviews).collect(),
         })
     }
 
@@ -1093,7 +890,7 @@ impl Jp2Tile {
     }
 
     pub(crate) fn bands(&self) -> usize {
-        self.bands
+        self.reader.bands()
     }
 
     pub(crate) fn levels(&self) -> &[Jp2Level] {
@@ -1112,44 +909,39 @@ impl Jp2Tile {
             rows: first_row..first_row + rows,
         };
         match self.format {
-            SampleFormat::U8 => self.typed_window::<u8>(level, &window, nodata),
-            SampleFormat::U16 => self.typed_window::<u16>(level, &window, nodata),
-            SampleFormat::I16 => self.typed_window::<i16>(level, &window, nodata),
+            SampleFormat::U8 => self.typed_window::<u8>(level, window, nodata),
+            SampleFormat::U16 => self.typed_window::<u16>(level, window, nodata),
+            SampleFormat::I16 => self.typed_window::<i16>(level, window, nodata),
             other => unreachable!("sample_format reads no {other:?} samples"),
         }
     }
 
-    fn typed_window<T: SwathSample>(
+    fn typed_window<T: DecodedSample>(
         &self,
         level: usize,
-        window: &PixelWindow,
+        window: PixelWindow,
         nodata: Option<f64>,
     ) -> Result<Vec<TypedBand>> {
         let (columns, rows) = (window.columns.len(), window.rows.len());
-        let mut bands: Vec<Vec<T>> = vec![vec![T::default(); columns * rows]; self.bands];
-        let mut decoder = self.decoders[level].lock().unwrap();
-        let read = decoder.read(
-            &self.path,
-            self.layout,
-            level as u8,
-            window,
-            |codec, swath| copy_window_swath(codec, swath, window, &mut bands),
-        );
-        if let Err(message) = read {
-            decoder.forget_failed_read();
-            return Err(Error::Source(format!("{}: {message}", self.path.display())));
-        }
         let nodata = nodata.map(T::saturate);
-        Ok(bands
-            .into_iter()
-            .map(|samples| T::build(columns, rows, 1.0, samples, nodata))
-            .collect())
+        let mut bands = Vec::new();
+        self.reader
+            .decode_parts::<T>(level as u8, &[window], &mut |_, samples| {
+                bands = samples
+                    .into_iter()
+                    .map(|samples| T::build(columns, rows, 1.0, samples, nodata))
+                    .collect();
+            })
+            .map_err(|message| {
+                Error::Source(format!("{}: {message}", self.reader.path.display()))
+            })?;
+        Ok(bands)
     }
 }
 
 fn tile_chunks(dataset: &Jp2Dataset) -> bool {
-    // jp2grok reads a single tile in strips of 1024 rows, which a square chunk cannot match
-    dataset.tile_columns == dataset.tile_rows && !dataset.layout().single_tile()
+    let single_tile = dataset.tile_columns >= dataset.columns && dataset.tile_rows >= dataset.rows;
+    dataset.tile_columns == dataset.tile_rows && !single_tile
 }
 
 pub struct Jp2Src {
@@ -1160,8 +952,7 @@ pub struct Jp2Src {
 
 impl Jp2Src {
     pub fn open(path: &Path, value_kinds: impl Into<BandKinds>) -> Result<Jp2Src> {
-        let (dataset, codec) = read_dataset(path)
-            .map_err(|message| Error::Source(format!("{}: {message}", path.display())))?;
+        let (reader, dataset) = open_dataset(path)?;
         let value_kinds = value_kinds.into();
         if !value_kinds.fits(dataset.bands()) {
             return Err(Error::Source(format!(
@@ -1180,13 +971,11 @@ impl Jp2Src {
             file_stamp(path),
             file_stamp(&sidecar_path(path, ".aux.xml"))
         );
-        let decoders = level_decoders(codec, dataset.overviews.len());
         Ok(Jp2Src {
             file: Arc::new(Jp2File {
-                path: path.to_path_buf(),
+                reader,
                 dataset,
                 dtypes,
-                decoders,
             }),
             value_kinds,
             identity,
@@ -1215,7 +1004,7 @@ impl Source for Jp2Src {
         if !tile_chunks(dataset) {
             return Constraint::Produces(CapsSet::one(pattern(SetField::Any)));
         }
-        // chunks smaller than the file's tiles decode the same tile again for every chunk inside it
+        // primejpeg parses the packet headers of a whole tile for every read that touches it
         Constraint::Produces(CapsSet {
             alternatives: vec![
                 pattern(SetField::one(dataset.tile_columns as u32)),
@@ -1227,7 +1016,6 @@ impl Source for Jp2Src {
     fn grid(&self) -> GridSpec {
         let dataset = &self.file.dataset;
         let (chunk_px, chunk_px_halving_levels) = match tile_chunks(dataset) {
-            // jp2grok's overview datasets use blocks of the tile size divided by 2 to the level, rounded up
             true => (dataset.tile_columns as u32, dataset.overviews.len() as u8),
             false => (256, 0),
         };
@@ -1286,20 +1074,5 @@ impl BatchSource for Jp2Src {
         });
         let finished = futures::stream::once(reading).filter_map(|()| futures::future::ready(None));
         Box::pin(futures::stream::select(receiver, finished))
-    }
-
-    fn advise_read(&self, window: Option<&WindowReq>) {
-        let dataset = &self.file.dataset;
-        let Some(req) = window else {
-            for decoder in &self.file.decoders {
-                decoder.lock().unwrap().advised = None;
-            }
-            return;
-        };
-        let grid = level_for(dataset, req.resolution);
-        let advised = read_window(&level_sampling(dataset, &grid, req));
-        let mut decoder = self.file.decoders[usize::from(grid.reduce)].lock().unwrap();
-        decoder.advised = Some(advised);
-        decoder.cached = false;
     }
 }

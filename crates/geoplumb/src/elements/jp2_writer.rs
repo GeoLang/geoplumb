@@ -1,21 +1,14 @@
-use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::ptr;
 
-use grokj2k_sys::{
-    _GRK_COLOR_SPACE_GRK_CLRSPC_GRAY as GRK_CLRSPC_GRAY,
-    _GRK_COLOR_SPACE_GRK_CLRSPC_SRGB as GRK_CLRSPC_SRGB, _GRK_PROG_ORDER_GRK_LRCP as GRK_LRCP,
-    _GRK_SUPPORTED_FILE_FMT_GRK_FMT_JP2 as GRK_FMT_JP2, GRK_PROFILE_1, grk_asoc,
-    grk_component_mapping_comp, grk_compress, grk_compress_init, grk_compress_set_default_params,
-    grk_cparameters, grk_image, grk_image_comp, grk_image_meta_new, grk_image_meta_set_asocs,
-    grk_image_meta_set_field, grk_image_new, grk_object_unref, grk_palette_data, grk_version,
-};
+use primejpeg::decode::{Component, Image};
+use primejpeg::encode::{self, Options};
+use primejpeg::jp2::{Jp2, association_box, label_box, xml_box};
 use terrano_core::{
     CogParams, Compression, GeoKeyDirectory, Nodata, Raster, SampleFormat, TypedBand, write_cog,
 };
 
 use crate::caps::{Crs, Dtype};
-use crate::elements::jp2::{file_stream, grok_failure, initialize_grok};
+use crate::elements::jp2::{GEOJP2_UUID, on_rayon_threads};
 use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::export::{
@@ -24,54 +17,13 @@ use crate::export::{
 use crate::graph::NodeId;
 use crate::window::TimeInterval;
 
-// JP2Grok's default BLOCKXSIZE and BLOCKYSIZE
+// JP2OpenJPEG's default BLOCKXSIZE and BLOCKYSIZE
 const TILE_PX: usize = 1024;
-
-struct OwnedImage(*mut grk_image);
-
-impl Drop for OwnedImage {
-    fn drop(&mut self) {
-        unsafe { grk_object_unref(&mut (*self.0).obj) };
-    }
-}
-
-struct PaletteBoxes {
-    lut: Vec<i32>,
-    mappings: [grk_component_mapping_comp; 3],
-    signs: [bool; 3],
-    precisions: [u8; 3],
-}
-
-impl PaletteBoxes {
-    fn new(colours: &[[u16; 3]]) -> PaletteBoxes {
-        PaletteBoxes {
-            // Source::palette has tiff ColorMap entries, which run to 65535
-            lut: colours
-                .iter()
-                .flatten()
-                .map(|&channel| i32::from(channel / 257))
-                .collect(),
-            mappings: [0, 1, 2].map(|palette_column| grk_component_mapping_comp {
-                component: 0,
-                mapping_type: 1,
-                palette_column,
-            }),
-            signs: [false; 3],
-            precisions: [8; 3],
-        }
-    }
-
-    fn grok_palette(&mut self) -> grk_palette_data {
-        grk_palette_data {
-            lut: self.lut.as_mut_ptr(),
-            num_entries: (self.lut.len() / 3) as u16,
-            component_mapping: self.mappings.as_mut_ptr(),
-            num_channels: 3,
-            channel_sign: self.signs.as_mut_ptr(),
-            channel_prec: self.precisions.as_mut_ptr(),
-        }
-    }
-}
+// Rsiz of ISO 15444-1 table A.10
+const PROFILE_1: u16 = 2;
+// EnumCS values of ISO 15444-1 table I.10
+const SRGB: u32 = 16;
+const GREYSCALE: u32 = 17;
 
 fn geojp2_geotiff(
     geotransform: &[f64; 6],
@@ -169,116 +121,137 @@ fn gmljp2_instance(
     )))
 }
 
-fn set_boxes(image: &mut grk_image, geotiff: Option<&[u8]>, gml: Option<String>) -> Result<()> {
-    let failed = |what: &str| Error::Write(grok_failure(what));
-    image.meta = unsafe { grk_image_meta_new() };
-    if image.meta.is_null() {
-        return Err(failed("Grok cannot allocate the JP2 boxes"));
-    }
-    if let Some(geotiff) = geotiff
-        && !unsafe {
-            grk_image_meta_set_field(
-                image.meta,
-                c"geotiff".as_ptr(),
-                geotiff.as_ptr(),
-                geotiff.len(),
-            )
-        }
-    {
-        return Err(failed("Grok cannot set the GeoJP2 box"));
-    }
-    if let Some(mut gml) = gml {
-        let boxes = [
-            grk_asoc {
-                level: 0,
-                label: c"gml.data".as_ptr(),
-                xml: ptr::null_mut(),
-                xml_len: 0,
-            },
-            grk_asoc {
-                level: 1,
-                label: c"gml.root-instance".as_ptr(),
-                xml: gml.as_mut_ptr(),
-                xml_len: gml.len() as u32,
-            },
-        ];
-        let set =
-            unsafe { grk_image_meta_set_asocs(image.meta, boxes.as_ptr(), boxes.len() as u32) };
-        if !set {
-            return Err(failed("Grok cannot set the GMLJP2 box"));
-        }
-    }
-    Ok(())
+fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let length = (body.len() + 8) as u32;
+    [&length.to_be_bytes(), kind.as_slice(), body].concat()
 }
 
-fn lossless_parameters(grid: &ExportGrid, bands: usize, has_gml: bool) -> grk_cparameters {
-    let mut parameters: grk_cparameters = unsafe { std::mem::zeroed() };
-    unsafe { grk_compress_set_default_params(&mut parameters) };
+fn metadata_boxes(geotiff: Option<Vec<u8>>, gml: Option<&str>) -> Vec<u8> {
+    let geojp2 = geotiff.map(|geotiff| boxed(b"uuid", &[&GEOJP2_UUID, &geotiff[..]].concat()));
+    let gmljp2 = gml.map(|gml| {
+        let instance = association_box(&[label_box("gml.root-instance"), xml_box(gml)]);
+        association_box(&[label_box("gml.data"), instance])
+    });
+    [geojp2, gmljp2].into_iter().flatten().flatten().collect()
+}
+
+struct LosslessLayout {
+    tile_size: (u32, u32),
+    levels: u8,
+    profile_1: bool,
+}
+
+fn lossless_layout(grid: &ExportGrid) -> LosslessLayout {
     let (tile_width, tile_height) = (grid.cols.min(TILE_PX), grid.rows.min(TILE_PX));
     let (longest, shortest) = (tile_width.max(tile_height), tile_width.min(tile_height));
-    let mut resolutions = 1;
+    let mut levels = 0;
     // profile 1 takes a lowest resolution of 128 pixels or less
-    while (longest >> (resolutions - 1)) > 128 && (shortest >> resolutions) > 0 {
-        resolutions += 1;
+    while (longest >> levels) > 128 && (shortest >> (levels + 1)) > 0 {
+        levels += 1;
     }
     let whole_image = tile_width == grid.cols && tile_height == grid.rows;
-    let profile_1 =
-        (whole_image || tile_width == tile_height) && (longest >> (resolutions - 1)) <= 128;
-    parameters.numlayers = 1;
-    parameters.layer_rate[0] = 0.0;
-    parameters.allocation_by_rate_distortion = false;
-    parameters.tile_size_on = true;
-    parameters.t_width = tile_width as u32;
-    parameters.t_height = tile_height as u32;
-    parameters.irreversible = false;
-    parameters.numresolution = resolutions as u8;
-    parameters.prog_order = GRK_LRCP;
-    parameters.mct = u8::from(bands == 3 || bands == 4);
-    parameters.cblockw_init = 64;
-    parameters.cblockh_init = 64;
-    // JP2Grok's default PRECINCTS
-    const PRECINCT_WIDTHS: [u32; 9] = [512, 256, 128, 64, 32, 16, 8, 4, 2];
-    const USER_PRECINCTS: u8 = 1;
-    parameters.csty |= USER_PRECINCTS;
-    parameters.res_spec = PRECINCT_WIDTHS.len() as u32;
-    for (index, width) in PRECINCT_WIDTHS.into_iter().enumerate() {
-        parameters.prcw_init[index] = width;
-        parameters.prch_init[index] = 512;
+    LosslessLayout {
+        tile_size: (tile_width as u32, tile_height as u32),
+        levels,
+        profile_1: (whole_image || tile_width == tile_height) && (longest >> levels) <= 128,
     }
-    if profile_1 {
-        parameters.rsiz = GRK_PROFILE_1 as u16;
-    }
-    parameters.cod_format = GRK_FMT_JP2;
-    if has_gml {
-        // reader requirements 4 and 5 are profile 1 and profile 2 codestreams, 67 is gmljp2
-        let profile_requirement = if profile_1 { 4 } else { 5 };
-        parameters.jpx_branding = true;
-        parameters.write_rreq = true;
-        parameters.num_rreq_standard_features = 2;
-        parameters.rreq_standard_features[0] = profile_requirement;
-        parameters.rreq_standard_features[1] = 67;
-    }
-    parameters
 }
 
-fn copy_rows(component: &grk_image_comp, first_row: usize, band: &TypedBand) -> Result<()> {
-    let samples: Vec<i32> = match band {
-        TypedBand::U8 { samples, .. } => samples.values().iter().map(|&v| v.into()).collect(),
-        TypedBand::U16 { samples, .. } => samples.values().iter().map(|&v| v.into()).collect(),
-        TypedBand::I16 { samples, .. } => samples.values().iter().map(|&v| v.into()).collect(),
+fn with_gmljp2_requirement(file: Vec<u8>, profile_1: bool) -> Result<Vec<u8>> {
+    let file_type = &Jp2::parse(&file)
+        .map_err(|e| Error::Write(e.to_string()))?
+        .boxes[1];
+    let after_file_type = file_type.payload.end;
+    // reader requirements 4 and 5 are profile 1 and profile 2 codestreams, 67 is gmljp2
+    let profile_requirement = if profile_1 { 4 } else { 5 };
+    let one_byte_masks = [1, 0b1100_0000, 0b1000_0000];
+    let requirements = [
+        0,
+        2,
+        0,
+        profile_requirement,
+        0b1000_0000,
+        0,
+        67,
+        0b0100_0000,
+    ];
+    let no_vendor_requirements = [0, 0];
+    Ok([
+        &primejpeg::jp2::SIGNATURE,
+        &boxed(b"ftyp", b"jpx \0\0\0\0jp2 jpx ")[..],
+        &boxed(
+            b"rreq",
+            &[&one_byte_masks[..], &requirements, &no_vendor_requirements].concat(),
+        ),
+        &file[after_file_type..],
+    ]
+    .concat())
+}
+
+fn encoded_jp2(
+    image: &Image,
+    layout: LosslessLayout,
+    palette: Option<&[[u16; 3]]>,
+    geotiff: Option<Vec<u8>>,
+    gml: Option<&str>,
+) -> Result<Vec<u8>> {
+    let failed = |e: primejpeg::Error| Error::Write(e.to_string());
+    let bands = image.components.len();
+    let profile_1 = layout.profile_1;
+    let options = Options {
+        reversible: true,
+        tile_size: Some(layout.tile_size),
+        levels: layout.levels,
+        // JP2OpenJPEG's default PRECINCTS, 512 rows by 512 to 2 columns
+        precincts: (1..=9).rev().map(|exponent| (exponent, 9)).collect(),
+        mct: Some(bands == 3 || bands == 4),
+        rsiz: if profile_1 { PROFILE_1 } else { 0 },
+        colour_space: Some(match palette {
+            Some(_) => SRGB,
+            None => GREYSCALE,
+        }),
+        // Source::palette has tiff ColorMap entries, which run to 65535
+        palette: palette.map(|colours| {
+            let channel =
+                |index: usize| colours.iter().map(|c| i32::from(c[index] / 257)).collect();
+            ([0, 1, 2].map(channel).to_vec(), 8)
+        }),
+        boxes: metadata_boxes(geotiff, gml),
+        ..Options::default()
+    };
+    let codestream = on_rayon_threads(|| encode::encode(image, &options)).map_err(failed)?;
+    // primejpeg writes the length of the codestream box in 32 bits and drops the bits above
+    if codestream.len() > u32::MAX as usize - 8 {
+        return Err(Error::Write(format!(
+            "the jpeg 2000 codestream takes {} bytes, and its box holds at most 4 GiB",
+            codestream.len()
+        )));
+    }
+    let file = encode::wrap_jp2(image, &codestream, &options).map_err(failed)?;
+    match gml {
+        Some(_) => with_gmljp2_requirement(file, profile_1),
+        None => Ok(file),
+    }
+}
+
+fn append_rows(component: &mut Component, band: &TypedBand) -> Result<()> {
+    let data = &mut component.data;
+    match band {
+        TypedBand::U8 { samples, .. } => {
+            data.extend(samples.values().iter().map(|&v| i32::from(v)))
+        }
+        TypedBand::U16 { samples, .. } => {
+            data.extend(samples.values().iter().map(|&v| i32::from(v)))
+        }
+        TypedBand::I16 { samples, .. } => {
+            data.extend(samples.values().iter().map(|&v| i32::from(v)))
+        }
         other => {
             return Err(Error::Write(format!(
                 "a {} chunk in a jpeg 2000 output",
                 other.format().name()
             )));
         }
-    };
-    let stride = component.stride as usize;
-    let data = component.data.cast::<i32>();
-    for (row, values) in samples.chunks_exact(band.width()).enumerate() {
-        let start = (first_row + row) * stride;
-        // grok allocated stride times h samples of 32 bits for the component
-        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), data.add(start), values.len()) };
     }
     Ok(())
 }
@@ -310,8 +283,8 @@ pub async fn write_jp2(
         SampleFormat::I16 => (16, true),
         _ => {
             return Err(Error::Write(format!(
-                "a jpeg 2000 file is written from u8, u16 or i16 bands, not {}: Grok holds at most \
-                 16 bits, and gdal reads a signed 8 bit component as unsigned",
+                "a jpeg 2000 file is written from u8, u16 or i16 bands, not {}: the jp2 source reads at \
+                 most 16 bits, and gdal reads a signed 8 bit component as unsigned",
                 format.name()
             )));
         }
@@ -327,90 +300,40 @@ pub async fn write_jp2(
             .map_err(|_| Error::Write(format!("{pixels} pixels is past a jpeg 2000 side")))
     };
     let (columns, rows) = (side(grid.cols)?, side(grid.rows)?);
-    initialize_grok();
-    let failed = |what: &str| Error::Write(grok_failure(what));
-    let mut components: Vec<grk_image_comp> = dtypes
-        .iter()
-        .map(|_| {
-            let mut component: grk_image_comp = unsafe { std::mem::zeroed() };
-            component.dx = 1;
-            component.dy = 1;
-            component.w = columns;
-            component.h = rows;
-            component.prec = bits;
-            component.sgnd = signed;
-            component
-        })
-        .collect();
-    let colour_space = match palette {
-        Some(_) => GRK_CLRSPC_SRGB,
-        None => GRK_CLRSPC_GRAY,
+    let mut image = Image {
+        components: dtypes
+            .iter()
+            .map(|_| Component {
+                width: columns,
+                height: rows,
+                precision: bits,
+                signed,
+                data: Vec::with_capacity(grid.cols * grid.rows),
+            })
+            .collect(),
     };
-    let image = unsafe {
-        grk_image_new(
-            cells.caps.bands,
-            components.as_mut_ptr(),
-            colour_space,
-            true,
-        )
-    };
-    if image.is_null() {
-        return Err(failed("Grok cannot allocate the image"));
-    }
-    let image = OwnedImage(image);
-    let header = unsafe { &mut *image.0 };
-    (header.x0, header.y0, header.x1, header.y1) = (0, 0, columns, rows);
-    let image_components = unsafe { std::slice::from_raw_parts(header.comps, bands) };
-    for component in image_components {
-        let samples = component.stride as usize * component.h as usize;
-        // grok reads the samples between w and stride, which it allocates without clearing
-        unsafe { ptr::write_bytes(component.data.cast::<i32>(), 0, samples) };
-    }
     let geo_keys = cells.caps.crs.geo_keys()?;
     let has_geo_keys = geo_keys.is_some();
     let geotiff = geo_keys
         .map(|geo_keys| geojp2_geotiff(&geotransform, &scale, geo_keys))
         .transpose()?;
     let gml = gmljp2_instance(&grid, &geotransform, &cells.caps.crs)?;
-    let mut parameters = lossless_parameters(&grid, bands, gml.is_some());
-    set_boxes(header, geotiff.as_deref(), gml)?;
     cells
-        .for_each_strip(|first_row, strip| {
-            for (component, band) in image_components.iter().zip(strip.bands.bands()) {
-                copy_rows(component, first_row, band)?;
+        .for_each_strip(|_first_row, strip| {
+            for (component, band) in image.components.iter_mut().zip(strip.bands.bands()) {
+                append_rows(component, band)?;
             }
             Ok(())
         })
         .await?;
-    let version = unsafe { CStr::from_ptr(grk_version()) }.to_string_lossy();
-    // gdal reads the reversibility of a codestream from this comment
-    let comment = CString::new(format!(
-        "Created by Grok version {version}. LOSSLESS settings used"
-    ))
-    .expect("a version has no nul byte");
-    parameters.num_comments = 1;
-    parameters.comment[0] = comment.as_ptr().cast_mut();
-    parameters.comment_len[0] = comment.as_bytes().len() as u16;
-    let mut stream = file_stream(path).map_err(Error::Write)?;
-    let mut palette_boxes = palette.map(PaletteBoxes::new);
-    let mut grok_palette = palette_boxes.as_mut().map(PaletteBoxes::grok_palette);
-    let meta = unsafe { &mut *header.meta };
-    if let Some(grok_palette) = &mut grok_palette {
-        meta.color.palette = grok_palette;
-    }
-    let codec = unsafe { grk_compress_init(&mut stream, &mut parameters, image.0) };
-    let written = match codec.is_null() {
-        true => 0,
-        false => unsafe { grk_compress(codec, ptr::null_mut()) },
-    };
-    // grok frees a palette it finds in the image with delete, and rust allocated this one
-    meta.color.palette = ptr::null_mut();
-    if !codec.is_null() {
-        unsafe { grk_object_unref(codec) };
-    }
-    if written == 0 {
-        return Err(failed("Grok cannot write the jpeg 2000 file"));
-    }
+    let file = encoded_jp2(
+        &image,
+        lossless_layout(&grid),
+        palette,
+        geotiff,
+        gml.as_deref(),
+    )?;
+    std::fs::write(path, file).map_err(|e| Error::Write(format!("{}: {e}", path.display())))?;
     let nodata: Vec<Option<Nodata>> = dtypes.iter().map(Dtype::declared_nodata).collect();
     // jpeg 2000 has no box for nodata, and gdal reads it from the .aux.xml
     let needs_aux_xml = !has_geo_keys || nodata.iter().any(Option::is_some);

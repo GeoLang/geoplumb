@@ -8,7 +8,6 @@ use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::rpc_coefficients;
 use geoplumb::elements::sensor_ortho::{SceneFormat, SensorSceneFile, SensorSource};
 use geoplumb::elements::sentinel1::{Backscatter, Sentinel1Bands, Sentinel1Product};
-#[cfg(feature = "jp2")]
 use geoplumb::elements::write_jp2;
 use geoplumb::elements::{
     TilesetContent, TilesetDescription, write_mbtiles, write_netcdf, write_pmtiles, write_zarr,
@@ -405,7 +404,6 @@ pub async fn write_layer(
                 .map_err(|e| e.to_string())?;
             replace_output(output, file, None)
         }
-        #[cfg(feature = "jp2")]
         (LayerKind::Raster, OutputFormat::Jp2) => {
             let file = temporary_output(output)?;
             let grid = job.output_grid();

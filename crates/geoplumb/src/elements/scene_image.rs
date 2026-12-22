@@ -8,15 +8,13 @@ use crate::caps::Dtype;
 use crate::elements::cog::{
     band_count, cog_dtype, in_stored_row_order, open_local_tiff, read_window,
 };
-#[cfg(feature = "jp2")]
 use crate::elements::jp2::Jp2Tile;
 use crate::elements::rpc::in_file;
 use crate::error::{Error, Result};
 
 pub(crate) enum TileReader {
     GeoTiff(CogReader<File>),
-    #[cfg(feature = "jp2")]
-    Jp2(Jp2Tile),
+    Jp2(Box<Jp2Tile>),
 }
 
 impl TileReader {
@@ -33,13 +31,7 @@ impl TileReader {
                 extension.eq_ignore_ascii_case("jp2") || extension.eq_ignore_ascii_case("j2k")
             });
         match jpeg_2000 {
-            #[cfg(feature = "jp2")]
-            true => Ok(TileReader::Jp2(Jp2Tile::open(path)?)),
-            #[cfg(not(feature = "jp2"))]
-            true => Err(in_file(
-                path,
-                "is JPEG 2000, which needs a geoplumb built with --features jp2".to_string(),
-            )),
+            true => Ok(TileReader::Jp2(Box::new(Jp2Tile::open(path)?))),
             false => Ok(TileReader::of_tiff(open_local_tiff(path)?.0)),
         }
     }
@@ -54,7 +46,6 @@ impl TileReader {
                     height: level.height,
                 })
                 .collect(),
-            #[cfg(feature = "jp2")]
             TileReader::Jp2(tile) => tile
                 .levels()
                 .iter()
@@ -69,7 +60,6 @@ impl TileReader {
     pub(crate) fn bands(&self) -> usize {
         match self {
             TileReader::GeoTiff(reader) => reader.levels()[0].samples,
-            #[cfg(feature = "jp2")]
             TileReader::Jp2(tile) => tile.bands(),
         }
     }
@@ -77,7 +67,6 @@ impl TileReader {
     fn sample_format(&self) -> SampleFormat {
         match self {
             TileReader::GeoTiff(reader) => reader.levels()[0].sample_format(),
-            #[cfg(feature = "jp2")]
             TileReader::Jp2(tile) => tile.format(),
         }
     }
@@ -85,7 +74,6 @@ impl TileReader {
     fn masked(&self) -> bool {
         match self {
             TileReader::GeoTiff(reader) => reader.levels()[0].masked(),
-            #[cfg(feature = "jp2")]
             TileReader::Jp2(_) => false,
         }
     }
@@ -93,7 +81,6 @@ impl TileReader {
     fn dtype(&self, nodata: Option<f64>) -> Result<Dtype> {
         match self {
             TileReader::GeoTiff(reader) => cog_dtype(reader, nodata),
-            #[cfg(feature = "jp2")]
             TileReader::Jp2(tile) => Dtype::from_format(tile.format(), nodata),
         }
     }
@@ -109,7 +96,6 @@ impl TileReader {
             TileReader::GeoTiff(reader) => {
                 read_window(reader, level, first, size, nodata.map(Nodata::F64))
             }
-            #[cfg(feature = "jp2")]
             TileReader::Jp2(tile) => tile.read_window(level, first, size, nodata),
         }
     }

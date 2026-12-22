@@ -88,8 +88,6 @@ pub trait Source: Send + Sync {
 
 pub trait BatchSource: Send + Sync {
     fn read_batch(&self, reqs: Vec<WindowReq>) -> BoxStream<'static, (usize, Result<Chunk>)>;
-
-    fn advise_read(&self, window: Option<&WindowReq>);
 }
 
 #[derive(Clone, Copy, Debug)]

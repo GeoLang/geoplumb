@@ -4,7 +4,6 @@ use std::path::Path;
 #[cfg(feature = "geoparquet")]
 use geoplumb::caps::format_label;
 use geoplumb::elements::GeoparquetSrc;
-#[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Dataset;
 use geoplumb::elements::filegdb::GeometryDefinition;
 use geoplumb::elements::sensor_ortho::SceneFormat;
@@ -365,7 +364,6 @@ fn postgis_info(connection: &str) -> Result<String, String> {
     Ok(summaries.join("\n"))
 }
 
-#[cfg(feature = "jp2")]
 fn jp2_info(path: &Path) -> Result<String, String> {
     let dataset = Jp2Dataset::read(path).map_err(|e| e.to_string())?;
     let nodata: Vec<String> = dataset
@@ -618,10 +616,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             ))
         }
         (Some("vrt"), None) => vrt_info(path),
-        #[cfg(feature = "jp2")]
         (Some("jp2" | "j2k"), None) => jp2_info(path),
-        #[cfg(not(feature = "jp2"))]
-        (Some("jp2" | "j2k"), None) => Err(crate::config::JP2_NOT_BUILT.to_string()),
         (Some("tif" | "tiff"), None) => cog_info(path),
         (Some("safe"), None) => sentinel1_info(path),
         (Some("til"), None) => scene_info(path, SceneFormat::Til),

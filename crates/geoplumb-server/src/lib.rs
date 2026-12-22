@@ -45,7 +45,6 @@ use tokio::sync::Semaphore;
 use geoplumb::caps::{BandDtypes, ValueKind};
 #[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
-#[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
@@ -1434,7 +1433,6 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
-        #[cfg(feature = "jp2")]
         SourceConfig::Jp2 { path, value_kind } => {
             let src =
                 Jp2Src::open(path, ValueKind::from(*value_kind)).map_err(|e| e.to_string())?;
@@ -1449,8 +1447,6 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 },
             ))
         }
-        #[cfg(not(feature = "jp2"))]
-        SourceConfig::Jp2 { .. } => Err(config::JP2_NOT_BUILT.into()),
         SourceConfig::XyzTiles {
             url,
             max_zoom,

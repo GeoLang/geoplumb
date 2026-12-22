@@ -260,9 +260,8 @@ async fn a_zarr_store_keeps_every_cell_and_writes_no_chunk_of_nodata_alone() {
     assert!(store.join("Band4/c/1/0").is_file());
 }
 
-#[cfg(feature = "jp2")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_jpeg_2000_file_keeps_every_cell_and_refuses_types_grok_cannot_hold() {
+async fn a_jpeg_2000_file_keeps_every_cell_and_refuses_types_the_source_cannot_read() {
     use geoplumb::elements::{Jp2Src, write_jp2};
 
     let dir = tempfile::tempdir().unwrap();

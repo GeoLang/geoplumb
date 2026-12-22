@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/jp2-write.sh
-# writes lossless jpeg 2000 files with geoplumb run -o .jp2, from a geoplumb built with --features jp2, and the same sources
+# writes lossless jpeg 2000 files with geoplumb run -o .jp2, and the same sources
 # with gdal_translate -of JP2OpenJPEG -co QUALITY=100 -co REVERSIBLE=YES: copernicus glo-30 n46 e007 whole as int16 metres
 # and uint16 decimetres, a 2400 x 2401 worldcover window with its palette and nodata, three distinct byte bands, windows in
 # utm 32n, swiss lv95, lambert-93 and laea europe with cells that are not square, and a window smaller than a tile.
@@ -8,13 +8,14 @@
 # gdal's JP2OpenJPEG read of every geoplumb file equals gdal's read of its source in every cell of every band, with the same
 # size, sample types, nodata and palette, and with crs and geotransform equal from the GeoJP2 box alone, from the GMLJP2 box
 # alone within 1e-9 of a cell, and by gdal's default order;
-# gdal reports the file lossless, with the tile size and the overview sizes of JP2OpenJPEG's file;
+# gdal reports the tile size and the overview sizes of JP2OpenJPEG's file, and "LOSSLESS (possibly)", which it says of a 5-3
+# codestream without the comment of an encoder it knows;
 # geoplumb's jp2 source reads every file with square cells back with every cell equal;
 # geoplumb refuses float32, int32, uint32, int8, bands of two types and rotated cells, and leaves no file
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"
-geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb --features jp2}
+geoplumb=${GEOPLUMB_BIN:?set GEOPLUMB_BIN to a geoplumb built with cargo build --release -p geoplumb-server --bin geoplumb}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 require_inputs "$dem" "$worldcover"
@@ -80,8 +81,11 @@ def nodata(dataset):
 
 def structure(dataset):
     band = dataset.GetRasterBand(1)
-    return (band.GetBlockSize(), [(band.GetOverview(i).XSize, band.GetOverview(i).YSize) for i in range(band.GetOverviewCount())],
-            dataset.GetMetadataItem("COMPRESSION_REVERSIBILITY", "IMAGE_STRUCTURE"))
+    return band.GetBlockSize(), [(band.GetOverview(i).XSize, band.GetOverview(i).YSize) for i in range(band.GetOverviewCount())]
+
+
+def reversibility(dataset):
+    return dataset.GetMetadataItem("COMPRESSION_REVERSIBILITY", "IMAGE_STRUCTURE")
 
 
 for name in sys.argv[2:]:
@@ -95,8 +99,10 @@ for name in sys.argv[2:]:
         failures.append(f"{name}: nodata {nodata(ours)}, the source's {nodata(source)}")
     if source.RasterCount == 1 and palette(ours) != palette(source):
         failures.append(f"{name}: a palette that is not the source's")
-    if structure(ours) != structure(theirs) or structure(ours)[2] != "LOSSLESS":
+    if structure(ours) != structure(theirs):
         failures.append(f"{name}: {structure(ours)}, JP2OpenJPEG's {structure(theirs)}")
+    if reversibility(ours) != "LOSSLESS (possibly)":
+        failures.append(f"{name}: gdal reports {reversibility(ours)}")
     pixel = min(abs(source.GetGeoTransform()[1]), abs(source.GetGeoTransform()[5]))
     for sources, limit in [(None, 0), ("GEOJP2", 0), ("GMLJP2", 1e-9 * pixel)]:
         dataset = gdal.OpenEx(str(work / f"{name}.jp2"), open_options=[f"GEOREF_SOURCES={sources}"] if sources else [])

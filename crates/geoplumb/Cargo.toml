@@ -47,10 +47,12 @@ bytes = { version = "1", optional = true }
 zarrs = { version = "0.23", default-features = false, features = ["filesystem", "gzip", "zlib", "crc32c", "sharding", "transpose"] }
 ruzstd = "0.9"
 blusc = "0.0.8"
-grib = { version = "0.21", default-features = false, features = ["jpeg2000-unpack-with-hayro", "png-unpack-with-png-crate", "ccsds-unpack-with-rust-aec"] }
+grib = { version = "0.21", default-features = false, features = ["png-unpack-with-png-crate", "ccsds-unpack-with-rust-aec"] }
 netcdf-reader = { version = "=0.13.0", default-features = false, features = ["netcdf4"] }
 hdf5-reader = { version = "=0.13.0", default-features = false }
 bzip2-rs = "0.1.2"
+primejpeg = { git = "https://github.com/GeoLang/PrimeJPEG.git", branch = "main" }
+memmap2 = "0.9"
 inventory = "0.3"
 base64 = "0.23"
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
@@ -59,7 +61,6 @@ spade = "2.15"
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"] }
 # ort 2.0 release candidates break their api between candidates
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-20", "cuda"] }
-grokj2k-sys = { workspace = true, optional = true }
 cudarc = { version = "0.19.10", optional = true, default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13000"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -72,7 +73,6 @@ webp = ["dep:libwebp-sys"]
 wgpu = ["dep:wgpu"]
 onnx = ["dep:ort"]
 cuda = ["onnx", "dep:cudarc"]
-jp2 = ["dep:grokj2k-sys"]
 
 [dev-dependencies]
 projicio-core.workspace = true
