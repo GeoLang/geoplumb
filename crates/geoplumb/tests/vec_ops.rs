@@ -1038,7 +1038,17 @@ fn reproject_matches_projicio_vertex_by_vertex_on_features() {
     element
         .configure(
             &caps(Crs::wgs84()),
-            InputArea::default(),
+            InputArea {
+                grid: geoplumb::window::GridSpec {
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    base_resolution: 1.0,
+                    chunk_px: 256,
+                    chunk_px_halving_levels: 0,
+                },
+                extent: None,
+                data_bounds: None,
+            },
             &caps(Crs::web_mercator()),
         )
         .unwrap();

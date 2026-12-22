@@ -52,7 +52,6 @@ enum RtElem {
 struct RtNode {
     elem: RtElem,
     caps: Caps,
-    grid: GridSpec,
     /// this node or anything upstream of it resolves data per pull time,
     /// so its chunks are cached per time
     time_varying: bool,
@@ -145,15 +144,14 @@ impl Engine {
         let mut nodes: Vec<Option<RtNode>> = (0..boxes.len()).map(|_| None).collect();
         for &i in &topo {
             let built = |p: usize| -> &RtNode { nodes[p].as_ref().expect("parents built first") };
-            let (elem, mut grid, area) = match boxes[i].take().expect("topo visits each node once")
-            {
+            let (elem, mut area) = match boxes[i].take().expect("topo visits each node once") {
                 Node::Source(s) => {
-                    let grid = s.grid();
                     let area = InputArea {
+                        grid: s.grid(),
                         extent: s.extent(),
                         data_bounds: s.data_bounds(),
                     };
-                    (RtElem::Source(s), grid, area)
+                    (RtElem::Source(s), area)
                 }
                 Node::Transform {
                     parent,
@@ -161,8 +159,10 @@ impl Engine {
                 } => {
                     let input = built(parent.0);
                     element.configure(&caps[parent.0], input.area, &caps[i])?;
-                    let (grid, extent) = element.output_grid(&input.grid, input.area.extent)?;
+                    let (grid, extent) =
+                        element.output_grid(&input.area.grid, input.area.extent)?;
                     let area = InputArea {
+                        grid,
                         extent,
                         data_bounds: input.area.data_bounds.and(extent),
                     };
@@ -171,7 +171,6 @@ impl Engine {
                             parent: parent.0,
                             element: Arc::from(element),
                         },
-                        grid,
                         area,
                     )
                 }
@@ -183,16 +182,15 @@ impl Engine {
                         .iter()
                         .map(|p| FaninInput {
                             caps: caps[p.0].clone(),
-                            grid: built(p.0).grid,
                             area: built(p.0).area,
                         })
                         .collect();
                     element.configure(&inputs, &caps[i])?;
-                    let grids: Vec<GridSpec> = inputs.iter().map(|input| input.grid).collect();
-                    let grid = element.output_grid(&grids);
+                    let grids: Vec<GridSpec> = inputs.iter().map(|input| input.area.grid).collect();
                     let extent = element.output_extent(&inputs);
                     let all_bounded = inputs.iter().all(|input| input.area.data_bounds.is_some());
                     let area = InputArea {
+                        grid: element.output_grid(&grids),
                         extent,
                         data_bounds: extent.filter(|_| all_bounded),
                     };
@@ -201,14 +199,13 @@ impl Engine {
                             parents: parents.iter().map(|p| p.0).collect(),
                             element: Arc::from(element),
                         },
-                        grid,
                         area,
                     )
                 }
             };
-            if grid.chunk_px != caps[i].chunk_px() {
-                grid.chunk_px = caps[i].chunk_px();
-                grid.chunk_px_halving_levels = 0;
+            if area.grid.chunk_px != caps[i].chunk_px() {
+                area.grid.chunk_px = caps[i].chunk_px();
+                area.grid.chunk_px_halving_levels = 0;
             }
             let up = |p: usize| nodes[p].as_ref().expect("parents built first").time_varying;
             let time_varying = match &elem {
@@ -260,7 +257,6 @@ impl Engine {
             nodes[i] = Some(RtNode {
                 elem,
                 caps: caps[i].clone(),
-                grid,
                 time_varying,
                 survives_restart,
                 region,
@@ -378,7 +374,7 @@ impl Engine {
     }
 
     pub fn grid(&self, node: NodeId) -> &GridSpec {
-        &self.nodes[node.0].grid
+        &self.nodes[node.0].area.grid
     }
 
     pub fn extent(&self, node: NodeId) -> Option<Bbox> {
@@ -476,7 +472,7 @@ impl Engine {
             if !from_parents.is_empty() {
                 // spread at the coarsest cached level so a coarse chunk's
                 // wider halo is still covered
-                let res = n.grid.resolution_at(self.coarsest_cached_level(j));
+                let res = n.area.grid.resolution_at(self.coarsest_cached_level(j));
                 for d in from_parents {
                     let spread = match (&n.elem, d) {
                         (_, DirtyArea::All) => DirtyArea::All,
@@ -496,7 +492,7 @@ impl Engine {
             }
             let Some(mut d) = dirty[j] else { continue };
             if let Some(region) = n.region {
-                let region = align_region(&n.grid, &region, self.coarsest_cached_level(j));
+                let region = align_region(&n.area.grid, &region, self.coarsest_cached_level(j));
                 if !d.intersects(&region) {
                     dirty[j] = None;
                     continue;
@@ -504,7 +500,7 @@ impl Engine {
                 d = DirtyArea::Bbox(region);
                 dirty[j] = Some(d);
             }
-            let grid = n.grid;
+            let grid = n.area.grid;
             let region_node = n.region.is_some();
             let mut state = self.cache.state.lock().unwrap();
             let mut freed = 0usize;
@@ -554,7 +550,7 @@ impl Engine {
     }
 
     fn check_region_size(&self, node: usize, region: &Bbox, level: i8) -> Result<()> {
-        let grid = self.nodes[node].grid;
+        let grid = self.nodes[node].area.grid;
         let bands = match &self.nodes[node].caps {
             Caps::Raster(raster) => raster.bands,
             Caps::Tensor(tensor) => tensor.channels,
@@ -583,7 +579,7 @@ impl Engine {
 
     fn pull_assembled<'a>(&'a self, node: usize, req: WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         Box::pin(async move {
-            let grid = self.nodes[node].grid;
+            let grid = self.nodes[node].area.grid;
             let level = match self.nodes[node].levels_below_base {
                 true => grid.snap_level_below_base(req.resolution),
                 false => grid.snap_level(req.resolution),
@@ -666,7 +662,7 @@ impl Engine {
         let Some(first_key) = keys.first() else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let grid = self.nodes[node].grid;
+        let grid = self.nodes[node].area.grid;
         // gdal reads an advised window once and in order, past its block cache
         let caches_chunks =
             self.cache.budget_bytes > 0 && !self.nodes[node].advised_read.load(Ordering::Relaxed);
@@ -858,7 +854,7 @@ impl Engine {
         node: usize,
         key: ChunkKey,
     ) -> Result<Arc<Chunk>> {
-        let grid = self.nodes[node].grid;
+        let grid = self.nodes[node].area.grid;
         let bbox = match self.nodes[node].region {
             Some(region) => align_region(&grid, &region, key.level),
             None => grid.chunk_bbox(key),

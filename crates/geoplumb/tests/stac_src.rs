@@ -13,7 +13,10 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use geoplumb::caps::{BandKinds, Dtype, ValueKind};
 use geoplumb::element::Source;
-use geoplumb::elements::{Composite, ItemMask, StacSearch, StacSrc, stac::STACK_VALUE_BUDGET};
+use geoplumb::elements::{
+    Composite, ItemMask, StacSearch, StacSrc,
+    stac::{STACK_VALUE_BUDGET, format_rfc3339},
+};
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
 use projicio_core::Coord3d;
 use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
@@ -3416,4 +3419,130 @@ async fn a_search_that_is_not_polled_is_not_repeated() {
     let searches = mock.searches.load(Ordering::SeqCst);
     engine.refresh_sources().await.unwrap();
     assert_eq!(mock.searches.load(Ordering::SeqCst), searches);
+}
+
+/// a file server that takes only requests with a token it issued. the first token is about to expire
+/// and is good for one request, the second is good for a day
+struct TokenGate {
+    mock: Arc<Mock>,
+    issued: AtomicUsize,
+    first_token_requests: AtomicUsize,
+}
+
+async fn issue_token(State(gate): State<Arc<TokenGate>>) -> String {
+    let number = gate.issued.fetch_add(1, Ordering::SeqCst) + 1;
+    let lifetime_seconds = if number == 1 { 30 } else { 86_400 };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let expiry = format_rfc3339((now.as_secs() as i64 + lifetime_seconds) * 1000);
+    serde_json::json!({ "token": format!("se=x%3Ay&sig=secret{number}"), "msft:expiry": expiry })
+        .to_string()
+}
+
+async fn serve_signed_cog(
+    State(gate): State<Arc<TokenGate>>,
+    name: Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> (StatusCode, Vec<u8>) {
+    let accepted = match query.get("sig").map(String::as_str) {
+        Some("secret1") => gate.first_token_requests.fetch_add(1, Ordering::SeqCst) == 0,
+        Some("secret2") => query["se"] == "x:y",
+        _ => false,
+    };
+    if !accepted {
+        return (StatusCode::CONFLICT, Vec::new());
+    }
+    serve_cog(State(gate.mock.clone()), name, headers).await
+}
+
+async fn start_signed_mock() -> (String, Arc<TokenGate>) {
+    let (listener, mock) = bind_mock(|base| {
+        let mut cogs = std::collections::HashMap::new();
+        cogs.insert("signed_left.tif".into(), cog(0, 300, 400, 0.0, false));
+        cogs.insert("signed_right.tif".into(), cog(300, 300, 400, 0.0, false));
+        let features = vec![
+            item(
+                "left",
+                "2024-06-01T00:00:00Z",
+                &format!("{base}/cog/signed_left.tif"),
+                [7.0, 46.6, 7.3, 47.0],
+                4326,
+            ),
+            item(
+                "right",
+                "2024-06-01T00:00:00Z",
+                &format!("{base}/cog/signed_right.tif"),
+                [7.3, 46.6, 7.6, 47.0],
+                4326,
+            ),
+        ];
+        (cogs, features)
+    })
+    .await;
+    let base = mock.base.clone();
+    let gate = Arc::new(TokenGate {
+        mock: mock.clone(),
+        issued: AtomicUsize::new(0),
+        first_token_requests: AtomicUsize::new(0),
+    });
+    let app = axum::Router::new()
+        .route("/search", get(serve_search))
+        .with_state(mock)
+        .merge(
+            axum::Router::new()
+                .route("/token", get(issue_token))
+                .route("/cog/{name}", get(serve_signed_cog))
+                .with_state(gate.clone()),
+        )
+        .route("/refused", get(|| async { StatusCode::FORBIDDEN }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, gate)
+}
+
+fn signed_search(base: &str, token_path: Option<&str>) -> StacSearch {
+    let mut search = StacSearch::new(base, "test-dem", "data", [7.0, 46.6, 7.6, 47.0]);
+    search.sas_token_url = token_path.map(|path| format!("{base}{path}"));
+    search
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_reader_signs_with_one_token_and_replaces_it_before_it_expires() {
+    let (base, gate) = start_signed_mock().await;
+    let src = open_search(signed_search(&base, Some("/token"))).await;
+    let mut graph = Graph::new();
+    let node = graph.add_source(Box::new(src));
+    let engine = Engine::new(graph, 64 << 20).unwrap();
+    let chunk = engine.pull(node, SEAM).await.unwrap();
+    assert_seam_at(chunk.raster().unwrap(), |_| 0.0);
+    assert_eq!(gate.first_token_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(gate.issued.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_token_fails_naming_the_token_url_and_the_account() {
+    let (base, gate) = start_signed_mock().await;
+    let open = |search: StacSearch| {
+        tokio::task::spawn_blocking(move || StacSrc::open(&search).err().unwrap().to_string())
+    };
+    let refused = open(signed_search(&base, Some("/refused"))).await.unwrap();
+    assert!(
+        refused.contains(&format!("{base}/refused refused a token: status 403")),
+        "{refused}"
+    );
+    assert!(refused.contains("may require an account"), "{refused}");
+
+    // the first token has no request left
+    gate.first_token_requests.store(1, Ordering::SeqCst);
+    let rejected = open(signed_search(&base, Some("/token"))).await.unwrap();
+    assert!(
+        rejected.contains(&format!("refused the token of {base}/token: status 409")),
+        "{rejected}"
+    );
+    assert!(rejected.contains("may require an account"), "{rejected}");
+    assert!(!rejected.contains("secret1"), "{rejected}");
+
+    let unsigned = open(signed_search(&base, None)).await.unwrap();
+    assert!(unsigned.contains("status 409"), "{unsigned}");
 }

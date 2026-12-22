@@ -53,7 +53,7 @@ use geoplumb::elements::rpc::{
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Expression,
+    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Despeckle, Expression,
     FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
     Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
     NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
@@ -69,10 +69,11 @@ use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Prov
 use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
+use terrano_core::DespeckleFilter;
 
 use config::{
-    Config, DemInterpolationConfig, FaninConfig, InputConfig, LayerConfig, LayerShape, OpConfig,
-    PngEncoding, RpcConfig, RpcResamplingConfig, SourceConfig,
+    Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig, LayerConfig,
+    LayerShape, OpConfig, PngEncoding, RpcConfig, RpcResamplingConfig, SourceConfig,
 };
 use training::{Trained, TrainingChain, TrainingGrid};
 
@@ -597,6 +598,24 @@ fn add_ops(
             ),
             OpConfig::Focal { op, radius } => {
                 graph.add_transform(node, Box::new(Focal::new((*op).into(), *radius)))
+            }
+            OpConfig::Despeckle(despeckle) => {
+                let (filter, radius) = match *despeckle {
+                    DespeckleConfig::Lee { radius, looks } => {
+                        (DespeckleFilter::Lee { looks }, radius)
+                    }
+                    DespeckleConfig::Kuan { radius, looks } => {
+                        (DespeckleFilter::Kuan { looks }, radius)
+                    }
+                    DespeckleConfig::Frost { radius, deramp } => {
+                        (DespeckleFilter::Frost { deramp }, radius)
+                    }
+                    DespeckleConfig::GammaMap { radius, looks } => {
+                        (DespeckleFilter::GammaMap { looks }, radius)
+                    }
+                };
+                let despeckle = Despeckle::new(filter, radius).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(despeckle))
             }
             OpConfig::MeanShift { radius, range } => {
                 let mean_shift = MeanShift::new(*radius, *range).map_err(|e| e.to_string())?;

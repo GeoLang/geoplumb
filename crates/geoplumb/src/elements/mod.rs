@@ -179,6 +179,8 @@ pub mod mask;
 pub use mask::QualityMask;
 pub mod focal;
 pub use focal::{Focal, FocalOp};
+pub mod despeckle;
+pub use despeckle::Despeckle;
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity

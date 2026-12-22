@@ -1307,7 +1307,21 @@ mod tests {
         };
         let mut reproject = Reproject::new(to.clone());
         reproject
-            .configure(&caps(from), InputArea::default(), &caps(to))
+            .configure(
+                &caps(from),
+                InputArea {
+                    grid: GridSpec {
+                        origin_x: 0.0,
+                        origin_y: 0.0,
+                        base_resolution: 1.0,
+                        chunk_px: 256,
+                        chunk_px_halving_levels: 0,
+                    },
+                    extent: None,
+                    data_bounds: None,
+                },
+                &caps(to),
+            )
             .unwrap();
         reproject
     }
@@ -1374,10 +1388,6 @@ mod tests {
                 masked: false,
             })
         };
-        let mut reproject = Reproject::new(to.clone());
-        reproject
-            .configure(&caps(Crs::wgs84()), InputArea::default(), &caps(to))
-            .unwrap();
         // a 3600 by 1800 pixel globe, as gdal_create -a_ullr -180 90 180 -90 makes it
         let input = GridSpec {
             origin_x: -180.0,
@@ -1386,6 +1396,18 @@ mod tests {
             chunk_px: 256,
             chunk_px_halving_levels: 0,
         };
+        let mut reproject = Reproject::new(to.clone());
+        reproject
+            .configure(
+                &caps(Crs::wgs84()),
+                InputArea {
+                    grid: input,
+                    extent: None,
+                    data_bounds: None,
+                },
+                &caps(to),
+            )
+            .unwrap();
         let (grid, extent) = reproject
             .output_grid(&input, Some(Bbox::new(-180.0, -90.0, 180.0, 90.0)))
             .unwrap();

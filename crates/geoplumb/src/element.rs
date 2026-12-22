@@ -92,8 +92,9 @@ pub trait BatchSource: Send + Sync {
     fn advise_read(&self, window: Option<&WindowReq>);
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct InputArea {
+    pub grid: GridSpec,
     pub extent: Option<Bbox>,
     pub data_bounds: Option<Bbox>,
 }
@@ -150,7 +151,6 @@ pub trait Transform: Send + Sync {
 
 pub struct FaninInput {
     pub caps: Caps,
-    pub grid: GridSpec,
     pub area: InputArea,
 }
 

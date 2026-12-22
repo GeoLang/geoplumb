@@ -144,6 +144,13 @@ fn configured(region: Option<Bbox>, dtype: Dtype) -> Result<Sieve, Error> {
     sieve.configure(
         &caps(dtype),
         InputArea {
+            grid: geoplumb::window::GridSpec {
+                origin_x: 0.0,
+                origin_y: 10.0,
+                base_resolution: 1.0,
+                chunk_px: 256,
+                chunk_px_halving_levels: 0,
+            },
             extent: Some(extent),
             data_bounds: Some(extent),
         },

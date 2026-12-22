@@ -30,7 +30,7 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::cog::{CogGrid, CogRead, band_count, cog_dtype, pixel_grid, read_chunk};
 use crate::elements::mask::mask_by_quality;
-use crate::elements::remote::RemoteRange;
+use crate::elements::remote::{RemoteRange, SasToken};
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
 use crate::engine::align_outward;
 use crate::error::{Error, Result};
@@ -309,6 +309,7 @@ pub struct StacSearch {
     pub value_kinds: BTreeMap<String, ValueKind>,
     pub item_mask: Option<ItemMask>,
     pub polled: bool,
+    pub sas_token_url: Option<String>,
 }
 
 impl StacSearch {
@@ -324,6 +325,7 @@ impl StacSearch {
             value_kinds: BTreeMap::new(),
             item_mask: None,
             polled: false,
+            sas_token_url: None,
         }
     }
 
@@ -507,6 +509,7 @@ impl SearchCache {
 struct Inner {
     search: StacSearch,
     client: reqwest::blocking::Client,
+    sas_token: Option<Arc<SasToken>>,
     /// the anchor item's crs, which every pull comes back on
     crs: Crs,
     base_resolution: f64,
@@ -700,10 +703,18 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
     }))
 }
 
-fn open_asset(asset: &str, href: &str) -> Result<CogReader<RemoteRange>> {
+fn open_asset(
+    asset: &str,
+    href: &str,
+    sas_token: Option<&Arc<SasToken>>,
+) -> Result<CogReader<RemoteRange>> {
     let in_asset = |e: Error| Error::Source(format!("stac item asset {asset} at {href}: {e}"));
-    let reader = CogReader::open(RemoteRange::new(href).map_err(in_asset)?)
-        .map_err(|e| in_asset(e.into()))?;
+    let range = match sas_token {
+        None => RemoteRange::new(href),
+        Some(token) => RemoteRange::signed(href, token.clone()),
+    }
+    .map_err(in_asset)?;
+    let reader = CogReader::open(range).map_err(|e| in_asset(e.into()))?;
     pixel_grid(&reader).map_err(in_asset)?;
     Ok(reader)
 }
@@ -743,13 +754,17 @@ impl StacSrc {
             )
         };
 
+        let sas_token = search
+            .sas_token_url
+            .as_deref()
+            .map(|token_url| Arc::new(SasToken::new(token_url)));
         // the anchor cogs open before the filter runs, their band counts
         // are what the other items are held to
         let readers = search
             .item_assets()
             .iter()
             .zip(&found[0].hrefs)
-            .map(|(asset, href)| open_asset(asset, href))
+            .map(|(asset, href)| open_asset(asset, href, sas_token.as_ref()))
             .collect::<Result<Vec<_>>>()?;
         let output_assets = search.assets.len();
         let finest = readers[..output_assets]
@@ -820,6 +835,7 @@ impl StacSrc {
         let mut inner = Inner {
             search: search.clone(),
             client,
+            sas_token,
             crs: crs.clone(),
             base_resolution: finest.pixel_width,
             asset_bands,
@@ -1091,7 +1107,11 @@ impl Inner {
         let reader = match slot.get() {
             Some(reader) => reader,
             None => {
-                let opened = open_asset(&self.search.item_assets()[k], &item.hrefs[k])?;
+                let opened = open_asset(
+                    &self.search.item_assets()[k],
+                    &item.hrefs[k],
+                    self.sas_token.as_ref(),
+                )?;
                 // a concurrent read may have opened the asset first, its reader wins
                 slot.get_or_init(|| opened)
             }

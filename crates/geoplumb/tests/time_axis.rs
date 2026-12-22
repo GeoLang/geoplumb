@@ -323,7 +323,17 @@ fn halo_and_reproject_plans_carry_the_pull_time() {
     reproject
         .configure(
             &raster_caps(Crs::wgs84()),
-            InputArea::default(),
+            InputArea {
+                grid: geoplumb::window::GridSpec {
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    base_resolution: CELL,
+                    chunk_px: 256,
+                    chunk_px_halving_levels: 0,
+                },
+                extent: None,
+                data_bounds: None,
+            },
             &raster_caps(Crs::web_mercator()),
         )
         .unwrap();

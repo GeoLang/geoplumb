@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use object_store::aws::AmazonS3Builder;
 use object_store::azure::MicrosoftAzureBuilder;
@@ -9,6 +10,7 @@ use object_store::{
 };
 use terrano_core::RangeRead;
 
+use crate::elements::stac::parse_rfc3339;
 use crate::error::{Error, Result};
 
 /// range-request transport for remote cogs. blocking to its caller, so
@@ -23,8 +25,123 @@ pub struct RemoteRange {
 }
 
 enum RemoteProtocol {
-    Http { pinned: Option<PinnedVersion> },
+    Http {
+        pinned: Option<PinnedVersion>,
+        token: Option<Arc<SasToken>>,
+    },
     Store(StoreObject),
+}
+
+const SAS_TOKEN_RENEWAL_MARGIN_MS: i64 = 60_000;
+
+pub(crate) struct SasToken {
+    token_url: String,
+    state: tokio::sync::Mutex<SasTokenState>,
+}
+
+#[derive(Default)]
+struct SasTokenState {
+    current: Option<IssuedSasToken>,
+    last_failure: Option<SasTokenFailure>,
+}
+
+struct IssuedSasToken {
+    query: String,
+    expires_ms: i64,
+}
+
+struct SasTokenFailure {
+    at: Instant,
+    transient: bool,
+    detail: String,
+}
+
+fn token_is_refused(status: reqwest::StatusCode) -> bool {
+    // azure blob storage answers 409 to an unsigned request for a private file
+    matches!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED
+            | reqwest::StatusCode::FORBIDDEN
+            | reqwest::StatusCode::CONFLICT
+    )
+}
+
+impl SasToken {
+    pub(crate) fn new(token_url: &str) -> SasToken {
+        SasToken {
+            token_url: token_url.into(),
+            state: tokio::sync::Mutex::default(),
+        }
+    }
+
+    async fn query(&self) -> core::result::Result<String, (bool, String)> {
+        let waiting_since = Instant::now();
+        let mut state = self.state.lock().await;
+        let since_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the clock is past 1970");
+        let now_ms = since_epoch.as_millis() as i64;
+        if let Some(issued) = &state.current
+            && now_ms + SAS_TOKEN_RENEWAL_MARGIN_MS < issued.expires_ms
+        {
+            return Ok(issued.query.clone());
+        }
+        if let Some(failure) = &state.last_failure
+            && failure.at >= waiting_since
+        {
+            return Err((failure.transient, failure.detail.clone()));
+        }
+        match self.issue().await {
+            Ok(issued) => {
+                let query = issued.query.clone();
+                state.current = Some(issued);
+                Ok(query)
+            }
+            Err((transient, detail)) => {
+                state.last_failure = Some(SasTokenFailure {
+                    at: Instant::now(),
+                    transient,
+                    detail: detail.clone(),
+                });
+                Err((transient, detail))
+            }
+        }
+    }
+
+    async fn issue(&self) -> core::result::Result<IssuedSasToken, (bool, String)> {
+        let token_url = &self.token_url;
+        let failed = |e: reqwest::Error| (true, format!("token request failed: {e}"));
+        let response = FETCH_CLIENT.get(token_url).send().await.map_err(failed)?;
+        let status = response.status();
+        if token_is_refused(status) {
+            return Err((
+                false,
+                format!(
+                    "{token_url} refused a token: status {status}, the collection may require an account"
+                ),
+            ));
+        }
+        if !status.is_success() {
+            return Err((
+                is_transient(status),
+                format!("{token_url}: token request failed: status {status}"),
+            ));
+        }
+        let body = response.bytes().await.map_err(failed)?;
+        let malformed = |detail: String| (false, format!("{token_url}: {detail}"));
+        let body: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| malformed(format!("the token response is not json: {e}")))?;
+        let field = |name: &str| {
+            body[name]
+                .as_str()
+                .ok_or_else(|| malformed(format!("the token response has no {name}")))
+        };
+        Ok(IssuedSasToken {
+            query: field("token")?.to_string(),
+            expires_ms: parse_rfc3339(field("msft:expiry")?)
+                .map_err(|e| malformed(format!("msft:expiry: {e}")))?,
+        })
+    }
 }
 
 struct StoreObject {
@@ -264,8 +381,8 @@ async fn fetch_once(
     len: u64,
 ) -> core::result::Result<Vec<u8>, (bool, String)> {
     match &range.protocol {
-        RemoteProtocol::Http { pinned } => {
-            fetch_http_range(&range.url, pinned.as_ref(), offset, len).await
+        RemoteProtocol::Http { pinned, token } => {
+            fetch_http_range(&range.url, pinned.as_ref(), token.as_deref(), offset, len).await
         }
         // object_store retries transient failures itself
         RemoteProtocol::Store(object) => object
@@ -275,23 +392,36 @@ async fn fetch_once(
     }
 }
 
+fn is_transient(status: reqwest::StatusCode) -> bool {
+    status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
 async fn fetch_http_range(
     url: &str,
     pinned: Option<&PinnedVersion>,
+    token: Option<&SasToken>,
     offset: u64,
     len: u64,
 ) -> core::result::Result<Vec<u8>, (bool, String)> {
     let end = offset + len - 1;
+    let requested_url = match token {
+        None => url.to_string(),
+        Some(token) => {
+            let separator = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{separator}{}", token.query().await?)
+        }
+    };
     let mut request = FETCH_CLIENT
-        .get(url)
+        .get(requested_url)
         .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
     if let Some(pinned) = pinned {
         request = request.header(&pinned.request_header, &pinned.value);
     }
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| (true, format!("range request failed: {e}")))?;
+    let resp = request.send().await.map_err(|e| {
+        // a reqwest error includes the url, which has the token in it
+        let detail = e.without_url();
+        (true, format!("range request failed: {detail} at {url}"))
+    })?;
     let status = resp.status();
     if status == reqwest::StatusCode::PRECONDITION_FAILED {
         return Err((
@@ -299,10 +429,22 @@ async fn fetch_http_range(
             format!("{url} changed since it was opened (status {status})"),
         ));
     }
+    if let Some(token) = token
+        && token_is_refused(status)
+    {
+        return Err((
+            false,
+            format!(
+                "{url} refused the token of {}: status {status}, the collection may require an account",
+                token.token_url
+            ),
+        ));
+    }
     if status.is_client_error() || status.is_server_error() {
-        let transient =
-            status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
-        return Err((transient, format!("range request failed: status {status}")));
+        return Err((
+            is_transient(status),
+            format!("range request failed: status {status}"),
+        ));
     }
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err((
@@ -318,10 +460,10 @@ async fn fetch_http_range(
             )
         })?;
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| (true, format!("range body read failed: {e}")))?;
+    let bytes = resp.bytes().await.map_err(|e| {
+        let detail = e.without_url();
+        (true, format!("range body read failed: {detail} at {url}"))
+    })?;
     if bytes.len() as u64 != len {
         return Err((
             true,
@@ -353,9 +495,10 @@ async fn fetch_object_once(
         return Ok(None);
     }
     if status.is_client_error() || status.is_server_error() {
-        let transient =
-            status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
-        return Err((transient, format!("request failed: status {status}")));
+        return Err((
+            is_transient(status),
+            format!("request failed: status {status}"),
+        ));
     }
     let bytes = resp
         .bytes()
@@ -586,9 +729,28 @@ impl RemoteRange {
         };
         let protocol = match cloud {
             Some((scheme, rest)) => RemoteProtocol::Store(StoreObject::open(&url, scheme, rest)?),
-            None => RemoteProtocol::Http { pinned: None },
+            None => RemoteProtocol::Http {
+                pinned: None,
+                token: None,
+            },
         };
         Ok(RemoteRange { url, protocol })
+    }
+
+    pub(crate) fn signed(url: impl Into<String>, token: Arc<SasToken>) -> Result<Self> {
+        let RemoteRange { url, protocol } = RemoteRange::new(url)?;
+        let RemoteProtocol::Http { pinned, .. } = protocol else {
+            return Err(Error::Source(format!(
+                "{url}: a sas token signs http urls only"
+            )));
+        };
+        Ok(RemoteRange {
+            url,
+            protocol: RemoteProtocol::Http {
+                pinned,
+                token: Some(token),
+            },
+        })
     }
 
     pub fn pinned(url: impl Into<String>) -> Result<Self> {
@@ -596,6 +758,7 @@ impl RemoteRange {
         let protocol = match protocol {
             RemoteProtocol::Http { .. } => RemoteProtocol::Http {
                 pinned: Some(http_pin(&url)?),
+                token: None,
             },
             RemoteProtocol::Store(mut object) => {
                 object.pinned = Some(object.head_found(&url)?);
@@ -607,10 +770,11 @@ impl RemoteRange {
 
     pub(crate) fn url_and_pinned_version(&self) -> String {
         let pinned_as = match &self.protocol {
-            RemoteProtocol::Http { pinned: None }
+            RemoteProtocol::Http { pinned: None, .. }
             | RemoteProtocol::Store(StoreObject { pinned: None, .. }) => None,
             RemoteProtocol::Http {
                 pinned: Some(pinned),
+                ..
             } => Some(format!(
                 "{} {}",
                 String::from_utf8_lossy(pinned.value.as_bytes()),
@@ -853,5 +1017,26 @@ mod tests {
             error.to_string().contains("range request failed"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn requests_waiting_on_a_failing_token_url_share_its_failure() {
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = requests.clone();
+        let app = axum::Router::new().fallback(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let token = SasToken::new(&format!("http://{}/token", listener.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let failures = futures::future::join_all((0..8).map(|_| token.query())).await;
+        for failure in failures {
+            let (transient, detail) = failure.unwrap_err();
+            assert!(transient);
+            assert!(detail.contains("status 500"), "{detail}");
+        }
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

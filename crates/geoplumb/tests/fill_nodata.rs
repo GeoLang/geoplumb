@@ -159,7 +159,21 @@ fn an_integer_band_is_refused() {
         })
     };
     let configured = |dtype: Dtype| {
-        FillNodata::new(8.0, 0).configure(&caps(dtype), InputArea::default(), &caps(dtype))
+        FillNodata::new(8.0, 0).configure(
+            &caps(dtype),
+            InputArea {
+                grid: geoplumb::window::GridSpec {
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    base_resolution: 1.0,
+                    chunk_px: 256,
+                    chunk_px_halving_levels: 0,
+                },
+                extent: None,
+                data_bounds: None,
+            },
+            &caps(dtype),
+        )
     };
     let heights = Dtype::I16 {
         nodata: Some(-9999),

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-22
+
+- `sas_token_url` on a `stac` source reads files that need a shared access signature, such as Planetary Computer's Sentinel-1 RTC. One token is shared by all of the source's readers and replaced before it expires. `examples/sentinel1-rtc.toml` is a median of Sentinel-1 backscatter
+- `despeckle` filters radar speckle in linear power, with `lee`, `kuan`, `frost` or `gammamap`. A zoomed out tile is filtered for the larger number of looks its averaged pixels have
+- In the crate `InputArea` has the input's `grid`, which `FaninInput` had, and no longer implements `Default`
+
 ## 2026-12-21
 
 - A `wms`, `wmts` or `xyz_tiles` layer reads a png tile whose `tRNS` or other optional chunk is malformed, without that chunk. Such a tile failed. A tile with a malformed `tRNS` chunk is read as opaque

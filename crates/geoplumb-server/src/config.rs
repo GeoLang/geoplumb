@@ -155,6 +155,7 @@ pub enum SourceConfig {
         value_kind: AssetValueKindsConfig,
         item_mask: Option<ItemMaskConfig>,
         poll_seconds: Option<u64>,
+        sas_token_url: Option<String>,
     },
     Cog {
         path: Option<PathBuf>,
@@ -556,6 +557,15 @@ impl OnnxConfig {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "filter", rename_all = "lowercase", deny_unknown_fields)]
+pub enum DespeckleConfig {
+    Lee { radius: u32, looks: f64 },
+    Kuan { radius: u32, looks: f64 },
+    Frost { radius: u32, deramp: f64 },
+    GammaMap { radius: u32, looks: f64 },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(tag = "algorithm", rename_all = "lowercase", deny_unknown_fields)]
 pub enum GridConfig {
     Invdist {
@@ -669,6 +679,7 @@ pub enum OpConfig {
         /// the window is the square of side `2 * radius + 1` cells
         radius: u32,
     },
+    Despeckle(DespeckleConfig),
     // otb's MeanShiftSmoothing, `radius` in pixels and `range` in the units of the bands
     MeanShift {
         radius: u32,
@@ -1684,6 +1695,7 @@ impl LayerConfig {
                 | OpConfig::FillNodata { .. }
                 | OpConfig::Sieve { .. }
                 | OpConfig::Focal { .. }
+                | OpConfig::Despeckle(_)
                 | OpConfig::MeanShift { .. }
                 | OpConfig::Mask { .. }
                 | OpConfig::Cast { .. }
@@ -1872,12 +1884,14 @@ impl SourceConfig {
                 value_kind,
                 item_mask,
                 poll_seconds,
+                sas_token_url,
             } => {
                 let mut search = StacSearch::new(api, collection, &assets[0], *bbox);
                 search.assets = assets.clone();
                 search.datetime = datetime.clone();
                 search.composite = composite.map(Composite::from).unwrap_or_default();
                 search.polled = poll_seconds.is_some();
+                search.sas_token_url = sas_token_url.clone();
                 search.item_mask = item_mask.as_ref().map(|mask| ItemMask {
                     asset: mask.asset.clone(),
                     valid_values: mask.valid_values.clone(),

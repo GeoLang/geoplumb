@@ -212,8 +212,8 @@ impl Fanin for Pansharpen {
                 "the first input is the panchromatic one and has one band, not {bands}"
             )));
         }
-        let panchromatic_resolution = panchromatic.grid.base_resolution;
-        let multispectral_resolution = multispectral.grid.base_resolution;
+        let panchromatic_resolution = panchromatic.area.grid.base_resolution;
+        let multispectral_resolution = multispectral.area.grid.base_resolution;
         if panchromatic_resolution > multispectral_resolution {
             return Err(invalid(format!(
                 "the panchromatic pixels of {panchromatic_resolution} are larger than the \

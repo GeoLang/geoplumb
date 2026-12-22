@@ -15,8 +15,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use geoplumb::caps::ValueKind;
 use geoplumb_server::config::{
-    BinaryOpConfig, BurnConfig, ColorSelectionConfig, Config, FaninConfig, FocalOpConfig,
-    GridConfig, LayerConfig, OpConfig, SourceConfig, UnaryOpConfig, ValueKindConfig,
+    BinaryOpConfig, BurnConfig, ColorSelectionConfig, Config, DespeckleConfig, FaninConfig,
+    FocalOpConfig, GridConfig, LayerConfig, OpConfig, SourceConfig, UnaryOpConfig, ValueKindConfig,
 };
 use geoplumb_server::{Layer, parse_time, router};
 use jung_mvt::{AttributeValue, TileGeometry, VectorLayer, decode_tile};
@@ -405,6 +405,17 @@ op = "mean"
 radius = 2
 
 [[layer]]
+name = "despeckled"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 300.0, max = 400.0 }
+
+[[layer.op]]
+kind = "despeckle"
+filter = "gammamap"
+radius = 2
+looks = 4.4
+
+[[layer]]
 name = "reclassified"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 3.0 }
@@ -456,9 +467,10 @@ kernel = [
 ]
 "#;
 
-const EVERY_OP_LAYER: [&str; 6] = [
+const EVERY_OP_LAYER: [&str; 7] = [
     "plain",
     "focal",
+    "despeckled",
     "reclassified",
     "masked",
     "rooted",
@@ -962,6 +974,13 @@ fn config_parses_every_single_input_op() {
         other => panic!("unexpected ops: {other:?}"),
     }
 
+    match &named("despeckled").ops[..] {
+        [OpConfig::Despeckle(DespeckleConfig::GammaMap { radius, looks })] => {
+            assert_eq!((*radius, *looks), (2, 4.4));
+        }
+        other => panic!("unexpected ops: {other:?}"),
+    }
+
     match &named("reclassified").ops[..] {
         [OpConfig::Reclassify { classes }] => {
             assert_eq!(classes.len(), 2);
@@ -1066,6 +1085,54 @@ fn the_sentinel2_median_example_masks_each_item_on_scl_before_the_median() {
         search.datetime.as_deref(),
         Some("2025-08-01T00:00:00Z/2025-09-01T00:00:00Z")
     );
+}
+
+#[test]
+fn the_sentinel1_rtc_example_signs_its_files_and_converts_the_median_power_to_decibels() {
+    let config = Config::parse(include_str!("../../../examples/sentinel1-rtc.toml")).unwrap();
+    let [layer] = &config.layers[..] else {
+        panic!("one layer, got {}", config.layers.len());
+    };
+    assert_eq!(layer.name, "sentinel1-rtc");
+    let search = source_of(layer).stac_search().expect("a stac source");
+    assert_eq!(search.collection, "sentinel-1-rtc");
+    assert_eq!(search.assets, ["vv"]);
+    assert_eq!(search.composite, geoplumb::elements::Composite::Median);
+    assert_eq!(
+        search.sas_token_url.as_deref(),
+        Some("https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc")
+    );
+    let [OpConfig::Bandmath { expr, min, max }] = &layer.ops[..] else {
+        panic!("one bandmath, got {:?}", layer.ops);
+    };
+    assert_eq!(expr, "10 * log(b0) / log(10)");
+    assert_eq!((*min, *max), (-25.0, 5.0));
+}
+
+#[test]
+fn a_despeckle_op_takes_the_number_its_filter_uses_and_no_other() {
+    let parsed = |filter: &str| {
+        Config::parse(&format!(
+            "[[layer]]\nname = \"vv\"\nsource = {{ kind = \"cog\", path = \"vv.tif\" }}\n\
+             gray = {{ min = 0, max = 1 }}\n[[layer.op]]\nkind = \"despeckle\"\nradius = 1\n{filter}\n"
+        ))
+    };
+    for accepted in [
+        "filter = \"lee\"\nlooks = 4.4",
+        "filter = \"kuan\"\nlooks = 4.4",
+        "filter = \"gammamap\"\nlooks = 4.4",
+        "filter = \"frost\"\nderamp = 0.1",
+    ] {
+        assert!(parsed(accepted).is_ok(), "{accepted}");
+    }
+    for refused in [
+        "filter = \"lee\"",
+        "filter = \"lee\"\nlooks = 4.4\nderamp = 0.1",
+        "filter = \"frost\"\nlooks = 4.4",
+        "filter = \"median\"\nlooks = 4.4",
+    ] {
+        assert!(parsed(refused).is_err(), "{refused}");
+    }
 }
 
 #[test]

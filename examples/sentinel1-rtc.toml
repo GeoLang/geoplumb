@@ -1,0 +1,14 @@
+# sentinel-1 backscatter over interlaken in august 2025: each pixel is the median VV power of every scene in the month,
+# in decibels. the files are planetary computer's terrain corrected gamma0 as linear power, so the median and the
+# overviews are of power, and the decibels come last.
+[[layer]]
+name = "sentinel1-rtc"
+source = { kind = "stac", api = "https://planetarycomputer.microsoft.com/api/stac/v1", collection = "sentinel-1-rtc", assets = [
+    "vv",
+], bbox = [7.6, 46.4, 8.1, 46.7], datetime = "2025-08-01T00:00:00Z/2025-09-01T00:00:00Z", composite = "median", sas_token_url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc" }
+
+[[layer.op]]
+kind = "bandmath"
+expr = "10 * log(b0) / log(10)"
+min = -25
+max = 5
