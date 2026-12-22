@@ -121,7 +121,7 @@ distance, and it has no `kuan`.
   changes the number, so `looks` stays the user's.
 
 - [x] Kernels, op, reference entry.
-- [ ] `proofs/despeckle.sh` run against OTB 10.0.0.
+- [x] `proofs/despeckle.sh` run against OTB 10.0.0: every cell within 6e-8.
 
 Tests:
 
@@ -284,7 +284,10 @@ the DEM along the image's edges.
 ### Parts
 
 - [x] `SensorModel` and the renames, with every `rpc` test unchanged.
-- [ ] The `rpc` proofs again, on a machine with GDAL 3.12 or later.
+- [ ] The `rpc` proofs again, on a machine with GDAL 3.12 or later. The
+      cases of `rpc-ortho.sh` without JPEG 2000 passed against GDAL
+      3.13.3: 8 grids of `geoplumb info` and 48 rasters. ESA's products,
+      the JPEG 2000 DIMAP and `otb-ortho.sh` have not run.
 - [x] Product reader, with the archive's file names (`iw-vv.xml`) as well
       as ESA's.
 - [x] Calibration and noise.
@@ -292,8 +295,13 @@ the DEM along the image's edges.
 - [x] `sentinel1` in the layer file, `geoplumb info <dir>.SAFE`.
 - [x] A bench of one tile, `examples/sentinel1_tile_bench.rs`.
 - [x] `proofs/sentinel1.sh` against sarsen, and the reflectors.
-- [ ] The proof against OTB 10.0.0, whose binaries are x86_64 only, and
-      the second opinion of SNAP 14.
+- [x] Calibration and noise against OTB 10.0.0's `SARCalibration`, in
+      `proofs/sentinel1-otb.sh`.
+- [ ] Orthorectification against OTB 10.0.0's `OrthoRectification`, in the
+      same script. 96.3% of the pixels are the same source pixel, under the
+      99% below. The script passes on OTB's positions less the error of
+      its azimuth time, see `gdal-parity.md`.
+- [ ] The second opinion of SNAP 14.
 
 ### Tests
 
@@ -308,10 +316,10 @@ the DEM along the image's edges.
   annotation (checked). A product given that file fails naming it.
 - `proofs/sentinel1.sh` against sarsen and xarray-sentinel, which are python
   and run on aarch64, with the thresholds of the OTB comparison below.
-- Against OTB 10.0.0: `SARCalibration` with
-  `-removenoise 1` and each `-lut`, then `OrthoRectification` with `nn` on
-  the same grid and a DEM already shifted to the ellipsoid, against a
-  `categorical` layer. Thresholds: at least 99% of the pixels the same
+- `proofs/sentinel1-otb.sh` against OTB 10.0.0: `SARCalibration` with
+  `-removenoise 1` and each `-lut` at the image pixel of each output pixel,
+  and `OrthoRectification` with `nn` on the same grid and a DEM already
+  shifted to the ellipsoid, against a `categorical` layer. Thresholds: at least 99% of the pixels the same
   source pixel, and those within relative 1e-6 after clipping at 0. The
   other 1% must be within 0.01 pixel of a rounding boundary.
 - The same scene through SNAP 14's `Calibration` and `Terrain-Correction`
