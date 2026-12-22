@@ -17,6 +17,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # full debug info in the test binaries fills the disk of github ubuntu runners
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # microsoft/onnxruntime on github returns 404, pypi still serves its wheels
   ONNXRUNTIME_WHEEL_URL: https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
   ONNXRUNTIME_WHEEL_SHA256: 99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8
