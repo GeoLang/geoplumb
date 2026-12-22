@@ -3,11 +3,45 @@ use std::fs;
 use std::ops::Range;
 use std::path::Path;
 
+use terrano_core::TypedBand;
+
+use crate::bands::narrowed;
+use crate::caps::Dtype;
 use crate::elements::dimap::{parsed_document, text_at};
 use crate::elements::rpc::{KeywordText, in_file, sibling};
+use crate::elements::sensor_ortho::{LevelRatio, Radiometry, SceneWindow};
 use crate::elements::translate::LinearScale;
 use crate::elements::xml::Element;
 use crate::error::Result;
+
+pub(crate) struct ReflectanceScales(Vec<LinearScale>);
+
+impl Radiometry for ReflectanceScales {
+    fn identity(&self) -> String {
+        format!("{:?}", self.0)
+    }
+
+    fn calibrated(
+        &self,
+        bands: &[TypedBand],
+        _window: &SceneWindow,
+        _ratio: LevelRatio,
+    ) -> Result<Vec<TypedBand>> {
+        bands
+            .iter()
+            .zip(&self.0)
+            .map(|(band, scale)| {
+                let values = band
+                    .to_raster()?
+                    .data()
+                    .iter()
+                    .map(|pixel| pixel * scale.multiply + scale.add)
+                    .collect();
+                narrowed(Dtype::F32, band.width(), band.height(), 1.0, values)
+            })
+            .collect()
+    }
+}
 
 struct BandRadiometry {
     radiance: LinearScale,
@@ -46,9 +80,9 @@ fn reflectance_scales(
     bands: Vec<BandRadiometry>,
     sun_elevation_degrees: f64,
     squared_sun_distance: f64,
-) -> Vec<LinearScale> {
+) -> ReflectanceScales {
     let sun_height = sun_elevation_degrees.to_radians().sin();
-    bands
+    let scales = bands
         .into_iter()
         .map(|band| {
             let reflectance_per_radiance =
@@ -58,7 +92,8 @@ fn reflectance_scales(
                 add: band.radiance.add * reflectance_per_radiance,
             }
         })
-        .collect()
+        .collect();
+    ReflectanceScales(scales)
 }
 
 fn inverse_gain_and_bias(dim: &Path, measurement: &Element) -> Result<LinearScale> {
@@ -69,7 +104,7 @@ fn inverse_gain_and_bias(dim: &Path, measurement: &Element) -> Result<LinearScal
     })
 }
 
-pub(crate) fn dimap_reflectance_scales(dim: &Path, band_count: usize) -> Result<Vec<LinearScale>> {
+pub(crate) fn dimap_reflectance_scales(dim: &Path, band_count: usize) -> Result<ReflectanceScales> {
     let document = parsed_document(dim)?;
     let profile = text_at(&document, dim, "Metadata_Identification.METADATA_PROFILE")?;
     if profile.eq_ignore_ascii_case("PNEO_SENSOR") {
@@ -215,7 +250,7 @@ const QUICKBIRD_BANDWIDTHS: [(&str, f64); 5] = [
 pub(crate) fn digital_globe_reflectance_scales(
     image: &Path,
     band_count: usize,
-) -> Result<Vec<LinearScale>> {
+) -> Result<ReflectanceScales> {
     let stem = image
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -360,7 +395,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let dim = directory.path().join("DIM_x.XML");
         fs::write(&dim, edit(text)).unwrap();
-        dimap_reflectance_scales(&dim, 2)
+        dimap_reflectance_scales(&dim, 2).map(|scales| scales.0)
     }
 
     fn assert_close(got: f64, expected: f64) {
@@ -418,7 +453,7 @@ mod tests {
         );
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("x.IMD"), edit(text)).unwrap();
-        digital_globe_reflectance_scales(&directory.path().join("x.TIL"), 2)
+        digital_globe_reflectance_scales(&directory.path().join("x.TIL"), 2).map(|scales| scales.0)
     }
 
     #[test]

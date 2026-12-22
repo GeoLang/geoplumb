@@ -1,0 +1,63 @@
+<noise>
+<adsHeader>
+<missionId>S1A</missionId>
+<productType>GRD</productType>
+<polarisation>VV</polarisation>
+<mode>IW</mode>
+<swath>IW</swath>
+<startTime>2025-10-25T17:23:40.368618</startTime>
+<stopTime>2025-10-25T17:24:05.365767</stopTime>
+<absoluteOrbitNumber>61585</absoluteOrbitNumber>
+<missionDataTakeId>504107</missionDataTakeId>
+<imageNumber>001</imageNumber>
+</adsHeader>
+<noiseRangeVectorList count="27">
+<noiseRangeVector>
+<azimuthTime>2025-10-25T17:23:40.368618</azimuthTime>
+<line>0</line>
+<pixel count="13">0 40 80 8800 8840 8852 8853 8893 17649 17650 25770 25810 26269</pixel>
+<noiseRangeLut count="13">2.598827e+03 2.564492e+03 2.531433e+03 2.061740e+03 2.090319e+03 2.099232e+03 1.517177e+03 1.496415e+03 1.728616e+03 1.165872e+03 2.512945e+03 0.000000e+00 0.000000e+00</noiseRangeLut>
+</noiseRangeVector>
+<noiseRangeVector>
+<azimuthTime>2025-10-25T17:23:41.368144</azimuthTime>
+<line>667</line>
+<pixel count="13">0 40 80 8800 8840 8852 8853 8893 17649 17650 25770 25810 26269</pixel>
+<noiseRangeLut count="13">2.618733e+03 2.584094e+03 2.550699e+03 2.069555e+03 2.098155e+03 2.106984e+03 1.506228e+03 1.485814e+03 1.739428e+03 1.132435e+03 2.496979e+03 0.000000e+00 0.000000e+00</noiseRangeLut>
+</noiseRangeVector>
+<noiseRangeVector>
+<azimuthTime>2025-10-25T17:23:42.367671</azimuthTime>
+<line>1334</line>
+<pixel count="13">0 40 80 8800 8840 8852 8853 8893 17649 17650 25770 25810 26269</pixel>
+<noiseRangeLut count="13">2.638639e+03 2.603691e+03 2.569954e+03 2.078224e+03 2.106905e+03 2.115668e+03 1.471785e+03 1.452484e+03 1.780543e+03 1.094540e+03 2.491154e+03 0.000000e+00 0.000000e+00</noiseRangeLut>
+</noiseRangeVector>
+</noiseRangeVectorList>
+<noiseAzimuthVectorList count="3">
+<noiseAzimuthVector>
+<swath>IW1</swath>
+<firstAzimuthLine>0</firstAzimuthLine>
+<firstRangeSample>0</firstRangeSample>
+<lastAzimuthLine>16681</lastAzimuthLine>
+<lastRangeSample>8852</lastRangeSample>
+<line count="7">0 10 660 670 1330 1340 16681</line>
+<noiseAzimuthLut count="7">1.113550e+00 1.110733e+00 1.005769e+00 1.005165e+00 1.033352e+00 1.034740e+00 1.083919e+00</noiseAzimuthLut>
+</noiseAzimuthVector>
+<noiseAzimuthVector>
+<swath>IW2</swath>
+<firstAzimuthLine>0</firstAzimuthLine>
+<firstRangeSample>8853</firstRangeSample>
+<lastAzimuthLine>16681</lastAzimuthLine>
+<lastRangeSample>17649</lastRangeSample>
+<line count="7">0 10 660 670 1330 1340 16681</line>
+<noiseAzimuthLut count="7">1.010684e+00 1.011359e+00 1.078421e+00 1.076527e+00 1.003587e+00 1.003175e+00 1.019863e+00</noiseAzimuthLut>
+</noiseAzimuthVector>
+<noiseAzimuthVector>
+<swath>IW3</swath>
+<firstAzimuthLine>0</firstAzimuthLine>
+<firstRangeSample>17650</firstRangeSample>
+<lastAzimuthLine>16681</lastAzimuthLine>
+<lastRangeSample>26269</lastRangeSample>
+<line count="7">0 10 660 670 1330 1340 16681</line>
+<noiseAzimuthLut count="7">1.013105e+00 1.012332e+00 1.009978e+00 1.010724e+00 1.083870e+00 1.081860e+00 1.005799e+00</noiseAzimuthLut>
+</noiseAzimuthVector>
+</noiseAzimuthVectorList>
+</noise>

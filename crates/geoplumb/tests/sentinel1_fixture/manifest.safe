@@ -1,0 +1,71 @@
+<ns0:XFDU xmlns:ns0="urn:ccsds:schema:xfdu:1" xmlns:ns1="http://www.esa.int/safe/sentinel-1.0" version="esa/safe/sentinel-1.0/sentinel-1/sar/level-1/grd/standard/iwdp">
+<metadataSection>
+<metadataObject ID="processing" classification="PROVENANCE" category="PDI">
+<metadataWrap mimeType="text/xml" vocabularyName="SAFE" textInfo="Processing">
+<xmlData>
+<ns1:processing name="COG Conversion" start="2025-10-25T18:46:34.959884" stop="2025-10-25T18:47:49.479202">
+<ns1:facility country="Poland" name="Copernicus Data Space Ecosystem" organisation="CloudFerro" site="Copernicus Data Space Ecosystem-CloudFerro">
+<ns1:software name="Sentinel-1 COGifier" version="001.00" />
+</ns1:facility>
+<ns1:resource name="S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B_B700.zip.SAFE" role="Level-1 GRD Product">
+<ns1:processing name="GRD Post Processing" start="2025-10-25T17:54:09.450034" stop="2025-10-25T18:08:36.000000">
+<ns1:facility country="Italy" name="S1A-PS" organisation="ESA" site="S1 Production Service-SERCO">
+<ns1:software name="Sentinel-1 IPF" version="004.00" />
+</ns1:facility>
+<ns1:resource name="S1A_IW_SL1__1_DV_20251025T172338_20251025T172411_061585_07B12B_9518.SAFE" role="Level-1 Intermediate SLC Product">
+<ns1:processing name="SLC Processing" start="2025-10-25T17:57:10.000000" stop="2025-10-25T18:07:22.000000">
+<ns1:facility country="Italy" name="S1A-PS" organisation="ESA" site="S1 Production Service-SERCO">
+<ns1:software name="Sentinel-1 IPF" version="004.00" />
+</ns1:facility>
+<ns1:resource name="/data/CDP/production//2927938/S1A_AUX_PP1_V20190228T092500_G20250515T131849.SAFE" role="AUX_PP1" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_AUX_CAL_V20190228T092500_G20240327T102320.SAFE" role="AUX_CAL" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_AUX_INS_V20250601T000000_G20251015T084917.SAFE" role="AUX_INS" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_OPER_AUX_PREORB_OPOD_20251025T173733_V20251025T171119_20251025T234619.EOF" role="AUX_PRE" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_IW_RAW__0ADV_20251025T171926_20251025T172901_061585_07B12B_D26C.SAFE" role="Level-0 Annotation Product" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_IW_RAW__0CDV_20251025T171926_20251025T172901_061585_07B12B_16A7.SAFE" role="Level-0 Calibration Product" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_IW_RAW__0NDV_20251025T171926_20251025T172901_061585_07B12B_77B4.SAFE" role="Level-0 Noise Product" />
+<ns1:resource name="/data/CDP/production//2927938/S1A_IW_RAW__0SDV_20251025T172336_20251025T172409_061585_07B12B_DCDD.SAFE" role="Level-0 Product">
+<ns1:processing name="Generation of Sentinel-1 L0 SAR Product, dual polarisation" start="2025-10-25T17:43:47.745698" stop="2025-10-25T17:43:47.831310">
+<ns1:facility country="Italy" name="S1A-PS" organisation="ESA" site="S1 Production Service-SERCO">
+<ns1:software name="" version="" />
+</ns1:facility>
+<ns1:resource name="S-1 Core PDGS S-1 Level-0 Product Format Specifications S1PD.SP.00110.ASTR" role="Applicable Document" />
+<ns1:resource name="Sentinel-1 SAR Space Packet Protocol Data Unit S1-IF-ASD-PL-0007" role="Applicable Document" version="13.0" />
+<ns1:resource name="Unknown" role="Raw Data">
+<ns1:processing name="Generation of Sentinel-1 SAR Slice L0 product single polarisation" start="2025-10-25T17:39:57.484095" stop="2025-10-25T17:39:58.086029">
+<ns1:resource name="S-1 Core PDGS S-1 Level-0 Product Format Specifications S1PD.SP.00110.ASTR" role="Applicable Document">
+                           </ns1:resource>
+<ns1:resource name="Sentinel-1 SAR Space Packet Protocol Data Unit S1-IF-ASD-PL-0007" version="13.0" role="Applicable Document">
+                           </ns1:resource>
+<ns1:resource name="Downlinked Stream" role="Raw Data">
+<ns1:processing name="Raw Data Downlink Channel1 1" start="2025-10-25T17:25:44.128791" stop="2025-10-25T17:26:52.920497">
+                              </ns1:processing>
+</ns1:resource>
+</ns1:processing>
+</ns1:resource>
+<ns1:resource name="Unknown" role="Raw Data">
+<ns1:processing name="Generation of Sentinel-1 SAR Slice L0 product single polarisation" start="2025-10-25T17:42:12.598758" stop="2025-10-25T17:42:13.233187">
+<ns1:resource name="S-1 Core PDGS S-1 Level-0 Product Format Specifications S1PD.SP.00110.ASTR" role="Applicable Document">
+                           </ns1:resource>
+<ns1:resource name="Sentinel-1 SAR Space Packet Protocol Data Unit S1-IF-ASD-PL-0007" version="13.0" role="Applicable Document">
+                           </ns1:resource>
+<ns1:resource name="Downlinked Stream" role="Raw Data">
+<ns1:processing name="Raw Data Downlink Channel2 2" start="2025-10-25T17:26:15.435223" stop="2025-10-25T17:27:34.956458">
+                              </ns1:processing>
+</ns1:resource>
+</ns1:processing>
+</ns1:resource>
+</ns1:processing>
+</ns1:resource>
+<ns1:resource name="Sentinel-1 Product Definition (S1-RS-MDA-52-7440) release 2/7" role="product definition" />
+<ns1:resource name="Sentinel-1 Product Specification (S1-RS-MDA-52-7441) release 3/14" role="product specification" />
+</ns1:processing>
+</ns1:resource>
+</ns1:processing>
+</ns1:resource>
+</ns1:processing>
+</xmlData>
+</metadataWrap>
+</metadataObject>
+</metadataSection>
+</ns0:XFDU>

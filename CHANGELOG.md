@@ -5,7 +5,9 @@
 - A coarse read of a multi-page GeoTIFF returns its first page. It returned the pixels of another page. A JPEG or WebP block whose header size is not its tile's is refused before it is decoded
 - `sas_token_url` on a `stac` source reads files that need a shared access signature, such as Planetary Computer's Sentinel-1 RTC. One token is shared by all of the source's readers and replaced before it expires. `examples/sentinel1-rtc.toml` is a median of Sentinel-1 backscatter
 - `despeckle` filters radar speckle in linear power, with `lee`, `kuan`, `frost` or `gammamap`. A zoomed out tile is filtered for the larger number of looks its averaged pixels have
+- A `sentinel1` source serves a Sentinel-1 GRD `.SAFE` product as `sigma0`, `beta0` or `gamma0` on a map grid over a DEM, with the thermal noise removed. `geoplumb info` prints such a product
 - In the crate `InputArea` has the input's `grid`, which `FaninInput` had, and no longer implements `Default`
+- In the crate `elements::rpc`'s `RpcSceneFile`, `RpcSource`, `RpcOrtho`, `RpcImagePixels` and `SceneFormat` are `SensorSceneFile`, `SensorSource`, `SensorOrtho`, `SensorImagePixels` and `SceneFormat` in `elements::sensor_ortho`, and `RpcHeights` and the DEM types are `SensorHeights` and the same names in `elements::sensor_heights`. `Dem::new` takes a point of the scene in place of its RPCs. `RpcModel`'s methods are those of the `SensorModel` trait
 
 ## 2026-12-21
 

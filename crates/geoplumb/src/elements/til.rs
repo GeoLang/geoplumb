@@ -1,8 +1,10 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::elements::rpc::{KeywordText, OpenedScene, in_file, sibling, sidecar_rpc_coefficients};
+use crate::elements::reflectance::digital_globe_reflectance_scales;
+use crate::elements::rpc::{KeywordText, in_file, sibling, sidecar_rpc_coefficients};
 use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile, TileReader};
+use crate::elements::sensor_ortho::OpenedScene;
 use crate::elements::xml::parse_xml;
 use crate::error::Result;
 
@@ -56,7 +58,7 @@ fn image_size(til: &Path, stem: &str) -> Result<LevelSize> {
     })
 }
 
-pub(crate) fn til_scene(til: &Path) -> Result<OpenedScene> {
+pub(crate) fn til_scene(til: &Path, toa_reflectance: bool) -> Result<OpenedScene> {
     let stem = til
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -128,7 +130,16 @@ pub(crate) fn til_scene(til: &Path) -> Result<OpenedScene> {
         .map_err(|_| in_file(&first.path, format!("has {} bands", first.bands())))?;
     Ok(OpenedScene {
         image: SceneImage::mosaic(size, bands, tiles)?,
-        coefficients,
+        geometry: Box::new(coefficients),
+        radiometry: match toa_reflectance {
+            true => Some(Box::new(digital_globe_reflectance_scales(
+                til,
+                usize::from(bands),
+            )?)),
+            false => None,
+        },
         center_height: None,
+        band_nodata: None,
+        dem_near_output_resolution: false,
     })
 }

@@ -3,11 +3,12 @@ use std::path::{Component, Path, PathBuf};
 
 use terrano_core::RpcCoefficients;
 
+use crate::elements::reflectance::dimap_reflectance_scales;
 use crate::elements::rpc::{
-    OpenedScene, RpcMetadata, coefficients_from_metadata, fifteen_significant_digits, in_file,
-    sibling,
+    RpcMetadata, coefficients_from_metadata, fifteen_significant_digits, in_file, sibling,
 };
 use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile, TileReader};
+use crate::elements::sensor_ortho::OpenedScene;
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::Result;
 
@@ -211,7 +212,7 @@ fn tile_entries(dim: &Path, document: &Element) -> Result<Vec<TileEntry>> {
     }
 }
 
-pub(crate) fn dimap_scene(dim: &Path) -> Result<OpenedScene> {
+pub(crate) fn dimap_scene(dim: &Path, toa_reflectance: bool) -> Result<OpenedScene> {
     let document = parsed_document(dim)?;
     if !["Dimap_Document", "PHR_DIMAP_Document"]
         .iter()
@@ -342,8 +343,14 @@ pub(crate) fn dimap_scene(dim: &Path) -> Result<OpenedScene> {
     let bands = u16::try_from(bands).map_err(|_| in_file(dim, format!("has {bands} bands")))?;
     Ok(OpenedScene {
         image: SceneImage::mosaic(size, bands, tiles)?,
-        coefficients: rpc_coefficients(&rpc_file(dim, &document)?)?,
+        geometry: Box::new(rpc_coefficients(&rpc_file(dim, &document)?)?),
+        radiometry: match toa_reflectance {
+            true => Some(Box::new(dimap_reflectance_scales(dim, usize::from(bands))?)),
+            false => None,
+        },
         center_height: center_height(dim, &document)?,
+        band_nodata: None,
+        dem_near_output_resolution: false,
     })
 }
 

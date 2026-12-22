@@ -44,7 +44,7 @@ impl TileReader {
         }
     }
 
-    fn levels(&self) -> Vec<LevelSize> {
+    pub(crate) fn levels(&self) -> Vec<LevelSize> {
         match self {
             TileReader::GeoTiff(reader) => reader
                 .levels()
@@ -159,6 +159,65 @@ impl SceneImage {
                 rows: height,
                 first_band: 0,
             }],
+            levels,
+            bands,
+        })
+    }
+
+    pub(crate) fn one_file_per_band(files: Vec<(PathBuf, TileReader)>) -> Result<SceneImage> {
+        let (first_path, first) = files
+            .first()
+            .ok_or_else(|| Error::Source("an image needs at least one file".to_string()))?;
+        let first_levels = first.levels();
+        let layout = |reader: &TileReader| {
+            (
+                reader.bands(),
+                reader.sample_format(),
+                reader.levels()[0].width,
+                reader.levels()[0].height,
+            )
+        };
+        for (path, reader) in &files {
+            if reader.bands() != 1 || layout(reader) != layout(first) {
+                return Err(in_file(
+                    path,
+                    format!(
+                        "has (bands, samples, width, height) {:?}, and {} has {:?}, where each file is one band of an image",
+                        layout(reader),
+                        first_path.display(),
+                        layout(first)
+                    ),
+                ));
+            }
+        }
+        let bands = u16::try_from(files.len())
+            .map_err(|_| in_file(first_path, format!("is one of {} files", files.len())))?;
+        let levels = first_levels
+            .iter()
+            .enumerate()
+            .take_while(|(index, level)| {
+                files
+                    .iter()
+                    .all(|(_, reader)| reader.levels().get(*index) == Some(*level))
+            })
+            .map(|(_, level)| *level)
+            .collect();
+        let LevelSize { width, height } = first_levels[0];
+        let tiles = files
+            .into_iter()
+            .enumerate()
+            .map(|(first_band, (path, reader))| SceneTile {
+                path,
+                reader,
+                column: 0,
+                row: 0,
+                columns: width,
+                rows: height,
+                first_band,
+            })
+            .collect();
+        Ok(SceneImage {
+            tiles,
             levels,
             bands,
         })

@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use geoplumb::caps::{ValueKind, format_label};
 use geoplumb::elements::cog::open_local_tiff;
-use geoplumb::elements::rpc::{RpcSceneFile, RpcSource, SceneFormat, rpc_coefficients};
+use geoplumb::elements::rpc::rpc_coefficients;
+use geoplumb::elements::sensor_ortho::{SceneFormat, SensorSceneFile, SensorSource};
+use geoplumb::elements::sentinel1::{Backscatter, Sentinel1Bands, Sentinel1Product};
 #[cfg(feature = "jp2")]
 use geoplumb::elements::write_jp2;
 use geoplumb::elements::{
@@ -614,8 +616,8 @@ pub async fn write_pyramid(
     Ok(tiles.len())
 }
 
-fn wgs84_rpc_source(path: &Path, format: SceneFormat) -> Result<RpcSource, String> {
-    let file = RpcSceneFile {
+fn wgs84_scene_source(path: &Path, format: SceneFormat) -> Result<SensorSource, String> {
+    let file = SensorSceneFile {
         path: path.to_path_buf(),
         format,
         value_kinds: ValueKind::Continuous.into(),
@@ -625,14 +627,14 @@ fn wgs84_rpc_source(path: &Path, format: SceneFormat) -> Result<RpcSource, Strin
         crs: Crs::wgs84(),
     };
     // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326
-    RpcSource::open(file, None).map_err(|e| e.to_string())
+    SensorSource::open(file, None).map_err(|e| e.to_string())
 }
 
-fn rpc_grid(source: &RpcSource) -> String {
+fn grid_line(name: &str, source: &SensorSource) -> String {
     let resolution = source.grid().base_resolution;
-    let extent = source.extent().expect("rpc sources have an extent");
+    let extent = source.extent().expect("scene sources have an extent");
     format!(
-        "rpc grid: {} x {} in EPSG:4326 at height {}, geotransform: {}, {resolution}, 0, {}, 0, {}",
+        "{name}: {} x {} in EPSG:4326 at height {}, geotransform: {}, {resolution}, 0, {}, 0, {}",
         (extent.width() / resolution).round(),
         (extent.height() / resolution).round(),
         source.height(),
@@ -651,8 +653,42 @@ fn overview_lines(sizes: impl ExactSizeIterator<Item = (usize, usize)>) -> Vec<S
         .collect()
 }
 
+pub fn sentinel1_info(directory: &Path) -> Result<String, String> {
+    let product = Sentinel1Product::open(directory).map_err(|e| e.to_string())?;
+    let polarisations: Vec<&str> = product
+        .polarisations
+        .iter()
+        .map(|polarisation| polarisation.name())
+        .collect();
+    let lines = [
+        format!("mode: {}", product.mode),
+        format!("pass: {}", product.pass),
+        format!("first line: {}", product.first_line_time),
+        format!("processor: IPF {}", product.processor_version),
+        format!("polarisations: {}", polarisations.join(", ")),
+        format!(
+            "thermal noise: {}",
+            match product.noise_removed {
+                true => "removed",
+                false => "not removed",
+            }
+        ),
+    ];
+    let bands = Sentinel1Bands {
+        polarisations: product.polarisations,
+        backscatter: Backscatter::Sigma0,
+        remove_noise: true,
+    };
+    let image = scene_info(directory, SceneFormat::Sentinel1(bands))?;
+    Ok(lines.join("\n") + "\n" + &image)
+}
+
 pub fn scene_info(path: &Path, format: SceneFormat) -> Result<String, String> {
-    let source = wgs84_rpc_source(path, format)?;
+    let grid_name = match format {
+        SceneFormat::Sentinel1(_) => "grid",
+        SceneFormat::GeoTiff | SceneFormat::Dimap | SceneFormat::Til => "rpc grid",
+    };
+    let source = wgs84_scene_source(path, format)?;
     let image = source.image();
     let (base, overviews) = image
         .levels()
@@ -681,7 +717,7 @@ pub fn scene_info(path: &Path, format: SceneFormat) -> Result<String, String> {
     lines.extend(overview_lines(
         overviews.iter().map(|level| (level.width, level.height)),
     ));
-    lines.push(rpc_grid(&source));
+    lines.push(grid_line(grid_name, &source));
     Ok(lines.join("\n") + "\n")
 }
 
@@ -719,7 +755,7 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
                 true => vec![
                     "geotransform: none".to_string(),
                     "rpc: yes".to_string(),
-                    rpc_grid(&wgs84_rpc_source(path, SceneFormat::GeoTiff)?),
+                    grid_line("rpc grid", &wgs84_scene_source(path, SceneFormat::GeoTiff)?),
                 ],
                 false => vec!["geotransform: none".to_string()],
             }

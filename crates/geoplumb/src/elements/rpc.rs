@@ -1,40 +1,14 @@
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::fs::{self, File};
 use std::io::Read;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
-use futures::executor::block_on;
-use futures::future::BoxFuture;
-use projicio_core::Coord3d;
-use projicio_core::iso19111;
-use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
-use projicio_core::operation_factory::{
-    CandidateOperation, CrsToCrsOptions, GridAvailabilityUse, crs_to_crs_operations,
-    operations_with_known_grids_available,
-};
-use terrano_core::{CogReader, Nodata, RangeRead, Raster, RpcCoefficients, TypedBand};
+use terrano_core::{CogReader, RangeRead, RpcCoefficients};
 
-use crate::bands::{RasterBands, narrowed, narrowed_raster};
-use crate::caps::{
-    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, FieldMask, RasterPattern,
-    ResRange, SetField, ValueKind,
-};
-use crate::chunk::{Chunk, RasterChunk};
-use crate::element::{Source, Transform};
-use crate::elements::cog::{image_file_version, open_local_tiff};
-use crate::elements::dimap::dimap_scene;
-use crate::elements::reflectance::{digital_globe_reflectance_scales, dimap_reflectance_scales};
-use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
-use crate::elements::scene_image::SceneImage;
-use crate::elements::til::til_scene;
-use crate::elements::translate::LinearScale;
+use crate::elements::sensor_heights::{HeightLookup, SensorHeights};
+use crate::elements::sensor_ortho::{LevelRatio, SensorGeometry, SensorModel};
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
-use crate::resample::{Kernel, Resampling, ScaleWindow, kernel_scale, resampled_bands};
-use crate::window::{Bbox, ChunkKey, DirtyArea, GridSpec, MAX_LEVEL, MIN_LEVEL, WindowReq};
 
 pub fn rpc_coefficients<R: RangeRead>(
     image: &Path,
@@ -349,598 +323,11 @@ fn rounded_like_gdal_metadata(coefficients: RpcCoefficients) -> RpcCoefficients 
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DemInterpolation {
-    Near,
-    Bilinear,
-    Cubic,
-}
-
-#[derive(Debug, Clone)]
-pub struct DemGrid {
-    pub geotransform: [f64; 6],
-    pub columns: usize,
-    pub rows: usize,
-}
-
-impl DemGrid {
-    pub fn of_source(source: &dyn Source) -> Result<DemGrid> {
-        let grid = source.grid();
-        let extent = source.extent().ok_or_else(|| {
-            Error::Source("a DEM source must report its extent to be read for heights".to_string())
-        })?;
-        let resolution = grid.base_resolution;
-        let cells_from_origin = [
-            (extent.min_x - grid.origin_x) / resolution,
-            (grid.origin_y - extent.max_y) / resolution,
-        ];
-        // DemWindow::from_chunk places chunk cells by rounding, which shifts every cell of a DEM whose corner is off its grid
-        if cells_from_origin
-            .iter()
-            .any(|cells| (cells - cells.round()).abs() > 1e-6)
-        {
-            return Err(Error::Source(format!(
-                "the DEM extent {extent:?} does not start on a cell of its grid at ({}, {}) with resolution {resolution}",
-                grid.origin_x, grid.origin_y
-            )));
-        }
-        Ok(DemGrid {
-            geotransform: [
-                extent.min_x,
-                resolution,
-                0.0,
-                extent.max_y,
-                0.0,
-                -resolution,
-            ],
-            columns: (extent.width() / resolution).round() as usize,
-            rows: (extent.height() / resolution).round() as usize,
-        })
-    }
-}
-
-pub struct DemOptions {
-    pub interpolation: DemInterpolation,
-    pub missing_value: Option<f64>,
-    pub height: f64,
-    pub height_scale: f64,
-}
-
-pub trait DemCells {
-    fn cell(&self, column: usize, row: usize) -> Result<f64>;
-}
-
-pub struct DemWindow {
-    columns: Range<usize>,
-    rows: Range<usize>,
-    cells: Vec<f64>,
-}
-
-impl DemWindow {
-    pub fn new(columns: Range<usize>, rows: Range<usize>, cells: Vec<f64>) -> Result<Self> {
-        if cells.len() != columns.len() * rows.len() {
-            return Err(Error::Source(format!(
-                "a DEM window of columns {columns:?} and rows {rows:?} has {} cells, not {}",
-                cells.len(),
-                columns.len() * rows.len()
-            )));
-        }
-        Ok(DemWindow {
-            columns,
-            rows,
-            cells,
-        })
-    }
-
-    pub fn from_chunk(chunk: &RasterChunk, grid: &DemGrid) -> Result<Self> {
-        let resolution = grid.geotransform[1];
-        if chunk.resolution != resolution {
-            return Err(Error::Source(format!(
-                "a DEM chunk at resolution {} holds no cells of a DEM at resolution {resolution}",
-                chunk.resolution
-            )));
-        }
-        let band = chunk.bands.band(0).ok_or_else(|| {
-            Error::Source("a DEM chunk needs a band to read heights from".to_string())
-        })?;
-        let values = band.to_raster()?;
-        let first_column = ((chunk.bbox.min_x - grid.geotransform[0]) / resolution).round() as i64;
-        let first_row = ((grid.geotransform[3] - chunk.bbox.max_y) / resolution).round() as i64;
-        let inside = |first: i64, length: usize, limit: usize| {
-            first.clamp(0, limit as i64) as usize
-                ..(first + length as i64).clamp(0, limit as i64) as usize
-        };
-        let columns = inside(first_column, chunk.width(), grid.columns);
-        let rows = inside(first_row, chunk.height(), grid.rows);
-        let width = chunk.width();
-        let cells = rows
-            .clone()
-            .flat_map(|row| columns.clone().map(move |column| (column, row)))
-            .map(|(column, row)| {
-                let index = (row as i64 - first_row) as usize * width
-                    + (column as i64 - first_column) as usize;
-                match band.is_absent(index) {
-                    true => f64::NAN,
-                    false => values.data()[index],
-                }
-            })
-            .collect();
-        DemWindow::new(columns, rows, cells)
-    }
-}
-
-impl DemCells for DemWindow {
-    fn cell(&self, column: usize, row: usize) -> Result<f64> {
-        if !self.columns.contains(&column) || !self.rows.contains(&row) {
-            return Err(Error::Source(format!(
-                "the DEM window of columns {:?} and rows {:?} has no cell at column {column}, row {row}",
-                self.columns, self.rows
-            )));
-        }
-        let index = (row - self.rows.start) * self.columns.len() + column - self.columns.start;
-        Ok(self.cells[index])
-    }
-}
-
-pub struct SourceDemCells<'a> {
-    source: &'a dyn Source,
-    grid: DemGrid,
-    windows: Mutex<HashMap<(i64, i64), DemWindow>>,
-}
-
-impl<'a> SourceDemCells<'a> {
-    pub fn new(source: &'a dyn Source) -> Result<Self> {
-        Ok(SourceDemCells {
-            source,
-            grid: DemGrid::of_source(source)?,
-            windows: Mutex::new(HashMap::new()),
-        })
-    }
-
-    pub fn grid(&self) -> &DemGrid {
-        &self.grid
-    }
-}
-
-impl DemCells for SourceDemCells<'_> {
-    fn cell(&self, column: usize, row: usize) -> Result<f64> {
-        let source_grid = self.source.grid();
-        let resolution = self.grid.geotransform[1];
-        let x = self.grid.geotransform[0] + (column as f64 + 0.5) * resolution;
-        let y = self.grid.geotransform[3] - (row as f64 + 0.5) * resolution;
-        let chunk_size = source_grid.chunk_ground_size(0);
-        let key = ChunkKey {
-            level: 0,
-            ix: ((x - source_grid.origin_x) / chunk_size).floor() as i64,
-            iy: ((source_grid.origin_y - y) / chunk_size).floor() as i64,
-            time: None,
-        };
-        let mut windows = self.windows.lock().unwrap();
-        if let Entry::Vacant(vacant) = windows.entry((key.ix, key.iy)) {
-            let request = WindowReq {
-                bbox: source_grid.chunk_bbox(key),
-                resolution,
-                time: None,
-            };
-            // output_grid runs inside Engine::new, which is synchronous
-            let chunk = block_on(self.source.read(&request))?;
-            vacant.insert(DemWindow::from_chunk(chunk.raster()?, &self.grid)?);
-        }
-        windows[&(key.ix, key.iy)].cell(column, row)
-    }
-}
-
-pub struct Dem {
-    grid: DemGrid,
-    options: DemOptions,
-    to_pixel_line: [f64; 6],
-    from_wgs84: Option<projicio_core::Transform>,
-}
-
-enum HeightLookup {
-    Found(f64),
-    Missed { dem_pixel: f64, dem_line: f64 },
-}
-
-struct BilinearCells {
-    values: [f64; 4],
-    column_fraction: f64,
-    row_fraction: f64,
-}
-
-impl BilinearCells {
-    fn interpolated(&self) -> f64 {
-        let [top_left, top_right, bottom_left, bottom_right] = self.values;
-        let (column_fraction, row_fraction) = (self.column_fraction, self.row_fraction);
-        let top = top_left * (1.0 - column_fraction) + top_right * column_fraction;
-        let bottom = bottom_left * (1.0 - column_fraction) + bottom_right * column_fraction;
-        top * (1.0 - row_fraction) + bottom * row_fraction
-    }
-}
-
-fn transform_from_wgs84(
-    dem_crs: &iso19111::Crs,
-    coefficients: &RpcCoefficients,
-) -> Result<Option<projicio_core::Transform>> {
-    let compound = matches!(dem_crs, iso19111::Crs::Compound(_));
-    // gdal's GDALRPCOpenDEM starts from EPSG:4979 when the DEM CRS has a vertical part, so heights go through it too
-    let wgs84 = if compound { "EPSG:4979" } else { "EPSG:4326" };
-    let projection_error = |e: projicio_core::Error| Error::Projection(e.to_string());
-    if compound {
-        let wgs84_3d = create_coordinate_reference_system(4979).map_err(projection_error)?;
-        let candidates = crs_to_crs_operations(
-            &wgs84_3d,
-            dem_crs,
-            None,
-            None,
-            CrsToCrsOptions::default(),
-            GridAvailabilityUse::DiscardOperationIfMissingGrid,
-        )
-        .map_err(projection_error)?;
-        // gdal runs a ballpark operation that leaves DEM heights unshifted when the geoid grid is missing
-        if candidates
-            .iter()
-            .all(CandidateOperation::has_ballpark_transformation)
-        {
-            let geoid_grids: Vec<String> =
-                operations_with_known_grids_available(&wgs84_3d, dem_crs, None)
-                    .map_err(projection_error)?
-                    .iter()
-                    .filter(|candidate| !candidate.has_ballpark_transformation())
-                    .flat_map(|candidate| {
-                        candidate
-                            .operation()
-                            .grids_needed()
-                            .into_iter()
-                            .map(|grid| grid.file_name.to_string())
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-            return Err(Error::Crs(format!(
-                "the DEM CRS {} shifts heights to the ellipsoid through one of the grids {}, and none is in PROJ's search directories",
-                dem_crs.name(),
-                geoid_grids.join(", ")
-            )));
-        }
-    }
-    let transform =
-        projicio_core::Transform::new(wgs84, &dem_crs.to_projjson()).map_err(projection_error)?;
-    if compound {
-        return Ok(Some(transform));
-    }
-    // gdal's GDALRPCOpenDEM drops a transform that moves none of these points by 1e-12
-    let points = [
-        (-179.0, 89.0),
-        (179.0, 89.0),
-        (179.0, -89.0),
-        (-179.0, -89.0),
-        (0.0, 0.0),
-        (coefficients.longitude_offset, coefficients.latitude_offset),
-    ];
-    let moves_none = points.iter().all(|&(x, y)| {
-        transform
-            .convert(Coord3d::new(x, y, 0.0))
-            .is_ok_and(|moved| (moved.x - x).abs() < 1e-12 && (moved.y - y).abs() < 1e-12)
-    });
-    Ok((!moves_none).then_some(transform))
-}
-
 pub(crate) fn apply_geotransform(geotransform: &[f64; 6], x: f64, y: f64) -> (f64, f64) {
     (
         geotransform[0] + x * geotransform[1] + y * geotransform[2],
         geotransform[3] + x * geotransform[4] + y * geotransform[5],
     )
-}
-
-fn cubic_spline_kernel(value: f64) -> f64 {
-    if value > 2.0 {
-        return 0.0;
-    }
-    let cube_above_zero = |value: f64| match value <= 0.0 {
-        true => 0.0,
-        false => value * value * value,
-    };
-    let a = cube_above_zero(value + 2.0);
-    let b = cube_above_zero(value + 1.0);
-    let c = cube_above_zero(value);
-    let d = cube_above_zero(value - 1.0);
-    (1.0 / 6.0) * (a - (4.0 * b) + (6.0 * c) - (4.0 * d))
-}
-
-impl Dem {
-    pub fn new(
-        grid: DemGrid,
-        crs: &iso19111::Crs,
-        options: DemOptions,
-        coefficients: &RpcCoefficients,
-    ) -> Result<Self> {
-        let to_pixel_line = inverted_geotransform(&grid.geotransform).ok_or_else(|| {
-            Error::Source(format!(
-                "the DEM geotransform {:?} has no inverse",
-                grid.geotransform
-            ))
-        })?;
-        Ok(Dem {
-            from_wgs84: transform_from_wgs84(crs, coefficients)?,
-            grid,
-            options,
-            to_pixel_line,
-        })
-    }
-
-    fn lookup(&self, cells: &dyn DemCells, longitude: f64, latitude: f64) -> Result<HeightLookup> {
-        let (mut x, y, shift) = match &self.from_wgs84 {
-            None => (longitude, latitude, 0.0),
-            Some(transform) => match transform.convert(Coord3d::new(longitude, latitude, 0.0)) {
-                Ok(point) => (point.x, point.y, -point.z),
-                // gdal's GDALRPCGetHeightAtLongLat fails here before it sets the DEM pixel and line, which stay 0
-                Err(_) => {
-                    return Ok(HeightLookup::Missed {
-                        dem_pixel: 0.0,
-                        dem_line: 0.0,
-                    });
-                }
-            },
-        };
-        let mut retried = false;
-        loop {
-            let (pixel, line) = apply_geotransform(&self.to_pixel_line, x, y);
-            if let Some(dem) = self.interpolated(cells, pixel, line)? {
-                return Ok(HeightLookup::Found(self.height_at(shift, dem)));
-            }
-            let past_antimeridian = longitude >= 180.0 || longitude <= -180.0;
-            let west = self.grid.geotransform[0];
-            let east = west + self.grid.columns as f64 * self.grid.geotransform[1];
-            let spans_world = (west - -180.0).abs() < 0.1 && (east - 180.0).abs() < 0.1;
-            if !retried && self.from_wgs84.is_none() && past_antimeridian && spans_world {
-                x = match longitude >= 180.0 {
-                    true => longitude - 360.0,
-                    false => longitude + 360.0,
-                };
-                retried = true;
-                continue;
-            }
-            return Ok(match self.options.missing_value {
-                Some(missing) => HeightLookup::Found(self.height_at(shift, missing)),
-                None => HeightLookup::Missed {
-                    dem_pixel: pixel,
-                    dem_line: line,
-                },
-            });
-        }
-    }
-
-    fn cell_window(&self, longitude_latitudes: &[(f64, f64)], margin_cells: f64) -> Option<Bbox> {
-        let mut covered: Option<Bbox> = None;
-        for &(longitude, latitude) in longitude_latitudes {
-            let point = match &self.from_wgs84 {
-                None => Some((longitude, latitude)),
-                Some(transform) => converted(transform, Coord3d::new(longitude, latitude, 0.0)),
-            };
-            let Some((x, y)) = point else {
-                continue;
-            };
-            let at = Bbox::new(x, y, x, y);
-            covered = Some(covered.map_or(at, |covered| covered.union(&at)));
-        }
-        let covered = covered?;
-        let [west, resolution, _, north, _, _] = self.grid.geotransform;
-        let first_column = ((covered.min_x - west) / resolution - margin_cells).floor();
-        let end_column = ((covered.max_x - west) / resolution + margin_cells).ceil();
-        let first_row = ((north - covered.max_y) / resolution - margin_cells).floor();
-        let end_row = ((north - covered.min_y) / resolution + margin_cells).ceil();
-        Some(Bbox::new(
-            west + first_column * resolution,
-            north - end_row * resolution,
-            west + end_column * resolution,
-            north - first_row * resolution,
-        ))
-    }
-
-    fn height_at(&self, shift: f64, dem: f64) -> f64 {
-        shift + (self.options.height + dem * self.options.height_scale)
-    }
-
-    fn is_nodata(&self, value: f64) -> bool {
-        // gdal compares cells with the band's nodata value, and DemWindow holds absent cells as NaN
-        value.is_nan()
-    }
-
-    fn clamped_cell(&self, cells: &dyn DemCells, column: f64, row: f64) -> Result<f64> {
-        // gdal's GDALInterpolateAtPoint repeats the edge cells for kernels that reach past the DEM
-        let column = column.clamp(0.0, self.grid.columns as f64 - 1.0);
-        let row = row.clamp(0.0, self.grid.rows as f64 - 1.0);
-        cells.cell(column as usize, row as usize)
-    }
-
-    fn interpolated(
-        &self,
-        cells: &dyn DemCells,
-        mut pixel: f64,
-        mut line: f64,
-    ) -> Result<Option<f64>> {
-        let (columns, rows) = (self.grid.columns as f64, self.grid.rows as f64);
-        let mut interpolation = self.options.interpolation;
-        if interpolation == DemInterpolation::Near {
-            // gdal's GDALInterpolateAtPoint moves points within 1e-5 past the right or bottom edge into the last cell
-            if pixel >= columns && pixel <= columns + 1e-5 {
-                pixel -= 0.25;
-            }
-            if line >= rows && line <= rows + 1e-5 {
-                line -= 0.25;
-            }
-        }
-        if !(0.0..=columns).contains(&pixel) || !(0.0..=rows).contains(&line) {
-            return Ok(None);
-        }
-        if (columns < 4.0 || rows < 4.0) && interpolation == DemInterpolation::Cubic {
-            interpolation = DemInterpolation::Bilinear;
-        }
-        if (columns < 2.0 || rows < 2.0) && interpolation == DemInterpolation::Bilinear {
-            interpolation = DemInterpolation::Near;
-        }
-        match interpolation {
-            DemInterpolation::Near => {
-                let value = cells.cell(pixel as usize, line as usize)?;
-                Ok((!self.is_nodata(value)).then_some(value))
-            }
-            DemInterpolation::Bilinear => {
-                let around = self.bilinear_cells(cells, pixel, line)?;
-                let touches_nodata = around.values.iter().any(|&value| self.is_nodata(value));
-                Ok((!touches_nodata).then(|| around.interpolated()))
-            }
-            DemInterpolation::Cubic => self.cubic_spline(cells, pixel, line),
-        }
-    }
-
-    fn bilinear_cells(&self, cells: &dyn DemCells, pixel: f64, line: f64) -> Result<BilinearCells> {
-        let (x, y) = (pixel - 0.5, line - 0.5);
-        let (column, row) = (x.floor(), y.floor());
-        Ok(BilinearCells {
-            values: [
-                self.clamped_cell(cells, column, row)?,
-                self.clamped_cell(cells, column + 1.0, row)?,
-                self.clamped_cell(cells, column, row + 1.0)?,
-                self.clamped_cell(cells, column + 1.0, row + 1.0)?,
-            ],
-            column_fraction: x - column,
-            row_fraction: y - row,
-        })
-    }
-
-    fn cubic_spline(&self, cells: &dyn DemCells, pixel: f64, line: f64) -> Result<Option<f64>> {
-        let (x, y) = (pixel - 0.5, line - 0.5);
-        let (column, row) = (x.floor(), y.floor());
-        let (column_fraction, row_fraction) = (x - column, y - row);
-        let mut weighted_sum = 0.0;
-        let mut weight_sum = 0.0;
-        for row_step in 0..4 {
-            for column_step in 0..4 {
-                let weight = cubic_spline_kernel(f64::from(column_step - 1) - column_fraction)
-                    * cubic_spline_kernel(f64::from(row_step - 1) - row_fraction);
-                let value = self.clamped_cell(
-                    cells,
-                    column + f64::from(column_step - 1),
-                    row + f64::from(row_step - 1),
-                )?;
-                if self.is_nodata(value) {
-                    continue;
-                }
-                weighted_sum += value * weight;
-                weight_sum += weight;
-            }
-        }
-        Ok((weight_sum != 0.0).then(|| weighted_sum / weight_sum))
-    }
-
-    fn edge_height(
-        &self,
-        cells: &dyn DemCells,
-        mut pixel: f64,
-        mut line: f64,
-    ) -> Result<Option<f64>> {
-        let (columns, rows) = (self.grid.columns as f64, self.grid.rows as f64);
-        if pixel >= columns {
-            pixel = columns - 0.5;
-        } else if pixel < 0.0 {
-            pixel = 0.5;
-        }
-        // gdal's RPCInverseTransformPoint tests the pixel again where it means the line, so lines above the DEM stay there
-        if line >= rows {
-            line = rows - 0.5;
-        }
-        self.interpolated(cells, pixel, line)
-    }
-
-    fn whole_line_fits(&self, points: &[(f64, f64)], latitude: f64) -> bool {
-        let [_, x_per_longitude, x_per_latitude, _, y_per_longitude, _] = self.to_pixel_line;
-        if self.from_wgs84.is_some()
-            || x_per_longitude <= 0.0
-            || x_per_latitude != 0.0
-            || y_per_longitude != 0.0
-        {
-            return false;
-        }
-        let (mut west, mut east) = (points[0].0, points[0].0);
-        for &(longitude, _) in &points[1..] {
-            if longitude < west {
-                west = longitude;
-            }
-            if longitude > east {
-                east = longitude;
-            }
-        }
-        let (west_pixel, line) = apply_geotransform(&self.to_pixel_line, west, latitude);
-        let (east_pixel, _) = apply_geotransform(&self.to_pixel_line, east, latitude);
-        // gdal's GDALRPCTransform reads near cells by their corners and the others by their centers
-        let center = match self.options.interpolation {
-            DemInterpolation::Near => 0.0,
-            DemInterpolation::Bilinear | DemInterpolation::Cubic => 0.5,
-        };
-        let left = (west_pixel - center).floor();
-        let right = (east_pixel - center).floor();
-        let top = (line - center).floor();
-        let (left, width, top, height) = match self.options.interpolation {
-            DemInterpolation::Near => (left, right - left + 1.0, top, 1.0),
-            DemInterpolation::Bilinear => (left, right - left + 2.0, top, 2.0),
-            DemInterpolation::Cubic => (left - 1.0, right - left + 4.0, top - 1.0, 4.0),
-        };
-        left >= 0.0
-            && left + width <= self.grid.columns as f64
-            && top >= 0.0
-            && top + height <= self.grid.rows as f64
-    }
-
-    fn whole_line_height(
-        &self,
-        cells: &dyn DemCells,
-        longitude: f64,
-        latitude: f64,
-    ) -> Result<Option<f64>> {
-        let (pixel, line) = apply_geotransform(&self.to_pixel_line, longitude, latitude);
-        let dem = match self.options.interpolation {
-            // gdal's GDALRPCTransformWholeLineWithDEM takes the first valid cell of four that touch nodata
-            DemInterpolation::Bilinear => {
-                let around = self.bilinear_cells(cells, pixel, line)?;
-                match around.values.iter().any(|&value| self.is_nodata(value)) {
-                    false => Some(around.interpolated()),
-                    true => around
-                        .values
-                        .into_iter()
-                        .find(|&value| !self.is_nodata(value)),
-                }
-            }
-            DemInterpolation::Near | DemInterpolation::Cubic => {
-                self.interpolated(cells, pixel, line)?
-            }
-        };
-        // gdal's GDALRPCTransformWholeLineWithDEM scales the height option with the DEM height
-        Ok(dem
-            .or(self.options.missing_value)
-            .map(|dem| (self.options.height + dem) * self.options.height_scale))
-    }
-}
-
-pub enum RpcHeights<'a> {
-    Constant(f64),
-    Dem {
-        dem: &'a Dem,
-        cells: &'a (dyn DemCells + Sync),
-    },
-}
-
-impl RpcHeights<'_> {
-    fn height(&self, longitude: f64, latitude: f64) -> Result<Option<f64>> {
-        match self {
-            RpcHeights::Constant(height) => Ok(Some(*height)),
-            RpcHeights::Dem { dem, cells } => {
-                Ok(match dem.lookup(*cells, longitude, latitude)? {
-                    HeightLookup::Found(height) => Some(height),
-                    HeightLookup::Missed { .. } => None,
-                })
-            }
-        }
-    }
 }
 
 fn whole_line_latitude(points: &[(f64, f64)]) -> Option<f64> {
@@ -965,7 +352,7 @@ const INVERSE_PIXEL_ERROR: f64 = 0.1;
 const REFERENCE_STEP: f64 = 0.0001;
 
 impl RpcModel {
-    pub fn new(coefficients: RpcCoefficients, heights: &RpcHeights) -> Result<Self> {
+    pub fn new(coefficients: RpcCoefficients, heights: &SensorHeights) -> Result<Self> {
         // gdal starts from the middle of the RPC's MIN_LONG to MAX_LAT bounds when they are set, and no source geoplumb reads sets them
         let (longitude, latitude) = (coefficients.longitude_offset, coefficients.latitude_offset);
         let reference_height = heights.height(longitude, latitude)?.unwrap_or(0.0);
@@ -1008,23 +395,15 @@ impl RpcModel {
             reference_height,
         })
     }
+}
 
-    pub fn pixel_line(
-        &self,
-        longitude: f64,
-        latitude: f64,
-        heights: &RpcHeights,
-    ) -> Result<Option<(f64, f64)>> {
-        let height = heights.height(longitude, latitude)?;
-        Ok(height.map(|height| pixel_line(&self.coefficients, longitude, latitude, height)))
-    }
-
-    pub fn pixel_lines(
+impl SensorModel for RpcModel {
+    fn pixel_lines(
         &self,
         points: &[(f64, f64)],
-        heights: &RpcHeights,
+        heights: &SensorHeights,
     ) -> Result<Vec<Option<(f64, f64)>>> {
-        if let RpcHeights::Dem { dem, cells } = heights
+        if let SensorHeights::Dem { dem, cells } = heights
             && let Some(latitude) = whole_line_latitude(points)
             && dem.whole_line_fits(points, latitude)
         {
@@ -1039,19 +418,25 @@ impl RpcModel {
         }
         points
             .iter()
-            .map(|&(longitude, latitude)| self.pixel_line(longitude, latitude, heights))
+            .map(|&(longitude, latitude)| {
+                let height = heights.height(longitude, latitude)?;
+                Ok(
+                    height
+                        .map(|height| pixel_line(&self.coefficients, longitude, latitude, height)),
+                )
+            })
             .collect()
     }
 
-    pub fn longitude_latitude(
+    fn longitude_latitude(
         &self,
         pixel: f64,
         line: f64,
-        heights: &RpcHeights,
+        heights: &SensorHeights,
     ) -> Result<Option<(f64, f64)>> {
         let geotransform = &self.pixel_line_to_longitude_latitude;
         let (mut longitude, mut latitude) = apply_geotransform(geotransform, pixel, line);
-        let reads_dem = matches!(heights, RpcHeights::Dem { .. });
+        let reads_dem = matches!(heights, SensorHeights::Dem { .. });
         // gdal's RPCInverseTransformPoint gives up after 20 iterations over a DEM and 10 over a constant height
         let iterations = if reads_dem { 20 } else { 10 };
         let mut last_longitude = 0.0;
@@ -1062,17 +447,19 @@ impl RpcModel {
         let mut iterations_below_two_pixels = 0;
         for iteration in 0..iterations {
             let height = match heights {
-                RpcHeights::Constant(height) => *height,
-                RpcHeights::Dem { dem, cells } => match dem.lookup(*cells, longitude, latitude)? {
-                    HeightLookup::Found(height) => height,
-                    HeightLookup::Missed {
-                        dem_pixel,
-                        dem_line,
-                    } if iteration == 0 => dem
-                        .edge_height(*cells, dem_pixel, dem_line)?
-                        .unwrap_or(self.reference_height),
-                    HeightLookup::Missed { .. } => return Ok(None),
-                },
+                SensorHeights::Constant(height) => *height,
+                SensorHeights::Dem { dem, cells } => {
+                    match dem.lookup(*cells, longitude, latitude)? {
+                        HeightLookup::Found(height) => height,
+                        HeightLookup::Missed {
+                            dem_pixel,
+                            dem_line,
+                        } if iteration == 0 => dem
+                            .edge_height(*cells, dem_pixel, dem_line)?
+                            .unwrap_or(self.reference_height),
+                        HeightLookup::Missed { .. } => return Ok(None),
+                    }
+                }
             };
             let (back_pixel, back_line) =
                 pixel_line(&self.coefficients, longitude, latitude, height);
@@ -1126,753 +513,29 @@ impl RpcModel {
     }
 }
 
-pub struct RpcImagePixels<'a> {
-    pub model: &'a RpcModel,
-    pub heights: &'a RpcHeights<'a>,
-    pub wgs84_to_output: &'a projicio_core::Transform,
-    pub output_to_wgs84: &'a projicio_core::Transform,
-}
-
-impl ImagePixelTransform for RpcImagePixels<'_> {
-    fn output_point(&self, pixel: f64, line: f64) -> Result<Option<(f64, f64)>> {
-        let Some((longitude, latitude)) =
-            self.model.longitude_latitude(pixel, line, self.heights)?
-        else {
-            return Ok(None);
-        };
-        Ok(converted(
-            self.wgs84_to_output,
-            Coord3d::new(longitude, latitude, 0.0),
-        ))
-    }
-
-    fn image_pixel(&self, x: f64, y: f64) -> Result<Option<(f64, f64)>> {
-        let Some((longitude, latitude)) = converted(self.output_to_wgs84, Coord3d::new(x, y, 0.0))
-        else {
-            return Ok(None);
-        };
-        self.model.pixel_line(longitude, latitude, self.heights)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SceneFormat {
-    GeoTiff,
-    Dimap,
-    Til,
-}
-
-pub struct RpcSceneFile {
-    pub path: PathBuf,
-    pub format: SceneFormat,
-    pub value_kinds: BandKinds,
-    pub nodata: Option<f64>,
-    pub continuous_kernel: Kernel,
-    pub toa_reflectance: bool,
-    pub crs: Crs,
-}
-
-struct RpcScene {
-    path: PathBuf,
-    image: SceneImage,
-    nodata: Option<f64>,
-    continuous_kernel: Kernel,
-    reflectance_scales: Option<Vec<LinearScale>>,
-    dtype: Dtype,
-    bands: u16,
-    value_kinds: BandKinds,
-    crs: Crs,
-    level_models: Vec<RpcModel>,
-    output_to_wgs84: projicio_core::Transform,
-    grid: GridSpec,
-    extent: Bbox,
-    whole_scene_warps: Vec<WholeSceneWarp>,
-}
-
-struct WholeSceneWarp {
-    overview_level: usize,
-    kernel_scale: (f64, f64),
-}
-
-pub(crate) struct OpenedScene {
-    pub(crate) image: SceneImage,
-    pub(crate) coefficients: RpcCoefficients,
-    pub(crate) center_height: Option<f64>,
-}
-
-fn open_scene(file: &RpcSceneFile) -> Result<OpenedScene> {
-    match file.format {
-        SceneFormat::GeoTiff => {
-            let (reader, _) = open_local_tiff(&file.path)?;
-            let coefficients = rpc_coefficients(&file.path, &reader)?.ok_or_else(|| {
-                in_file(
-                    &file.path,
-                    "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
-                )
-            })?;
-            Ok(OpenedScene {
-                image: SceneImage::single(file.path.clone(), reader)?,
-                coefficients,
-                center_height: None,
-            })
-        }
-        SceneFormat::Dimap => dimap_scene(&file.path),
-        SceneFormat::Til => til_scene(&file.path),
-    }
-}
-
-fn pixel_bounds(pixels: &[Option<(f64, f64)>]) -> Bbox {
-    let mut covered = Bbox::new(
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for &(pixel, line) in pixels.iter().flatten() {
-        covered = covered.union(&Bbox::new(pixel, line, pixel, line));
-    }
-    covered
-}
-
-fn with_partial_nodata_as_values(bands: &[TypedBand], nodata: f64) -> Result<Vec<TypedBand>> {
-    let mut rasters: Vec<Raster> = bands
-        .iter()
-        .map(|band| Ok(band.to_raster()?.into_owned()))
-        .collect::<Result<_>>()?;
-    for index in 0..rasters[0].data().len() {
-        // gdalwarp -srcnodata leaves out a pixel only where every band is nodata
-        if rasters.iter().all(|raster| raster.data()[index].is_nan()) {
-            continue;
-        }
-        for raster in &mut rasters {
-            let value = &mut raster.data_mut()[index];
-            if value.is_nan() {
-                *value = nodata;
-            }
-        }
-    }
-    Ok(rasters.into_iter().map(TypedBand::F64).collect())
-}
-
-fn narrowed_with_partial_nodata(
-    bands: Vec<TypedBand>,
-    dtype: Dtype,
-    nodata: f64,
-) -> Result<Vec<TypedBand>> {
-    let mut rasters: Vec<Raster> = bands
-        .into_iter()
-        .map(|band| Ok(band.to_raster()?.into_owned()))
-        .collect::<Result<_>>()?;
-    let range = dtype
-        .format()
-        .integer_range()
-        .expect("only integer bands have a nodata value");
-    let (lowest, highest) = (*range.start() as f64, *range.end() as f64);
-    let rounds_to_nodata = |value: f64| (value + 0.5).floor().clamp(lowest, highest) == nodata;
-    for index in 0..rasters[0].data().len() {
-        // gdal's GWKAvoidNoDataMultiBand moves values off the nodata only where every band rounds to it
-        if rasters
-            .iter()
-            .all(|raster| rounds_to_nodata(raster.data()[index]))
-        {
-            continue;
-        }
-        for raster in &mut rasters {
-            let value = &mut raster.data_mut()[index];
-            if rounds_to_nodata(*value) {
-                *value = f64::NAN;
-            }
-        }
-    }
-    rasters
-        .iter()
-        .map(|raster| narrowed_raster(dtype, raster))
-        .collect()
-}
-
-fn reflectances(bands: &[TypedBand], scales: &[LinearScale]) -> Result<Vec<TypedBand>> {
-    bands
-        .iter()
-        .zip(scales)
-        .map(|(band, scale)| {
-            let values = band
-                .to_raster()?
-                .data()
-                .iter()
-                .map(|pixel| pixel * scale.multiply + scale.add)
-                .collect();
-            narrowed(Dtype::F32, band.width(), band.height(), 1.0, values)
-        })
-        .collect()
-}
-
-impl RpcScene {
-    fn new(
-        file: RpcSceneFile,
-        image: SceneImage,
-        coefficients: RpcCoefficients,
-        heights: &RpcHeights,
-    ) -> Result<RpcScene> {
-        let bands = image.bands();
-        if !file.value_kinds.fits(usize::from(bands)) {
-            return Err(Error::Source(format!(
-                "{:?} does not fit the {bands} bands of {}",
-                file.value_kinds,
-                file.path.display()
-            )));
-        }
-        if (0..usize::from(bands)).any(|band| file.value_kinds.band(band) == ValueKind::Peak) {
-            return Err(in_file(
-                &file.path,
-                "is resampled by a kernel or by nearest pixel, and a peak band takes neither"
-                    .to_string(),
-            ));
-        }
-        let dtype = image.dtype(file.nodata)?;
-        if image.masked() && !dtype.marks_absent_cells() {
-            return Err(in_file(
-                &file.path,
-                "has a mask and no nodata value, and an rpc layer reads no mask".to_string(),
-            ));
-        }
-        let reflectance_scales = match (file.toa_reflectance, file.format) {
-            (false, _) => None,
-            (true, SceneFormat::Dimap) => {
-                Some(dimap_reflectance_scales(&file.path, usize::from(bands))?)
-            }
-            (true, SceneFormat::GeoTiff | SceneFormat::Til) => Some(
-                digital_globe_reflectance_scales(&file.path, usize::from(bands))?,
-            ),
-        };
-        let dtype = match &reflectance_scales {
-            Some(_) => Dtype::F32,
-            None => dtype,
-        };
-        let base = image.levels()[0];
-        let level_models = image
-            .levels()
-            .iter()
-            .map(|level| {
-                let column_ratio = level.width as f64 / base.width as f64;
-                let row_ratio = level.height as f64 / base.height as f64;
-                // gdal's GDALOverviewDataset rescales the RPC offsets about pixel corners
-                let level_coefficients = RpcCoefficients {
-                    line_offset: (coefficients.line_offset + 0.5) * row_ratio - 0.5,
-                    line_scale: coefficients.line_scale * row_ratio,
-                    sample_offset: (coefficients.sample_offset + 0.5) * column_ratio - 0.5,
-                    sample_scale: coefficients.sample_scale * column_ratio,
-                    ..coefficients.clone()
-                };
-                RpcModel::new(level_coefficients, heights)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let transform = |from: &Crs, to: &Crs| {
-            projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
-                .map_err(|e| Error::Projection(e.to_string()))
-        };
-        let wgs84_to_output = transform(&Crs::wgs84(), &file.crs)?;
-        let output_to_wgs84 = transform(&file.crs, &Crs::wgs84())?;
-        let image_pixels = RpcImagePixels {
-            model: &level_models[0],
-            heights,
-            wgs84_to_output: &wgs84_to_output,
-            output_to_wgs84: &output_to_wgs84,
-        };
-        let suggested =
-            suggested_warp_output(&image_pixels, base.width as f64, base.height as f64)?;
-        let grid = GridSpec {
-            origin_x: suggested.extent.min_x,
-            origin_y: suggested.extent.max_y,
-            base_resolution: suggested.resolution,
-            chunk_px: 256,
-            chunk_px_halving_levels: 0,
-        };
-        let mut scene = RpcScene {
-            path: file.path,
-            image,
-            nodata: file.nodata,
-            continuous_kernel: file.continuous_kernel,
-            reflectance_scales,
-            dtype,
-            bands,
-            value_kinds: file.value_kinds,
-            crs: file.crs,
-            level_models,
-            output_to_wgs84,
-            grid,
-            extent: suggested.extent,
-            whole_scene_warps: Vec::new(),
-        };
-        let whole_scene_warps = (MIN_LEVEL..=MAX_LEVEL)
-            .map(|level| scene.whole_scene_warp(level, heights))
-            .collect::<Result<Vec<_>>>()?;
-        scene.whole_scene_warps = whole_scene_warps;
-        Ok(scene)
-    }
-
-    fn whole_scene_warp(&self, level: i8, heights: &RpcHeights) -> Result<WholeSceneWarp> {
-        let resolution = self.grid.resolution_at(level);
-        // extents a few ulps past a whole number of pixels end on it
-        let pixels = |length: f64| (length / resolution * (1.0 - 1e-9)).ceil();
-        let (columns, rows) = (pixels(self.extent.width()), pixels(self.extent.height()));
-        let scene = WindowReq {
-            bbox: Bbox::new(
-                self.extent.min_x,
-                self.extent.max_y - rows * resolution,
-                self.extent.min_x + columns * resolution,
-                self.extent.max_y,
-            ),
-            resolution,
-            time: None,
-        };
-        let overview_level = self.overview_level(&scene, heights)?;
-        let model = &self.level_models[overview_level];
-        let failure = Mutex::new(None);
-        let to_input_pixel = |column: f64, row: f64| {
-            let x = scene.bbox.min_x + column * resolution;
-            let y = scene.bbox.max_y - row * resolution;
-            match self.image_pixel(model, x, y, heights) {
-                Ok(pixel) => pixel,
-                Err(error) => {
-                    failure.lock().unwrap().get_or_insert(error);
-                    None
-                }
-            }
-        };
-        let kernel_scale = kernel_scale(
-            to_input_pixel,
-            &ScaleWindow {
-                first_column: 0.0,
-                first_row: 0.0,
-                columns: columns as usize,
-                rows: rows as usize,
-            },
-        );
-        if let Some(error) = failure.into_inner().unwrap() {
-            return Err(error);
-        }
-        Ok(WholeSceneWarp {
-            overview_level,
-            kernel_scale,
-        })
-    }
-
-    fn output_pattern(&self) -> CapsPattern {
-        CapsPattern::Raster(RasterPattern {
-            dtypes: SetField::one(BandDtypes::from(self.dtype)),
-            bands: SetField::one(self.bands),
-            crs: SetField::one(self.crs.clone()),
-            resolution: ResRange::ANY,
-            chunk_px: SetField::Any,
-            value_kinds: SetField::one(self.value_kinds.clone()),
-            masked: SetField::one(false),
-        })
-    }
-
+impl SensorGeometry for RpcCoefficients {
     fn identity(&self) -> String {
-        let tiles = self.image.tiles().iter();
-        let tile_versions: Vec<String> = tiles.map(|tile| image_file_version(&tile.path)).collect();
-        format!(
-            "path={:?} tiles={tile_versions:?} coefficients={:?} nodata={:?} continuous_kernel={:?} reflectance_scales={:?} value_kinds={:?} crs={:?}",
-            self.path,
-            self.level_models[0].coefficients,
-            self.nodata,
-            self.continuous_kernel,
-            self.reflectance_scales,
-            self.value_kinds,
-            self.crs
-        )
+        format!("{self:?}")
     }
 
-    fn longitude_latitude(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        converted(&self.output_to_wgs84, Coord3d::new(x, y, 0.0))
+    fn scene_point(&self) -> (f64, f64) {
+        (self.longitude_offset, self.latitude_offset)
     }
 
-    fn row_image_pixels(
+    fn level_model(
         &self,
-        model: &RpcModel,
-        points: &[(f64, f64)],
-        heights: &RpcHeights,
-    ) -> Result<Vec<Option<(f64, f64)>>> {
-        let longitude_latitudes: Option<Vec<(f64, f64)>> = points
-            .iter()
-            .map(|&(x, y)| self.longitude_latitude(x, y))
-            .collect();
-        // gdal's warper hands the transformer a row of pixel centres at once, which takes the whole-line DEM path
-        if let Some(longitude_latitudes) = longitude_latitudes {
-            return model.pixel_lines(&longitude_latitudes, heights);
-        }
-        points
-            .iter()
-            .map(|&(x, y)| self.image_pixel(model, x, y, heights))
-            .collect()
-    }
-
-    fn image_pixel(
-        &self,
-        model: &RpcModel,
-        x: f64,
-        y: f64,
-        heights: &RpcHeights,
-    ) -> Result<Option<(f64, f64)>> {
-        match self.longitude_latitude(x, y) {
-            Some((longitude, latitude)) => model.pixel_line(longitude, latitude, heights),
-            None => Ok(None),
-        }
-    }
-
-    fn overview_level(&self, out: &WindowReq, heights: &RpcHeights) -> Result<usize> {
-        let columns = (out.bbox.width() / out.resolution).round() as usize;
-        let rows = (out.bbox.height() / out.resolution).round() as usize;
-        // gdalwarp -ovr AUTO with -te and -tr maps a 10 by 10 lattice of output pixel corners to the full scene
-        const LATTICE_POINTS: usize = 10;
-        let along =
-            |size: usize, index: usize| size as f64 * index as f64 / (LATTICE_POINTS - 1) as f64;
-        let lattice: Vec<(f64, f64)> = (0..LATTICE_POINTS)
-            .flat_map(|column| {
-                (0..LATTICE_POINTS).map(move |row| {
-                    (
-                        out.bbox.min_x + along(columns, column) * out.resolution,
-                        out.bbox.max_y - along(rows, row) * out.resolution,
-                    )
-                })
-            })
-            .collect();
-        let pixels = self.row_image_pixels(&self.level_models[0], &lattice, heights)?;
-        let covered = pixel_bounds(&pixels);
-        let ratio = |low: f64, high: f64, size: usize| match high > low {
-            true => (high - low) / size as f64,
-            false => 0.0,
+        ratio: LevelRatio,
+        heights: &SensorHeights,
+    ) -> Result<Box<dyn SensorModel>> {
+        // gdal's GDALOverviewDataset rescales the RPC offsets about pixel corners
+        let level_coefficients = RpcCoefficients {
+            line_offset: (self.line_offset + 0.5) * ratio.row - 0.5,
+            line_scale: self.line_scale * ratio.row,
+            sample_offset: (self.sample_offset + 0.5) * ratio.column - 0.5,
+            sample_scale: self.sample_scale * ratio.column,
+            ..self.clone()
         };
-        let column_ratio = ratio(covered.min_x, covered.max_x, columns);
-        let row_ratio = ratio(covered.min_y, covered.max_y, rows);
-        let target_ratio = column_ratio.min(row_ratio);
-        // gdal's GDALBandGetBestOverviewLevel allows overviews up to a tenth coarser than the target
-        const RATIO_TOLERANCE: f64 = 0.1;
-        if target_ratio < 1.0 + RATIO_TOLERANCE {
-            return Ok(0);
-        }
-        let levels = self.image.levels();
-        let base = &levels[0];
-        let (mut best_level, mut best_ratio) = (0, 1.0);
-        for (index, level) in levels.iter().enumerate().skip(1) {
-            let level_ratio = (base.width as f64 / level.width as f64)
-                .min(base.height as f64 / level.height as f64);
-            if level_ratio >= target_ratio + RATIO_TOLERANCE || level_ratio <= best_ratio {
-                continue;
-            }
-            best_level = index;
-            best_ratio = level_ratio;
-            if (target_ratio - level_ratio).abs() < RATIO_TOLERANCE {
-                break;
-            }
-        }
-        Ok(best_level)
-    }
-
-    fn orthorectified(&self, out: &WindowReq, heights: &RpcHeights) -> Result<RasterChunk> {
-        let output_level = self.grid.snap_level_below_base(out.resolution);
-        let warp = &self.whole_scene_warps[(output_level - MIN_LEVEL) as usize];
-        let level = warp.overview_level;
-        let model = &self.level_models[level];
-        let resolution = out.resolution;
-        let columns = (out.bbox.width() / resolution).round() as usize;
-        let rows = (out.bbox.height() / resolution).round() as usize;
-        let mut centres = Vec::with_capacity(columns * rows);
-        for row in 0..rows {
-            let y = out.bbox.max_y - (row as f64 + 0.5) * resolution;
-            let points: Vec<(f64, f64)> = (0..columns)
-                .map(|column| (out.bbox.min_x + (column as f64 + 0.5) * resolution, y))
-                .collect();
-            centres.extend(self.row_image_pixels(model, &points, heights)?);
-        }
-        let scene_level = self.image.levels()[level];
-        let (scale_x, scale_y) = warp.kernel_scale;
-        let window = SceneWindow::covering(
-            &centres,
-            self.continuous_kernel.reach(scale_x.min(scale_y)) + 1.0,
-            (scene_level.width, scene_level.height),
-        );
-        let scene_bands = self.image.read_window(
-            level,
-            (window.first_column, window.first_row),
-            (window.columns, window.rows),
-            self.nodata,
-        )?;
-        let shared_nodata = self
-            .image
-            .dtype(self.nodata)?
-            .declared_nodata()
-            .and_then(Nodata::f64)
-            .filter(|_| scene_bands.len() > 1);
-        let scene_bands = match shared_nodata {
-            Some(nodata) => with_partial_nodata_as_values(&scene_bands, nodata)?,
-            None => scene_bands,
-        };
-        let scene_bands = match &self.reflectance_scales {
-            Some(scales) => reflectances(&scene_bands, scales)?,
-            None => scene_bands,
-        };
-        // resampled_bands calls this at pixel centres only when it is given the kernel scale
-        let to_input_pixel = |column: f64, row: f64| {
-            centres[row as usize * columns + column as usize].map(|(pixel, line)| {
-                (
-                    pixel - window.first_column as f64,
-                    line - window.first_row as f64,
-                )
-            })
-        };
-        let bands: Vec<Vec<TypedBand>> = scene_bands
-            .iter()
-            .enumerate()
-            .map(|(index, band)| {
-                let resampling = match self.value_kinds.band(index) {
-                    ValueKind::Categorical => Resampling::Nearest,
-                    _ => Resampling::Kernel(self.continuous_kernel),
-                };
-                resampled_bands(
-                    resampling,
-                    std::slice::from_ref(band),
-                    (columns, rows),
-                    resolution,
-                    || warp.kernel_scale,
-                    to_input_pixel,
-                )
-            })
-            .collect::<Result<_>>()?;
-        let bands = bands.into_iter().flatten().collect();
-        let bands = match shared_nodata {
-            Some(nodata) if self.reflectance_scales.is_none() => {
-                narrowed_with_partial_nodata(bands, self.dtype, nodata)?
-            }
-            _ => bands,
-        };
-        Ok(RasterChunk {
-            bands: RasterBands::new(bands)?,
-            bbox: out.bbox,
-            resolution,
-            crs: self.crs.clone(),
-        })
-    }
-}
-
-struct SceneWindow {
-    first_column: usize,
-    first_row: usize,
-    columns: usize,
-    rows: usize,
-}
-
-impl SceneWindow {
-    fn covering(
-        pixels: &[Option<(f64, f64)>],
-        margin: f64,
-        (width, height): (usize, usize),
-    ) -> SceneWindow {
-        let covered = pixel_bounds(pixels);
-        let span = |low: f64, high: f64, limit: usize| {
-            let first = (low - margin).floor().clamp(0.0, limit as f64) as usize;
-            let end = (high + margin).ceil().clamp(0.0, limit as f64) as usize;
-            match end > first {
-                true => (first, end - first),
-                false => (0, 1),
-            }
-        };
-        let (first_column, columns) = span(covered.min_x, covered.max_x, width);
-        let (first_row, rows) = span(covered.min_y, covered.max_y, height);
-        SceneWindow {
-            first_column,
-            first_row,
-            columns,
-            rows,
-        }
-    }
-}
-
-pub struct RpcSource {
-    scene: Arc<RpcScene>,
-    height: f64,
-}
-
-impl RpcSource {
-    pub fn open(file: RpcSceneFile, height: Option<f64>) -> Result<RpcSource> {
-        let opened = open_scene(&file)?;
-        // gdal's RPC transformer takes the product's HEIGHT_DEFAULT when given no height and no DEM, else 0
-        let height = height.or(opened.center_height).unwrap_or(0.0);
-        let heights = RpcHeights::Constant(height);
-        Ok(RpcSource {
-            scene: Arc::new(RpcScene::new(
-                file,
-                opened.image,
-                opened.coefficients,
-                &heights,
-            )?),
-            height,
-        })
-    }
-
-    pub fn height(&self) -> f64 {
-        self.height
-    }
-
-    pub fn image(&self) -> &SceneImage {
-        &self.scene.image
-    }
-}
-
-impl Source for RpcSource {
-    fn constraint(&self) -> Constraint {
-        Constraint::Produces(CapsSet::one(self.scene.output_pattern()))
-    }
-
-    fn identity(&self) -> String {
-        format!(
-            "RpcSource {} height={:?}",
-            self.scene.identity(),
-            self.height
-        )
-    }
-
-    fn grid(&self) -> GridSpec {
-        self.scene.grid
-    }
-
-    fn extent(&self) -> Option<Bbox> {
-        Some(self.scene.extent)
-    }
-
-    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
-        let (scene, height, req) = (Arc::clone(&self.scene), self.height, *req);
-        Box::pin(async move {
-            crate::engine::offload(move || {
-                let heights = RpcHeights::Constant(height);
-                scene.orthorectified(&req, &heights).map(Chunk::Raster)
-            })
-            .await
-        })
-    }
-}
-
-pub struct RpcOrtho {
-    scene: RpcScene,
-    dem: Dem,
-    dem_crs_name: String,
-}
-
-// gdal's cubic DEM kernel reaches two cells past the cell under a point
-const DEM_PLAN_MARGIN_CELLS: f64 = 3.0;
-
-impl RpcOrtho {
-    pub fn open(
-        file: RpcSceneFile,
-        dem_source: &dyn Source,
-        dem_crs: &iso19111::Crs,
-        options: DemOptions,
-    ) -> Result<RpcOrtho> {
-        let opened = open_scene(&file)?;
-        let dem = Dem::new(
-            DemGrid::of_source(dem_source)?,
-            dem_crs,
-            options,
-            &opened.coefficients,
-        )?;
-        let cells = SourceDemCells::new(dem_source)?;
-        let heights = RpcHeights::Dem {
-            dem: &dem,
-            cells: &cells,
-        };
-        let scene = RpcScene::new(file, opened.image, opened.coefficients, &heights)?;
-        Ok(RpcOrtho {
-            scene,
-            dem,
-            dem_crs_name: dem_crs.name().to_string(),
-        })
-    }
-}
-
-impl Transform for RpcOrtho {
-    fn constraint(&self) -> Constraint {
-        Constraint::Derived {
-            input: CapsSet::any_raster(),
-            passthrough: FieldMask {
-                dtypes: false,
-                bands: false,
-                crs: false,
-                resolution: false,
-                chunk_px: true,
-                value_kinds: false,
-                masked: false,
-            },
-            output: self.scene.output_pattern(),
-        }
-    }
-
-    fn identity(&self) -> String {
-        format!(
-            "RpcOrtho {} dem_crs={:?} dem_interpolation={:?} dem_missing_value={:?} height={:?} height_scale={:?}",
-            self.scene.identity(),
-            self.dem_crs_name,
-            self.dem.options.interpolation,
-            self.dem.options.missing_value,
-            self.dem.options.height,
-            self.dem.options.height_scale
-        )
-    }
-
-    fn output_grid(
-        &self,
-        input: &GridSpec,
-        _input_extent: Option<Bbox>,
-    ) -> Result<(GridSpec, Option<Bbox>)> {
-        let grid = GridSpec {
-            chunk_px: input.chunk_px,
-            ..self.scene.grid
-        };
-        Ok((grid, Some(self.scene.extent)))
-    }
-
-    fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
-        let window = out.bbox;
-        const EDGE_POINTS: usize = 21;
-        let along = |index: usize, low: f64, high: f64| {
-            low + (high - low) * index as f64 / (EDGE_POINTS - 1) as f64
-        };
-        let edge_points = (0..EDGE_POINTS).flat_map(|index| {
-            let x = along(index, window.min_x, window.max_x);
-            let y = along(index, window.min_y, window.max_y);
-            [
-                (x, window.min_y),
-                (x, window.max_y),
-                (window.min_x, y),
-                (window.max_x, y),
-            ]
-        });
-        let longitude_latitudes: Vec<(f64, f64)> = edge_points
-            .filter_map(|(x, y)| self.scene.longitude_latitude(x, y))
-            .collect();
-        let bbox = self
-            .dem
-            .cell_window(&longitude_latitudes, DEM_PLAN_MARGIN_CELLS)
-            .ok_or_else(|| {
-                Error::Projection(format!(
-                    "no point of the window {:?} reaches the DEM CRS",
-                    out.bbox
-                ))
-            })?;
-        Ok(out.with_window(bbox, self.dem.grid.geotransform[1]))
-    }
-
-    fn spread(&self, _dirty: &Bbox, _resolution: f64) -> DirtyArea {
-        DirtyArea::All
-    }
-
-    fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let cells = DemWindow::from_chunk(input.raster()?, &self.dem.grid)?;
-        let heights = RpcHeights::Dem {
-            dem: &self.dem,
-            cells: &cells,
-        };
-        self.scene.orthorectified(out, &heights).map(Chunk::Raster)
+        Ok(Box::new(RpcModel::new(level_coefficients, heights)?))
     }
 }
 
@@ -2187,9 +850,20 @@ mod tests {
     use super::*;
     use crate::caps::Crs;
     use crate::caps::ValueKind;
+    use crate::element::{Source, Transform};
     use crate::elements::RasterSrc;
     use crate::elements::reproject::suggested_warp_output;
-    use crate::window::Bbox;
+    use crate::elements::sensor_heights::{
+        Dem, DemCells, DemGrid, DemInterpolation, DemOptions, DemWindow, SourceDemCells,
+    };
+    use crate::elements::sensor_ortho::{
+        SceneFormat, SensorImagePixels, SensorOrtho, SensorSceneFile, SensorSource,
+    };
+    use crate::resample::Kernel;
+    use crate::window::{Bbox, WindowReq};
+    use futures::executor::block_on;
+    use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
+    use std::ops::Range;
     use terrano_core::{BandedRaster, Raster};
 
     const MD_DG_RPB: &str = include_str!("../../tests/rpc_fixture/md_dg.RPB");
@@ -2216,7 +890,7 @@ mod tests {
     #[test]
     fn the_model_transforms_as_gdal_does_at_a_constant_height() {
         // gdal 3.13.3 Transformer with METHOD=RPC and RPC_HEIGHT=100 on an image beside md_dg.RPB
-        let heights = RpcHeights::Constant(100.0);
+        let heights = SensorHeights::Constant(100.0);
         let model = RpcModel::new(md_dg(), &heights).unwrap();
         let cases = [
             (
@@ -2270,13 +944,6 @@ mod tests {
         50.0 + 4.0 * column as f64 + 2.5 * row as f64 + ((7 * column + 3 * row) % 11) as f64 * 0.5
     }
 
-    #[test]
-    fn compound_dem_crs_without_its_geoid_grid_is_refused() {
-        let crs = Crs::parse_projicio("EPSG:4326+5773").unwrap();
-        let error = transform_from_wgs84(&crs, &md_dg()).err().unwrap();
-        assert!(error.to_string().contains("us_nga_egm96_15.tif"), "{error}");
-    }
-
     fn fixture_dem_source(fixture: &serde_json::Value, name: &str) -> RasterSrc {
         let nodata = number(&fixture["nodata"]);
         let dem_fixture = &fixture["dems"][name];
@@ -2327,7 +994,7 @@ mod tests {
             }
         };
         let grid = DemGrid::of_source(&source).unwrap();
-        let dem = Dem::new(grid, &crs, options, &md_dg()).unwrap();
+        let dem = Dem::new(grid, &crs, options, md_dg().scene_point()).unwrap();
         (dem, source)
     }
 
@@ -2367,7 +1034,7 @@ mod tests {
         for case in fixture["cases"].as_array().unwrap() {
             let (dem, source) = fixture_dem(&fixture, case);
             let cells = SourceDemCells::new(&source).unwrap();
-            let heights = RpcHeights::Dem {
+            let heights = SensorHeights::Dem {
                 dem: &dem,
                 cells: &cells,
             };
@@ -2456,8 +1123,8 @@ mod tests {
                 (dem, window_past_the_dem(&source))
             });
             let heights = match &dem {
-                Some((dem, cells)) => RpcHeights::Dem { dem, cells },
-                None => RpcHeights::Constant(number(&fixture["height"])),
+                Some((dem, cells)) => SensorHeights::Dem { dem, cells },
+                None => SensorHeights::Constant(number(&fixture["height"])),
             };
             let model = RpcModel::new(md_dg(), &heights).unwrap();
             let crs = Crs::parse(case["crs"].as_str().unwrap()).unwrap();
@@ -2465,7 +1132,7 @@ mod tests {
                 projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
                     .unwrap()
             };
-            let pixels = RpcImagePixels {
+            let pixels = SensorImagePixels {
                 model: &model,
                 heights: &heights,
                 wgs84_to_output: &transform(&Crs::wgs84(), &crs),
@@ -2535,7 +1202,7 @@ mod tests {
                 "cubic" => (ValueKind::Continuous, Kernel::Cubic),
                 other => panic!("{other}"),
             };
-            let file = RpcSceneFile {
+            let file = SensorSceneFile {
                 path: scene.clone(),
                 format: SceneFormat::GeoTiff,
                 value_kinds: value_kind.into(),
@@ -2546,13 +1213,15 @@ mod tests {
             };
             let chunk = match warp["dem"].as_str() {
                 None => {
-                    let source = RpcSource::open(file, Some(number(&fixture["height"]))).unwrap();
+                    let source =
+                        SensorSource::open(file, Some(number(&fixture["height"]))).unwrap();
                     block_on(source.read(&out)).unwrap()
                 }
                 Some(_) => {
                     let (dem, dem_source) = fixture_dem(&fixture, warp);
                     let dem_crs = create_coordinate_reference_system(4326).unwrap();
-                    let ortho = RpcOrtho::open(file, &dem_source, &dem_crs, dem.options).unwrap();
+                    let ortho =
+                        SensorOrtho::open(file, &dem_source, &dem_crs, dem.options).unwrap();
                     let pulled = block_on(dem_source.read(&ortho.plan(&out).unwrap())).unwrap();
                     ortho.compute(&out, &pulled).unwrap()
                 }
@@ -2593,56 +1262,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pixel_is_nodata_only_where_every_band_is() {
-        let dtype = Dtype::U16 { nodata: Some(0) };
-        let raster =
-            |values: &[f64]| Raster::from_vec(values.len(), 1, values.to_vec(), 1.0, f64::NAN);
-        let narrowed_samples = |bands: Vec<TypedBand>| -> Vec<Vec<u16>> {
-            narrowed_with_partial_nodata(bands, dtype, 0.0)
-                .unwrap()
-                .iter()
-                .map(|band| match band {
-                    TypedBand::U16 { samples, .. } => samples.values().to_vec(),
-                    other => panic!("{:?}", other.format()),
-                })
-                .collect()
-        };
-
-        let scene = [[f64::NAN, f64::NAN, 8.0], [f64::NAN, 40.0, 9.0]]
-            .map(|values| narrowed_raster(dtype, &raster(&values).unwrap()).unwrap());
-        let resampled = resampled_bands(
-            Resampling::Kernel(Kernel::Bilinear),
-            &with_partial_nodata_as_values(&scene, 0.0).unwrap(),
-            (3, 1),
-            1.0,
-            || (1.0, 1.0),
-            |column, row| Some((if column < 2.0 { column + 0.25 } else { column }, row)),
-        );
-        assert_eq!(
-            narrowed_samples(resampled.unwrap()),
-            [[0, 2, 8], [0, 32, 9]]
-        );
-
-        let one_cell = |value: f64| TypedBand::F64(raster(&[value]).unwrap());
-        assert_eq!(
-            narrowed_samples(vec![one_cell(0.2), one_cell(3.0)]),
-            [[0], [3]]
-        );
-        assert_eq!(
-            narrowed_samples(vec![one_cell(0.2), one_cell(0.3)]),
-            [[1], [1]]
-        );
-        assert_eq!(
-            narrowed_samples(vec![one_cell(-4.0), one_cell(3.0)]),
-            [[0], [3]]
-        );
-        assert_eq!(
-            narrowed_samples(vec![one_cell(-4.0), one_cell(0.3)]),
-            [[1], [1]]
-        );
-    }
-
-    #[test]
     fn a_window_past_the_last_overview_equals_its_part_of_a_larger_one() {
         let directory = tempfile::tempdir().unwrap();
         let scene = directory.path().join("scene.tif");
@@ -2654,7 +1273,7 @@ mod tests {
         )
         .unwrap();
         for continuous_kernel in [Kernel::Bilinear, Kernel::Cubic] {
-            let file = RpcSceneFile {
+            let file = SensorSceneFile {
                 path: scene.clone(),
                 format: SceneFormat::GeoTiff,
                 value_kinds: ValueKind::Continuous.into(),
@@ -2663,7 +1282,7 @@ mod tests {
                 toa_reflectance: false,
                 crs: Crs::wgs84(),
             };
-            let source = RpcSource::open(file, Some(0.0)).unwrap();
+            let source = SensorSource::open(file, Some(0.0)).unwrap();
             // rpc_scene.tif's last overview is at 9
             let resolution = source.grid().base_resolution * 64.0;
             let extent = source.extent().unwrap();
@@ -2730,7 +1349,7 @@ mod tests {
         fs::copy(fixtures.join("rpc_scene.tif"), &scene).unwrap();
         fs::write(&rpb, MD_DG_RPB).unwrap();
         let identity = || {
-            let file = RpcSceneFile {
+            let file = SensorSceneFile {
                 path: scene.clone(),
                 format: SceneFormat::GeoTiff,
                 value_kinds: ValueKind::Continuous.into(),
@@ -2739,7 +1358,7 @@ mod tests {
                 toa_reflectance: false,
                 crs: Crs::wgs84(),
             };
-            RpcSource::open(file, Some(0.0)).unwrap().identity()
+            SensorSource::open(file, Some(0.0)).unwrap().identity()
         };
         let first = identity();
         assert_eq!(identity(), first);

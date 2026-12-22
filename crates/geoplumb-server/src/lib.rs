@@ -48,9 +48,8 @@ use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
-use geoplumb::elements::rpc::{
-    DemInterpolation, DemOptions, RpcOrtho, RpcSceneFile, RpcSource, SceneFormat,
-};
+use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
+use geoplumb::elements::sensor_ortho::{SceneFormat, SensorOrtho, SensorSceneFile, SensorSource};
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Despeckle, Expression,
@@ -73,7 +72,7 @@ use terrano_core::DespeckleFilter;
 
 use config::{
     Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig, LayerConfig,
-    LayerShape, OpConfig, PngEncoding, RpcConfig, RpcResamplingConfig, SourceConfig,
+    LayerShape, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding, SourceConfig,
 };
 use training::{Trained, TrainingChain, TrainingGrid};
 
@@ -922,25 +921,25 @@ fn add_source_node(
     source: &SourceConfig,
     files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs, LayerInfo), String> {
-    if let Some(scene) = source.rpc_scene() {
-        let (path, rpc) = (scene.path, scene.rpc);
-        let file = RpcSceneFile {
+    if let Some(scene) = source.sensor_scene() {
+        let (path, ortho) = (scene.path, scene.ortho);
+        let file = SensorSceneFile {
             path: path.to_path_buf(),
-            format: scene.format,
+            format: scene.format.clone(),
             value_kinds: ValueKind::from(scene.value_kind).into(),
             nodata: scene.nodata,
-            continuous_kernel: match rpc.resampling {
-                Some(RpcResamplingConfig::Bilinear) | None => Kernel::Bilinear,
-                Some(RpcResamplingConfig::Cubic) => Kernel::Cubic,
+            continuous_kernel: match ortho.resampling {
+                Some(OrthoResamplingConfig::Bilinear) | None => Kernel::Bilinear,
+                Some(OrthoResamplingConfig::Cubic) => Kernel::Cubic,
             },
             toa_reflectance: scene.toa_reflectance,
-            crs: match &rpc.crs {
+            crs: match &ortho.crs {
                 Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
                 None => Crs::wgs84(),
             },
         };
         let crs = file.crs.clone();
-        let node = add_rpc_scene(graph, file, rpc, files)
+        let node = add_sensor_scene(graph, file, ortho, files)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let info = LayerInfo {
             name: layer.to_string(),
@@ -948,6 +947,7 @@ fn add_source_node(
                 SceneFormat::GeoTiff => "cog",
                 SceneFormat::Dimap => "dimap",
                 SceneFormat::Til => "til",
+                SceneFormat::Sentinel1(_) => "sentinel1",
             },
             collection: None,
             default_datetime: None,
@@ -960,14 +960,14 @@ fn add_source_node(
     Ok((graph.add_source(source), crs, info))
 }
 
-fn add_rpc_scene(
+fn add_sensor_scene(
     graph: &mut Graph,
-    file: RpcSceneFile,
-    rpc: &RpcConfig,
+    file: SensorSceneFile,
+    ortho: &OrthoConfig,
     files: ChainFiles<'_>,
 ) -> Result<NodeId, String> {
-    let (Some(dem), Some(dem_crs)) = (&rpc.dem, &rpc.dem_crs) else {
-        let source = RpcSource::open(file, rpc.height).map_err(|e| e.to_string())?;
+    let (Some(dem), Some(dem_crs)) = (&ortho.dem, &ortho.dem_crs) else {
+        let source = SensorSource::open(file, ortho.height).map_err(|e| e.to_string())?;
         return Ok(graph.add_source(Box::new(source)));
     };
     let dem_layer = config::dem_layer(files.layer_file, dem)?;
@@ -977,20 +977,20 @@ fn add_rpc_scene(
     let (dem_source, _) = open_source(dem, dem_config)?;
     let dem_source: Arc<dyn Source> = Arc::from(dem_source);
     let options = DemOptions {
-        interpolation: match rpc.dem_interpolation {
+        interpolation: match ortho.dem_interpolation {
             Some(DemInterpolationConfig::Near) => DemInterpolation::Near,
             Some(DemInterpolationConfig::Bilinear) | None => DemInterpolation::Bilinear,
             Some(DemInterpolationConfig::Cubic) => DemInterpolation::Cubic,
         },
-        missing_value: rpc.dem_missing_value,
-        height: rpc.height.unwrap_or(0.0),
-        height_scale: rpc.height_scale.unwrap_or(1.0),
+        missing_value: ortho.dem_missing_value,
+        height: ortho.height.unwrap_or(0.0),
+        height_scale: ortho.height_scale.unwrap_or(1.0),
     };
     let dem_crs = Crs::parse_projicio(dem_crs).map_err(|e| e.to_string())?;
-    let ortho = RpcOrtho::open(file, dem_source.as_ref(), &dem_crs, options)
+    let transform = SensorOrtho::open(file, dem_source.as_ref(), &dem_crs, options)
         .map_err(|e| format!("over the dem layer {dem}: {e}"))?;
     let dem_node = graph.add_shared_source(dem_source);
-    Ok(graph.add_transform(dem_node, Box::new(ortho)))
+    Ok(graph.add_transform(dem_node, Box::new(transform)))
 }
 
 fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, LayerInfo), String> {
@@ -998,8 +998,9 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
     match source {
         SourceConfig::Cog { rpc: Some(_), .. }
         | SourceConfig::Dimap { .. }
-        | SourceConfig::Til { .. } => {
-            unreachable!("add_source_node opens rpc scenes")
+        | SourceConfig::Til { .. }
+        | SourceConfig::Sentinel1 { .. } => {
+            unreachable!("add_source_node opens sensor scenes")
         }
         SourceConfig::Cog {
             path,

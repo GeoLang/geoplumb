@@ -1,0 +1,46 @@
+<calibration>
+<adsHeader>
+<missionId>S1A</missionId>
+<productType>GRD</productType>
+<polarisation>VV</polarisation>
+<mode>IW</mode>
+<swath>IW</swath>
+<startTime>2025-10-25T17:23:40.368618</startTime>
+<stopTime>2025-10-25T17:24:05.365767</stopTime>
+<absoluteOrbitNumber>61585</absoluteOrbitNumber>
+<missionDataTakeId>504107</missionDataTakeId>
+<imageNumber>001</imageNumber>
+</adsHeader>
+<calibrationInformation>
+<absoluteCalibrationConstant>1.000000e+00</absoluteCalibrationConstant>
+</calibrationInformation>
+<calibrationVectorList count="27">
+<calibrationVector>
+<azimuthTime>2025-10-25T17:23:40.368618</azimuthTime>
+<line>0</line>
+<pixel count="7">0 40 80 8840 8880 26240 26269</pixel>
+<sigmaNought count="7">6.621360e+02 6.618640e+02 6.615925e+02 6.130253e+02 6.144838e+02 5.574401e+02 5.573541e+02</sigmaNought>
+<betaNought count="7">4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02</betaNought>
+<gamma count="7">6.135789e+02 6.132369e+02 6.128954e+02 5.488546e+02 5.508829e+02 4.633160e+02 4.631664e+02</gamma>
+<dn count="7">4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02</dn>
+</calibrationVector>
+<calibrationVector>
+<azimuthTime>2025-10-25T17:23:41.368618</azimuthTime>
+<line>667</line>
+<pixel count="7">0 40 80 8840 8880 26240 26269</pixel>
+<sigmaNought count="7">6.621360e+02 6.618640e+02 6.615925e+02 6.130253e+02 6.144838e+02 5.574401e+02 5.573541e+02</sigmaNought>
+<betaNought count="7">4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02</betaNought>
+<gamma count="7">6.135789e+02 6.132369e+02 6.128954e+02 5.488546e+02 5.508829e+02 4.633160e+02 4.631664e+02</gamma>
+<dn count="7">4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02</dn>
+</calibrationVector>
+<calibrationVector>
+<azimuthTime>2025-10-25T17:23:42.368618</azimuthTime>
+<line>1335</line>
+<pixel count="7">0 40 80 8840 8880 26240 26269</pixel>
+<sigmaNought count="7">6.621360e+02 6.618640e+02 6.615925e+02 6.130253e+02 6.144838e+02 5.574401e+02 5.573541e+02</sigmaNought>
+<betaNought count="7">4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02</betaNought>
+<gamma count="7">6.135789e+02 6.132369e+02 6.128954e+02 5.488546e+02 5.508829e+02 4.633160e+02 4.631664e+02</gamma>
+<dn count="7">4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02 4.740000e+02</dn>
+</calibrationVector>
+</calibrationVectorList>
+</calibration>

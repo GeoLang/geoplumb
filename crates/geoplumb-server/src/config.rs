@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
-use geoplumb::elements::rpc::SceneFormat;
+use geoplumb::elements::sensor_ortho::SceneFormat;
+use geoplumb::elements::sentinel1::{Backscatter, Polarisation, Sentinel1Bands};
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
     ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
@@ -164,7 +165,7 @@ pub enum SourceConfig {
         value_kind: ValueKindConfig,
         nodata: Option<f64>,
         poll_seconds: Option<u64>,
-        rpc: Option<RpcConfig>,
+        rpc: Option<OrthoConfig>,
     },
     Dimap {
         path: PathBuf,
@@ -173,7 +174,7 @@ pub enum SourceConfig {
         nodata: Option<f64>,
         #[serde(default)]
         toa_reflectance: bool,
-        rpc: RpcConfig,
+        rpc: OrthoConfig,
     },
     Til {
         path: PathBuf,
@@ -182,7 +183,17 @@ pub enum SourceConfig {
         nodata: Option<f64>,
         #[serde(default)]
         toa_reflectance: bool,
-        rpc: RpcConfig,
+        rpc: OrthoConfig,
+    },
+    Sentinel1 {
+        path: PathBuf,
+        polarisations: Vec<PolarisationConfig>,
+        calibration: BackscatterConfig,
+        #[serde(default = "removes_noise")]
+        remove_noise: bool,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
+        ortho: OrthoConfig,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
     Geojson {
@@ -408,9 +419,51 @@ pub struct RasterFileConfig {
     pub value_kind: ValueKindConfig,
 }
 
+fn removes_noise() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PolarisationConfig {
+    Vv,
+    Vh,
+    Hh,
+    Hv,
+}
+
+impl From<PolarisationConfig> for Polarisation {
+    fn from(polarisation: PolarisationConfig) -> Polarisation {
+        match polarisation {
+            PolarisationConfig::Vv => Polarisation::Vv,
+            PolarisationConfig::Vh => Polarisation::Vh,
+            PolarisationConfig::Hh => Polarisation::Hh,
+            PolarisationConfig::Hv => Polarisation::Hv,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackscatterConfig {
+    Sigma0,
+    Beta0,
+    Gamma0,
+}
+
+impl From<BackscatterConfig> for Backscatter {
+    fn from(backscatter: BackscatterConfig) -> Backscatter {
+        match backscatter {
+            BackscatterConfig::Sigma0 => Backscatter::Sigma0,
+            BackscatterConfig::Beta0 => Backscatter::Beta0,
+            BackscatterConfig::Gamma0 => Backscatter::Gamma0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RpcConfig {
+pub struct OrthoConfig {
     pub crs: Option<String>,
     pub dem: Option<String>,
     pub dem_crs: Option<String>,
@@ -418,12 +471,12 @@ pub struct RpcConfig {
     pub dem_missing_value: Option<f64>,
     pub height: Option<f64>,
     pub height_scale: Option<f64>,
-    pub resampling: Option<RpcResamplingConfig>,
+    pub resampling: Option<OrthoResamplingConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RpcResamplingConfig {
+pub enum OrthoResamplingConfig {
     Bilinear,
     Cubic,
 }
@@ -436,12 +489,12 @@ pub enum DemInterpolationConfig {
     Cubic,
 }
 
-impl RpcConfig {
-    fn check(&self, value_kind: ValueKindConfig) -> Result<(), String> {
+impl OrthoConfig {
+    fn check(&self, table: &str, value_kind: ValueKindConfig) -> Result<(), String> {
         if self.resampling.is_some() && matches!(value_kind, ValueKindConfig::Categorical) {
-            return Err(
-                "rpc sets resampling, and categorical bands are resampled by nearest pixel".into(),
-            );
+            return Err(format!(
+                "{table} sets resampling, and categorical bands are resampled by nearest pixel"
+            ));
         }
         let dem_keys = [
             ("dem_crs", self.dem_crs.is_some()),
@@ -450,13 +503,12 @@ impl RpcConfig {
             ("height_scale", self.height_scale.is_some()),
         ];
         match (&self.dem, &self.dem_crs) {
-            (Some(_), None) => Err(
-                "rpc names a dem and no dem_crs, and dem_crs says which heights the DEM holds, \
+            (Some(_), None) => Err(format!(
+                "{table} names a dem and no dem_crs, and dem_crs says which heights the DEM holds, \
                  such as EPSG:4326+3855 above EGM2008 or EPSG:4979 above the ellipsoid"
-                    .into(),
-            ),
+            )),
             (None, _) => match dem_keys.iter().find(|(_, set)| *set) {
-                Some((key, _)) => Err(format!("rpc sets {key}, which applies only with a dem")),
+                Some((key, _)) => Err(format!("{table} sets {key}, which applies only with a dem")),
                 None => Ok(()),
             },
             (Some(_), Some(_)) => Ok(()),
@@ -1125,10 +1177,10 @@ impl Config {
             }
             let input_sources = layer.inputs.iter().map(|input| &input.source);
             for source in layer.source.iter().chain(input_sources) {
-                if let Some(RpcSceneConfig {
-                    rpc: RpcConfig { dem: Some(dem), .. },
+                if let Some(SensorSceneConfig {
+                    ortho: OrthoConfig { dem: Some(dem), .. },
                     ..
-                }) = source.rpc_scene()
+                }) = source.sensor_scene()
                 {
                     dem_layer(&config.layers, dem).map_err(named)?;
                 }
@@ -1295,7 +1347,25 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
         }
         | SourceConfig::Til {
             rpc, value_kind, ..
-        } => rpc.check(*value_kind)?,
+        } => rpc.check("rpc", *value_kind)?,
+        SourceConfig::Sentinel1 {
+            polarisations,
+            ortho,
+            value_kind,
+            ..
+        } => {
+            let repeated = polarisations
+                .iter()
+                .enumerate()
+                .any(|(index, polarisation)| polarisations[..index].contains(polarisation));
+            if polarisations.is_empty() || repeated {
+                return Err(
+                    "polarisations names each polarisation of the sentinel1 source once, such as [\"VV\", \"VH\"]"
+                        .into(),
+                );
+            }
+            ortho.check("ortho", *value_kind)?
+        }
         SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
             return Err("the las source has no idw or grid op, so the chain hands \
                         points to a png encoder that wants pixels"
@@ -1551,20 +1621,22 @@ pub(crate) fn dem_layer<'a>(
     let dem = layer_file
         .iter()
         .find(|layer| layer.name == name)
-        .ok_or_else(|| format!("rpc names the dem layer {name}, which the file does not hold"))?;
-    // RpcOrtho reads the DEM source at startup for its grid, and those cells must be the ones it pulls
+        .ok_or_else(|| {
+            format!("a source names the dem layer {name}, which the file does not hold")
+        })?;
+    // SensorOrtho reads the DEM source at startup for its grid, and those cells must be the ones it pulls
     let plain_source = matches!(dem.shape()?, LayerShape::Single(_)) && dem.ops.is_empty();
     if !plain_source {
         return Err(format!(
-            "the dem layer {name} must be one source with no op, as the rpc grid reads that source"
+            "the dem layer {name} must be one source with no op, as the grid of the layer over it reads that source"
         ));
     }
     if dem
         .source
         .as_ref()
-        .is_some_and(|source| source.rpc_scene().is_some())
+        .is_some_and(|source| source.sensor_scene().is_some())
     {
-        return Err(format!("the dem layer {name} is an rpc scene itself"));
+        return Err(format!("the dem layer {name} is a satellite image itself"));
     }
     Ok(dem)
 }
@@ -1774,17 +1846,17 @@ impl FaninConfig {
     }
 }
 
-pub struct RpcSceneConfig<'a> {
+pub struct SensorSceneConfig<'a> {
     pub path: &'a Path,
     pub format: SceneFormat,
     pub value_kind: ValueKindConfig,
     pub nodata: Option<f64>,
     pub toa_reflectance: bool,
-    pub rpc: &'a RpcConfig,
+    pub ortho: &'a OrthoConfig,
 }
 
 impl SourceConfig {
-    pub fn rpc_scene(&self) -> Option<RpcSceneConfig<'_>> {
+    pub fn sensor_scene(&self) -> Option<SensorSceneConfig<'_>> {
         match self {
             SourceConfig::Cog {
                 path: Some(path),
@@ -1792,13 +1864,13 @@ impl SourceConfig {
                 nodata,
                 rpc: Some(rpc),
                 ..
-            } => Some(RpcSceneConfig {
+            } => Some(SensorSceneConfig {
                 path,
                 format: SceneFormat::GeoTiff,
                 value_kind: *value_kind,
                 nodata: *nodata,
                 toa_reflectance: false,
-                rpc,
+                ortho: rpc,
             }),
             SourceConfig::Dimap {
                 path,
@@ -1806,13 +1878,13 @@ impl SourceConfig {
                 nodata,
                 toa_reflectance,
                 rpc,
-            } => Some(RpcSceneConfig {
+            } => Some(SensorSceneConfig {
                 path,
                 format: SceneFormat::Dimap,
                 value_kind: *value_kind,
                 nodata: *nodata,
                 toa_reflectance: *toa_reflectance,
-                rpc,
+                ortho: rpc,
             }),
             SourceConfig::Til {
                 path,
@@ -1820,13 +1892,32 @@ impl SourceConfig {
                 nodata,
                 toa_reflectance,
                 rpc,
-            } => Some(RpcSceneConfig {
+            } => Some(SensorSceneConfig {
                 path,
                 format: SceneFormat::Til,
                 value_kind: *value_kind,
                 nodata: *nodata,
                 toa_reflectance: *toa_reflectance,
-                rpc,
+                ortho: rpc,
+            }),
+            SourceConfig::Sentinel1 {
+                path,
+                polarisations,
+                calibration,
+                remove_noise,
+                value_kind,
+                ortho,
+            } => Some(SensorSceneConfig {
+                path,
+                format: SceneFormat::Sentinel1(Sentinel1Bands {
+                    polarisations: polarisations.iter().map(|&p| p.into()).collect(),
+                    backscatter: (*calibration).into(),
+                    remove_noise: *remove_noise,
+                }),
+                value_kind: *value_kind,
+                nodata: None,
+                toa_reflectance: false,
+                ortho,
             }),
             _ => None,
         }
@@ -1838,6 +1929,7 @@ impl SourceConfig {
             SourceConfig::Cog { .. }
             | SourceConfig::Dimap { .. }
             | SourceConfig::Til { .. }
+            | SourceConfig::Sentinel1 { .. }
             | SourceConfig::Geojson { .. }
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Geoparquet { .. }

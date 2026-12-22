@@ -214,4 +214,10 @@ if [ ! -s "${grib_files[5]}" ]; then
 fi
 echo "f3addaf7ee442662a1c23b57c6e33bfe0b1134d302926353258ec01524254dcc  ${grib_files[5]}" | sha256sum -c --quiet \
   || { echo "${grib_files[5]} is not the file the parity results were measured on"; exit 1; }
+# sentinel-1 grd from microsoft planetary computer, whose tokens need no account
+python3 -I "$(dirname "$0")/sentinel1_scene.py" S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B \
+  "$sentinel1_grd" 7800 11400 16000 20300
+echo "62325ee40fe3212d7eb0112e6236bc742e9ba4fc26d932784243c00322519a2e  $sentinel1_grd/measurement/iw-vv.tiff
+ac43872ed06eac11204f6b086770790523748f26936a72b3ac1901074222d16f  $sentinel1_grd/measurement/iw-vh.tiff" | sha256sum -c --quiet \
+  || { echo "$sentinel1_grd is not the product the parity results were measured on"; exit 1; }
 echo "inputs in $GEOPLUMB_PROOF_DATA"

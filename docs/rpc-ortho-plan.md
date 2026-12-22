@@ -45,7 +45,7 @@ heights are above EGM2008, so GDAL puts it up to about 50 m off.
 
 ## Graph
 
-`RpcOrtho` is a transform in `elements/rpc.rs`, next to `reproject.rs`.
+`SensorOrtho` is a transform in `elements/sensor_ortho.rs`, next to `reproject.rs`.
 Its input is the DEM layer in the DEM's CRS, and its output is a raster
 in `crs`. It holds the scene's `CogReader` and reads scene tiles inside
 `compute`, which runs under `spawn_blocking`. A constant `height` with
@@ -54,7 +54,7 @@ no `dem` builds a source over the same model instead.
 - `output_grid` ignores the DEM grid. The grid and extent come from
   `suggested_warp_output` with the RPC model as the transform, from the
   scene's edges run through the iterative inverse. The inverse needs DEM
-  heights before any pull, so `RpcOrtho::open` computes the grid,
+  heights before any pull, so `SensorOrtho::open` computes the grid,
   reading DEM cells straight from the DEM layer's source through
   `SourceDemCells`.
 - `plan` asks for the output window's footprint in the DEM CRS, at the

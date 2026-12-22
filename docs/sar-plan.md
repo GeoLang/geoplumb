@@ -195,7 +195,7 @@ With `A` the chosen calibration table and `η` the noise, from
   `azimuthTime`, because line numbers before IPF 3.71 are off. The azimuth
   noise is interpolated inside its block of lines and samples, and range
   vectors are not interpolated across a subswath edge.
-- Products before IPF 2.90 have one `noiseVectorList` and no azimuth part.
+- Stripmap products have no azimuth part, which is a factor of 1.
 - A pixel with `η = 0` is nodata: ESA uses 0 for a missing noise value.
 - A product with `thermalNoiseCorrectionPerformed` true is not corrected
   again. `remove_noise = false` turns the step off.
@@ -224,8 +224,9 @@ For a ground point `P` in earth-centered coordinates and a satellite at
    `pixel = ground range / spacing`.
 
 Annotated coordinates are at pixel centers. The model adds 0.5 for
-geoplumb's corner convention. `S(t)` is a Hermite cubic through four state
-vectors, which are 10 s apart in the annotation.
+geoplumb's corner convention. `S(t)` is the Hermite polynomial of degree 7
+through the positions and velocities of four state vectors, which are 10 s
+apart in the annotation. A cubic through four positions is 2 mm off.
 
 Two checks on the example with a throwaway script:
 
@@ -239,7 +240,8 @@ Two checks on the example with a throwaway script:
   positions.
 
 The inverse, from pixel, line and height to the ground, starts at the
-nearest grid point and iterates. `suggested_warp_output` needs it for the
+nearest grid point and iterates. Over a DEM it brackets the height, because
+steps from one height to the next do not settle on slopes that face the radar. `suggested_warp_output` needs it for the
 layer's grid.
 
 Heights must be above the ellipsoid. A height error moves a pixel by
@@ -253,55 +255,60 @@ atmospheric delay. Both are under one 10 m pixel and stay uncorrected.
 
 ### Where it fits
 
-`RpcScene`, `RpcSource` and `RpcOrtho` in `elements/rpc.rs` already do the
-rest: DEM planning, heights, the suggested grid, the overview table,
-resampling. They depend on the RPC model in four places: `level_models`,
-`RpcImagePixels`, `Dem::new` (it takes the RPC offsets as a test point)
-and `open_scene`.
-
-- A `SensorModel` trait with ground to pixel for a row of points and pixel
-  to ground takes the place of `RpcModel` there. The types become
-  `SensorScene`, `SensorSource` and `SensorOrtho` in
-  `elements/sensor_ortho.rs`. `rpc.rs` keeps the RPC model and its files.
-- `reflectance_scales` becomes the scene's radiometry: none, a scale per
-  band, or tables evaluated at the window's lines and pixels.
-- `SceneImage::mosaic` already places one file per band, which is how the
-  polarisations become bands.
+- A `SensorModel` trait has ground to pixel for a row of points and pixel
+  to ground. `SensorScene`, `SensorSource` and `SensorOrtho` in
+  `elements/sensor_ortho.rs` have the suggested grid, the overview table and
+  the resampling, and `elements/sensor_heights.rs` the DEM. `rpc.rs` keeps
+  the RPC model and its files.
+- The scene's radiometry is none, a scale per band, or tables evaluated at
+  the window's lines and pixels.
+- `SceneImage::one_file_per_band` makes the polarisations bands. `mosaic`
+  drops the archive's overviews, whose sizes are rounded down.
 - `elements/sentinel1.rs` has the product reader on `xml.rs`,
-  `elements/range_doppler.rs` the model. `SourceConfig` gains `Sentinel1`
-  and `rpc_scene()` in `config.rs` returns it, so `add_source_node` builds
-  it like the others.
-- The solver and engine do not change.
+  `elements/range_doppler.rs` the model. `sensor_scene()` in `config.rs`
+  returns a `sentinel1` source like the others, and `add_source_node`
+  builds it.
+- The solver and engine have no part in it.
 
-One cost changes with scene size. `RpcOrtho::plan` requests the DEM at its
-base resolution whatever the output resolution. That is right for a 20 km
-optical scene. A whole Sentinel-1 slice is about 47 million GLO-30 cells
-for one zoomed out tile. For this source `plan` requests the DEM near the
-output resolution.
+`plan` requests the DEM at its base resolution for an `rpc` scene of 20 km.
+A whole Sentinel-1 slice is about 47 million GLO-30 cells for one zoomed
+out tile, so for this source it requests the DEM near the output
+resolution. `VrtSrc` decodes the base cells for that, whatever the
+resolution: a 640 m tile over the slice waits for the whole DEM.
+
+Measured on 4 cores of an aarch64 machine shared with other builds: a tile
+of 256 by 256 pixels takes 38 ms of one core, 5 ms of it for step 1, plus 15
+ms to read the DEM. Opening the layer over 15 GLO-30 tiles takes 3 to 5 s,
+the DEM along the image's edges.
 
 ### Parts
 
-- [ ] `SensorModel` and the renames, with every `rpc` test and proof
-      unchanged.
-- [ ] Product reader, with the archive's file names (`iw-vv.xml`) as well
+- [x] `SensorModel` and the renames, with every `rpc` test unchanged.
+- [ ] The `rpc` proofs again, on a machine with GDAL 3.12 or later.
+- [x] Product reader, with the archive's file names (`iw-vv.xml`) as well
       as ESA's.
-- [ ] Calibration and noise.
-- [ ] Range-Doppler model, forward and inverse.
-- [ ] `sentinel1` in the layer file, `geoplumb info <dir>.SAFE`.
-- [ ] A bench of one tile, since the cost of step 1 per pixel is unknown.
+- [x] Calibration and noise.
+- [x] Range-Doppler model, forward and inverse.
+- [x] `sentinel1` in the layer file, `geoplumb info <dir>.SAFE`.
+- [x] A bench of one tile, `examples/sentinel1_tile_bench.rs`.
+- [x] `proofs/sentinel1.sh` against sarsen, and the reflectors.
+- [ ] The proof against OTB 10.0.0, whose binaries are x86_64 only, and
+      the second opinion of SNAP 14.
 
 ### Tests
 
 - Geolocation grid: `R` within 1 mm and `t` within 5 µs of the annotation,
   a cut of which is the fixture. Expected values are ESA's.
-- Pixel positions at points between two records: expected values from
-  OTB's sensor model, saved as JSON with the command that made them.
+- Pixel positions at 60 points: expected values from sarsen 0.9.6, saved as
+  JSON beside the script that made them. Within 0.001 pixel.
 - Forward then inverse returns the start within 0.001 pixel.
 - Tables: values at annotated nodes equal the XML, and between nodes a
   hand-computed bilinear value. A subswath edge and `η = 0` each have one.
 - The archive's `schema-product-vv` asset points to the RFI file, not the
   annotation (checked). A product given that file fails naming it.
-- `proofs/sentinel1.sh` against OTB 10.0.0: `SARCalibration` with
+- `proofs/sentinel1.sh` against sarsen and xarray-sentinel, which are python
+  and run on aarch64, with the thresholds of the OTB comparison below.
+- Against OTB 10.0.0: `SARCalibration` with
   `-removenoise 1` and each `-lut`, then `OrthoRectification` with `nn` on
   the same grid and a DEM already shifted to the ellipsoid, against a
   `categorical` layer. Thresholds: at least 99% of the pixels the same
@@ -309,13 +316,13 @@ output resolution.
   other 1% must be within 0.01 pixel of a rounding boundary.
 - The same scene through SNAP 14's `Calibration` and `Terrain-Correction`
   as a second opinion: shift by cross-correlation under 0.1 pixel.
-- Absolute position, by hand once: the 40 surveyed reflectors of the Surat
-  Basin in the geocoding guide, against its table 12.
+- Absolute position, by hand once: JPL's surveyed reflectors at Rosamond,
+  against the guide's table 12. The coordinates of the Surat Basin ones were
+  not found without an account. The result is in `gdal-parity.md`.
 
-The proof scene is one IW GRDH over the GLO-30 tile N46E007 that
-`fetch.sh` downloads, older than a month so its precise orbit exists. A
-polarisation is 1.2 GB. Neither OTB nor SNAP was found on the machine this
-plan was written on.
+The proof scene is one IW GRDH over the GLO-30 tile N46E007, older than a
+month so its precise orbit exists. `fetch.sh` downloads the tiles of one
+window, 100 MB, into files of the full size.
 
 ## 4. Terrain flattening
 

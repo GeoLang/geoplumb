@@ -7,7 +7,7 @@ use geoplumb::elements::GeoparquetSrc;
 #[cfg(feature = "jp2")]
 use geoplumb::elements::Jp2Dataset;
 use geoplumb::elements::filegdb::GeometryDefinition;
-use geoplumb::elements::rpc::SceneFormat;
+use geoplumb::elements::sensor_ortho::SceneFormat;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
@@ -21,7 +21,7 @@ use geoplumb::elements::{
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
 
-use crate::cli::{cog_info, scene_info};
+use crate::cli::{cog_info, scene_info, sentinel1_info};
 use crate::output::postgis_connection;
 
 fn summary_text<'a>(
@@ -623,6 +623,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         #[cfg(not(feature = "jp2"))]
         (Some("jp2" | "j2k"), None) => Err(crate::config::JP2_NOT_BUILT.to_string()),
         (Some("tif" | "tiff"), None) => cog_info(path),
+        (Some("safe"), None) => sentinel1_info(path),
         (Some("til"), None) => scene_info(path, SceneFormat::Til),
         (Some("xml"), None) => scene_info(path, SceneFormat::Dimap),
         _ => match RasterFileFormat::detect(path).map_err(|e| e.to_string())? {

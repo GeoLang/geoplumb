@@ -4451,3 +4451,83 @@ source = { kind = "cog", path = "/data/dem.tif" }
     let message = Config::parse(text).unwrap_err();
     assert!(message.contains("layer's own ops"), "{message}");
 }
+
+// the sentinel1 fixture's annotation over an image of its first 64 by 48 pixels, each of amplitude 1000
+fn write_sentinel1_product(directory: &Path) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/sentinel1_fixture");
+    for name in [
+        "manifest.safe",
+        "annotation/iw-vv.xml",
+        "annotation/calibration/calibration-iw-vv.xml",
+        "annotation/calibration/noise-iw-vv.xml",
+    ] {
+        let text = std::fs::read_to_string(fixture.join(name))
+            .unwrap()
+            .replace(">26270<", ">64<")
+            .replace(">16682<", ">48<");
+        let path = directory.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let amplitudes = Raster::from_vec(64, 48, vec![1000.0; 64 * 48], 1.0, f64::NAN).unwrap();
+    let mut image = std::io::Cursor::new(Vec::new());
+    write_cog(&amplitudes, &cog_params(), &mut image).unwrap();
+    std::fs::create_dir(directory.join("measurement")).unwrap();
+    std::fs::write(directory.join("measurement/iw-vv.tiff"), image.into_inner()).unwrap();
+}
+
+#[tokio::test]
+async fn a_sentinel1_layer_serves_the_backscatter_of_its_product() {
+    let dir = tempfile::tempdir().unwrap();
+    let product = dir.path().join("S1A_IW_GRDH.SAFE");
+    write_sentinel1_product(&product);
+    let layer = |gray: &str, options: &str| {
+        format!(
+            r#"
+[[layer]]
+name = "sigma0"
+gray = {gray}
+source = {{ kind = "sentinel1", path = "{}", {options} }}
+"#,
+            product.display().to_string().replace('\\', "/")
+        )
+    };
+    let options = r#"polarisations = ["VV"], calibration = "sigma0", ortho = { height = 700 }"#;
+    // the image's first pixel is at 5.7925 east and 45.4189 north, its lines go north, and its sigma0 is about 2.27
+    let (x, y) = tile_of(18, 5.7957, 45.4217);
+    for (gray, bright) in [
+        ("{ min = 0, max = 2.2 }", true),
+        ("{ min = 2.4, max = 4 }", false),
+    ] {
+        let app = app(&layer(gray, options));
+        let (status, tile) = get(&app, &format!("/tiles/sigma0/18/{x}/{y}.png")).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&tile));
+        let pixels = png_pixels(&tile);
+        let expected = if bright { 255 } else { 0 };
+        assert!(
+            pixels.iter().all(|&pixel| pixel == (expected, 255)),
+            "{:?}",
+            &pixels[..4]
+        );
+    }
+
+    let info = geoplumb_server::info::file_info(&product, None).unwrap();
+    for line in [
+        "mode: IW",
+        "processor: IPF 004.00",
+        "polarisations: VV",
+        "size: 64 x 48",
+    ] {
+        assert!(info.lines().any(|found| found == line), "{line} in {info}");
+    }
+
+    for (from, to, expected) in [
+        (r#"["VV"]"#, r#"["VV", "VV"]"#, "each polarisation"),
+        (r#"["VV"]"#, "[]", "each polarisation"),
+        ("height = 700", r#"dem = "dem""#, "ortho names a dem"),
+    ] {
+        let text = layer("{ min = 0, max = 1 }", &options.replace(from, to));
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains(expected), "{to}: {error}");
+    }
+}

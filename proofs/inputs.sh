@@ -2,6 +2,8 @@
 dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif
 # glo-30 cells are 1 arcsecond of latitude by 2 of longitude between 60 and 70 degrees north
 northern_dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N60_00_E007_00_DEM.tif
+# tiles of a sentinel-1 iw grdh product under lines 7800 to 11400 and pixels 16000 to 20300, the rest of each file empty
+sentinel1_grd=$GEOPLUMB_PROOF_DATA/S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B_A629.SAFE
 worldcover=$GEOPLUMB_PROOF_DATA/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif
 countries=$GEOPLUMB_PROOF_DATA/ne_110m_admin_0_countries.geojson
 provinces=$GEOPLUMB_PROOF_DATA/ne_10m_admin_1_states_provinces.geojson
