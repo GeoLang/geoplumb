@@ -1356,7 +1356,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blusc",
  "bytes",
  "bzip2-rs",
