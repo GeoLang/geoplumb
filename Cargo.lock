@@ -3213,7 +3213,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "primejpeg"
 version = "0.1.5"
-source = "git+https://github.com/GeoLang/PrimeJPEG.git?branch=main#4521da267b5d9a6d8ffb1bdddb766360503543a1"
+source = "git+https://github.com/GeoLang/PrimeJPEG.git?branch=geolang#c7bca40bd3ad978e0fc10104487b60c758a01a1d"
 dependencies = [
  "libc",
  "memmap2 0.9.12",

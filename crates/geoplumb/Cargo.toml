@@ -51,7 +51,7 @@ grib = { version = "0.21", default-features = false, features = ["png-unpack-wit
 netcdf-reader = { version = "=0.13.0", default-features = false, features = ["netcdf4"] }
 hdf5-reader = { version = "=0.13.0", default-features = false }
 bzip2-rs = "0.1.2"
-primejpeg = { git = "https://github.com/GeoLang/PrimeJPEG.git", branch = "main" }
+primejpeg = { git = "https://github.com/GeoLang/PrimeJPEG.git", branch = "geolang" }
 memmap2 = "0.9"
 inventory = "0.3"
 base64 = "0.23"
