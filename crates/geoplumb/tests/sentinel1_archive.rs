@@ -7,11 +7,11 @@ use axum::http::StatusCode;
 use futures::executor::block_on;
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
-use geoplumb::elements::Mosaic;
 use geoplumb::elements::sensor_ortho::{SceneProduct, SensorSceneOptions, SensorSource};
 use geoplumb::elements::sentinel1::{
     Backscatter, Polarisation, ProductLocation, Sentinel1Bands, Sentinel1Scene,
 };
+use geoplumb::elements::{Mosaic, SasTokenService};
 use geoplumb::resample::Kernel;
 use geoplumb::window::WindowReq;
 use geoplumb::{Bbox, Crs, Engine, Graph};
@@ -182,7 +182,7 @@ async fn a_small_window_of_a_product_behind_a_url_requests_the_image_tiles_under
         let found = tokio::task::spawn_blocking(move || {
             let location = ProductLocation::Url {
                 url,
-                sas_token_url: None,
+                sas_token: None,
             };
             middle_cells(&open(location, None).unwrap())
         })
@@ -210,7 +210,7 @@ async fn a_403_for_one_archives_file_names_does_not_stop_the_search_for_the_othe
         tokio::task::spawn_blocking(move || {
             let location = ProductLocation::Url {
                 url,
-                sas_token_url: None,
+                sas_token: None,
             };
             open(location, None).map(|_| ()).map_err(|e| e.to_string())
         })
@@ -235,7 +235,7 @@ async fn an_image_replaced_after_its_product_was_opened_fails_the_read() {
     let read = tokio::task::spawn_blocking(move || {
         let location = ProductLocation::Url {
             url,
-            sas_token_url: None,
+            sas_token: None,
         };
         let source = open(location, None).unwrap();
         *hosted.etag.lock().unwrap() = "\"second\"";
@@ -249,7 +249,7 @@ async fn an_image_replaced_after_its_product_was_opened_fails_the_read() {
 fn a_product_url_with_a_query_is_refused() {
     let location = ProductLocation::Url {
         url: "http://127.0.0.1/S1A.SAFE?sig=secret".to_string(),
-        sas_token_url: None,
+        sas_token: None,
     };
     let error = open(location, None).err().unwrap().to_string();
     assert!(error.contains("takes no query"), "{error}");
@@ -295,7 +295,10 @@ async fn a_stac_item_opens_the_product_of_its_manifest_with_one_token() {
     let open_item = |name: &str, token_path: Option<&str>| {
         let location = ProductLocation::StacItem {
             url: format!("{items_url}/{name}"),
-            sas_token_url: token_path.map(|path| format!("{base}{path}")),
+            sas_token: token_path.map(|path| SasTokenService {
+                url: format!("{base}{path}"),
+                storage_host: base.trim_start_matches("http://").to_string(),
+            }),
         };
         tokio::task::spawn_blocking(move || {
             open(location, None)

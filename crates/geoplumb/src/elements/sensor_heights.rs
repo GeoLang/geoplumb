@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +14,8 @@ use projicio_core::operation_factory::{
 
 use crate::chunk::RasterChunk;
 use crate::element::Source;
+use crate::elements::antimeridian::split_at_antimeridian;
+use crate::elements::proj_grids::proj_grid_versions;
 use crate::elements::reproject::converted;
 use crate::elements::rpc::{apply_geotransform, inverted_geotransform};
 use crate::error::{Error, Result};
@@ -184,6 +186,26 @@ impl DemCells for DemWindow {
     }
 }
 
+impl DemCells for Vec<DemWindow> {
+    fn cell(&self, column: usize, row: usize) -> Result<f64> {
+        let holding = self
+            .iter()
+            .find(|window| window.columns.contains(&column) && window.rows.contains(&row));
+        match holding {
+            Some(window) => window.cell(column, row),
+            None => {
+                let windows: Vec<_> = self
+                    .iter()
+                    .map(|window| (&window.columns, &window.rows))
+                    .collect();
+                Err(Error::Source(format!(
+                    "the DEM windows of columns and rows {windows:?} have no cell at column {column}, row {row}"
+                )))
+            }
+        }
+    }
+}
+
 pub struct SourceDemCells<'a> {
     source: &'a dyn Source,
     grid: DemGrid,
@@ -260,6 +282,19 @@ impl BilinearCells {
     }
 }
 
+fn wgs84_of_heights(dem_crs: &iso19111::Crs) -> &'static str {
+    // gdal's GDALRPCOpenDEM starts from EPSG:4979 when the DEM CRS has a vertical part, so heights go through it too
+    match dem_crs {
+        iso19111::Crs::Compound(_) => "EPSG:4979",
+        _ => "EPSG:4326",
+    }
+}
+
+pub(crate) fn dem_proj_grids(dem_crs: &iso19111::Crs) -> Result<BTreeSet<String>> {
+    proj_grid_versions(wgs84_of_heights(dem_crs), &dem_crs.to_projjson())
+        .map_err(|e| Error::Projection(e.to_string()))
+}
+
 fn transform_from_wgs84(
     dem_crs: &iso19111::Crs,
     scene_point: (f64, f64),
@@ -274,8 +309,6 @@ fn transform_from_wgs84(
         )));
     }
     let compound = matches!(dem_crs, iso19111::Crs::Compound(_));
-    // gdal's GDALRPCOpenDEM starts from EPSG:4979 when the DEM CRS has a vertical part, so heights go through it too
-    let wgs84 = if compound { "EPSG:4979" } else { "EPSG:4326" };
     let projection_error = |e: projicio_core::Error| Error::Projection(e.to_string());
     if compound {
         let wgs84_3d = create_coordinate_reference_system(4979).map_err(projection_error)?;
@@ -315,7 +348,8 @@ fn transform_from_wgs84(
         }
     }
     let transform =
-        projicio_core::Transform::new(wgs84, &dem_crs.to_projjson()).map_err(projection_error)?;
+        projicio_core::Transform::new(wgs84_of_heights(dem_crs), &dem_crs.to_projjson())
+            .map_err(projection_error)?;
     if compound {
         return Ok(Some(transform));
     }
@@ -439,11 +473,23 @@ impl Dem {
         }
     }
 
-    pub(crate) fn cell_window(
+    pub(crate) fn cell_windows(
         &self,
-        longitude_latitudes: &[(f64, f64)],
+        longitude_latitudes: Vec<(f64, f64)>,
         margin_cells: f64,
-    ) -> Option<Bbox> {
+    ) -> Vec<Bbox> {
+        let windows: Vec<Bbox> = split_at_antimeridian(longitude_latitudes)
+            .iter()
+            .filter_map(|side| self.cell_window(side, margin_cells))
+            .collect();
+        match windows[..] {
+            // utm coordinates have no jump at 180 degrees
+            [west, east] if west.intersects(&east) => vec![west.union(&east)],
+            _ => windows,
+        }
+    }
+
+    fn cell_window(&self, longitude_latitudes: &[(f64, f64)], margin_cells: f64) -> Option<Bbox> {
         let mut covered: Option<Bbox> = None;
         for &(longitude, latitude) in longitude_latitudes {
             let Some((x, y)) = self.dem_point(longitude, latitude) else {
@@ -684,6 +730,32 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("us_nga_egm96_15.tif"), "{error}");
+    }
+
+    #[test]
+    fn a_utm_dem_is_read_across_180_degrees_in_one_window() {
+        let dem = Dem::new(
+            DemGrid {
+                geotransform: [700_000.0, 30.0, 0.0, 5_300_000.0, 0.0, -30.0],
+                columns: 4000,
+                rows: 4000,
+            },
+            &Crs::parse_projicio("EPSG:32660").unwrap(),
+            DemOptions {
+                interpolation: DemInterpolation::Bilinear,
+                missing_value: None,
+                height: 0.0,
+                height_scale: 1.0,
+            },
+            (180.0, 47.0),
+        )
+        .unwrap();
+        let points = vec![(179.99, 47.0), (-179.99, 47.0), (-179.99, 47.01)];
+        let windows = dem.cell_windows(points, 3.0);
+        assert_eq!(windows.len(), 1, "{windows:?}");
+        // 0.02 degrees of longitude are 1.52 km at 47 degrees north
+        let width = windows[0].width();
+        assert!((1_520.0..1_800.0).contains(&width), "{width}");
     }
 
     #[test]

@@ -28,9 +28,10 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
+use crate::elements::antimeridian::split_at_antimeridian;
 use crate::elements::cog::{CogGrid, CogRead, band_count, cog_dtype, pixel_grid, read_chunk};
 use crate::elements::mask::mask_by_quality;
-use crate::elements::remote::{RemoteRange, SasToken};
+use crate::elements::remote::{RemoteRange, SasToken, SasTokenService};
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
 use crate::engine::align_outward;
 use crate::error::{Error, Result};
@@ -309,7 +310,7 @@ pub struct StacSearch {
     pub value_kinds: BTreeMap<String, ValueKind>,
     pub item_mask: Option<ItemMask>,
     pub polled: bool,
-    pub sas_token_url: Option<String>,
+    pub sas_token: Option<SasTokenService>,
 }
 
 impl StacSearch {
@@ -325,7 +326,7 @@ impl StacSearch {
             value_kinds: BTreeMap::new(),
             item_mask: None,
             polled: false,
-            sas_token_url: None,
+            sas_token: None,
         }
     }
 
@@ -385,13 +386,19 @@ struct Item {
     hrefs: Vec<String>,
     datetime: String,
     /// footprint in the anchor crs, for skipping items a pull misses
-    bbox: Bbox,
+    bboxes: Vec<Bbox>,
     /// set only when the item's own crs is not the anchor's, in which case
     /// a read warps it onto the anchor grid
     reprojection: Option<Reprojection>,
     /// one reader per asset, opened on first read and shared by every
     /// concurrent read of the item after
     readers: Vec<OnceLock<CogReader<RemoteRange>>>,
+}
+
+impl Item {
+    fn intersects(&self, window: &Bbox) -> bool {
+        self.bboxes.iter().any(|bbox| bbox.intersects(window))
+    }
 }
 
 /// what reading an item off the anchor crs needs: its own crs, and the
@@ -669,17 +676,24 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
     else {
         return Ok(None);
     };
-    let datetime = f["properties"]["datetime"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    // stac allows a null datetime on an item with a start_datetime and an end_datetime
+    let Some(datetime) = ["datetime", "end_datetime", "start_datetime"]
+        .iter()
+        .find_map(|name| f["properties"][name].as_str())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
     let bbox: Vec<f64> = f["bbox"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_f64()).collect())
         .unwrap_or_default();
-    if bbox.len() < 4 {
-        return Ok(None);
-    }
+    let bbox = match bbox[..] {
+        [west, south, east, north] => [west, south, east, north],
+        // geojson bboxes with heights have the lowest height third and the highest last
+        [west, south, _, east, north, _] => [west, south, east, north],
+        _ => return Ok(None),
+    };
     let Some(crs) = item_crs(f, assets)? else {
         return Ok(None);
     };
@@ -697,7 +711,7 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
     Ok(Some(Found {
         hrefs,
         datetime,
-        bbox: [bbox[0], bbox[1], bbox[2], bbox[3]],
+        bbox,
         crs,
         bands,
     }))
@@ -750,10 +764,7 @@ impl StacSrc {
             )
         };
 
-        let sas_token = search
-            .sas_token_url
-            .as_deref()
-            .map(|token_url| Arc::new(SasToken::new(token_url)));
+        let sas_token = search.sas_token.clone().map(SasToken::new).map(Arc::new);
         // the anchor cogs open before the filter runs, their band counts
         // are what the other items are held to
         let readers = search
@@ -866,7 +877,11 @@ impl StacSrc {
                 "a fresh anchor item has no readers yet"
             );
         }
-        let extent = inner.native_bbox(&inner.search.bbox)?;
+        let extent = inner
+            .native_bboxes(&inner.search.bbox)?
+            .into_iter()
+            .reduce(|a, b| a.union(&b))
+            .expect("a bbox has at least one part");
         Ok(StacSrc {
             inner: Arc::new(inner),
             origin_x: finest.origin_x,
@@ -926,29 +941,44 @@ impl Inner {
         }
     }
 
-    fn lonlat_bbox(&self, b: &Bbox) -> Result<[f64; 4]> {
+    fn native_bboxes(&self, bbox: &[f64; 4]) -> Result<Vec<Bbox>> {
+        let [west, south, east, north] = *bbox;
+        // geojson bboxes across 180 degrees have a west greater than their east
+        match west > east {
+            true => Ok(vec![
+                self.native_bbox(&[west, south, 180.0, north])?,
+                self.native_bbox(&[-180.0, south, east, north])?,
+            ]),
+            false => Ok(vec![self.native_bbox(bbox)?]),
+        }
+    }
+
+    fn lonlat_bboxes(&self, b: &Bbox) -> Result<Vec<[f64; 4]>> {
         match &self.to_lonlat {
-            None => Ok([b.min_x, b.min_y, b.max_x, b.max_y]),
+            None => Ok(vec![[b.min_x, b.min_y, b.max_x, b.max_y]]),
             Some(t) => {
                 let edges = densified_edges(b.min_x, b.min_y, b.max_x, b.max_y);
                 let converted = t
                     .convert_batch(&edges)
                     .map_err(|e| Error::Source(e.to_string()))?;
-                let mut out = [
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                ];
-                for Coord3d { x: lon, y: lat, .. } in converted {
-                    out = [
-                        out[0].min(lon),
-                        out[1].min(lat),
-                        out[2].max(lon),
-                        out[3].max(lat),
-                    ];
-                }
-                Ok(out)
+                let points = converted.iter().map(|point| (point.x, point.y)).collect();
+                let envelope = |side: Vec<(f64, f64)>| {
+                    side.into_iter().fold(
+                        [
+                            f64::INFINITY,
+                            f64::INFINITY,
+                            f64::NEG_INFINITY,
+                            f64::NEG_INFINITY,
+                        ],
+                        |[west, south, east, north], (lon, lat)| {
+                            [west.min(lon), south.min(lat), east.max(lon), north.max(lat)]
+                        },
+                    )
+                };
+                Ok(split_at_antimeridian(points)
+                    .into_iter()
+                    .map(envelope)
+                    .collect())
             }
         }
     }
@@ -985,7 +1015,7 @@ impl Inner {
                 false => Some(Reprojection::new(&self.crs, f.crs)?),
             };
             let candidate = Arc::new(Item {
-                bbox: self.native_bbox(&f.bbox)?,
+                bboxes: self.native_bboxes(&f.bbox)?,
                 readers: f.hrefs.iter().map(|_| OnceLock::new()).collect(),
                 hrefs: f.hrefs,
                 datetime: f.datetime,
@@ -1057,22 +1087,26 @@ impl Inner {
     /// return every cached or freshly searched block the window touches
     fn search_results(
         &self,
-        w: &[f64; 4],
+        windows: &[[f64; 4]],
         time: Option<TimeInterval>,
     ) -> Result<Vec<Arc<SearchResult>>> {
-        let block = |v: f64, lo: f64, hi: f64| (v.clamp(lo, hi) / BLOCK_DEG).floor() as i32;
-        let (ix0, ix1) = (block(w[0], -180.0, 180.0), block(w[2], -180.0, 180.0));
-        let (iy0, iy1) = (block(w[1], -90.0, 90.0), block(w[3], -90.0, 90.0));
+        let block = |v: f64, limit: f64| {
+            (v.clamp(-limit, limit) / BLOCK_DEG)
+                .floor()
+                .min(limit / BLOCK_DEG - 1.0) as i32
+        };
         let mut results = Vec::new();
         let mut missing = Vec::new();
         {
             let mut searches = self.searches.lock().unwrap();
-            for iy in iy0..=iy1 {
-                for ix in ix0..=ix1 {
-                    let key = (ix, iy, time);
-                    match searches.get(&key) {
-                        Some(result) => results.push(result),
-                        None => missing.push(key),
+            for [west, south, east, north] in windows {
+                for iy in block(*south, 90.0)..=block(*north, 90.0) {
+                    for ix in block(*west, 180.0)..=block(*east, 180.0) {
+                        let key = (ix, iy, time);
+                        match searches.get(&key) {
+                            Some(result) => results.push(result),
+                            None => missing.push(key),
+                        }
                     }
                 }
             }
@@ -1170,12 +1204,12 @@ impl Inner {
     /// search coverage for the window at the pull's time, then collect
     /// the matching items once across every touched block
     fn intersecting_items(&self, req: &WindowReq) -> Result<Vec<Arc<Item>>> {
-        let results = self.search_results(&self.lonlat_bbox(&req.bbox)?, req.time)?;
+        let results = self.search_results(&self.lonlat_bboxes(&req.bbox)?, req.time)?;
         let mut seen = HashSet::new();
         let mut items = Vec::new();
         for result in results {
             for item in &result.items {
-                if item.bbox.intersects(&req.bbox) && seen.insert(item.hrefs[0].clone()) {
+                if item.intersects(&req.bbox) && seen.insert(item.hrefs[0].clone()) {
                     items.push(item.clone());
                 }
             }
@@ -1282,7 +1316,7 @@ async fn read_item(
 ) -> Result<RasterChunk> {
     // the pull filters items against the whole window, a strip of it can
     // still miss one, and opening its cogs to find that out costs a fetch
-    if !item.bbox.intersects(&req.bbox) {
+    if !item.intersects(&req.bbox) {
         let (inner, req) = (inner.clone(), *req);
         return crate::engine::offload(move || inner.empty(&req, &inner.item_dtypes)).await;
     }
@@ -1521,7 +1555,7 @@ fn join_strips(
 fn items_intersecting(items: &[Arc<Item>], bbox: &Bbox) -> Vec<Arc<Item>> {
     items
         .iter()
-        .filter(|item| item.bbox.intersects(bbox))
+        .filter(|item| item.intersects(bbox))
         .cloned()
         .collect()
 }
@@ -1930,7 +1964,7 @@ mod strip_tests {
         Arc::new(Item {
             hrefs: vec![name.to_string()],
             datetime: String::new(),
-            bbox,
+            bboxes: vec![bbox],
             reprojection: None,
             readers: Vec::new(),
         })
@@ -2125,7 +2159,7 @@ mod cache_tests {
         let item = Arc::new(Item {
             hrefs: vec![href.clone()],
             datetime: String::new(),
-            bbox: Bbox::new(0.0, 0.0, 1.0, 1.0),
+            bboxes: vec![Bbox::new(0.0, 0.0, 1.0, 1.0)],
             reprojection: None,
             readers: Vec::new(),
         });

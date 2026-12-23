@@ -1390,6 +1390,7 @@ dependencies = [
  "futures",
  "geoplumb",
  "jung-mvt",
+ "libc",
  "nubis-core",
  "png",
  "projicio-core",

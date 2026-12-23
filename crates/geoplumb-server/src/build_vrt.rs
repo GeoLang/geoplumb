@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use geoplumb::caps::Dtype;
+use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::{PixelRect, VrtBand, VrtDataset, VrtSource, nodata_number};
 use geoplumb::{Bbox, Crs};
-use terrano_core::{CogReader, Nodata, SampleFormat};
+use terrano_core::{Nodata, SampleFormat};
 
 use crate::export::parse_bbox;
 
@@ -77,13 +78,13 @@ struct InputFile {
     bands: usize,
     format: SampleFormat,
     nodata: Option<Nodata>,
+    masked: bool,
 }
 
 impl InputFile {
     fn open(path: &Path) -> Result<InputFile, String> {
         let in_file = |message: String| format!("{}: {message}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| in_file(e.to_string()))?;
-        let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
+        let (reader, _) = open_local_tiff(path).map_err(|e| in_file(e.to_string()))?;
         let meta = reader.meta().map_err(|e| in_file(e.to_string()))?;
         let base = &reader.levels()[0];
         if base.south_up() {
@@ -108,6 +109,7 @@ impl InputFile {
             bands: base.samples,
             format: base.sample_format(),
             nodata: base.nodata(),
+            masked: base.masked(),
         })
     }
 
@@ -289,6 +291,7 @@ pub fn build_vrt(files: &[PathBuf], output: &Path, query: BuildVrtQuery) -> Resu
             band: band + 1,
             source_rect: rects.0,
             destination_rect: rects.1,
+            uses_mask: input.masked,
             nodata,
             scale: None,
         };
@@ -354,6 +357,50 @@ pub fn build_vrt(files: &[PathBuf], output: &Path, query: BuildVrtQuery) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use terrano_core::{
+        BandedRaster, GeoKeyDirectory, GeoTiffMetadata, Raster, write_geotiff_bands,
+    };
+
+    fn write_u8_tiff(path: &Path, value: f64) {
+        let meta = GeoTiffMetadata {
+            origin_x: 0.0,
+            origin_y: 4.0,
+            pixel_width: 1.0,
+            pixel_height: 1.0,
+            geo_keys: GeoKeyDirectory::geographic(4326),
+        };
+        let raster = Raster::from_vec(4, 4, vec![value; 16], 1.0, f64::NAN).unwrap();
+        let bands = BandedRaster::new(vec![raster]).unwrap();
+        let mut bytes = Vec::new();
+        write_geotiff_bands(&bands, &meta, SampleFormat::U8, &mut bytes).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_vrt_uses_the_mask_of_the_files_that_have_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let in_directory = |name: &str| directory.path().join(name);
+        write_u8_tiff(&in_directory("plain.tif"), 1.0);
+        write_u8_tiff(&in_directory("masked.tif"), 2.0);
+        write_u8_tiff(&in_directory("masked.tif.msk"), 255.0);
+        let output = in_directory("out.vrt");
+        let query = BuildVrtQuery {
+            resolution: None,
+            pixel_size: None,
+            extent: None,
+            source_nodata: None,
+            vrt_nodata: None,
+            separate: false,
+        };
+        let files = [in_directory("plain.tif"), in_directory("masked.tif")];
+        build_vrt(&files, &output, query).unwrap();
+        let xml = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(xml.matches("<UseMaskBand>true</UseMaskBand>").count(), 1);
+        let dataset = VrtDataset::read(&output).unwrap();
+        let sources = dataset.bands[0].sources.iter();
+        let uses_mask: Vec<bool> = sources.map(|source| source.uses_mask).collect();
+        assert_eq!(uses_mask, [false, true]);
+    }
 
     #[test]
     fn a_south_up_file_is_refused() {

@@ -59,7 +59,8 @@ no `dem` builds a source over the same model instead.
   `SourceDemCells`.
 - `plan` asks for the output window's footprint in the DEM CRS, at the
   DEM's base resolution whatever the output resolution, as GDAL reads
-  its DEM at full resolution.
+  its DEM at full resolution. `plan_windows` splits it in two where it
+  crosses 180 degrees.
 - `compute` takes each output pixel center to the DEM CRS, interpolates a
   height, shifts it to the ellipsoid, takes the point to longitude,
   latitude and ellipsoidal height, runs the forward model to an image

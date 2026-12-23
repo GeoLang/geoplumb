@@ -385,6 +385,11 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // glibc keeps freed buffers under this size in up to 8 arenas per core instead of returning them
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
     projicio_core::horizontal_shift_grid::search_proj_directories();
     let result = match Arguments::parse().command {
         Command::Run {

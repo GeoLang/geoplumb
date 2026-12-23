@@ -2,7 +2,20 @@
 
 ## 2026-12-23
 
-- `vrt` reads each GeoTIFF from its overviews, internal or `.ovr`, on a coarser pull. A 16x zoomed-out tile over one GLO-30 file reads 0.6 MB instead of 30.8 MB
+- `mbtiles_raster` layer source and `geoplumb info` for the PNG, JPEG and WebP tiles of an MBTiles file, on GDAL's grid, with the zooms as overviews
+- `wcs` layer source for one coverage of a WCS 2.0.1 server
+- With `GEOPLUMB_DISK_CACHE` set, a layer whose transform uses a PROJ grid starts with an empty cache when that grid is added, replaced or removed. It kept serving tiles computed without the grid
+- A zoomed out `cog` layer whose `nodata` is set only in the layer file no longer averages those cells in. It reads the file at full resolution, which is slower
+- A `vrt` layer leaves out the pixels a GeoTIFF's mask marks invalid, internal or in a `.msk` beside it. They were read as 0 and covered the file below. `geoplumb build-vrt` writes `UseMaskBand` for such a file, and a `vrt` layer reads it
+- A `stac` source finds items whose bbox crosses 180 degrees, and a pull across 180 in a projected CRS searches only the blocks beside it. Such items were missing
+- A `stac` source orders an item with a null `datetime` by its `end_datetime`, else its `start_datetime`. Such an item came after every dated one, so older scenes covered it. An item with no date is left out
+- A `stac` source reads an item whose `bbox` has heights. Its corners were misread, and the item was missing from tiles
+- An `rpc` or `sentinel1` layer across 180 degrees reads a longitude and latitude DEM in two windows, one on each side. It read the DEM around the whole world for each chunk
+- `sas_token = { url, storage_host }` replaces `sas_token_url` on `stac` and `sentinel1`. The token is sent only to `storage_host`. It was added to every asset url
+- Peak memory of `geoplumb run` is lower: hillshade 324 to 172 MB, warp 430 to 231, contours 515 to 343, COG export 189 to 155
+- A pull at a transform or fanin starts at most one chunk per core at a time
+- In the crate `StacSearch` and `ProductLocation` have `sas_token`, a `SasTokenService`, `VrtSource` has `uses_mask`, `Transform` has `plan_windows` and `compute_windows`, and `gdaldem_hillshade` takes any `ElevationCells`, which `Raster` implements
+- `vrt` reads each GeoTIFF from its overviews, internal or `.ovr`, on a coarser pull of `continuous` bands. A 16x zoomed-out tile over one GLO-30 file reads 0.6 MB instead of 30.8 MB
 - A `sentinel1` product url tries every file naming when the server answers 403 for a missing file, and the error includes the 403 when none is found
 - `geoplumb-server` prints a warning at startup when none of the folders searched for PROJ grids has a grid file, with the folders and what is affected. `docs/reference.md` describes where grids are searched and how to mount a grid folder into the container
 - projicio 0.10.0, with the EPSG Dataset v13.108

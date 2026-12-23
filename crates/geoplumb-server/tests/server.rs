@@ -1114,8 +1114,11 @@ fn the_sentinel1_rtc_example_signs_its_files_and_converts_the_median_power_to_de
     assert_eq!(search.assets, ["vv"]);
     assert_eq!(search.composite, geoplumb::elements::Composite::Median);
     assert_eq!(
-        search.sas_token_url.as_deref(),
-        Some("https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc")
+        search.sas_token,
+        Some(geoplumb::elements::SasTokenService {
+            url: "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc".into(),
+            storage_host: "sentinel1euwestrtc.blob.core.windows.net".into(),
+        })
     );
     let [OpConfig::Bandmath { expr, min, max }] = &layer.ops[..] else {
         panic!("one bandmath, got {:?}", layer.ops);
@@ -4591,7 +4594,7 @@ source = {{ kind = "sentinel1", path = "{}", {options} }}
     }
 
     let two_locations = r#"url = "https://example.com/S1A.SAFE", polarisations"#;
-    let signed_path = r#"sas_token_url = "https://example.com/token", polarisations"#;
+    let signed_path = r#"sas_token = { url = "https://example.com/token", storage_host = "example.com" }, polarisations"#;
     for (from, to, expected) in [
         (
             "polarisations",
@@ -4656,7 +4659,8 @@ source = {{ kind = "sentinel1", {location}, orbit = "{}", polarisations = ["VV"]
         )
     };
     let over_url = layer(format!(
-        r#"url = "{base}/files", sas_token_url = "{base}/token""#
+        r#"url = "{base}/files", sas_token = {{ url = "{base}/token", storage_host = "{}" }}"#,
+        base.trim_start_matches("http://")
     ));
     // tokio panics when RemoteRange blocks on its runtime from inside this one
     let url_app = tokio::task::spawn_blocking(move || app(&over_url))

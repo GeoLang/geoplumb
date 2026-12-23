@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: GEOPLUMB_BIN=<geoplumb> proofs/sentinel1-rtc.sh
-# a stac layer with sas_token_url over one sentinel-1 rtc scene of planetary computer, vv and vh, against gdal_translate
+# a stac layer with sas_token over one sentinel-1 rtc scene of planetary computer, vv and vh, against gdal_translate
 # of the same two files, read through /vsicurl/ with a token of the same url. the scene is 29168 x 21312 pixels of 10 m,
 # so its overviews of 20, 40, 80 and 160 m have whole pixels. the two after them do not, and are left out: gdal rounds
 # their size, so their pixels are not multiples of 10 m. each window is 1280 x 960 pixels from the same corner, and the
@@ -26,7 +26,7 @@ export GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR
 cat >"$work/layers.toml" <<TOML
 [[layer]]
 name = "scene"
-source = { kind = "stac", api = "https://planetarycomputer.microsoft.com/api/stac/v1", collection = "sentinel-1-rtc", assets = ["vv", "vh"], bbox = [7.6, 46.4, 8.1, 46.7], datetime = "$datetime", sas_token_url = "$token_url" }
+source = { kind = "stac", api = "https://planetarycomputer.microsoft.com/api/stac/v1", collection = "sentinel-1-rtc", assets = ["vv", "vh"], bbox = [7.6, 46.4, 8.1, 46.7], datetime = "$datetime", sas_token = { url = "$token_url", storage_host = "sentinel1euwestrtc.blob.core.windows.net" } }
 TOML
 
 token=$(curl -sSf --retry 5 "$token_url" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])') \

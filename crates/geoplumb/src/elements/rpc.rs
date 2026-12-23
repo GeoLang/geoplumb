@@ -861,9 +861,11 @@ mod tests {
     };
     use crate::resample::Kernel;
     use crate::window::{Bbox, WindowReq};
+    use crate::{Engine, Graph};
     use futures::executor::block_on;
     use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
     use std::ops::Range;
+    use std::sync::Arc;
     use terrano_core::{BandedRaster, Raster};
 
     const MD_DG_RPB: &str = include_str!("../../tests/rpc_fixture/md_dg.RPB");
@@ -1259,6 +1261,77 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn a_scene_across_180_degrees_reads_the_dem_beside_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.tif");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture");
+        fs::copy(fixtures.join("rpc_scene.tif"), &scene).unwrap();
+        let moved = MD_DG_RPB.replace("12.5798", "180.0");
+        assert_ne!(moved, MD_DG_RPB);
+        fs::write(directory.path().join("scene.RPB"), moved).unwrap();
+        let heights = Raster::from_vec(360, 180, vec![100.0; 360 * 180], 1.0, f64::NAN).unwrap();
+        let world: Arc<dyn Source> = Arc::new(RasterSrc::new(
+            BandedRaster::new(vec![heights]).unwrap(),
+            -180.0,
+            90.0,
+            Crs::wgs84(),
+            ValueKind::Continuous,
+        ));
+        let options = || SensorSceneOptions {
+            product: SceneProduct::GeoTiff(scene.clone()),
+            value_kinds: ValueKind::Continuous.into(),
+            nodata: None,
+            continuous_kernel: Kernel::Bilinear,
+            toa_reflectance: false,
+            crs: Crs::from_epsg(32660).unwrap(),
+            resolution: None,
+        };
+        let source = SensorSource::open(options(), Some(100.0)).unwrap();
+        let ortho = SensorOrtho::open(
+            options(),
+            world.as_ref(),
+            &create_coordinate_reference_system(4326).unwrap(),
+            DemOptions {
+                interpolation: DemInterpolation::Bilinear,
+                missing_value: None,
+                height: 0.0,
+                height_scale: 1.0,
+            },
+        )
+        .unwrap();
+        let extent = source.extent().unwrap();
+        let resolution = source.grid().base_resolution;
+        let (x, y) = (
+            (extent.min_x + extent.max_x) / 2.0,
+            (extent.min_y + extent.max_y) / 2.0,
+        );
+        let middle = WindowReq {
+            bbox: Bbox::new(x, y, x, y).expand(100.0 * resolution),
+            resolution,
+            time: None,
+        };
+        let planned = ortho.plan_windows(&middle).unwrap();
+        assert_eq!(planned.len(), 2, "{planned:?}");
+        for window in &planned {
+            assert!(window.bbox.width() < 10.0, "{planned:?}");
+        }
+
+        let mut graph = Graph::new();
+        let dem = graph.add_shared_source(world.clone());
+        let over_dem = graph.add_transform(dem, Box::new(ortho));
+        let at_100_metres = graph.add_source(Box::new(source));
+        let engine = Engine::new(graph, 64 << 20).unwrap();
+        let pulled = |node| {
+            let chunk = block_on(engine.pull(node, middle)).unwrap();
+            let band = chunk.raster().unwrap().bands.band(0).unwrap();
+            band.to_raster().unwrap().data().to_vec()
+        };
+        let expected = pulled(at_100_metres);
+        assert!(expected.iter().any(|&value| value > 0.0));
+        assert_eq!(pulled(over_dem), expected);
     }
 
     #[test]

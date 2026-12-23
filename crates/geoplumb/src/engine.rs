@@ -7,11 +7,12 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
+use futures::{StreamExt, TryStreamExt};
 use terrano_core::TypedBand;
 use tokio::sync::{broadcast, oneshot};
 
@@ -642,9 +643,18 @@ impl Engine {
                         .await?
                 }
                 None => {
-                    let chunks =
-                        futures::future::try_join_all(keys.iter().map(|k| self.chunk(node, *k)))
-                            .await?;
+                    let in_flight = match &self.nodes[node].elem {
+                        // remote sources wait on the network, not on a core
+                        RtElem::Source(_) => keys.len().max(1),
+                        RtElem::Transform { .. } | RtElem::Fanin { .. } => {
+                            std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+                        }
+                    };
+                    let chunks: Vec<_> = keys.iter().map(|k| self.chunk(node, *k)).collect();
+                    let chunks = futures::stream::iter(chunks)
+                        .buffered(in_flight)
+                        .try_collect()
+                        .await?;
                     (keys.iter().map(|k| grid.chunk_bbox(*k)).collect(), chunks)
                 }
             };
@@ -867,10 +877,13 @@ impl Engine {
                 // the pull's time is the engine's to carry, not an
                 // element's to rewrite: a plan that dropped it would ask
                 // upstream for the wrong instant
-                let in_req = element.plan(&out)?.with_time(out.time);
-                let input = self.pull_assembled(*parent, in_req).await?;
+                let planned = element.plan_windows(&out)?.into_iter();
+                let inputs = futures::future::try_join_all(
+                    planned.map(|req| self.pull_assembled(*parent, req.with_time(out.time))),
+                )
+                .await?;
                 let element = element.clone();
-                let compute = move || element.compute(&out, &input);
+                let compute = move || element.compute_windows(&out, &inputs);
                 if self.nodes[node].region.is_some() {
                     let cache = Arc::clone(&self.cache);
                     let task = async move {

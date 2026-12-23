@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use terrano_core::{Raster, TypedBand};
 
-use crate::bands::{RasterBands, f64_cells, narrowed_like, picked};
+use crate::bands::{RasterBands, f64_cells, narrowed_cells, narrowed_like, picked};
 use crate::caps::{BandKinds, ValueKind};
 use crate::chunk::RasterChunk;
 use crate::error::Result;
@@ -682,17 +682,10 @@ pub(crate) fn resampled_band(
             },
         )),
         ValueKind::Continuous => {
-            let raster = band.to_raster()?;
-            let values = mapped_in_parallel(
-                grid.cols * grid.rows,
-                || (),
-                |_, index| {
-                    point(index)
-                        .and_then(|(x, y)| sample_bilinear(&raster, chunk, x, y))
-                        .unwrap_or(raster.nodata)
-                },
-            );
-            narrowed_like(band, grid.cols, grid.rows, grid.cell_size, values)
+            narrowed_cells(band, grid.cols, grid.rows, grid.cell_size, |index| {
+                let (x, y) = point(index)?;
+                sample_bilinear(chunk, x, y, |at| cells.finite_value(at))
+            })
         }
     }
 }
@@ -704,13 +697,24 @@ pub(crate) fn sample_point(
     x: f64,
     y: f64,
 ) -> Option<f64> {
+    let finite_value = |at: usize| {
+        let value = band.data()[at];
+        (!band.is_nodata(value) && value.is_finite()).then_some(value)
+    };
     match value_kind {
-        ValueKind::Continuous => sample_bilinear(band, chunk, x, y),
-        ValueKind::Categorical | ValueKind::Peak => sample_nearest(band, chunk, x, y),
+        ValueKind::Continuous => sample_bilinear(chunk, x, y, finite_value),
+        ValueKind::Categorical | ValueKind::Peak => {
+            nearest_index(chunk, x, y).and_then(finite_value)
+        }
     }
 }
 
-fn sample_bilinear(band: &Raster, chunk: &RasterChunk, x: f64, y: f64) -> Option<f64> {
+fn sample_bilinear(
+    chunk: &RasterChunk,
+    x: f64,
+    y: f64,
+    finite_value: impl Fn(usize) -> Option<f64>,
+) -> Option<f64> {
     let res = chunk.resolution;
     let fx = (x - chunk.bbox.min_x) / res - 0.5;
     let fy = (chunk.bbox.max_y - y) / res - 0.5;
@@ -723,11 +727,10 @@ fn sample_bilinear(band: &Raster, chunk: &RasterChunk, x: f64, y: f64) -> Option
             return None;
         }
         let (r, c) = (r as usize, c as usize);
-        if r >= band.height() || c >= band.width() {
+        if r >= chunk.height() || c >= chunk.width() {
             return None;
         }
-        let v = band.data()[r * band.width() + c];
-        (!band.is_nodata(v) && v.is_finite()).then_some(v)
+        finite_value(r * chunk.width() + c)
     };
     let v00 = sample(r0, c0);
     let v01 = sample(r0, c0 + 1.0);
@@ -798,11 +801,6 @@ pub(crate) fn peak_index(
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(at, _)| at);
     highest_covered.or_else(|| nearest_index(chunk, x, y).filter(|&at| value(at).is_some()))
-}
-
-fn sample_nearest(band: &Raster, chunk: &RasterChunk, x: f64, y: f64) -> Option<f64> {
-    let v = band.data()[nearest_index(chunk, x, y)?];
-    (!band.is_nodata(v) && v.is_finite()).then_some(v)
 }
 
 pub(crate) fn reduce_block(value_kind: ValueKind, values: &mut [f64]) -> Option<f64> {

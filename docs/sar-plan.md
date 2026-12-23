@@ -40,7 +40,7 @@ and any phase product.
 ```toml
 [[layer]]
 name = "sentinel1-rtc"
-source = { kind = "stac", api = "https://planetarycomputer.microsoft.com/api/stac/v1", collection = "sentinel-1-rtc", assets = ["vv"], bbox = [7.6, 46.4, 8.1, 46.7], datetime = "2025-08-01T00:00:00Z/2025-09-01T00:00:00Z", composite = "median", sas_token_url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc" }
+source = { kind = "stac", api = "https://planetarycomputer.microsoft.com/api/stac/v1", collection = "sentinel-1-rtc", assets = ["vv"], bbox = [7.6, 46.4, 8.1, 46.7], datetime = "2025-08-01T00:00:00Z/2025-09-01T00:00:00Z", composite = "median", sas_token = { url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc", storage_host = "sentinel1euwestrtc.blob.core.windows.net" } }
 
 [[layer.op]]
 kind = "bandmath"
@@ -53,8 +53,9 @@ The values are linear power, so composites and overviews average power.
 Decibels come last, in `bandmath`. The archive's overviews are means of
 linear power (checked), which is what `StacSrc` needs.
 
-`sas_token_url` is a key of the `stac` source, not a Planetary Computer
-case. The endpoint returns `token` and `msft:expiry`. `RemoteRange` in
+`sas_token` is a key of the `stac` source, not a Planetary Computer
+case. The endpoint returns `token` and `msft:expiry`, and not the storage
+account, so `storage_host` has its host, the only one the token goes to. `RemoteRange` in
 `elements/remote.rs` appends the token to each request and fetches a new
 one a minute before the expiry, which was 45 minutes later on 2026-12-22.
 When the token url or the storage refuses, the error says the collection
@@ -62,7 +63,7 @@ may require an account. The unsigned href stays the key
 of `StacSrc`'s item pool and of `identity()`, so a new token opens no file
 again and leaves the disk cache valid.
 
-- [x] `sas_token_url` on `stac`, with the token shared by all readers.
+- [x] `sas_token` on `stac`, with the token shared by all readers.
 - [x] `examples/sentinel1-rtc.toml` and the README entry.
 - [ ] OPERA RTC-S1, by demand: a bearer token named by an environment
       variable, dropped when a redirect leaves the host, and an option to

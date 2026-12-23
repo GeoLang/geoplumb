@@ -6,14 +6,15 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use pmtiles::{Compression, HashMapCache, PmTilesReader, TileCoord, TileType};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 
 use super::file_stamp;
+use super::mbtiles::{mbtiles_extent, mbtiles_zooms, open_mbtiles_connection};
 use super::mvt_tile::{
-    DecodedFeature, MVT_ID, OgrGeometryType, TileLayer, TilePlacement, decode_tile, leading_integer,
+    DecodedFeature, MVT_ID, OgrGeometryType, TileLayer, TilePlacement, decode_tile,
 };
 use super::vector::{OgrFieldType, geometry_envelope, simplify_geometry, window_fragments};
 use crate::caps::{CapsPattern, CapsSet, Constraint, Crs, ResRange, SetField, VectorPattern};
@@ -78,7 +79,7 @@ fn lon_lat_to_web_mercator(lon: f64, lat: f64) -> (f64, f64) {
     (x, y)
 }
 
-fn lon_lat_bbox(bounds: [f64; 4]) -> Bbox {
+pub(super) fn lon_lat_bbox(bounds: [f64; 4]) -> Bbox {
     let (min_x, min_y) = lon_lat_to_web_mercator(bounds[0], bounds[1]);
     let (max_x, max_y) = lon_lat_to_web_mercator(bounds[2], bounds[3]);
     Bbox::new(min_x, min_y, max_x, max_y)
@@ -127,7 +128,7 @@ fn gunzip_if_gzip(data: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
     Ok(inflated)
 }
 
-fn json_bounds(value: &Value) -> Option<[f64; 4]> {
+pub(super) fn json_bounds(value: &Value) -> Option<[f64; 4]> {
     let numbers: Vec<f64> = match value {
         // gdal reads text bounds with CPLAtof, which gives 0 for text that is not a number
         Value::String(text) => text
@@ -593,11 +594,7 @@ fn open_directory(path: &Path) -> std::result::Result<OpenedStore, String> {
 }
 
 fn open_mbtiles(path: &Path) -> std::result::Result<OpenedStore, String> {
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| e.to_string())?;
+    let connection = open_mbtiles_connection(path)?;
     let metadata: BTreeMap<String, String> = connection
         .prepare("SELECT name, value FROM metadata")
         .and_then(|mut statement| {
@@ -609,74 +606,16 @@ fn open_mbtiles(path: &Path) -> std::result::Result<OpenedStore, String> {
     let format = metadata.get("format").map(String::as_str);
     if format != Some("pbf") {
         return Err(format!(
-            "holds tiles of format {}, the mbtiles source reads vector tiles, format pbf",
+            "holds tiles of format {}, the mbtiles source reads vector tiles, format pbf, and mbtiles_raster reads image tiles",
             format.unwrap_or("none")
         ));
     }
-    // gdal's MBTiles driver reads the zoom from minzoom and maxzoom with atoi, else from the tiles
-    let zoom = match (metadata.get("minzoom"), metadata.get("maxzoom")) {
-        (Some(_), Some(maxzoom)) => leading_integer(maxzoom),
-        _ => connection
-            .query_row("SELECT max(zoom_level) FROM tiles", [], |row| {
-                row.get::<_, Option<i64>>(0)
-            })
-            .map_err(|e| e.to_string())?
-            .ok_or("holds no tiles")?,
-    };
-    if !(0..=22).contains(&zoom) {
-        return Err(format!(
-            "zoom level {zoom} is outside the 0 to 22 gdal's MBTiles driver reads"
-        ));
-    }
-    let zoom = zoom as u8;
+    let zoom = *mbtiles_zooms(&connection, &metadata)?.end();
     let layers = match metadata.get("json") {
         Some(text) => metadata_layers(text)?,
         None => Vec::new(),
     };
-    let bounds = metadata
-        .get("bounds")
-        .and_then(|text| json_bounds(&Value::String(text.clone())))
-        .filter(|[west, south, east, north]| {
-            // gdal's MBTiles driver ignores bounds outside these limits
-            west.abs() <= 180.0
-                && south.abs() < 89.99
-                && east.abs() <= 180.0
-                && north.abs() < 89.99
-                && west <= east
-                && south <= north
-        });
-    let extent = match bounds {
-        Some(bounds) => {
-            let bbox = lon_lat_bbox(bounds);
-            Some(Bbox::new(
-                bbox.min_x,
-                bbox.min_y.max(-WEB_MERCATOR_EXTENT),
-                bbox.max_x,
-                bbox.max_y.min(WEB_MERCATOR_EXTENT),
-            ))
-        }
-        None => {
-            let range: [Option<f64>; 4] = connection
-                .query_row(
-                    "SELECT min(tile_column), max(tile_column), min(tile_row), max(tile_row) FROM tiles WHERE zoom_level = ?1",
-                    [zoom],
-                    |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
-                )
-                .map_err(|e| e.to_string())?;
-            let world = |tile: f64| {
-                -WEB_MERCATOR_EXTENT + 2.0 * WEB_MERCATOR_EXTENT * (tile / f64::from(1u32 << zoom))
-            };
-            match range {
-                [Some(x0), Some(x1), Some(row0), Some(row1)] => Some(Bbox::new(
-                    world(x0),
-                    world(row0),
-                    world(x1 + 1.0),
-                    world(row1 + 1.0),
-                )),
-                _ => None,
-            }
-        }
-    };
+    let extent = mbtiles_extent(&connection, &metadata, zoom)?;
     Ok((
         TileStore::Mbtiles(Mutex::new(connection)),
         zoom,

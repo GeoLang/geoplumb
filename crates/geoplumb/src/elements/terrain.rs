@@ -6,7 +6,7 @@ use crate::bands::RasterBands;
 use crate::caps::{
     Caps, CapsPattern, CapsSet, Constraint, Crs, Dtype, RasterPattern, SetField, ValueKind,
 };
-use crate::chunk::{Chunk, RasterChunk};
+use crate::chunk::{CellsWithin, Chunk, RasterChunk};
 use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
@@ -113,37 +113,92 @@ fn divide_by_approximate_square_root(numerator: f32, value: f32) -> f32 {
     numerator / value.sqrt()
 }
 
-fn map_neighborhoods<T: Copy>(dem: &Raster, outside: T, cell: impl Fn([f32; 9]) -> T) -> Vec<T> {
+pub trait ElevationCells {
+    fn width(&self) -> usize;
+
+    fn height(&self) -> usize;
+
+    fn elevation(&self, column: usize, row: usize) -> Option<f64>;
+}
+
+impl ElevationCells for Raster {
+    fn width(&self) -> usize {
+        Raster::width(self)
+    }
+
+    fn height(&self) -> usize {
+        Raster::height(self)
+    }
+
+    fn elevation(&self, column: usize, row: usize) -> Option<f64> {
+        let value = self.data()[row * Raster::width(self) + column];
+        (!self.is_nodata(value)).then_some(value)
+    }
+}
+
+impl ElevationCells for CellsWithin<'_> {
+    fn width(&self) -> usize {
+        CellsWithin::width(self)
+    }
+
+    fn height(&self) -> usize {
+        CellsWithin::height(self)
+    }
+
+    fn elevation(&self, column: usize, row: usize) -> Option<f64> {
+        self.value(column, row)
+    }
+}
+
+fn map_neighborhoods<T: Copy>(
+    dem: &impl ElevationCells,
+    outside: T,
+    cell: impl Fn([f32; 9]) -> T,
+) -> Vec<T> {
     let (width, height) = (dem.width(), dem.height());
-    let data = dem.data();
     // gdaldem without -compute_edges writes nodata on the border and next to every nodata cell
     let mut values = vec![outside; width * height];
-    for row in 1..height.saturating_sub(1) {
-        for col in 1..width.saturating_sub(1) {
-            let at = |r: usize, c: usize| data[r * width + c];
+    if width < 3 || height < 3 {
+        return values;
+    }
+    let read_row = |row: usize, elevations: &mut Vec<f32>| {
+        elevations.clear();
+        // gdal reads every non-integer dem into a float buffer
+        elevations.extend((0..width).map(|column| {
+            dem.elevation(column, row)
+                .map_or(f32::NAN, |value| value as f32)
+        }));
+    };
+    let mut rows = [Vec::new(), Vec::new(), Vec::new()];
+    read_row(0, &mut rows[1]);
+    read_row(1, &mut rows[2]);
+    for row in 1..height - 1 {
+        rows.rotate_left(1);
+        read_row(row + 1, &mut rows[2]);
+        let [above, middle, below] = &rows;
+        for col in 1..width - 1 {
             let neighborhood = [
-                at(row - 1, col - 1),
-                at(row - 1, col),
-                at(row - 1, col + 1),
-                at(row, col - 1),
-                at(row, col),
-                at(row, col + 1),
-                at(row + 1, col - 1),
-                at(row + 1, col),
-                at(row + 1, col + 1),
+                above[col - 1],
+                above[col],
+                above[col + 1],
+                middle[col - 1],
+                middle[col],
+                middle[col + 1],
+                below[col - 1],
+                below[col],
+                below[col + 1],
             ];
-            if neighborhood.iter().any(|v| v.is_nan() || *v == dem.nodata) {
+            if neighborhood.iter().any(|v| v.is_nan()) {
                 continue;
             }
-            // gdal reads every non-integer dem into a float buffer
-            values[row * width + col] = cell(neighborhood.map(|v| v as f32));
+            values[row * width + col] = cell(neighborhood);
         }
     }
     values
 }
 
 pub fn gdaldem_hillshade(
-    dem: &Raster,
+    dem: &impl ElevationCells,
     ground: GroundMetres,
     resolution: f64,
     azimuth: f64,
@@ -227,7 +282,7 @@ impl Transform for Hillshade {
         let ground = self
             .ground_metres
             .expect("the engine configures every transform before it computes");
-        let dem = input.band_within(0, self.data_bounds)?;
+        let dem = input.cells_within(0, self.data_bounds)?;
         let shade = gdaldem_hillshade(&dem, ground, input.resolution, self.azimuth, self.altitude);
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, shade)?;
         crop(
@@ -478,7 +533,7 @@ impl Transform for TerrainIndexBand {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let dem = input.band_within(0, self.data_bounds)?;
+        let dem = input.cells_within(0, self.data_bounds)?;
         let values = map_neighborhoods(&dem, f32::NAN, |cells| self.index.of(cells));
         let samples = SampleGrid::new(dem.width(), dem.height(), input.resolution, values)?;
         crop(TypedBand::F32(samples), input, out)

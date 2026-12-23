@@ -720,25 +720,50 @@ against 643, contours 323 against 192 and COG export 288 against 285.
 - [x] 11.3 `warp_to_grid` holds the source point of every output pixel,
       24 bytes each, about 126 MB. Computing them in the resample loop:
       warp 770 to 570 MB.
-- [ ] 11.4 glibc keeps freed buffers in per-thread arenas, 8 per core, so
-      the peak grows with the core count. `mallopt(M_MMAP_THRESHOLD, 1 MiB)`
-      in `main`: hillshade 475 to 335 MB, warp 770 to 485, with about 1.7
-      times the minor page faults.
-- [ ] 11.5 Nothing bounds how many chunks compute at once: `offload` runs on
-      tokio's blocking pool of up to 512 threads and a pull starts every key
-      through `try_join_all`. A semaphore of `available_parallelism` around
-      `offload` bounds contours' 16 chunks in flight, about 200 MB.
-- [ ] 11.6 Kernels widen f32 bands to f64: hillshade (`terrain.rs`) 34 MB,
-      contours (`raster_vector.rs`, needs terrano's `contours` to take f32)
-      135 MB, warp (`resample.rs`) about 60 MB.
+- [x] 11.4 glibc keeps freed buffers in per-thread arenas, 8 per core, so
+      the peak grows with the core count. The `geoplumb` binary sets
+      `mallopt(M_MMAP_THRESHOLD, 1 MiB)` in `main`, for 1.5 to 4.5 times the
+      minor page faults: hillshade 324 to 222 MB, warp 409 to 309, contours
+      528 to 363, COG export 189 to 155.
+- [x] 11.5 A pull at a transform or fanin node starts at most
+      `available_parallelism` chunks at a time. On top of 11.4 and 11.6:
+      contours 361 to 342 MB, a hillshade 24000 px wide 498 to 337,
+      hillshade and warp unchanged.
+- [x] 11.6 Hillshade and the bilinear warp read their input at its stored
+      type and widen each value as it is read, and the warp writes the output
+      type directly. A one band warp also computes each source point in the
+      resample loop again, which 11.3 did until the coverage mask of integer
+      bands brought the array of points back. On top of 11.4: hillshade 222
+      to 173 MB, warp 309 to 232, contours unchanged. `resampled_bands`, the
+      `--resampling` path, still widens to f64 and stores its points, and so
+      does `Contours`, which needs terrano's `contours` to read f32 cells.
 - [ ] 11.7 The CLI cache budget is 256 MB, more than any bench job, so
-      nothing is evicted. 64 MB saves 10 to 40 MB more, but the budget also
-      sets the hydrology and viewshed region cap, so the two need separating
-      first.
+      nothing is evicted. On top of 11.4 to 11.6, 64 MB takes hillshade 171
+      to 152 MB, warp 231 to 154, contours 342 to 322 and COG export 155 to
+      146 in the same time. A hillshade 24000 px wide goes from 337 to 170 MB
+      but from 2.0 to 2.9 s, since two rows of its 1024 px chunks no longer
+      fit and are computed again. The budget also sets the hydrology and
+      viewshed region cap, so the two need separating first.
 
-11.1 to 11.4 with 11.7 on a 16 thread machine: hillshade 475 to 145 MB, warp 770 to
-225, COG 200 to 133, contours 800 to about 300. 11.5 and 11.6 should take
-contours under GDAL's 192.
+11.4 to 11.7 were measured on a 20 core aarch64 machine, in a container of 4
+CPUs on Debian bookworm's glibc 2.36, median of three runs, every output
+byte-identical. The GDAL docker image preloads tcmalloc, where 11.4 has no
+effect. 11.4 to 11.6 together, with GDAL 3.13.3 on glibc 2.43 beside them:
+
+| job | peak MB before | peak MB after | GDAL peak MB | wall s before | wall s after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| hillshade | 324 | 172 | 272 | 0.50 | 0.51 |
+| warp | 430 | 231 | 508 | 1.42 | 1.60 |
+| contours | 515 | 343 | 203 | 2.13 | 2.10 |
+| COG export | 189 | 155 | 213 | 0.67 | 0.74 |
+
+Contours stay over GDAL's 203 MB because of the end of the run and not the
+kernels. The process is at 195 MB or less while the chunks compute, then
+rises to 343 MB as `Engine::pull`, `VectorChunk::crop_to` and
+`VectorChunk::dissolve` each copy the whole layer beside the cached chunks.
+
+- [ ] 11.8 Pass the features of a vector `geoplumb run` from chunk to file
+      with fewer than those four copies.
 
 ## 12. The next drivers
 
@@ -801,7 +826,13 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       paging, `proofs/sqlite.sh` 24 reads and 28 infos.
 - [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
 - [ ] 12.11 HDF4, for older MODIS and other NASA products.
-- [ ] 12.12 MBTiles raster read and a WCS source.
+- [x] 12.12 MBTiles raster read and a WCS source.
+      Built: the `mbtiles_raster` source and `geoplumb info` on PNG, JPEG
+      and WebP tiles, at GDAL's grid, with the zooms as overviews, and the
+      `wcs` source from a WCS 2.0.1 server, one GetCoverage per chunk and
+      `SCALESIZE` where the server scales. `proofs/mbtiles-raster.sh`
+      and `proofs/wcs.sh`. Out: WCS 1.x, coverages with a time or height
+      axis, and `/vsicurl/` MBTiles.
 - [ ] 12.13 DTED, BAG and NITF read.
 
 ECW and MrSID stay out: GDAL reads both only through proprietary SDKs.

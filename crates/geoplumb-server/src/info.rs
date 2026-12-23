@@ -11,16 +11,18 @@ use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
     DomainKind, ESRIJSON_URL_LAYER, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc,
-    GPX_LAYERS, Geodatabase, GpkgSrc, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc, RangeBound,
-    RasterFile, RasterFileFormat, Relationship, SqliteDatabase, StoredRaster, VectorTileFormat,
-    VrtDataset, feature_tables, geojson_crs, geometry_tables, is_esrijson, is_likely_esrijson_url,
-    is_sqlite, read_csv, read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer,
-    read_kml, read_mapinfo, read_osm, read_shapefile, vector_tile_layers,
+    GPX_LAYERS, Geodatabase, GpkgSrc, MbtilesImages, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc,
+    RangeBound, RasterFile, RasterFileFormat, Relationship, SqliteDatabase, StoredRaster,
+    VectorTileFormat, VrtDataset, feature_tables, geojson_crs, geometry_tables, is_esrijson,
+    is_likely_esrijson_url, is_sqlite, mbtiles_format, read_csv, read_dxf, read_esrijson,
+    read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_mapinfo, read_osm, read_shapefile,
+    vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
 
 use crate::cli::{cog_info, scene_info, sentinel1_info};
+use crate::config::MBTILES_RASTER_BANDS;
 use crate::output::postgis_connection;
 
 fn summary_text<'a>(
@@ -337,6 +339,33 @@ fn vector_tile_info(path: &Path, format: VectorTileFormat) -> Result<String, Str
     Ok(summaries.join("\n"))
 }
 
+fn mbtiles_raster_info(path: &Path) -> Result<String, String> {
+    let images = MbtilesImages::open(path).map_err(|e| e.to_string())?;
+    let sizes: Vec<String> = images
+        .finest_first_sizes()
+        .iter()
+        .map(|(columns, rows)| format!("{columns} x {rows}"))
+        .collect();
+    let mut lines = vec![
+        "format: MBTiles".to_string(),
+        format!("size: {}", sizes[0]),
+        format!("bands: {MBTILES_RASTER_BANDS}"),
+        "sample format: u8".to_string(),
+        format!("crs: {}", Crs::web_mercator()),
+        geotransform_line(&images.geotransform()),
+        format!("tile size: {}", images.tile_px()),
+        "nodata: none".to_string(),
+    ];
+    match &sizes[1..] {
+        [] => lines.push("overviews: none".to_string()),
+        overviews => {
+            lines.push("overviews:".to_string());
+            lines.extend(overviews.iter().map(|size| format!("- {size}")));
+        }
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
 fn postgis_info(connection: &str) -> Result<String, String> {
     let summaries = geometry_tables(connection)
         .and_then(|tables| {
@@ -467,7 +496,13 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
             .is_some_and(|name| name.parse::<u8>().is_ok());
     match (extension.as_deref(), csv_coordinates) {
         (_, None) if zoom_directory => vector_tile_info(path, VectorTileFormat::Mvt),
-        (Some("mbtiles"), None) => vector_tile_info(path, VectorTileFormat::Mbtiles),
+        (Some("mbtiles"), None) => {
+            let format = mbtiles_format(path).map_err(|e| e.to_string())?;
+            match format.as_deref() {
+                Some("pbf") => vector_tile_info(path, VectorTileFormat::Mbtiles),
+                _ => mbtiles_raster_info(path),
+            }
+        }
         (Some("pmtiles"), None) => vector_tile_info(path, VectorTileFormat::Pmtiles),
         (Some("csv"), Some((x, y))) => {
             let collection = read_csv(path, x, y).map_err(|e| e.to_string())?;

@@ -13,6 +13,7 @@ use crate::caps::{
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::RemoteRange;
+use crate::elements::mbtiles::MbtilesTiles;
 use crate::error::{Error, Result};
 use crate::tile::{TILE_PX, WEB_MERCATOR_EXTENT};
 use crate::window::{Bbox, GridSpec, MAX_LEVEL, WindowReq};
@@ -29,8 +30,13 @@ pub(crate) struct TileMatrix {
     pub(crate) tile_rows: Range<i64>,
 }
 
+pub(crate) enum TileOrigin {
+    UrlTemplate(String),
+    Mbtiles(MbtilesTiles),
+}
+
 struct TileService {
-    url_template: String,
+    origin: TileOrigin,
     finest_first: Vec<TileMatrix>,
     extent: Bbox,
     crs: Crs,
@@ -73,16 +79,19 @@ impl InterleavedImage {
     }
 }
 
+fn png_error(error: png::DecodingError) -> Error {
+    Error::Source(format!("png: {error}"))
+}
+
 fn png_image(bytes: &[u8]) -> Result<InterleavedImage> {
-    let failed = |e: png::DecodingError| Error::Source(format!("png: {e}"));
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder.read_info().map_err(failed)?;
+    let mut reader = decoder.read_info().map_err(png_error)?;
     let buffer_size = reader
         .output_buffer_size()
         .ok_or_else(|| Error::Source("png is too large to decode".into()))?;
     let mut samples = vec![0; buffer_size];
-    let frame = reader.next_frame(&mut samples).map_err(failed)?;
+    let frame = reader.next_frame(&mut samples).map_err(png_error)?;
     if frame.bit_depth != png::BitDepth::Eight {
         return Err(Error::Source(format!(
             "png of {:?} bit samples, tiles are read as 8 bit",
@@ -111,9 +120,12 @@ fn png_image(bytes: &[u8]) -> Result<InterleavedImage> {
     })
 }
 
+fn jpeg_error(error: turbojpeg::Error) -> Error {
+    Error::Source(format!("jpeg: {error}"))
+}
+
 fn jpeg_image(bytes: &[u8]) -> Result<InterleavedImage> {
-    let image = turbojpeg::decompress(bytes, turbojpeg::PixelFormat::RGB)
-        .map_err(|e| Error::Source(format!("jpeg: {e}")))?;
+    let image = turbojpeg::decompress(bytes, turbojpeg::PixelFormat::RGB).map_err(jpeg_error)?;
     let row_bytes = image.width * 3;
     let samples = image
         .pixels
@@ -129,10 +141,29 @@ fn jpeg_image(bytes: &[u8]) -> Result<InterleavedImage> {
 }
 
 #[cfg(not(feature = "webp"))]
+fn webp_size(_bytes: &[u8]) -> Result<(usize, usize)> {
+    Err(webp_is_not_built())
+}
+
+#[cfg(not(feature = "webp"))]
 fn webp_image(_bytes: &[u8]) -> Result<InterleavedImage> {
-    Err(Error::Source(
-        "this geoplumb is built without the webp feature, so it reads no webp".into(),
-    ))
+    Err(webp_is_not_built())
+}
+
+#[cfg(not(feature = "webp"))]
+fn webp_is_not_built() -> Error {
+    Error::Source("this geoplumb is built without the webp feature, so it reads no webp".into())
+}
+
+#[cfg(feature = "webp")]
+fn webp_size(bytes: &[u8]) -> Result<(usize, usize)> {
+    let (mut width, mut height) = (0, 0);
+    let found =
+        unsafe { libwebp_sys::WebPGetInfo(bytes.as_ptr(), bytes.len(), &mut width, &mut height) };
+    if found == 0 {
+        return Err(Error::Source("libwebp reads no size from it".into()));
+    }
+    Ok((width as usize, height as usize))
 }
 
 #[cfg(feature = "webp")]
@@ -159,10 +190,16 @@ fn webp_image(bytes: &[u8]) -> Result<InterleavedImage> {
     })
 }
 
-pub(crate) fn decoded_image(bytes: &[u8]) -> Result<InterleavedImage> {
+enum ImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+}
+
+fn image_format(bytes: &[u8]) -> Result<ImageFormat> {
     match bytes {
-        [0x89, b'P', b'N', b'G', ..] => png_image(bytes),
-        [0xFF, 0xD8, 0xFF, ..] => jpeg_image(bytes),
+        [0x89, b'P', b'N', b'G', ..] => Ok(ImageFormat::Png),
+        [0xFF, 0xD8, 0xFF, ..] => Ok(ImageFormat::Jpeg),
         [
             b'R',
             b'I',
@@ -177,13 +214,44 @@ pub(crate) fn decoded_image(bytes: &[u8]) -> Result<InterleavedImage> {
             b'B',
             b'P',
             ..,
-        ] => webp_image(bytes),
+        ] => Ok(ImageFormat::Webp),
         _ => {
-            let start: String = String::from_utf8_lossy(bytes).chars().take(300).collect();
+            let start: String = String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into();
             Err(Error::Source(format!(
-                "the response is no png, jpeg or webp image, it starts {start:?}"
+                "there is no png, jpeg or webp image in it, it starts {start:?}"
             )))
         }
+    }
+}
+
+pub(crate) fn image_size(bytes: &[u8]) -> Result<(usize, usize)> {
+    match image_format(bytes)? {
+        ImageFormat::Png => {
+            let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+            let reader = decoder.read_info().map_err(png_error)?;
+            let info = reader.info();
+            Ok((info.width as usize, info.height as usize))
+        }
+        ImageFormat::Jpeg => {
+            let header = turbojpeg::read_header(bytes).map_err(jpeg_error)?;
+            Ok((header.width, header.height))
+        }
+        ImageFormat::Webp => webp_size(bytes),
+    }
+}
+
+pub(crate) fn decoded_image(bytes: &[u8], expected: (usize, usize)) -> Result<InterleavedImage> {
+    let (width, height) = image_size(bytes)?;
+    if (width, height) != expected {
+        return Err(Error::Source(format!(
+            "the image is {width} x {height} pixels, not {} x {}",
+            expected.0, expected.1
+        )));
+    }
+    match image_format(bytes)? {
+        ImageFormat::Png => png_image(bytes),
+        ImageFormat::Jpeg => jpeg_image(bytes),
+        ImageFormat::Webp => webp_image(bytes),
     }
 }
 
@@ -279,25 +347,39 @@ pub(crate) fn image_constraint(
     })
 }
 
+pub(crate) fn web_mercator_matrix(zoom: u8, tile_px: usize) -> TileMatrix {
+    let tiles = 1i64 << zoom;
+    TileMatrix {
+        identifier: zoom.to_string(),
+        pixel_size: 2.0 * WEB_MERCATOR_EXTENT / (tiles * tile_px as i64) as f64,
+        left: -WEB_MERCATOR_EXTENT,
+        top: WEB_MERCATOR_EXTENT,
+        tile_width: tile_px as i64,
+        tile_height: tile_px as i64,
+        tile_columns: 0..tiles,
+        tile_rows: 0..tiles,
+    }
+}
+
 impl TileServiceSrc {
     pub(crate) fn new(
-        url_template: String,
+        origin: TileOrigin,
         finest_first: Vec<TileMatrix>,
         extent: Bbox,
         crs: Crs,
         bands: u16,
     ) -> Result<Self> {
         if finest_first.is_empty() {
-            return Err(Error::Source(format!("{url_template} has no tile matrix")));
+            return Err(Error::Source("there is no tile matrix".into()));
         }
         if !(3..=4).contains(&bands) {
             return Err(Error::Source(format!(
-                "a tile service gives 3 or 4 bands, rgb or rgba, not {bands}"
+                "image tiles give 3 or 4 bands, rgb or rgba, not {bands}"
             )));
         }
         Ok(TileServiceSrc {
             service: Arc::new(TileService {
-                url_template,
+                origin,
                 finest_first,
                 extent,
                 crs,
@@ -320,19 +402,7 @@ impl TileServiceSrc {
         }
         let finest_first = (0..=max_zoom)
             .rev()
-            .map(|zoom| {
-                let tiles = 1i64 << zoom;
-                TileMatrix {
-                    identifier: zoom.to_string(),
-                    pixel_size: 2.0 * WEB_MERCATOR_EXTENT / (tiles * TILE_PX as i64) as f64,
-                    left: -WEB_MERCATOR_EXTENT,
-                    top: WEB_MERCATOR_EXTENT,
-                    tile_width: TILE_PX as i64,
-                    tile_height: TILE_PX as i64,
-                    tile_columns: 0..tiles,
-                    tile_rows: 0..tiles,
-                }
-            })
+            .map(|zoom| web_mercator_matrix(zoom, TILE_PX))
             .collect();
         let url_template = url_template
             .replace("{z}", "{TileMatrix}")
@@ -345,7 +415,7 @@ impl TileServiceSrc {
             WEB_MERCATOR_EXTENT,
         );
         TileServiceSrc::new(
-            url_template,
+            TileOrigin::UrlTemplate(url_template),
             finest_first,
             world,
             Crs::web_mercator(),
@@ -354,43 +424,49 @@ impl TileServiceSrc {
     }
 }
 
-impl TileService {
-    fn tile_url(&self, matrix: &TileMatrix, column: i64, row: i64) -> String {
-        let row_from_south = matrix.tile_rows.end - 1 - row;
-        self.url_template
-            .replace("{TileMatrix}", &matrix.identifier)
-            .replace("{TileCol}", &column.to_string())
-            .replace("{TileRow}", &row.to_string())
-            .replace("{-y}", &row_from_south.to_string())
-    }
+fn tile_url(url_template: &str, matrix: &TileMatrix, column: i64, row: i64) -> String {
+    let row_from_south = matrix.tile_rows.end - 1 - row;
+    url_template
+        .replace("{TileMatrix}", &matrix.identifier)
+        .replace("{TileCol}", &column.to_string())
+        .replace("{TileRow}", &row.to_string())
+        .replace("{-y}", &row_from_south.to_string())
+}
 
+impl TileService {
     fn tile_planes(
         &self,
         matrix: &TileMatrix,
         column: i64,
         row: i64,
     ) -> Result<Option<Vec<Vec<u8>>>> {
-        let url = self.tile_url(matrix, column, row);
-        let named = |e: Error| Error::Source(format!("{url}: {e}"));
-        // gdal's WMTS driver fills a tile answered 204 or 404 with zeros
-        let Some(bytes) = RemoteRange::new(&url)
-            .map_err(named)?
-            .read_object(u64::MAX)
-            .map_err(|e| named(e.into()))?
-        else {
+        let (name, bytes) = match &self.origin {
+            TileOrigin::UrlTemplate(url_template) => {
+                let url = tile_url(url_template, matrix, column, row);
+                let bytes = RemoteRange::new(&url)
+                    .and_then(|range| Ok(range.read_object(u64::MAX)?))
+                    .map_err(|e| Error::Source(format!("{url}: {e}")))?;
+                (url, bytes)
+            }
+            TileOrigin::Mbtiles(tiles) => {
+                let name = format!(
+                    "{}: tile {}/{column}/{row}",
+                    tiles.path.display(),
+                    matrix.identifier
+                );
+                let bytes = tiles
+                    .tile(matrix, column, row)
+                    .map_err(|e| Error::Source(format!("{name}: {e}")))?;
+                (name, bytes.map(Arc::new))
+            }
+        };
+        // gdal's WMTS driver fills a tile answered 204 or 404 with zeros, as its MBTiles driver does one without a row
+        let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
             return Ok(None);
         };
-        if bytes.is_empty() {
-            return Ok(None);
-        }
-        let image = decoded_image(&bytes).map_err(named)?;
-        let expected = (matrix.tile_width as usize, matrix.tile_height as usize);
-        if (image.width, image.height) != expected {
-            return Err(Error::Source(format!(
-                "{url}: the tile is {} x {} pixels, the tile matrix has {} x {}",
-                image.width, image.height, expected.0, expected.1
-            )));
-        }
+        let size = (matrix.tile_width as usize, matrix.tile_height as usize);
+        let image =
+            decoded_image(&bytes, size).map_err(|e| Error::Source(format!("{name}: {e}")))?;
         Ok(Some(image.band_planes(self.bands)))
     }
 
@@ -473,14 +549,18 @@ impl TileService {
 impl Source for TileServiceSrc {
     fn identity(&self) -> String {
         let service = &self.service;
+        let origin = match &service.origin {
+            TileOrigin::UrlTemplate(url_template) => format!("url={url_template}"),
+            TileOrigin::Mbtiles(tiles) => format!("mbtiles={}", tiles.file_version),
+        };
         format!(
-            "TileServiceSrc url={} matrices={:?} extent={:?} crs={:?} bands={}",
-            service.url_template, service.finest_first, service.extent, service.crs, service.bands
+            "TileServiceSrc {origin} matrices={:?} extent={:?} crs={:?} bands={}",
+            service.finest_first, service.extent, service.crs, service.bands
         )
     }
 
     fn identity_names_data_version(&self) -> bool {
-        false
+        matches!(self.service.origin, TileOrigin::Mbtiles(_))
     }
 
     fn constraint(&self) -> Constraint {

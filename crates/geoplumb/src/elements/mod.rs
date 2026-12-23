@@ -1,4 +1,5 @@
 pub mod algebra;
+mod antimeridian;
 pub mod band_math;
 pub mod cast;
 mod cf_calendar;
@@ -33,6 +34,7 @@ mod json_c;
 pub mod kml;
 pub mod live;
 mod mapinfo;
+mod mbtiles;
 pub mod mean_shift;
 pub mod mosaic;
 mod mvt_tile;
@@ -49,6 +51,7 @@ pub mod points;
 pub mod postgis;
 pub mod postgis_raster;
 mod postgis_writer;
+mod proj_grids;
 pub mod proximity;
 mod range_doppler;
 mod raster_file;
@@ -83,6 +86,7 @@ pub mod vector;
 pub mod vector_tile;
 pub mod viewshed;
 pub mod vrt;
+pub mod wcs;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 mod where_clause;
@@ -130,6 +134,7 @@ pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use kml::{KmlLayer, read_kml, write_kml};
 pub use live::{LiveSource, OpenedSource};
 pub use mapinfo::read_mapinfo;
+pub use mbtiles::{MbtilesImages, mbtiles_format};
 pub use mean_shift::MeanShift;
 pub use mosaic::Mosaic;
 pub use netcdf::{NetcdfFile, NetcdfLayer, NetcdfSrc};
@@ -143,7 +148,7 @@ pub use postgis_writer::write_postgis_table;
 pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
 pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};
-pub use remote::RemoteRange;
+pub use remote::{RemoteRange, SasTokenService};
 pub use reproject::{GridResampling, Reproject, project_geometry};
 pub use shapefile_reader::read_shapefile;
 pub use shapefile_writer::{RenamedField, write_shapefile};
@@ -163,6 +168,7 @@ pub use vector::{Burn, OgrLayer, Rasterize, VecSrc};
 pub use vector_tile::{VectorTileFormat, VectorTileLayer, VectorTileSrc, vector_tile_layers};
 pub use viewshed::{Observer, Viewshed};
 pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc, nodata_number};
+pub use wcs::{WcsCoverage, WcsSrc};
 pub use where_clause::WhereClause;
 pub use wms::WmsSrc;
 pub use wmts::WmtsLayer;
@@ -173,8 +179,8 @@ pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
     vec![Reproject::adapter(), Cast::adapter(), ToTensor::adapter()]
 }
 pub use terrain::{
-    Aspect, GroundMetres, Hillshade, RuggednessAlgorithm, Slope, TerrainIndex, TerrainIndexBand,
-    gdaldem_aspect, gdaldem_hillshade,
+    Aspect, ElevationCells, GroundMetres, Hillshade, RuggednessAlgorithm, Slope, TerrainIndex,
+    TerrainIndexBand, gdaldem_aspect, gdaldem_hillshade,
 };
 pub mod mask;
 pub use mask::QualityMask;

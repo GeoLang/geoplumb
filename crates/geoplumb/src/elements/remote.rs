@@ -34,8 +34,14 @@ enum RemoteProtocol {
 
 const SAS_TOKEN_RENEWAL_MARGIN_MS: i64 = 60_000;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SasTokenService {
+    pub url: String,
+    pub storage_host: String,
+}
+
 pub(crate) struct SasToken {
-    token_url: String,
+    service: SasTokenService,
     state: tokio::sync::Mutex<SasTokenState>,
 }
 
@@ -67,11 +73,15 @@ fn token_is_refused(status: reqwest::StatusCode) -> bool {
 }
 
 impl SasToken {
-    pub(crate) fn new(token_url: &str) -> SasToken {
+    pub(crate) fn new(service: SasTokenService) -> SasToken {
         SasToken {
-            token_url: token_url.into(),
+            service,
             state: tokio::sync::Mutex::default(),
         }
+    }
+
+    fn signs(&self, url: &str) -> bool {
+        reqwest::Url::parse(url).is_ok_and(|url| url.authority() == self.service.storage_host)
     }
 
     async fn query(&self) -> core::result::Result<String, (bool, String)> {
@@ -109,7 +119,7 @@ impl SasToken {
     }
 
     async fn issue(&self) -> core::result::Result<IssuedSasToken, (bool, String)> {
-        let token_url = &self.token_url;
+        let token_url = &self.service.url;
         let failed = |e: reqwest::Error| (true, format!("token request failed: {e}"));
         let response = FETCH_CLIENT.get(token_url).send().await.map_err(failed)?;
         let status = response.status();
@@ -366,6 +376,8 @@ static FETCH_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
+        // reqwest sends the url before a redirect, its token included, to the next host as Referer
+        .referer(false)
         .build()
         .expect("the fetch client never fails to build")
 });
@@ -440,7 +452,7 @@ fn token_refusal(
     token.filter(|_| token_is_refused(status)).map(|token| {
         format!(
             "{url} refused the token of {}: status {status}, the collection may require an account",
-            token.token_url
+            token.service.url
         )
     })
 }
@@ -826,20 +838,11 @@ impl RemoteRange {
     }
 
     pub(crate) fn with_token(url: impl Into<String>, token: Option<Arc<SasToken>>) -> Result<Self> {
-        let range = RemoteRange::new(url)?;
-        if token.is_none() {
-            return Ok(range);
+        let mut range = RemoteRange::new(url)?;
+        if let RemoteProtocol::Http { token: signing, .. } = &mut range.protocol {
+            *signing = token.filter(|token| token.signs(&range.url));
         }
-        let RemoteRange { url, protocol } = range;
-        let RemoteProtocol::Http { pinned, .. } = protocol else {
-            return Err(Error::Source(format!(
-                "{url}: a sas token signs http urls only"
-            )));
-        };
-        Ok(RemoteRange {
-            url,
-            protocol: RemoteProtocol::Http { pinned, token },
-        })
+        Ok(range)
     }
 
     pub fn pinned(url: impl Into<String>) -> Result<Self> {
@@ -1125,7 +1128,11 @@ mod tests {
             async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let token = SasToken::new(&format!("http://{}/token", listener.local_addr().unwrap()));
+        let address = listener.local_addr().unwrap();
+        let token = SasToken::new(SasTokenService {
+            url: format!("http://{address}/token"),
+            storage_host: address.to_string(),
+        });
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let failures = futures::future::join_all((0..8).map(|_| token.query())).await;
@@ -1135,6 +1142,39 @@ mod tests {
             assert!(detail.contains("status 500"), "{detail}");
         }
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_host_leaves_the_token_out() {
+        use axum::routing::get;
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let recorded = received.clone();
+        let other = axum::Router::new().fallback(
+            move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+                let request = format!("{uri} {headers:?}");
+                recorded.lock().unwrap().push(request);
+                async { axum::http::StatusCode::NOT_FOUND }
+            },
+        );
+        let target = hosted(other).await.url;
+        let token = r#"{"token": "sig=secret", "msft:expiry": "2100-01-01T00:00:00Z"}"#;
+        let app = axum::Router::new()
+            .route("/token", get(move || async move { token }))
+            .fallback(move || async move { axum::response::Redirect::temporary(&target) });
+        let url = hosted(app).await.url;
+        let storage_host = reqwest::Url::parse(&url).unwrap().authority().to_string();
+        let token = SasToken::new(SasTokenService {
+            url: format!("http://{storage_host}/token"),
+            storage_host,
+        });
+        let range = RemoteRange::with_token(url, Some(Arc::new(token))).unwrap();
+        fetch_range(&range, 0, 16).await.unwrap_err();
+        let received = received.lock().unwrap();
+        assert!(!received.is_empty());
+        assert!(
+            received.iter().all(|request| !request.contains("secret")),
+            "{received:?}"
+        );
     }
 
     async fn hosted(app: axum::Router) -> RemoteRange {

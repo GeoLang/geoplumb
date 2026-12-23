@@ -70,6 +70,7 @@ fn write_layers(dir: &Path) -> String {
         "gray = { min = 0.0, max = 6.0 }\n".into(),
         source("palette", "cog", "palette.tif"),
         source("sites", "geojson", "sites.geojson"),
+        source("plain_tiles", "mbtiles_raster", "plain.mbtiles"),
         source("sites_mbtiles", "mbtiles", "sites.mbtiles"),
         source("sites_pmtiles", "pmtiles", "sites.pmtiles"),
     ]
@@ -217,6 +218,33 @@ fn an_mbtiles_pyramid_has_the_directory_s_png_tiles_in_rows_from_the_south() {
         )
         .unwrap();
     assert_eq!(bounds, "7.01,46.81,7.29,46.99");
+}
+
+#[test]
+fn an_mbtiles_pyramid_reads_back_at_its_last_zoom() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = write_layers(dir.path());
+    let archive = dir.path().join("plain.mbtiles");
+    let written = pyramid(&layers, "plain", &archive);
+    assert!(written.status.success(), "{}", stderr(&written));
+    let copy = dir.path().join("copy.tif");
+    let read = run(&layers, "plain_tiles", &copy, &[]);
+    assert!(read.status.success(), "{}", stderr(&read));
+    let info = |path: &Path| {
+        let info = geoplumb(&["info", path.to_str().unwrap()]);
+        String::from_utf8(info.stdout).unwrap()
+    };
+    let (tiles, copy) = (info(&archive), info(&copy));
+    // 0.28 degrees of longitude is 203.9 pixels of zoom 10, and gdal rounds the bounds to whole pixels
+    assert!(tiles.contains("size: 204 x "), "{tiles}");
+    assert!(tiles.contains("tile size: 256"), "{tiles}");
+    let line = |text: &str, key: &str| -> String {
+        let found = text.lines().find(|line| line.starts_with(key));
+        found.unwrap_or_else(|| panic!("no {key} in {text}")).into()
+    };
+    for key in ["size:", "bands: 4", "sample format: u8", "crs: EPSG:3857"] {
+        assert_eq!(line(&tiles, key), line(&copy, key));
+    }
 }
 
 #[test]

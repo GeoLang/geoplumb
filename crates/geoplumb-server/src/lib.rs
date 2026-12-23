@@ -61,8 +61,8 @@ use geoplumb::elements::{
     RasterSrc, Rasterize, RemoteRange, Reproject, Sieve, Slope, StacSrc, StoredRaster, StreamOrder,
     TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor,
     VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
-    Viewshed, VrtSrc, Watershed, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
-    geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
+    Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc,
+    ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -176,7 +176,7 @@ enum LayerOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct LayerInfo {
     pub name: String,
-    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `sqlite`, `mapinfo`, `dxf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
+    /// `stac`, `cog`, `geojson`, `gpkg`, `geoparquet`, `shapefile`, `flatgeobuf`, `esrijson`, `kml`, `osm`, `gpx`, `gml`, `sqlite`, `mapinfo`, `dxf`, `csv`, `las`, `copc`, `netcdf`, `zarr`, `vrt`, `jp2`, `grib`, `xyz_tiles`, `wmts`, `wms`, `wcs`, `mbtiles_raster`, `postgis`, `postgis_raster`, `mvt`, `mbtiles`, `pmtiles`, or
     /// `composite` for a fan-in layer
     pub source: &'static str,
     pub collection: Option<String>,
@@ -1502,6 +1502,45 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
                 LayerInfo {
                     name,
                     source: "wms",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::MbtilesRaster { path, bands } => {
+            let src = TileServiceSrc::mbtiles(path, bands.unwrap_or(config::MBTILES_RASTER_BANDS))
+                .map_err(|e| e.to_string())?;
+            Ok((
+                Box::new(src),
+                LayerInfo {
+                    name,
+                    source: "mbtiles_raster",
+                    collection: None,
+                    default_datetime: None,
+                    temporal_extent: None,
+                },
+            ))
+        }
+        SourceConfig::Wcs {
+            url,
+            coverage,
+            nodata,
+            value_kind,
+        } => {
+            let src = WcsSrc::open_cells(&WcsCoverage {
+                url: url.clone(),
+                coverage: coverage.clone(),
+                nodata: *nodata,
+                value_kind: ValueKind::from(*value_kind),
+            })
+            .and_then(StoredRaster::on_square_grid)
+            .map_err(|e| e.to_string())?;
+            Ok((
+                src,
+                LayerInfo {
+                    name,
+                    source: "wcs",
                     collection: None,
                     default_datetime: None,
                     temporal_extent: None,

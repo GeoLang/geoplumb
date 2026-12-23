@@ -18,8 +18,8 @@ use geoplumb::elements::{CogSrc, Hillshade, RasterSrc, RemoteRange, Reproject};
 use geoplumb::export::{ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::{Bbox, Crs, Engine, Graph, WindowReq};
 use terrano_core::{
-    BandedRaster, CogParams, CogReader, Compression, GeoKeyDirectory, RangeRead, Raster, write_cog,
-    write_cog_bands,
+    BandedRaster, CogParams, CogReader, Compression, GeoKeyDirectory, Nodata, RangeRead, Raster,
+    write_cog, write_cog_bands,
 };
 
 const W: usize = 600;
@@ -906,4 +906,46 @@ async fn a_zoomed_out_read_of_a_file_without_overviews_takes_16_million_cells_at
         assert_eq!(*value, (10 + row / 8) as f64, "pixel row {row}");
     }
     assert_eq!(largest.load(Ordering::SeqCst), 16 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn nodata_only_the_layer_declares_is_not_read_from_an_averaged_overview() {
+    let side = 8;
+    let nodata = -9999.0;
+    let cog = |file_nodata: Option<f64>| {
+        // write_cog averages overviews over the cells that are not nan, and stores nan as the file's nodata
+        let absent = file_nodata.map_or(nodata, |_| f64::NAN);
+        let columns = (0..side * side).map(|cell| cell % side);
+        let cells = columns.map(|column| if column < 3 { absent } else { 10.0 });
+        let raster = Raster::from_vec(side, side, cells.collect(), 1.0, f64::NAN).unwrap();
+        let params = CogParams {
+            tile_width: 16,
+            tile_height: 16,
+            overview_levels: 1,
+            geo_keys: GeoKeyDirectory::geographic(4326),
+            origin_x: 0.0,
+            origin_y: 8.0,
+            pixel_width: 1.0,
+            pixel_height: 1.0,
+            compression: Compression::None,
+            nodata: file_nodata.map(Nodata::F64),
+            ..CogParams::default()
+        };
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        write_cog(&raster, &params, &mut bytes).unwrap();
+        MemRange::new(bytes.into_inner())
+    };
+    let request = WindowReq {
+        bbox: Bbox::new(0.0, 0.0, 8.0, 8.0),
+        resolution: 2.0,
+        time: None,
+    };
+    for file_nodata in [None, Some(nodata)] {
+        let source = CogSrc::open(cog(file_nodata), ValueKind::Continuous, Some(nodata)).unwrap();
+        let chunk = source.read(&request).await.unwrap().into_raster().unwrap();
+        let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
+        let row: Vec<f64> = band.data()[..4].to_vec();
+        assert!(row[0].is_nan(), "{file_nodata:?}: {row:?}");
+        assert_eq!(row[1..], [10.0; 3], "{file_nodata:?}");
+    }
 }

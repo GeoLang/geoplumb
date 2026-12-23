@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use crate::bands::RasterBands;
 use crate::caps::{
@@ -7,6 +8,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, clip_geometry};
 use crate::element::{InputArea, Transform};
+use crate::elements::proj_grids::proj_grid_versions;
 use crate::error::{Error, Result};
 use crate::resample::{
     OutputGrid, Resampling, ScaleWindow, kernel_scale, mapped_in_parallel, resampled_band,
@@ -178,6 +180,15 @@ impl Reproject {
 
     fn configured(&self) -> &ConfiguredReprojection {
         self.configured.as_ref().expect("configured")
+    }
+
+    fn proj_grids(&self) -> BTreeSet<String> {
+        let from = self.configured.as_ref().map(|configured| &configured.from);
+        let Some(from) = from.filter(|from| **from != self.to) else {
+            return BTreeSet::new();
+        };
+        proj_grid_versions(&from.transform_input(), &self.to.transform_input())
+            .expect("configure built a transform between the same crs")
     }
 }
 
@@ -381,24 +392,27 @@ pub(crate) fn warp_to_grid(
     let cols = (out.bbox.width() / res).round() as usize;
     let rows = (out.bbox.height() / res).round() as usize;
     // gdal's warp kernel leaves pixels whose center fails to transform at nodata
-    let source_points: Vec<Option<(f64, f64)>> = mapped_in_parallel(
-        cols * rows,
-        || (),
-        |_, index| {
-            let (row, col) = (index / cols, index % cols);
-            let center = Coord3d::new(
-                out.bbox.min_x + (col as f64 + 0.5) * res,
-                out.bbox.max_y - (row as f64 + 0.5) * res,
-                0.0,
-            );
-            inverse
-                .convert(center)
-                .ok()
-                .filter(|point| !point.x.is_nan() && !point.y.is_nan())
-                .map(|point| (point.x, point.y))
-        },
-    );
-    let source_point = |index: usize| source_points[index];
+    let transformed_center = |index: usize| {
+        let (row, col) = (index / cols, index % cols);
+        let center = Coord3d::new(
+            out.bbox.min_x + (col as f64 + 0.5) * res,
+            out.bbox.max_y - (row as f64 + 0.5) * res,
+            0.0,
+        );
+        inverse
+            .convert(center)
+            .ok()
+            .filter(|point| !point.x.is_nan() && !point.y.is_nan())
+            .map(|point| (point.x, point.y))
+    };
+    let coverage = input_coverage(input);
+    let samples_points_once = input.bands.band_count() == 1 && coverage.is_none();
+    let shared_points = (!samples_points_once)
+        .then(|| mapped_in_parallel(cols * rows, || (), |_, index| transformed_center(index)));
+    let source_point = |index: usize| match &shared_points {
+        Some(points) => points[index],
+        None => transformed_center(index),
+    };
     let center_x = (out.bbox.min_x + out.bbox.max_x) / 2.0;
     let center_y = (out.bbox.min_y + out.bbox.max_y) / 2.0;
     let grid = OutputGrid {
@@ -414,7 +428,7 @@ pub(crate) fn warp_to_grid(
         .enumerate()
         .map(|(bi, band)| resampled_band(band, value_kinds.band(bi), input, &grid, source_point))
         .collect::<Result<_>>()?;
-    let coverage = input_coverage(input)
+    let coverage = coverage
         .map(|coverage| resampled_band(&coverage, value_kinds.band(0), input, &grid, source_point))
         .transpose()?;
     Ok(RasterChunk {
@@ -488,10 +502,14 @@ impl Transform for Reproject {
             .resampling
             .map(|resampling| format!(" resampling={resampling:?}"))
             .unwrap_or_default();
+        let proj_grids = self.proj_grids();
         match self.output_anchor {
-            None => format!("Reproject to={:?}{resampling}", self.to),
+            None => format!(
+                "Reproject to={:?}{resampling} proj_grids={proj_grids:?}",
+                self.to
+            ),
             Some(anchor) => format!(
-                "Reproject to={:?} grid={},{},{}{resampling}",
+                "Reproject to={:?} grid={},{},{}{resampling} proj_grids={proj_grids:?}",
                 self.to, anchor.origin_x, anchor.origin_y, anchor.base_resolution
             ),
         }

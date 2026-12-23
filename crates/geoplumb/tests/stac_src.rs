@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::routing::get;
 use geoplumb::caps::{BandKinds, Dtype, ValueKind};
 use geoplumb::element::Source;
 use geoplumb::elements::{
-    Composite, ItemMask, StacSearch, StacSrc,
+    Composite, ItemMask, SasTokenService, StacSearch, StacSrc,
     stac::{STACK_VALUE_BUDGET, format_rfc3339},
 };
 use geoplumb::{Bbox, Crs, Engine, Graph, RasterChunk, TimeInterval, WindowReq};
@@ -143,6 +143,13 @@ fn banded_item(
     f
 }
 
+fn longitude_ranges(bbox: &[f64]) -> Vec<(f64, f64)> {
+    match bbox[0] > bbox[2] {
+        true => vec![(bbox[0], 180.0), (-180.0, bbox[2])],
+        false => vec![(bbox[0], bbox[2])],
+    }
+}
+
 /// filters by the bbox param and pages at the limit param, like a real
 /// api: each page past the first is reached through a `next` link, so
 /// both the lazy block searches and pagination are exercised
@@ -173,11 +180,20 @@ async fn serve_search(
                 .iter()
                 .map(|v| v.as_f64().unwrap())
                 .collect();
-            let dt = f["properties"]["datetime"].as_str().unwrap();
+            let b = match b[..] {
+                [west, south, _, east, north, _] => vec![west, south, east, north],
+                _ => b,
+            };
+            let dt = f["properties"]["datetime"].as_str().unwrap_or_default();
             let in_time = time
                 .as_ref()
                 .is_none_or(|(start, end)| dt >= start.as_str() && dt <= end.as_str());
-            in_time && b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1]
+            let same_longitudes = longitude_ranges(&b).iter().any(|b| {
+                longitude_ranges(&q)
+                    .iter()
+                    .any(|q| b.0 <= q.1 && b.1 >= q.0)
+            });
+            in_time && same_longitudes && b[1] <= q[3] && b[3] >= q[1]
         })
         .collect();
     let hits: Vec<&serde_json::Value> = matching
@@ -457,6 +473,51 @@ async fn recent_items_win_and_old_fills_their_holes() {
     let n = g.add_source(Box::new(src));
     let engine = Engine::new(g, 64 << 20).unwrap();
     let chunk = engine.pull(n, SEAM).await.unwrap().into_raster().unwrap();
+    assert_seam_mosaic(&chunk);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn items_with_a_null_datetime_are_ordered_by_their_end_then_their_start() {
+    let (base, _mock) = start_mock_declaring(|f| {
+        let dates = match f["id"].as_str().unwrap() {
+            "left" => serde_json::json!({
+                "start_datetime": "2019-01-01T00:00:00Z",
+                "end_datetime": "2024-06-01T00:00:00Z",
+            }),
+            "right" => serde_json::json!({ "start_datetime": "2024-05-01T00:00:00Z" }),
+            _ => return,
+        };
+        f["properties"]["datetime"] = serde_json::Value::Null;
+        let properties = f["properties"].as_object_mut().unwrap();
+        properties.extend(dates.as_object().unwrap().clone());
+    })
+    .await;
+    let src = open_src(&base).await;
+    let chunk = src.read(&SEAM).await.unwrap().into_raster().unwrap();
+    assert_seam_mosaic(&chunk);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_with_no_date_is_skipped() {
+    let (base, _mock) = start_mock_declaring(|f| {
+        if f["id"] == "old" {
+            f["properties"]["datetime"] = serde_json::Value::Null;
+        }
+    })
+    .await;
+    assert_eq!(open_src(&base).await.item_count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bbox_with_heights_covers_the_ground_of_one_without() {
+    let (base, _mock) = start_mock_declaring(|f| {
+        let corners = f["bbox"].as_array_mut().unwrap();
+        corners.insert(2, serde_json::json!(200.0));
+        corners.push(serde_json::json!(4500.0));
+    })
+    .await;
+    let src = open_src(&base).await;
+    let chunk = src.read(&SEAM).await.unwrap().into_raster().unwrap();
     assert_seam_mosaic(&chunk);
 }
 
@@ -3503,7 +3564,10 @@ async fn start_signed_mock() -> (String, Arc<TokenGate>) {
 
 fn signed_search(base: &str, token_path: Option<&str>) -> StacSearch {
     let mut search = StacSearch::new(base, "test-dem", "data", [7.0, 46.6, 7.6, 47.0]);
-    search.sas_token_url = token_path.map(|path| format!("{base}{path}"));
+    search.sas_token = token_path.map(|path| SasTokenService {
+        url: format!("{base}{path}"),
+        storage_host: base.trim_start_matches("http://").to_string(),
+    });
     search
 }
 
@@ -3545,4 +3609,125 @@ async fn a_refused_token_fails_naming_the_token_url_and_the_account() {
 
     let unsigned = open(signed_search(&base, None)).await.unwrap();
     assert!(unsigned.contains("status 409"), "{unsigned}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_is_not_the_tokens_gets_requests_without_it() {
+    let (base, gate) = start_signed_mock().await;
+    let (listener, other) = bind_mock(|_| {
+        let right = cog(300, 300, 400, 0.0, false);
+        (
+            std::collections::HashMap::from([("right.tif".to_string(), right)]),
+            Vec::new(),
+        )
+    })
+    .await;
+    gate.mock.features.lock().unwrap()[1]["assets"]["data"]["href"] =
+        format!("{}/cog/right.tif", other.base).into();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let recorded = received.clone();
+    let serve = move |mock: State<Arc<Mock>>, name: Path<String>, uri: Uri, headers: HeaderMap| {
+        recorded.lock().unwrap().push(uri.query().map(String::from));
+        serve_cog(mock, name, headers)
+    };
+    let app = axum::Router::new()
+        .route("/cog/{name}", get(serve))
+        .with_state(other);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let src = open_search(signed_search(&base, Some("/token"))).await;
+    let chunk = src.read(&SEAM).await.unwrap().into_raster().unwrap();
+    assert_seam_at(&chunk, |_| 0.0);
+    let received = received.lock().unwrap();
+    assert!(!received.is_empty());
+    assert!(received.iter().all(Option::is_none), "{received:?}");
+}
+
+const ZONE_60: u16 = 32660;
+
+fn zone_60_grid_across_180() -> (UtmGrid, [f64; 4]) {
+    let grid = UtmGrid::at(ZONE_60, 179.97, 47.0, 400, 200);
+    let points = to_lonlat(ZONE_60).convert_batch(&grid.boundary()).unwrap();
+    let west = points.iter().map(|p| p.x).filter(|&x| x > 0.0);
+    let east = points.iter().map(|p| p.x).filter(|&x| x < 0.0);
+    let bbox = [
+        west.fold(f64::INFINITY, f64::min),
+        points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min),
+        east.fold(f64::NEG_INFINITY, f64::max),
+        points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
+    ];
+    assert!(bbox[0] > 179.9 && bbox[2] < -179.9, "{bbox:?}");
+    (grid, bbox)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_across_180_degrees_is_read_on_both_sides_of_it() {
+    let (grid, crossing) = zone_60_grid_across_180();
+    let (base, _mock) = start_mock_with(|base| {
+        // the anchor, 179.0 to 179.1 east
+        let anchor = cog(172_000, 100, 100, 0.0, false);
+        let cogs = std::collections::HashMap::from([
+            ("anchor.tif".to_string(), anchor),
+            ("crossing.tif".to_string(), grid.cog(0.0, false)),
+        ]);
+        let feature = |name: &str, year: u32, bbox: [f64; 4], epsg: u32| {
+            let href = format!("{base}/cog/{name}.tif");
+            item(name, &format!("{year}-06-01T00:00:00Z"), &href, bbox, epsg)
+        };
+        let features = vec![
+            feature("anchor", 2024, [179.0, 46.9, 179.1, 47.0], 4326),
+            feature("crossing", 2020, crossing, u32::from(ZONE_60)),
+        ];
+        (cogs, features)
+    })
+    .await;
+    let search = StacSearch::new(&base, "test-s2", "data", [179.0, 46.9, 179.1, 47.0]);
+    let src = open_search(search).await;
+    assert_eq!(*src.crs(), Crs::wgs84());
+    for west in [179.98, -179.985] {
+        let req = WindowReq {
+            bbox: Bbox::new(west, 46.975, west + 0.01, 46.985),
+            resolution: CELL,
+            time: None,
+        };
+        let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
+        each_pixel(&chunk, |_, x, y, got| {
+            // a cell is 76 m wide, and elevation changes by up to 1.6 across it
+            let want = elevation(x, y);
+            assert!((got - want).abs() < 0.1, "({x}, {y}): {got} vs {want}");
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projected_window_across_180_degrees_searches_the_blocks_beside_it() {
+    let (grid, crossing) = zone_60_grid_across_180();
+    let (base, mock) = start_mock_with(|base| {
+        let cogs =
+            std::collections::HashMap::from([("crossing.tif".to_string(), grid.cog(0.0, false))]);
+        let href = format!("{base}/cog/crossing.tif");
+        let epsg = u32::from(ZONE_60);
+        let feature = item("crossing", "2024-06-01T00:00:00Z", &href, crossing, epsg);
+        (cogs, vec![feature])
+    })
+    .await;
+    let src = open_search(StacSearch::new(&base, "test-s2", "data", crossing)).await;
+    let extent = src.extent().unwrap();
+    assert!(extent.width() < 10_000.0, "{extent:?}");
+
+    let req = grid.window(50, 50, 200, 100);
+    let chunk = src.read(&req).await.unwrap().into_raster().unwrap();
+    let lonlat = to_lonlat(ZONE_60);
+    let (mut west_of_180, mut east_of_180) = (0, 0);
+    each_pixel(&chunk, |_, x, y, got| {
+        let Coord3d { x: lon, y: lat, .. } = lonlat.convert(Coord3d::new(x, y, 0.0)).unwrap();
+        match lon > 0.0 {
+            true => west_of_180 += 1,
+            false => east_of_180 += 1,
+        }
+        close(got, elevation(lon, lat), (x, y));
+    });
+    assert!(west_of_180 > 1000 && east_of_180 > 1000);
+    // the one at open, and the blocks 178 to 180 east and 180 to 178 west
+    assert_eq!(mock.searches.load(Ordering::SeqCst), 3);
 }

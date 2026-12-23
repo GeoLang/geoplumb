@@ -131,6 +131,10 @@ pub trait Transform: Send + Sync {
     /// engine reasserts it either way
     fn plan(&self, out: &WindowReq) -> Result<WindowReq>;
 
+    fn plan_windows(&self, out: &WindowReq) -> Result<Vec<WindowReq>> {
+        Ok(vec![self.plan(out)?])
+    }
+
     fn region(&self) -> Option<Bbox> {
         None
     }
@@ -145,6 +149,10 @@ pub trait Transform: Send + Sync {
     /// produce exactly the `out` grid from an input chunk covering at
     /// least `plan(out)`
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk>;
+
+    fn compute_windows(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
+        self.compute(out, &inputs[0])
+    }
 }
 
 pub struct FaninInput {

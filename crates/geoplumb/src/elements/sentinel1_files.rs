@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::elements::dimap::root_element;
 use crate::elements::file_stamp;
-use crate::elements::remote::{HeadAnswer, RemoteRange, SasToken};
+use crate::elements::remote::{HeadAnswer, RemoteRange, SasToken, SasTokenService};
 use crate::elements::rpc::in_file;
 use crate::elements::scene_image::ImageFile;
 use crate::elements::sentinel1::Polarisation;
@@ -23,11 +23,11 @@ pub enum ProductLocation {
     Directory(PathBuf),
     Url {
         url: String,
-        sas_token_url: Option<String>,
+        sas_token: Option<SasTokenService>,
     },
     StacItem {
         url: String,
-        sas_token_url: Option<String>,
+        sas_token: Option<SasTokenService>,
     },
 }
 
@@ -257,28 +257,26 @@ pub(crate) struct ProductDirectory {
 
 impl ProductDirectory {
     pub(crate) fn open(location: &ProductLocation) -> Result<ProductDirectory> {
-        let (url, sas_token_url) = match location {
+        let (url, sas_token) = match location {
             ProductLocation::Directory(directory) => {
                 return Ok(ProductDirectory {
                     manifest: ProductText::read(&directory.join(MANIFEST))?,
                     files: ProductFiles::Local(directory.clone()),
                 });
             }
-            ProductLocation::Url { url, sas_token_url } => (url.clone(), sas_token_url),
-            ProductLocation::StacItem { url, sas_token_url } => {
-                (stac_item_product_url(url)?, sas_token_url)
+            ProductLocation::Url { url, sas_token } => (url.clone(), sas_token),
+            ProductLocation::StacItem { url, sas_token } => {
+                (stac_item_product_url(url)?, sas_token)
             }
         };
         if url.contains(['?', '#']) {
             return Err(Error::Source(format!(
-                "{location}: file names go after the product's url, so it takes no query, and sas_token_url signs the requests"
+                "{location}: file names go after the product's url, so it takes no query, and sas_token signs the requests"
             )));
         }
         let directory = RemoteDirectory {
             url: url.trim_end_matches('/').to_string(),
-            token: sas_token_url
-                .as_deref()
-                .map(|token_url| Arc::new(SasToken::new(token_url))),
+            token: sas_token.clone().map(SasToken::new).map(Arc::new),
         };
         let manifest = directory.text(MANIFEST)?;
         // http has no directory listing

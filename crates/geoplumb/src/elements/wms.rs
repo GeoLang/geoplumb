@@ -165,13 +165,7 @@ impl WmsService {
         if bytes.is_empty() {
             return Ok(None);
         }
-        let image = decoded_image(&bytes).map_err(named)?;
-        if (image.width, image.height) != size {
-            return Err(named(Error::Source(format!(
-                "the image is {} x {} pixels",
-                image.width, image.height
-            ))));
-        }
+        let image = decoded_image(&bytes, size).map_err(named)?;
         Ok(Some(image.band_planes(self.bands())))
     }
 

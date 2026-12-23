@@ -5,8 +5,9 @@ use geoplumb::element::Source;
 use geoplumb::elements::{VrtDataset, VrtSrc};
 use geoplumb::{Bbox, Crs, WindowReq};
 use terrano_core::{
-    BandedRaster, GeoKeyDirectory, GeoTiffMetadata, Raster, SampleFormat, TypedBand,
-    write_geotiff_bands,
+    BandedRaster, CogParams, EncodedTile, GeoKeyDirectory, GeoTiffMetadata, Raster, SampleFormat,
+    SampleGrid, TypedBand, cog_tile_order, encoded_mask_tile, encoded_tile, typed_tile_bytes,
+    write_cog_encoded_tiles, write_geotiff_bands,
 };
 
 fn write_u8_tiff(path: &Path, columns: usize, values: Vec<f64>) {
@@ -148,7 +149,11 @@ fn one_file_vrt(band_nodata: &str, source_kind: &str, source_nodata: &str) -> St
 }
 
 async fn values_at(path: &Path, resolution: f64) -> Vec<f64> {
-    let source = VrtSrc::open(path, ValueKind::Continuous).unwrap();
+    values_of_kind_at(path, ValueKind::Continuous, resolution).await
+}
+
+async fn values_of_kind_at(path: &Path, value_kind: ValueKind, resolution: f64) -> Vec<f64> {
+    let source = VrtSrc::open(path, value_kind).unwrap();
     let request = WindowReq {
         bbox: source.extent().unwrap(),
         resolution,
@@ -180,6 +185,25 @@ async fn a_coarse_pull_reads_the_overview_of_a_source_and_a_fine_one_its_full_re
         std::fs::write(&path, vrt).unwrap();
         assert_eq!(values_at(&path, 2.0).await, [10.0; 16]);
     }
+}
+
+#[tokio::test]
+async fn class_codes_are_not_read_from_an_averaged_overview() {
+    let directory = tempfile::tempdir().unwrap();
+    let row = [10.0, 10.0, 10.0, 50.0, 50.0, 50.0, 50.0, 50.0];
+    write_u8_tiff(&directory.path().join("fine.tif"), 8, row.repeat(8));
+    let averages = [10.0, 30.0, 50.0, 50.0].repeat(4);
+    write_u8_tiff(&directory.path().join("fine.tif.ovr"), 4, averages);
+    let path = directory.path().join("one.vrt");
+    std::fs::write(&path, one_file_vrt("", "SimpleSource", "")).unwrap();
+    assert_eq!(
+        values_of_kind_at(&path, ValueKind::Categorical, 2.0).await,
+        [10.0, 10.0, 50.0, 50.0].repeat(4)
+    );
+    assert_eq!(
+        values_of_kind_at(&path, ValueKind::Peak, 2.0).await,
+        [10.0, 50.0, 50.0, 50.0].repeat(4)
+    );
 }
 
 #[tokio::test]
@@ -220,4 +244,81 @@ async fn an_overview_pixel_across_two_output_pixels_counts_in_both() {
         values_at(&path, 2.0).await,
         [5.0, 15.0, 25.0, 35.0].repeat(4)
     );
+}
+
+fn write_tiff_with_an_opaque_right_half(path: &Path) {
+    let opaque = |index: usize| index % 8 >= 4;
+    let valid: Vec<bool> = (0..64).map(opaque).collect();
+    let values = valid.iter().map(|&valid| if valid { 50 } else { 7 });
+    let bands = [TypedBand::U8 {
+        samples: SampleGrid::new(8, 8, 1.0, values.collect()).unwrap(),
+        nodata: None,
+    }];
+    let params = CogParams {
+        tile_width: 16,
+        tile_height: 16,
+        overview_levels: 0,
+        geo_keys: GeoKeyDirectory::geographic(4326),
+        origin_x: 0.0,
+        origin_y: 8.0,
+        pixel_width: 1.0,
+        pixel_height: 1.0,
+        nodata: None,
+        format: SampleFormat::U8,
+        mask: true,
+        ..CogParams::default()
+    };
+    let tiles = cog_tile_order(8, 8, &params).into_iter().map(|tile| {
+        let image = typed_tile_bytes(&bands, tile.col, tile.row, &params)?;
+        Ok(EncodedTile {
+            image: encoded_tile(image, 1, &params)?,
+            mask: Some(encoded_mask_tile(&valid, 8, tile.col, tile.row, &params)?),
+        })
+    });
+    let mut file = std::io::Cursor::new(Vec::new());
+    write_cog_encoded_tiles(8, 8, 1, &params, tiles, &mut file).unwrap();
+    std::fs::write(path, file.into_inner()).unwrap();
+}
+
+#[tokio::test]
+async fn masked_pixels_of_a_source_leave_the_earlier_source_visible() {
+    let directory = tempfile::tempdir().unwrap();
+    write_u8_tiff(&directory.path().join("fine.tif"), 8, vec![10.0; 64]);
+    write_tiff_with_an_opaque_right_half(&directory.path().join("internal.tif"));
+    let right_half = |opaque: f64, masked: f64| {
+        let row = [
+            masked, masked, masked, masked, opaque, opaque, opaque, opaque,
+        ];
+        row.repeat(8)
+    };
+    write_u8_tiff(
+        &directory.path().join("sidecar.tif"),
+        8,
+        right_half(50.0, 7.0),
+    );
+    write_u8_tiff(
+        &directory.path().join("sidecar.tif.msk"),
+        8,
+        right_half(255.0, 0.0),
+    );
+    let path = directory.path().join("two.vrt");
+    let nodata = "<NoDataValue>255</NoDataValue>";
+    for (band_nodata, masked_file) in [
+        (nodata, "internal.tif"),
+        ("", "internal.tif"),
+        (nodata, "sidecar.tif"),
+    ] {
+        let one = one_file_vrt(band_nodata, "SimpleSource", "");
+        let (start, end) = (
+            one.find("<SimpleSource>").unwrap(),
+            one.find("  </VRTRasterBand>").unwrap(),
+        );
+        let over = one[start..end].replace("fine.tif", masked_file);
+        std::fs::write(&path, format!("{}{over}{}", &one[..end], &one[end..])).unwrap();
+        assert_eq!(
+            values_at(&path, 1.0).await,
+            right_half(50.0, 10.0),
+            "{masked_file} {band_nodata}"
+        );
+    }
 }

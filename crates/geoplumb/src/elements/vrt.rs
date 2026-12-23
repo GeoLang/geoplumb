@@ -7,17 +7,17 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use projicio_core::iso19111::{WktDialect, WktLayout};
-use terrano_core::{CogLevel, CogReader, Nodata, SampleFormat, TypedBand};
+use terrano_core::{CogLevel, CogReader, Nodata, Raster, SampleFormat, TypedBand};
 
 use crate::bands::{NearestSource, RasterBands, absent_band, overlaid, saturated};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, GDAL_TYPE_NAMES,
-    RasterPattern, ResRange, SetField, gdal_type, gdal_type_name,
+    RasterPattern, ResRange, SetField, ValueKind, gdal_type, gdal_type_name,
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
 use crate::elements::cog::{
-    LevelSampling, image_file_version, in_stored_row_order, with_sidecar_overviews,
+    LevelSampling, image_file_version, in_stored_row_order, open_local_tiff,
 };
 use crate::elements::file_stamp;
 use crate::elements::square_grid::{StoredRaster, served_grid};
@@ -40,6 +40,7 @@ pub struct VrtSource {
     pub band: usize,
     pub source_rect: PixelRect,
     pub destination_rect: PixelRect,
+    pub uses_mask: bool,
     pub nodata: Option<Nodata>,
     pub scale: Option<LinearScale>,
 }
@@ -99,6 +100,15 @@ fn child_number(node: &Element, tag: &str) -> std::result::Result<Option<f64>, S
     node.child(tag)
         .map(|found| number(&found.text, tag))
         .transpose()
+}
+
+fn child_flag(node: &Element, tag: &str) -> bool {
+    // gdal's CPLTestBool reads every text but these as true
+    node.child(tag).is_some_and(|found| {
+        !["no", "false", "off", "0"]
+            .iter()
+            .any(|text| found.text.trim().eq_ignore_ascii_case(text))
+    })
 }
 
 fn attribute_number(node: &Element, name: &str) -> std::result::Result<f64, String> {
@@ -195,14 +205,15 @@ fn parse_source(
             band,
             source_rect,
             destination_rect,
+            uses_mask: false,
             nodata: None,
             scale: None,
         });
     }
-    let refused = ["LUT", "Exponent", "ColorTableComponent", "UseMaskBand"];
+    let refused = ["LUT", "Exponent", "ColorTableComponent"];
     if let Some(tag) = refused.into_iter().find(|tag| node.child(tag).is_some()) {
         return Err(format!(
-            "a ComplexSource with {tag} is not read, only NODATA, ScaleOffset and ScaleRatio"
+            "a ComplexSource with {tag} is not read, only NODATA, ScaleOffset, ScaleRatio and UseMaskBand"
         ));
     }
     let offset = child_number(node, "ScaleOffset")?;
@@ -216,6 +227,7 @@ fn parse_source(
         band,
         source_rect,
         destination_rect,
+        uses_mask: child_flag(node, "UseMaskBand"),
         nodata: child_nodata(node, "NODATA", band_format)?,
         scale,
     })
@@ -335,7 +347,7 @@ fn source_xml(source: &VrtSource, vrt_directory: &Path) -> Result<String> {
     let path = path
         .to_str()
         .ok_or_else(|| Error::Write(format!("{} is not valid unicode", source.path.display())))?;
-    let element = match source.nodata.is_some() || source.scale.is_some() {
+    let element = match source.uses_mask || source.nodata.is_some() || source.scale.is_some() {
         true => "ComplexSource",
         false => "SimpleSource",
     };
@@ -346,6 +358,9 @@ fn source_xml(source: &VrtSource, vrt_directory: &Path) -> Result<String> {
     );
     xml += &rect_xml("SrcRect", &source.source_rect);
     xml += &rect_xml("DstRect", &source.destination_rect);
+    if source.uses_mask {
+        xml += "      <UseMaskBand>true</UseMaskBand>\n";
+    }
     if let Some(nodata) = source.nodata {
         xml += &format!("      <NODATA>{}</NODATA>\n", nodata);
     }
@@ -500,6 +515,11 @@ pub(crate) fn masked_by_nodata(
     }
 }
 
+struct StoredWindow {
+    bands: Vec<Vec<f64>>,
+    valid: Option<Vec<bool>>,
+}
+
 struct SourceFile {
     path: PathBuf,
     reader: CogReader<File>,
@@ -514,9 +534,7 @@ struct SourceFile {
 impl SourceFile {
     fn open(path: &Path) -> Result<SourceFile> {
         let in_file = |message: String| Error::Source(format!("{}: {message}", path.display()));
-        let file = File::open(path).map_err(|e| in_file(e.to_string()))?;
-        let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
-        let reader = with_sidecar_overviews(reader, path).map_err(|e| in_file(e.to_string()))?;
+        let (reader, _) = open_local_tiff(path).map_err(|e| in_file(e.to_string()))?;
         // a vrt's SrcRect counts rows in the file
         let reader = in_stored_row_order(reader);
         let base = &reader.levels()[0];
@@ -546,7 +564,23 @@ impl SourceFile {
         })
     }
 
-    fn stored_window(&self, window: &SourceWindow) -> Result<Vec<Vec<f64>>> {
+    fn stored_window(&self, window: &SourceWindow) -> Result<StoredWindow> {
+        if self.masked {
+            let masked = self.reader.read_window_masked(
+                window.level,
+                window.column_span.start,
+                window.row_span.start,
+                window.column_span.len(),
+                window.row_span.len(),
+            )?;
+            let bands = masked.bands.iter();
+            return Ok(StoredWindow {
+                bands: bands
+                    .map(|band| Ok(self.with_nodata_stored(band.to_raster()?.into_owned())))
+                    .collect::<Result<_>>()?,
+                valid: Some(masked.valid),
+            });
+        }
         let window = self.reader.read_window_bands(
             window.level,
             window.column_span.start,
@@ -554,20 +588,22 @@ impl SourceFile {
             window.column_span.len(),
             window.row_span.len(),
         )?;
-        Ok(window
-            .into_bands()
-            .into_iter()
-            .map(|band| {
-                let mut values = band.into_data();
-                // terrano reads the file's nodata cells as nan, where gdal's vrt reads the value stored
-                if let Some(nodata) = self.nodata.and_then(Nodata::f64) {
-                    for value in values.iter_mut().filter(|value| value.is_nan()) {
-                        *value = nodata;
-                    }
-                }
-                values
-            })
-            .collect())
+        let bands = window.into_bands().into_iter();
+        Ok(StoredWindow {
+            bands: bands.map(|band| self.with_nodata_stored(band)).collect(),
+            valid: None,
+        })
+    }
+
+    fn with_nodata_stored(&self, band: Raster) -> Vec<f64> {
+        let mut values = band.into_data();
+        // terrano reads the file's nodata cells as nan, where gdal's vrt reads the value stored
+        if let Some(nodata) = self.nodata.and_then(Nodata::f64) {
+            for value in values.iter_mut().filter(|value| value.is_nan()) {
+                *value = nodata;
+            }
+        }
+        values
     }
 }
 
@@ -577,7 +613,7 @@ struct PlacedSource {
     columns: SourceAxis,
     rows: SourceAxis,
     nodata: Option<Nodata>,
-    overviews_skip_nodata: bool,
+    reads_overviews: bool,
     translation: BandTranslation,
 }
 
@@ -627,7 +663,7 @@ const MOST_CELLS_PER_OVERVIEW_PIXEL_SIDE: usize = 4;
 impl VrtRaster {
     fn source_level(&self, source: &PlacedSource, requested_decimation: f64) -> usize {
         let file = &self.files[source.file];
-        if !source.overviews_skip_nodata {
+        if !source.reads_overviews {
             return 0;
         }
         let enlargement = source.columns.enlargement().max(source.rows.enlargement());
@@ -698,7 +734,7 @@ impl VrtRaster {
         &self,
         band: &CompositeBand,
         composite: &CompositeWindow,
-        source_windows: &mut HashMap<SourceWindow, Vec<Vec<f64>>>,
+        source_windows: &mut HashMap<SourceWindow, StoredWindow>,
     ) -> Result<TypedBand> {
         let format = band.dtype.format();
         // gdal fills a vrt band with its nodata value, or zero without one, before the sources
@@ -718,7 +754,7 @@ impl VrtRaster {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(file.stored_window(&sampled.window)?),
             };
-            let stored = &window[source.band];
+            let stored = &window.bands[source.band];
             let stored_band = saturated(
                 Dtype::from_format(file.format, None::<f64>)?,
                 column_span.len(),
@@ -741,9 +777,10 @@ impl VrtRaster {
                     };
                     let at = (source_row - row_span.start) * column_span.len()
                         + (source_column - column_span.start);
-                    let masked = source_nodata.is_some_and(|nodata| {
-                        masked_by_nodata(stored[at], nodata, file.format, format, scaled)
-                    });
+                    let masked = window.valid.as_ref().is_some_and(|valid| !valid[at])
+                        || source_nodata.is_some_and(|nodata| {
+                            masked_by_nodata(stored[at], nodata, file.format, format, scaled)
+                        });
                     if !masked {
                         values[out_row * composite.columns + out_column] = translated.data()[at];
                     }
@@ -846,7 +883,8 @@ impl VrtSrc {
         }
         let mut files: Vec<SourceFile> = Vec::new();
         let mut bands = Vec::with_capacity(dataset.bands.len());
-        for band in &dataset.bands {
+        for (index, band) in dataset.bands.iter().enumerate() {
+            let averages = value_kinds.band(index) == ValueKind::Continuous;
             let mut sources = Vec::with_capacity(band.sources.len());
             for source in &band.sources {
                 let file = match files.iter().position(|file| file.path == source.path) {
@@ -863,6 +901,12 @@ impl VrtSrc {
                         source.path.display(),
                         source.band,
                         opened.bands
+                    )));
+                }
+                if source.uses_mask && !opened.masked {
+                    return Err(Error::Source(format!(
+                        "{}: the vrt reads the mask of a file without one",
+                        source.path.display()
                     )));
                 }
                 let copy_only = !(band.format.fits_f64() && opened.format.fits_f64());
@@ -896,11 +940,12 @@ impl VrtSrc {
                         source_pixels: opened.rows,
                     },
                     nodata: source.nodata,
-                    // overviews average in the cells whose nodata value only the vrt declares
-                    overviews_skip_nodata: source
-                        .nodata
-                        .or(band.nodata)
-                        .is_none_or(|nodata| opened.nodata == Some(nodata)),
+                    // overviews are often averages, which blend class codes and nodata values only the vrt declares
+                    reads_overviews: averages
+                        && source
+                            .nodata
+                            .or(band.nodata)
+                            .is_none_or(|nodata| opened.nodata == Some(nodata)),
                     translation: BandTranslation {
                         source: 0,
                         scale: source.scale,

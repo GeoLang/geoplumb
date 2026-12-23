@@ -28,7 +28,7 @@ source = { kind = "cog", path = "$work/dem.tif" }
 TOML
 api=https://planetarycomputer.microsoft.com/api
 on_disk="path = \"$sentinel1_grd\""
-in_archive="item = \"$api/stac/v1/collections/sentinel-1-grd/items/S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B\", sas_token_url = \"$api/sas/v1/token/sentinel-1-grd\""
+in_archive="item = \"$api/stac/v1/collections/sentinel-1-grd/items/S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B\", sas_token = { url = \"$api/sas/v1/token/sentinel-1-grd\", storage_host = \"sentinel1euwest.blob.core.windows.net\" }"
 cases=()
 for entry in "sigma0|vv|sigmaNought|noise removed|on_disk" "beta0|vv|betaNought|noise removed|on_disk" \
   "gamma0|vv|gamma|noise removed|on_disk" "sigma0|vh|sigmaNought|noise removed|on_disk" \

@@ -4,7 +4,9 @@ use projicio_core::Coord3d;
 
 use crate::caps::Crs;
 use crate::elements::RemoteRange;
-use crate::elements::tile_service::{TileMatrix, TileServiceSrc, gdal_true, url_with_parameter};
+use crate::elements::tile_service::{
+    TileMatrix, TileOrigin, TileServiceSrc, gdal_true, url_with_parameter,
+};
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::{Error, Result};
 use crate::window::Bbox;
@@ -27,7 +29,7 @@ fn child_text<'a>(node: &'a Element, name: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
-fn capabilities_crs(text: &str) -> Result<Crs> {
+pub(crate) fn capabilities_crs(text: &str) -> Result<Crs> {
     if text.ends_with("CRS84") {
         return Ok(Crs::wgs84());
     }
@@ -39,7 +41,7 @@ fn capabilities_crs(text: &str) -> Result<Crs> {
     Crs::parse(text)
 }
 
-fn swaps_axes(text: &str, crs: &Crs) -> Result<bool> {
+pub(crate) fn swaps_axes(text: &str, crs: &Crs) -> Result<bool> {
     // gdal reads coordinates under an EPSG:code crs name in x, y order, whatever the code's axis order
     let epsg_prefixed = text
         .get(..5)
@@ -47,7 +49,7 @@ fn swaps_axes(text: &str, crs: &Crs) -> Result<bool> {
     Ok(!epsg_prefixed && crs.lists_northing_first()?)
 }
 
-fn numbers(text: &str) -> Result<Vec<f64>> {
+pub(crate) fn numbers(text: &str) -> Result<Vec<f64>> {
     text.split_whitespace()
         .map(|number| {
             number
@@ -568,6 +570,12 @@ impl TileServiceSrc {
                 "no tile matrix of {set_name} fits gdal's pixel counts"
             ))
         })?;
-        TileServiceSrc::new(url_template, finest_first, extent, set.crs, wmts.bands)
+        TileServiceSrc::new(
+            TileOrigin::UrlTemplate(url_template),
+            finest_first,
+            extent,
+            set.crs,
+            wmts.bands,
+        )
     }
 }

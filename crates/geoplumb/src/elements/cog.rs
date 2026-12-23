@@ -55,6 +55,7 @@ pub struct CogSrc<R: RangeRead + Send + Sync + 'static> {
     dtype: Dtype,
     nodata: Option<Nodata>,
     masked: bool,
+    reads_overviews: bool,
     file_version: Option<String>,
 }
 
@@ -105,10 +106,7 @@ fn open_sidecar(path: &Path, extension: &str) -> Result<Option<File>> {
     }
 }
 
-pub(crate) fn with_sidecar_overviews(
-    reader: CogReader<File>,
-    path: &Path,
-) -> Result<CogReader<File>> {
+fn with_sidecar_overviews(reader: CogReader<File>, path: &Path) -> Result<CogReader<File>> {
     // gdal reads overviews from an .ovr beside a tiff without internal ones
     if reader.levels().len() == 1
         && let Some(overviews) = open_sidecar(path, ".ovr")?
@@ -224,6 +222,14 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             )));
         }
         let nodata = nodata.map(Nodata::F64);
+        let file_nodata = match reader.levels()[0].nodata() {
+            Some(nodata) => Some(nodata),
+            None => pam_nodata(&pam)?,
+        };
+        let averages =
+            (0..usize::from(bands)).any(|band| value_kinds.band(band) != ValueKind::Categorical);
+        // overviews average in the cells whose nodata value only the layer declares
+        let reads_overviews = !averages || nodata.is_none_or(|nodata| file_nodata == Some(nodata));
         // gdal takes the tiff's GDAL_NODATA before the one in the .aux.xml, and the .aux.xml SRS before the geokeys
         let nodata = match reader.levels()[0].nodata() {
             Some(_) => nodata,
@@ -265,6 +271,7 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
             dtype,
             nodata,
             masked,
+            reads_overviews,
             file_version,
             reader: Arc::new(reader),
         };
@@ -399,9 +406,10 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
         let req = *req;
         let (grid, crs) = (self.grid, self.crs.clone());
         let value_kinds = self.value_kinds.clone();
-        let read = match self.masked {
-            true => CogRead::Masked(self.dtype),
-            false => CogRead::Typed(self.nodata),
+        let read = match (self.masked, self.reads_overviews) {
+            (true, _) => CogRead::Masked(self.dtype),
+            (false, true) => CogRead::Typed(self.nodata),
+            (false, false) => CogRead::TypedAtFullResolution(self.nodata),
         };
         Box::pin(async move {
             crate::engine::offload(move || {
@@ -628,6 +636,7 @@ impl LevelSampling {
 #[derive(Clone, Copy)]
 pub(crate) enum CogRead {
     Typed(Option<Nodata>),
+    TypedAtFullResolution(Option<Nodata>),
     Masked(Dtype),
 }
 
@@ -639,7 +648,12 @@ pub(crate) fn read_chunk<R: RangeRead>(
     value_kinds: &BandKinds,
     read: CogRead,
 ) -> Result<RasterChunk> {
-    let level = reader.select_level(req.resolution * grid.unit_width);
+    let level = match read {
+        CogRead::TypedAtFullResolution(_) => 0,
+        CogRead::Typed(_) | CogRead::Masked(_) => {
+            reader.select_level(req.resolution * grid.unit_width)
+        }
+    };
     let cog_level = &reader.levels()[level];
     let sampling = LevelSampling::new(
         req,
@@ -704,7 +718,7 @@ fn read_strip<R: RangeRead>(
     let start = (sampling.columns.read_start, sampling.rows.read_start);
     let size = (sampling.columns.read_len, sampling.rows.read_len);
     match read {
-        CogRead::Typed(nodata) => {
+        CogRead::Typed(nodata) | CogRead::TypedAtFullResolution(nodata) => {
             let window = read_window(reader, level, start, size, nodata)?;
             let bands = window
                 .iter()

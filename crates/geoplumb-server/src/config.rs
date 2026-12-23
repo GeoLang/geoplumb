@@ -15,7 +15,7 @@ use geoplumb::elements::sentinel1::{
 };
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
-    ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
+    ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SasTokenService, SearchEllipse, StacSearch,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use projicio_core::registry::CrsCode;
@@ -158,7 +158,7 @@ pub enum SourceConfig {
         value_kind: AssetValueKindsConfig,
         item_mask: Option<ItemMaskConfig>,
         poll_seconds: Option<u64>,
-        sas_token_url: Option<String>,
+        sas_token: Option<SasTokenConfig>,
     },
     Cog {
         path: Option<PathBuf>,
@@ -191,7 +191,7 @@ pub enum SourceConfig {
         path: Option<PathBuf>,
         url: Option<String>,
         item: Option<String>,
-        sas_token_url: Option<String>,
+        sas_token: Option<SasTokenConfig>,
         orbit: Option<PathBuf>,
         polarisations: Vec<PolarisationConfig>,
         calibration: BackscatterConfig,
@@ -365,9 +365,24 @@ pub enum SourceConfig {
         style: Option<String>,
         bands: Option<u16>,
     },
+    // image tiles in an .mbtiles file, transparent where a tile is missing
+    #[serde(rename = "mbtiles_raster")]
+    MbtilesRaster {
+        path: PathBuf,
+        bands: Option<u16>,
+    },
     // GetMap requests from the url gdal's WMS: connection string takes
     Wms {
         url: String,
+    },
+    // one coverage of a wcs 2.0.1 service, a GetCoverage per window. nodata defaults to the one
+    // of the server's GeoTIFFs, else of its DescribeCoverage
+    Wcs {
+        url: String,
+        coverage: String,
+        nodata: Option<f64>,
+        #[serde(default)]
+        value_kind: ValueKindConfig,
     },
     // a postgis `table` or `sql` query with a geometry column, read chunk by chunk with `&&`
     // queries the spatial index can answer. crs defaults to the crs of the geometries' srid
@@ -408,6 +423,9 @@ pub enum SourceConfig {
     Mbtiles(VectorTileConfig),
     Pmtiles(VectorTileConfig),
 }
+
+// gdal's MBTiles driver gives 4 bands whatever the tiles hold
+pub(crate) const MBTILES_RASTER_BANDS: u16 = 4;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -558,6 +576,22 @@ impl Default for AssetValueKindsConfig {
 pub struct ItemMaskConfig {
     pub asset: String,
     pub valid_values: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SasTokenConfig {
+    url: String,
+    storage_host: String,
+}
+
+impl From<SasTokenConfig> for SasTokenService {
+    fn from(config: SasTokenConfig) -> SasTokenService {
+        SasTokenService {
+            url: config.url,
+            storage_host: config.storage_host,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1908,7 +1942,7 @@ impl SourceConfig {
                 path,
                 url,
                 item,
-                sas_token_url,
+                sas_token,
                 orbit,
                 polarisations,
                 calibration,
@@ -1918,19 +1952,19 @@ impl SourceConfig {
             } => SensorSceneConfig {
                 product: SceneProduct::Sentinel1(Sentinel1Scene {
                     location: match (path.clone(), url.clone(), item.clone()) {
-                        (Some(path), None, None) if sas_token_url.is_none() => {
+                        (Some(path), None, None) if sas_token.is_none() => {
                             ProductLocation::Directory(path)
                         }
                         (Some(_), None, None) => {
-                            return Err("sas_token_url is for a url or an item, not a path".into());
+                            return Err("sas_token is for a url or an item, not a path".into());
                         }
                         (None, Some(url), None) => ProductLocation::Url {
                             url,
-                            sas_token_url: sas_token_url.clone(),
+                            sas_token: sas_token.clone().map(SasTokenService::from),
                         },
                         (None, None, Some(url)) => ProductLocation::StacItem {
                             url,
-                            sas_token_url: sas_token_url.clone(),
+                            sas_token: sas_token.clone().map(SasTokenService::from),
                         },
                         _ => return Err(SENTINEL1_NEEDS_ONE_LOCATION.into()),
                     },
@@ -1982,6 +2016,8 @@ impl SourceConfig {
             | SourceConfig::XyzTiles { .. }
             | SourceConfig::Wmts { .. }
             | SourceConfig::Wms { .. }
+            | SourceConfig::Wcs { .. }
+            | SourceConfig::MbtilesRaster { .. }
             | SourceConfig::Postgis { .. }
             | SourceConfig::PostgisRaster { .. }
             | SourceConfig::Grib { .. }
@@ -2004,14 +2040,14 @@ impl SourceConfig {
                 value_kind,
                 item_mask,
                 poll_seconds,
-                sas_token_url,
+                sas_token,
             } => {
                 let mut search = StacSearch::new(api, collection, &assets[0], *bbox);
                 search.assets = assets.clone();
                 search.datetime = datetime.clone();
                 search.composite = composite.map(Composite::from).unwrap_or_default();
                 search.polled = poll_seconds.is_some();
-                search.sas_token_url = sas_token_url.clone();
+                search.sas_token = sas_token.clone().map(SasTokenService::from);
                 search.item_mask = item_mask.as_ref().map(|mask| ItemMask {
                     asset: mask.asset.clone(),
                     valid_values: mask.valid_values.clone(),

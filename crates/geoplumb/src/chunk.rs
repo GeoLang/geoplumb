@@ -7,7 +7,7 @@ use std::ops::Range;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
-use crate::bands::{RasterBands, f64_cells, picked};
+use crate::bands::{F64Cells, RasterBands, f64_cells, picked};
 use crate::caps::{Crs, Domain};
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaDevice;
@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::gpu::GpuContext;
 use crate::window::Bbox;
 use nubis_core::{Point3, PointCloud};
-use terrano_core::Raster;
+use terrano_core::{Raster, TypedBand};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -636,6 +636,37 @@ struct CellWindow {
     rows: Range<usize>,
 }
 
+pub(crate) struct CellsWithin<'a> {
+    cells: F64Cells<'a>,
+    bands: &'a RasterBands,
+    inside: CellWindow,
+}
+
+impl CellsWithin<'_> {
+    pub(crate) fn width(&self) -> usize {
+        self.bands.width()
+    }
+
+    pub(crate) fn height(&self) -> usize {
+        self.bands.height()
+    }
+
+    pub(crate) fn value(&self, column: usize, row: usize) -> Option<f64> {
+        let index = row * self.width() + column;
+        // integer bands with no nodata value are 0 outside the extent
+        let inside = self.inside.columns.contains(&column) && self.inside.rows.contains(&row);
+        (inside && !self.bands.is_masked_at(index))
+            .then(|| self.cells.value(index))
+            .flatten()
+    }
+
+    fn are_the_whole_band(&self) -> bool {
+        self.inside.columns.len() == self.width()
+            && self.inside.rows.len() == self.height()
+            && self.bands.mask().is_none()
+    }
+}
+
 impl RasterChunk {
     fn cells_overlapping(&self, extent: &Bbox) -> CellWindow {
         let overlapping = |low: f64, high: f64, cells: usize| {
@@ -663,44 +694,46 @@ impl RasterChunk {
         }
     }
 
-    pub(crate) fn band_within(&self, band: usize, extent: Option<Bbox>) -> Result<Cow<'_, Raster>> {
-        let raster = self
-            .bands
+    fn typed_band(&self, band: usize) -> Result<&TypedBand> {
+        self.bands
             .band(band)
-            .ok_or(Error::Kind("raster with a band"))?
-            .to_raster()?;
-        let (width, height) = (self.width(), self.height());
-        let inside = match extent {
-            Some(extent) => self.cells_overlapping(&extent),
-            None => CellWindow {
-                columns: 0..width,
-                rows: 0..height,
+            .ok_or(Error::Kind("raster with a band"))
+    }
+
+    pub(crate) fn cells_within(
+        &self,
+        band: usize,
+        extent: Option<Bbox>,
+    ) -> Result<CellsWithin<'_>> {
+        Ok(CellsWithin {
+            cells: f64_cells(self.typed_band(band)?)?,
+            bands: &self.bands,
+            inside: match extent {
+                Some(extent) => self.cells_overlapping(&extent),
+                None => CellWindow {
+                    columns: 0..self.width(),
+                    rows: 0..self.height(),
+                },
             },
-        };
-        let reaches_past_extent = inside.columns.len() < width || inside.rows.len() < height;
-        if !reaches_past_extent && self.bands.mask().is_none() {
-            return Ok(raster);
+        })
+    }
+
+    pub(crate) fn band_within(&self, band: usize, extent: Option<Bbox>) -> Result<Cow<'_, Raster>> {
+        let cells = self.cells_within(band, extent)?;
+        let typed_band = self.typed_band(band)?;
+        if cells.are_the_whole_band() {
+            return Ok(typed_band.to_raster()?);
         }
-        // integer bands with no nodata value are 0 outside the extent
-        let values = raster
-            .data()
-            .iter()
-            .enumerate()
-            .map(|(index, &value)| {
-                let outside = !inside.columns.contains(&(index % width))
-                    || !inside.rows.contains(&(index / width));
-                if outside || self.bands.is_masked_at(index) || raster.is_nodata(value) {
-                    f64::NAN
-                } else {
-                    value
-                }
-            })
+        let (width, height) = (self.width(), self.height());
+        let values = (0..height)
+            .flat_map(|row| (0..width).map(move |column| (column, row)))
+            .map(|(column, row)| cells.value(column, row).unwrap_or(f64::NAN))
             .collect();
         Ok(Cow::Owned(Raster::from_vec(
             width,
             height,
             values,
-            raster.cell_size,
+            typed_band.cell_size(),
             f64::NAN,
         )?))
     }

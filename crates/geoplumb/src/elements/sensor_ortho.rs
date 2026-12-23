@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -16,12 +17,13 @@ use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Source, Transform};
 use crate::elements::cog::open_local_tiff;
 use crate::elements::dimap::dimap_scene;
+use crate::elements::proj_grids::proj_grid_versions;
 use crate::elements::reflectance::digital_globe_reflectance_scales;
 use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
 use crate::elements::rpc::{in_file, rpc_coefficients};
 use crate::elements::scene_image::{ImageFile, LevelSize, SceneImage};
 use crate::elements::sensor_heights::{
-    Dem, DemGrid, DemOptions, DemWindow, SensorHeights, SourceDemCells,
+    Dem, DemGrid, DemOptions, DemWindow, SensorHeights, SourceDemCells, dem_proj_grids,
 };
 use crate::elements::sentinel1::{Sentinel1Scene, sentinel1_scene};
 use crate::elements::til::til_scene;
@@ -456,8 +458,11 @@ impl SensorScene {
     fn identity(&self) -> String {
         let tiles = self.image.tiles().iter();
         let tile_versions: Vec<&str> = tiles.map(|tile| tile.version()).collect();
+        let proj_grids =
+            proj_grid_versions(&Crs::wgs84().transform_input(), &self.crs.transform_input())
+                .expect("open built a transform between the same crs");
         format!(
-            "location={:?} tiles={tile_versions:?} geometry={} nodata={:?} continuous_kernel={:?} radiometry={:?} value_kinds={:?} crs={:?} grid={:?}",
+            "location={:?} tiles={tile_versions:?} proj_grids={proj_grids:?} geometry={} nodata={:?} continuous_kernel={:?} radiometry={:?} value_kinds={:?} crs={:?} grid={:?}",
             self.location,
             self.geometry.identity(),
             self.nodata,
@@ -789,6 +794,7 @@ pub struct SensorOrtho {
     dem: Dem,
     coarser_dems: Option<CoarserDems>,
     dem_crs_name: String,
+    dem_proj_grids: BTreeSet<String>,
 }
 
 // gdal's cubic DEM kernel reaches two cells past the cell under a point
@@ -835,6 +841,7 @@ impl SensorOrtho {
             coarser_dems,
             scene,
             dem_crs_name: dem_crs.name().to_string(),
+            dem_proj_grids: dem_proj_grids(dem_crs)?,
         })
     }
 }
@@ -871,9 +878,10 @@ impl Transform for SensorOrtho {
     fn identity(&self) -> String {
         let options = &self.dem.options;
         format!(
-            "SensorOrtho {} dem_crs={:?} dem_interpolation={:?} dem_missing_value={:?} height={:?} height_scale={:?}",
+            "SensorOrtho {} dem_crs={:?} dem_proj_grids={:?} dem_interpolation={:?} dem_missing_value={:?} height={:?} height_scale={:?}",
             self.scene.identity(),
             self.dem_crs_name,
+            self.dem_proj_grids,
             options.interpolation,
             options.missing_value,
             options.height,
@@ -894,6 +902,13 @@ impl Transform for SensorOrtho {
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        let windows = self.plan_windows(out)?.into_iter();
+        Ok(windows
+            .reduce(|a, b| a.with_window(a.bbox.union(&b.bbox), a.resolution))
+            .expect("plan_windows fails without a window"))
+    }
+
+    fn plan_windows(&self, out: &WindowReq) -> Result<Vec<WindowReq>> {
         let window = out.bbox;
         const EDGE_POINTS: usize = 21;
         let along = |index: usize, low: f64, high: f64| {
@@ -913,15 +928,18 @@ impl Transform for SensorOrtho {
             .filter_map(|(x, y)| self.scene.longitude_latitude(x, y))
             .collect();
         let dem = self.dem_at(out.resolution);
-        let bbox = dem
-            .cell_window(&longitude_latitudes, DEM_PLAN_MARGIN_CELLS)
-            .ok_or_else(|| {
-                Error::Projection(format!(
-                    "no point of the window {:?} reaches the DEM CRS",
-                    out.bbox
-                ))
-            })?;
-        Ok(out.with_window(bbox, dem.grid.geotransform[1]))
+        let windows = dem.cell_windows(longitude_latitudes, DEM_PLAN_MARGIN_CELLS);
+        if windows.is_empty() {
+            return Err(Error::Projection(format!(
+                "no point of the window {:?} reaches the DEM CRS",
+                out.bbox
+            )));
+        }
+        let resolution = dem.grid.geotransform[1];
+        Ok(windows
+            .into_iter()
+            .map(|bbox| out.with_window(bbox, resolution))
+            .collect())
     }
 
     fn spread(&self, _dirty: &Bbox, _resolution: f64) -> DirtyArea {
@@ -929,8 +947,15 @@ impl Transform for SensorOrtho {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
+        self.compute_windows(out, std::slice::from_ref(input))
+    }
+
+    fn compute_windows(&self, out: &WindowReq, inputs: &[Chunk]) -> Result<Chunk> {
         let dem = self.dem_at(out.resolution);
-        let cells = DemWindow::from_chunk(input.raster()?, &dem.grid)?;
+        let cells = inputs
+            .iter()
+            .map(|input| DemWindow::from_chunk(input.raster()?, &dem.grid))
+            .collect::<Result<Vec<_>>>()?;
         let heights = SensorHeights::Dem { dem, cells: &cells };
         self.scene
             .orthorectified(out, &self.whole_scene_warps, &heights)

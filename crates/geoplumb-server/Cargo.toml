@@ -35,6 +35,9 @@ futures = "0.3"
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["geoparquet"]
 geoparquet = ["geoplumb/geoparquet"]

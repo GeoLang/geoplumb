@@ -7,6 +7,7 @@ use terrano_core::{Complex, Nodata, Raster, Sample as _, SampleFormat, SampleGri
 
 use crate::caps::{Dtype, gdal_type_name};
 use crate::error::{Error, Result};
+use crate::resample::mapped_in_parallel;
 
 #[derive(Debug, Clone)]
 pub struct RasterBands {
@@ -658,6 +659,35 @@ pub(crate) fn narrowed_like(
     )
 }
 
+fn narrowed_cells_samples<T: Sample + Default>(
+    like: &TypedBand,
+    width: usize,
+    height: usize,
+    cell_size: f64,
+    value: &(impl Fn(usize) -> Option<f64> + Sync),
+) -> TypedBand {
+    let (_, nodata) = T::view(like).expect("dispatched on the band's own format");
+    let samples = mapped_in_parallel(
+        width * height,
+        || (),
+        |_, index| value(index).map_or(T::fill(nodata), |value| T::narrow(value, nodata)),
+    );
+    T::build(width, height, cell_size, samples, nodata)
+}
+
+pub(crate) fn narrowed_cells(
+    like: &TypedBand,
+    width: usize,
+    height: usize,
+    cell_size: f64,
+    value: impl Fn(usize) -> Option<f64> + Sync,
+) -> Result<TypedBand> {
+    by_f64_format!(
+        like.format(),
+        narrowed_cells_samples(like, width, height, cell_size, &value)
+    )
+}
+
 fn masked_samples<T: Cell>(band: &TypedBand, keep: &[bool], cell_size: f64) -> Result<TypedBand> {
     let (values, nodata) = T::view(band).expect("dispatched on the band's own format");
     let float = T::FORMAT.is_float();
@@ -701,15 +731,17 @@ macro_rules! f64_cells {
         }
 
         impl F64Cells<'_> {
-            pub(crate) fn finite_value(&self, index: usize) -> Option<f64> {
+            pub(crate) fn value(&self, index: usize) -> Option<f64> {
                 match *self {
                     $(F64Cells::$variant(values, nodata) => {
                         let value = values[index];
-                        (!value.is_absent(nodata))
-                            .then(|| Sample::widen(value))
-                            .filter(|value| value.is_finite())
+                        (!value.is_absent(nodata)).then(|| Sample::widen(value))
                     })*
                 }
+            }
+
+            pub(crate) fn finite_value(&self, index: usize) -> Option<f64> {
+                self.value(index).filter(|value| value.is_finite())
             }
         }
 
