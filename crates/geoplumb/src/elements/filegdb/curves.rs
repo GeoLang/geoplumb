@@ -1,11 +1,12 @@
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::ops::Range;
 
 use topoi_core::{Coord, Envelope, Ring};
 
 use super::super::organize_polygons::{NestingRing, polygon_nesting};
-use super::shape::{Geometry, PathKind, Position, ShapeEnvelope, ShapeReader};
+use super::shape::{Geometry, PathKind, Position, Shape, ShapeEnvelope, ShapeReader};
 use super::table::ByteCursor;
+use crate::error::{Error, Result as CrateResult};
 
 const SEGMENT_ARC: usize = 1;
 const SEGMENT_BEZIER: usize = 4;
@@ -242,9 +243,27 @@ fn hide_in_low_bits(value: u16, point: &mut Coord) {
     point.y = with_low_byte(point.y, value >> 8);
 }
 
-fn stroke_arc(start: Coord, middle: Coord, end: Coord) -> Vec<Coord> {
+fn is_stroked_from_its_end(start: Coord, end: Coord) -> bool {
     // gdal's OGRGeometryFactory::curveToLineString strokes from the end with the larger x, then y, so both directions give the same points
-    if start.x < end.x || (start.x == end.x && start.y < end.y) {
+    start.x < end.x || (start.x == end.x && start.y < end.y)
+}
+
+fn points_between_arc_ends(circle: &ArcCircle, segment_count: u32) -> Vec<Coord> {
+    let step = (circle.end_angle - circle.start_angle) / f64::from(segment_count);
+    let mut angle = circle.start_angle;
+    (1..segment_count)
+        .map(|_| {
+            angle += step;
+            Coord::new(
+                circle.center_x + circle.radius * angle.cos(),
+                circle.center_y + circle.radius * angle.sin(),
+            )
+        })
+        .collect()
+}
+
+fn stroke_arc(start: Coord, middle: Coord, end: Coord) -> Vec<Coord> {
+    if is_stroked_from_its_end(start, end) {
         let mut line = stroke_arc(end, middle, start);
         line.reverse();
         return line;
@@ -252,30 +271,16 @@ fn stroke_arc(start: Coord, middle: Coord, end: Coord) -> Vec<Coord> {
     let Some(circle) = arc_circle(start, middle, end) else {
         return vec![start, middle, end];
     };
-    let sign = if circle.middle_angle >= circle.start_angle {
-        1.0
-    } else {
-        -1.0
-    };
-    let step = ARC_STEP_DEGREES / 180.0 * PI * sign;
     let mut line = vec![start];
     // gdal's OGRGeometryFactoryStrokeArc in its stealth mode, which takes at least seven steps and an odd count
     let span = circle.end_angle - circle.start_angle;
-    let step_count = (span / step).abs() + 0.5;
+    let step_count = (span / (ARC_STEP_DEGREES / 180.0 * PI)).abs() + 0.5;
     if step_count < f64::from(i32::MAX) {
-        let step_count = match step_count as i32 {
+        let step_count = match step_count as u32 {
             count if count < 7 => 7,
-            count => 7 + 2 * ((count - 7 + 1) / 2),
+            count => 7 + 2 * (count - 7).div_ceil(2),
         };
-        let step = sign * (span / f64::from(step_count)).abs();
-        let mut angle = circle.start_angle + step;
-        while (angle - circle.end_angle) * sign < -1e-8 {
-            line.push(Coord::new(
-                circle.center_x + circle.radius * angle.cos(),
-                circle.center_y + circle.radius * angle.sin(),
-            ));
-            angle += step;
-        }
+        line.extend(points_between_arc_ends(&circle, step_count));
     }
     if line.len() > 6 {
         // gdal's curveToLineString hides the middle point's angle in the low bits of the stroked points
@@ -310,6 +315,144 @@ fn joined<T>(pieces: impl Iterator<Item = Vec<T>>) -> Vec<T> {
         joined.extend(piece.into_iter().skip(usize::from(index > 0)));
     }
     joined
+}
+
+// a circle of radius 20,000 km needs this many segments to stay within 1 cm
+const MAX_ARC_SEGMENTS: f64 = 100_000.0;
+
+fn segments_within_offset(circle: &ArcCircle, max_offset: f64) -> Result<u32, String> {
+    // a chord over the angle a lies at most radius * (1 - cos(a / 2)) from its arc
+    let widest_step = 4.0 * (max_offset / (2.0 * circle.radius)).sqrt().min(1.0).asin();
+    let span = (circle.end_angle - circle.start_angle).abs();
+    // a ring of one arc and its chord needs a point between the arc's ends to have an area
+    let count = (span / widest_step.min(FRAC_PI_4)).ceil().max(2.0);
+    if count > MAX_ARC_SEGMENTS {
+        return Err(format!(
+            "an arc of radius {} needs {count} segments to stay within {max_offset}",
+            circle.radius
+        ));
+    }
+    Ok(count as u32)
+}
+
+fn straighten_arc(
+    start: Position,
+    middle: Position,
+    end: Position,
+    max_offset: f64,
+) -> Result<Vec<Position>, String> {
+    if is_stroked_from_its_end(start.xy(), end.xy()) {
+        let mut line = straighten_arc(end, middle, start, max_offset)?;
+        line.reverse();
+        return Ok(line);
+    }
+    let points = match arc_circle(start.xy(), middle.xy(), end.xy()) {
+        Some(circle) => {
+            points_between_arc_ends(&circle, segments_within_offset(&circle, max_offset)?)
+        }
+        None => vec![middle.xy()],
+    };
+    let segment_count = (points.len() + 1) as f64;
+    // filegdb stores no z or m for the middle of an arc
+    let between = |from: f64, to: f64, index: usize| {
+        from + (to - from) * ((index + 1) as f64 / segment_count)
+    };
+    let mut line = vec![start];
+    line.extend(points.iter().enumerate().map(|(index, point)| Position {
+        x: point.x,
+        y: point.y,
+        z: between(start.z, end.z, index),
+        m: between(start.m, end.m, index),
+    }));
+    line.push(end);
+    Ok(line)
+}
+
+fn straight_path(curve: &Geometry, max_offset: f64) -> Result<Vec<Position>, String> {
+    match curve {
+        Geometry::LineString(points) => Ok(points.clone()),
+        Geometry::CircularString(points) if points.is_empty() => Ok(Vec::new()),
+        Geometry::CircularString(points) if points.len() < 3 || points.len() % 2 == 0 => {
+            Err(format!("a circular string has {} points", points.len()))
+        }
+        Geometry::CircularString(points) => Ok(joined(
+            points
+                .windows(3)
+                .step_by(2)
+                .map(|arc| straighten_arc(arc[0], arc[1], arc[2], max_offset))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter(),
+        )),
+        Geometry::CompoundCurve(members) => {
+            Ok(joined(straight_paths(members, max_offset)?.into_iter()))
+        }
+        other => Err(format!("a {} is not a curve", other.ogr_name())),
+    }
+}
+
+fn straight_paths(curves: &[Geometry], max_offset: f64) -> Result<Vec<Vec<Position>>, String> {
+    curves
+        .iter()
+        .map(|curve| straight_path(curve, max_offset))
+        .collect()
+}
+
+fn straightened(geometry: &Geometry, max_offset: f64) -> Result<Option<Geometry>, String> {
+    Ok(Some(match geometry {
+        Geometry::CircularString(_) | Geometry::CompoundCurve(_) => {
+            Geometry::LineString(straight_path(geometry, max_offset)?)
+        }
+        Geometry::CurvePolygon(rings) => Geometry::Polygon(straight_paths(rings, max_offset)?),
+        Geometry::MultiCurve(curves) => {
+            Geometry::MultiLineString(straight_paths(curves, max_offset)?)
+        }
+        Geometry::MultiSurface(surfaces) => Geometry::MultiPolygon(
+            surfaces
+                .iter()
+                .map(|surface| match surface {
+                    Geometry::Polygon(rings) => Ok(rings.clone()),
+                    Geometry::CurvePolygon(rings) => straight_paths(rings, max_offset),
+                    other => Err(format!("a {} is not a surface", other.ogr_name())),
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Geometry::GeometryCollection(members) => {
+            let straight = members
+                .iter()
+                .map(|member| straightened(member, max_offset))
+                .collect::<Result<Vec<_>, _>>()?;
+            if straight.iter().all(Option::is_none) {
+                return Ok(None);
+            }
+            Geometry::GeometryCollection(
+                straight
+                    .into_iter()
+                    .zip(members)
+                    .map(|(straight, member)| straight.unwrap_or_else(|| member.clone()))
+                    .collect(),
+            )
+        }
+        Geometry::Point(_)
+        | Geometry::LineString(_)
+        | Geometry::Polygon(_)
+        | Geometry::Triangle(_)
+        | Geometry::MultiPoint(_)
+        | Geometry::MultiLineString(_)
+        | Geometry::MultiPolygon(_)
+        | Geometry::Tin(_) => return Ok(None),
+    }))
+}
+
+impl Shape {
+    pub fn straightened(&self, max_offset: f64) -> CrateResult<Option<Shape>> {
+        if !(max_offset > 0.0 && max_offset.is_finite()) {
+            return Err(Error::Source(format!(
+                "{max_offset} is not a distance arcs can be kept within"
+            )));
+        }
+        let geometry = straightened(&self.geometry, max_offset).map_err(Error::Source)?;
+        Ok(geometry.map(|geometry| Shape { geometry, ..*self }))
+    }
 }
 
 fn circular_segments_area(points: &[Position]) -> f64 {
@@ -506,10 +649,16 @@ fn arc_around_center(
     center: Coord,
     counterclockwise: bool,
 ) -> Position {
+    // gdal's OGRShapeCreateCompoundCurve takes the radius from the end point, and a rounded end point gives two polygons that share an arc different middles
+    if is_stroked_from_its_end(first.xy(), last.xy()) {
+        return Position {
+            z: first.z,
+            ..arc_around_center(last, first, center, !counterclockwise)
+        };
+    }
     let start_angle = (first.y - center.y).atan2(first.x - center.x);
     let (dx, dy) = (last.x - center.x, last.y - center.y);
     let mut end_angle = dy.atan2(dx);
-    // gdal's OGRShapeCreateCompoundCurve takes the radius from the end point
     let radius = (dx * dx + dy * dy).sqrt();
     if counterclockwise && start_angle >= end_angle {
         end_angle += TAU;
@@ -1000,5 +1149,185 @@ mod tests {
             line.into_iter().map(xy).collect::<Vec<_>>(),
             [(0.0, 0.0), (2.0, 0.0)]
         );
+    }
+
+    fn at(x: f64, y: f64) -> Position {
+        Position {
+            x,
+            y,
+            z: 0.0,
+            m: 0.0,
+        }
+    }
+
+    fn straight_line(points: Vec<Position>, max_offset: f64) -> Vec<Position> {
+        let shape = Shape {
+            geometry: Geometry::CircularString(points),
+            has_z: true,
+            has_m: true,
+        };
+        let straight = shape.straightened(max_offset).unwrap().unwrap();
+        assert!(straight.has_z && straight.has_m);
+        let Geometry::LineString(line) = straight.geometry else {
+            panic!("expected a line, got {straight:?}");
+        };
+        line
+    }
+
+    fn widest_offset(line: &[Position], center: Coord, radius: f64) -> f64 {
+        line.windows(2)
+            .map(|chord| {
+                let (x, y) = (
+                    (chord[0].x + chord[1].x) / 2.0,
+                    (chord[0].y + chord[1].y) / 2.0,
+                );
+                radius - (x - center.x).hypot(y - center.y)
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn straightens_an_arc_within_the_offset_and_keeps_its_ends() {
+        for radius in [5.0, 50.0, 300.0, 20_000.0] {
+            let center = Coord::new(500_000.0, 5_150_000.0);
+            let on_circle = |degrees: f64, z: f64, m: f64| Position {
+                x: center.x + radius * degrees.to_radians().cos(),
+                y: center.y + radius * degrees.to_radians().sin(),
+                z,
+                m,
+            };
+            let (start, end) = (on_circle(10.0, 4.0, 100.0), on_circle(100.0, 8.0, 0.0));
+            let line = straight_line(vec![start, on_circle(40.0, 4.0, 0.0), end], 0.01);
+            assert_eq!((line[0], line[line.len() - 1]), (start, end));
+            let widest = widest_offset(&line, center, radius);
+            assert!(widest <= 0.01, "{widest} at radius {radius}");
+            assert!(widest > 0.008, "{widest} at radius {radius}");
+            for (index, point) in line.iter().enumerate() {
+                let fraction = index as f64 / (line.len() - 1) as f64;
+                assert!((point.z - (4.0 + 4.0 * fraction)).abs() < 1e-9, "{point:?}");
+                assert!(
+                    (point.m - 100.0 * (1.0 - fraction)).abs() < 1e-9,
+                    "{point:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_arc_two_polygons_share_gets_the_same_points_in_both_directions() {
+        // both ends are rounded to the millimetre, so they lie at unequal distances from the center
+        let (one, other) = ((1012.345, 2048.211), (931.007, 2071.92));
+        let center = [951.3333, 2010.7777];
+        let stored = |start, end, bits| {
+            let geometry = curved_line(start, end, 1, &descriptor(&center, Some(bits)));
+            let shape = Shape {
+                geometry,
+                has_z: false,
+                has_m: false,
+            };
+            single_line(shape.straightened(0.01).unwrap().unwrap().geometry)
+        };
+        let forward = stored(one, other, ARC_COUNTERCLOCKWISE);
+        let mut backward = stored(other, one, 0);
+        backward.reverse();
+        assert!(forward.len() > 10);
+        assert_eq!(forward, backward);
+    }
+
+    #[test]
+    fn straightens_arcs_that_are_closed_flat_tiny_or_not_arcs() {
+        let circle = straight_line(vec![at(10.0, 0.0), at(-10.0, 0.0), at(10.0, 0.0)], 0.01);
+        assert_eq!(circle[0], circle[circle.len() - 1]);
+        assert!(widest_offset(&circle, Coord::new(0.0, 0.0), 10.0) <= 0.01);
+        assert!(circle.len() < 100, "{} points", circle.len());
+
+        // a circle smaller than the offset still has eight sides
+        let tiny = straight_line(vec![at(1e-3, 0.0), at(-1e-3, 0.0), at(1e-3, 0.0)], 0.01);
+        assert_eq!(tiny.len(), 9);
+
+        let flat = straight_line(vec![at(0.0, 0.0), at(50.0, 1e-5), at(100.0, 0.0)], 0.01);
+        assert_eq!(flat.len(), 3);
+        assert!((flat[1].x - 50.0).abs() < 1e-3 && (flat[1].y - 1e-5).abs() < 1e-7);
+
+        let collinear = vec![at(0.0, 0.0), at(30.0, 30.0), at(100.0, 100.0)];
+        assert_eq!(straight_line(collinear.clone(), 0.01), collinear);
+        let repeated = vec![at(7.0, 7.0); 3];
+        assert_eq!(straight_line(repeated.clone(), 0.01), repeated);
+        let not_a_number = straight_line(vec![at(0.0, 0.0), at(f64::NAN, 1.0), at(2.0, 0.0)], 0.01);
+        assert_eq!(not_a_number.len(), 3);
+    }
+
+    #[test]
+    fn refuses_an_offset_no_arc_can_be_kept_within() {
+        let arc = Shape {
+            geometry: Geometry::CircularString(vec![at(0.0, 0.0), at(1.0, 1.0), at(2.0, 0.0)]),
+            has_z: false,
+            has_m: false,
+        };
+        for max_offset in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-30] {
+            assert!(arc.straightened(max_offset).is_err(), "{max_offset}");
+        }
+    }
+
+    #[test]
+    fn straightens_every_kind_of_curve_and_leaves_straight_shapes() {
+        let arc = || Geometry::CircularString(vec![at(0.0, 0.0), at(1.0, 1.0), at(2.0, 0.0)]);
+        let chord = || Geometry::LineString(vec![at(2.0, 0.0), at(0.0, 0.0)]);
+        let half_disc =
+            || Geometry::CurvePolygon(vec![Geometry::CompoundCurve(vec![arc(), chord()])]);
+        let square = vec![vec![
+            at(5.0, 0.0),
+            at(5.0, 1.0),
+            at(6.0, 1.0),
+            at(6.0, 0.0),
+            at(5.0, 0.0),
+        ]];
+        let straight = |geometry| {
+            let shape = Shape {
+                geometry,
+                has_z: false,
+                has_m: false,
+            };
+            shape
+                .straightened(10.0)
+                .unwrap()
+                .map(|shape| shape.geometry)
+        };
+        // the offset is wider than the arc, so 45 degrees is the widest step
+        let Some(Geometry::LineString(line)) = straight(arc()) else {
+            panic!("a circular string becomes a line");
+        };
+        assert_eq!(line.len(), 5);
+        let mut ring = line.clone();
+        ring.push(at(0.0, 0.0));
+        assert_eq!(
+            straight(Geometry::MultiCurve(vec![arc(), chord()])),
+            Some(Geometry::MultiLineString(vec![
+                line,
+                vec![at(2.0, 0.0), at(0.0, 0.0)]
+            ]))
+        );
+        assert_eq!(
+            straight(half_disc()),
+            Some(Geometry::Polygon(vec![ring.clone()]))
+        );
+        let surfaces = vec![half_disc(), Geometry::Polygon(square.clone())];
+        assert_eq!(
+            straight(Geometry::MultiSurface(surfaces)),
+            Some(Geometry::MultiPolygon(vec![
+                vec![ring.clone()],
+                square.clone()
+            ]))
+        );
+        let collection = vec![Geometry::Polygon(square.clone()), half_disc()];
+        assert_eq!(
+            straight(Geometry::GeometryCollection(collection)),
+            Some(Geometry::GeometryCollection(vec![
+                Geometry::Polygon(square.clone()),
+                Geometry::Polygon(vec![ring])
+            ]))
+        );
+        assert_eq!(straight(Geometry::Polygon(square)), None);
+        assert_eq!(straight(chord()), None);
     }
 }

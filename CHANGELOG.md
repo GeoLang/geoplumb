@@ -2,6 +2,8 @@
 
 ## 2026-12-23
 
+- In the crate `Shape::straightened` turns the arcs of a file geodatabase shape into straight segments within a given distance, and `Crs::metres_per_unit` gives the length of a CRS's unit
+- An arc a file geodatabase stores by its centre reads with the same middle point in both directions. Two polygons that share it got different ones, as in GDAL
 - `mbtiles_raster` layer source and `geoplumb info` for the PNG, JPEG and WebP tiles of an MBTiles file, on GDAL's grid, with the zooms as overviews
 - `wcs` layer source for one coverage of a WCS 2.0.1 server
 - With `GEOPLUMB_DISK_CACHE` set, a layer whose transform uses a PROJ grid starts with an empty cache when that grid is added, replaced or removed. It kept serving tiles computed without the grid

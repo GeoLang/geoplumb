@@ -268,6 +268,29 @@ impl Crs {
         Ok(metadata.kind == CrsKind::Geographic)
     }
 
+    pub fn metres_per_unit(&self) -> crate::error::Result<f64> {
+        let crs = self.projicio()?;
+        let horizontal = match &crs {
+            iso19111::Crs::Bound(bound) => &*bound.source_crs,
+            other => other,
+        };
+        match horizontal {
+            iso19111::Crs::Geographic(geographic) => {
+                // an angle is as long as its arc along the equator
+                let semi_major = &geographic.datum.ellipsoid().semi_major_axis;
+                Ok(geographic.coordinate_system.axes[0].unit.conversion_to_si
+                    * semi_major.value
+                    * semi_major.unit.conversion_to_si)
+            }
+            iso19111::Crs::Projected(projected) => {
+                Ok(projected.coordinate_system.axes[0].unit.conversion_to_si)
+            }
+            _ => Err(Error::Crs(format!(
+                "the unit of {self} has no length on the ground, the crs is neither geographic nor projected"
+            ))),
+        }
+    }
+
     pub(crate) fn lists_northing_first(&self) -> crate::error::Result<bool> {
         let crs = self.projicio()?;
         let axes = match &crs {
@@ -1707,6 +1730,15 @@ mod tests {
             crs.projicio().unwrap(),
             iso19111::Crs::Geographic(_)
         ));
+    }
+
+    #[test]
+    fn a_unit_has_its_length_in_metres() {
+        let metres = |code| Crs::from_epsg(code).unwrap().metres_per_unit().unwrap();
+        assert_eq!(metres(26919), 1.0);
+        assert!((metres(2263) - 1200.0 / 3937.0).abs() < 1e-15);
+        assert!((metres(4326) - 111_319.490_793_273_57).abs() < 1e-6);
+        assert!(Crs::unreferenced().metres_per_unit().is_err());
     }
 
     #[test]

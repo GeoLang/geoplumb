@@ -75,18 +75,16 @@ impl GroundMetres {
                 ))
             })?;
                 let radians_per_unit = geographic.coordinate_system.axes[0].unit.conversion_to_si;
-                let semi_major = &geographic.datum.ellipsoid().semi_major_axis;
                 // gdaldem scales degrees to metres once for the whole input, east-west at the latitude of its centre
-                let per_y_unit =
-                    radians_per_unit * semi_major.value * semi_major.unit.conversion_to_si;
+                let per_y_unit = crs.metres_per_unit()?;
                 let centre_latitude = (extent.min_y + extent.max_y) / 2.0 * radians_per_unit;
                 Ok(GroundMetres {
                     per_x_unit: per_y_unit * centre_latitude.cos(),
                     per_y_unit,
                 })
             }
-            iso19111::Crs::Projected(projected) => {
-                let metres = projected.coordinate_system.axes[0].unit.conversion_to_si;
+            iso19111::Crs::Projected(_) => {
+                let metres = crs.metres_per_unit()?;
                 Ok(GroundMetres {
                     per_x_unit: metres,
                     per_y_unit: metres,
