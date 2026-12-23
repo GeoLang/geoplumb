@@ -220,12 +220,12 @@ fn grid_at_unit_resolution(algorithm: GridAlgorithm, points: Vec<Point3>, bbox: 
         resolution: 1.0,
         time: None,
     };
-    let input = Chunk::PointCloud(PointChunk {
+    let input = Chunk::PointCloud(Box::new(PointChunk {
         points: PointCloud::from_points(points),
         bbox: unbounded_bbox(),
         resolution: 1.0,
         crs: Crs::wgs84(),
-    });
+    }));
     let raster = PointGrid::new(algorithm)
         .unwrap()
         .compute(&out, &input)
@@ -455,12 +455,12 @@ async fn chunked_point_grids_match_the_whole_window_reference() {
             resolution: got.resolution,
             time: None,
         };
-        let whole_cloud = Chunk::PointCloud(PointChunk {
+        let whole_cloud = Chunk::PointCloud(Box::new(PointChunk {
             points: cloud.clone(),
             bbox: unbounded_bbox(),
             resolution: got.resolution,
             crs: Crs::wgs84(),
-        });
+        }));
         let reference = PointGrid::new(algorithm)
             .unwrap()
             .compute(&whole_window, &whole_cloud)

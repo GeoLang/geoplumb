@@ -241,7 +241,12 @@ impl<S: RangeRead + Send + 'static> Source for CopcSrc<S> {
         let dataset = self.dataset.clone();
         let req = *req;
         Box::pin(async move {
-            crate::engine::offload(move || dataset.read_chunk(&req).map(Chunk::PointCloud)).await
+            crate::engine::offload(move || {
+                dataset
+                    .read_chunk(&req)
+                    .map(|chunk| Chunk::PointCloud(Box::new(chunk)))
+            })
+            .await
         })
     }
 }

@@ -76,7 +76,10 @@ impl LasSrc {
         })
     }
 
-    pub fn from_las(reader: &mut (impl std::io::Read + std::io::Seek), crs: Crs) -> Result<Self> {
+    pub fn from_las(
+        reader: impl std::io::Read + std::io::Seek + Send + Sync + 'static,
+        crs: Crs,
+    ) -> Result<Self> {
         let cloud =
             nubis_core::read_las(reader).map_err(|e| Error::Source(format!("las read: {e}")))?;
         LasSrc::new(cloud, crs)
@@ -181,12 +184,12 @@ impl Source for LasSrc {
             } else {
                 tile
             };
-            Ok(Chunk::PointCloud(PointChunk {
+            Ok(Chunk::PointCloud(Box::new(PointChunk {
                 points,
                 bbox: req.bbox,
                 resolution: req.resolution,
                 crs: self.crs.clone(),
-            }))
+            })))
         })
     }
 }

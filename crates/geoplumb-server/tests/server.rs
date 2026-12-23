@@ -24,7 +24,7 @@ use geoplumb_server::config::{
 };
 use geoplumb_server::{Layer, parse_time, router};
 use jung_mvt::{AttributeValue, TileGeometry, VectorLayer, decode_tile};
-use nubis_core::{Point3, PointCloud, write_las};
+use nubis_core::{Point3, PointCloud, write_las, write_laz};
 use rusqlite::types::Value;
 use shapefile::PolygonRing;
 use shapefile::dbase::{FieldValue, Record, TableWriterBuilder};
@@ -199,10 +199,10 @@ const LAS_HEIGHT: f64 = 120.0;
 /// line up with the cell nodes the idw interpolates at
 const LAS_OFFSET: f64 = 7.0;
 
-/// a flat cloud over the rendered tile, written as a real las file. its
-/// coordinates are web mercator metres, where the 1 mm las quantisation is
-/// far under the spacing, which lon/lat degrees would not be
-fn heights_las() -> Vec<u8> {
+/// a flat cloud over the rendered tile. its coordinates are web mercator
+/// metres, where the 1 mm las quantisation is far under the spacing, which
+/// lon/lat degrees would not be
+fn heights_cloud() -> PointCloud {
     let (tile_x, tile_y) = tile_of(12, 7.3, 46.8);
     let (min_x, min_y, max_x, max_y) = tile_bounds(12, tile_x, tile_y);
     let mut points = Vec::new();
@@ -215,8 +215,12 @@ fn heights_las() -> Vec<u8> {
         }
         y += LAS_STEP;
     }
+    PointCloud::from_points(points)
+}
+
+fn heights_las() -> Vec<u8> {
     let mut out = Vec::new();
-    write_las(&PointCloud::from_points(points), &mut out).unwrap();
+    write_las(&heights_cloud(), &mut out).unwrap();
     out
 }
 
@@ -2056,6 +2060,22 @@ fn an_idw_radius_that_bounds_no_neighbourhood_is_named_at_parse() {
         let error = Config::parse(&text).expect_err("a radius that bounds no neighbourhood");
         assert!(error.contains("radius_px"), "{error}");
     }
+}
+
+#[tokio::test]
+async fn a_las_layer_reads_laz_as_it_reads_las() {
+    let dir = tempfile::tempdir().unwrap();
+    let las = las_layer_file(dir.path());
+    let mut compressed = std::fs::File::create(dir.path().join("heights.laz")).unwrap();
+    write_laz(&heights_cloud(), &mut compressed).unwrap();
+    let laz = las.replace("heights.las", "heights.laz");
+    assert_ne!(las, laz);
+
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let tile = format!("/tiles/heights/12/{x}/{y}.png");
+    let (status, from_laz) = get(&app(&laz), &tile).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(from_laz, get(&app(&las), &tile).await.1);
 }
 
 #[tokio::test]

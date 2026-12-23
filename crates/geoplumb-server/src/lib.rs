@@ -1306,9 +1306,9 @@ fn open_source(layer: &str, source: &SourceConfig) -> Result<(Box<dyn Source>, L
             ))
         }
         SourceConfig::Las { path, crs } => {
-            let mut file =
-                std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let src = LasSrc::from_las(&mut file, crs.0.clone()).map_err(|e| e.to_string())?;
+            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let src = LasSrc::from_las(std::io::BufReader::new(file), crs.0.clone())
+                .map_err(|e| e.to_string())?;
             Ok((
                 Box::new(src),
                 LayerInfo {

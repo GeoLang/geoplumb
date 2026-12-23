@@ -472,12 +472,12 @@ pub(crate) fn read_chunk(path: &Path) -> Result<Chunk> {
                         .with_classification(Classification::from_u8(class)),
                 );
             }
-            Ok(Chunk::PointCloud(PointChunk {
+            Ok(Chunk::PointCloud(Box::new(PointChunk {
                 points: PointCloud::from_points(points),
                 bbox,
                 resolution,
                 crs,
-            }))
+            })))
         }
         KIND_VECTOR => {
             let count = u64::from_le_bytes(rd(&mut f).map_err(io)?) as usize;

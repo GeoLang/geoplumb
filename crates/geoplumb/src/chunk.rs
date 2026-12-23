@@ -108,7 +108,7 @@ pub(crate) struct WindowCopy {
 #[derive(Debug, Clone)]
 pub enum Chunk {
     Raster(RasterChunk),
-    PointCloud(PointChunk),
+    PointCloud(Box<PointChunk>),
     Vector(VectorChunk),
     Tensor(TensorChunk),
 }
@@ -137,7 +137,7 @@ impl Chunk {
 
     pub fn into_points(self) -> Result<PointChunk> {
         match self {
-            Chunk::PointCloud(p) => Ok(p),
+            Chunk::PointCloud(p) => Ok(*p),
             _ => Err(Error::Kind("point cloud")),
         }
     }

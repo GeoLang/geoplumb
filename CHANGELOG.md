@@ -2,6 +2,7 @@
 
 ## 2026-12-23
 
+- A `las` layer reads LAZ files and point formats 6 to 10
 - `sentinel2` layer source for bands of a Sentinel-2 L1C or L2A `.SAFE` product as reflectance, 10, 20 and 60 m bands, AOT, WVP and SCL in one layer, and `geoplumb info` on the product
 - In the crate `Shape::straightened` turns the arcs of a file geodatabase shape into straight segments within a given distance, and `Crs::metres_per_unit` gives the length of a CRS's unit
 - An arc a file geodatabase stores by its centre reads with the same middle point in both directions. Two polygons that share it got different ones, as in GDAL

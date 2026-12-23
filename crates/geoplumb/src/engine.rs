@@ -1294,12 +1294,12 @@ fn assemble(
                         .copied(),
                 );
             }
-            Ok(Chunk::PointCloud(PointChunk {
+            Ok(Chunk::PointCloud(Box::new(PointChunk {
                 points: nubis_core::PointCloud::from_points(pts),
                 bbox: *window,
                 resolution: res,
                 crs: p.crs.clone(),
-            }))
+            })))
         }
         Caps::Vector(v) => {
             let mut fragments_by_chunk = Vec::with_capacity(chunks.len());
