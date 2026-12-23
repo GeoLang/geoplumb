@@ -2,6 +2,7 @@
 
 ## 2026-12-23
 
+- `geoplumb pyramid --shard <i>/<n>` writes one of n disjoint parts of the tiles, i from 0: over all zooms for a vector layer, `--max-zoom` alone for a raster layer. `--overviews-only` then builds the lower raster zooms from the tiles in the output directory and fails on a missing one. Together they equal the whole run byte for byte
 - A `las` layer reads LAZ files and point formats 6 to 10
 - `sentinel2` layer source for bands of a Sentinel-2 L1C or L2A `.SAFE` product as reflectance, 10, 20 and 60 m bands, AOT, WVP and SCL in one layer, and `geoplumb info` on the product
 - In the crate `Shape::straightened` turns the arcs of a file geodatabase shape into straight segments within a given distance, and `Crs::metres_per_unit` gives the length of a CRS's unit

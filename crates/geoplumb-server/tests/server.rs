@@ -3910,6 +3910,7 @@ async fn pyramid_serves_the_top_zoom_and_builds_each_zoom_below_from_the_one_abo
         min_zoom: 8,
         max_zoom: 10,
         t: None,
+        part: geoplumb_server::cli::PyramidPart::Shard("0/1".parse().unwrap()),
     };
 
     let written = geoplumb_server::cli::write_pyramid(&layers, "dem", query, &out)

@@ -6,7 +6,9 @@ use geoplumb_server::ExportQuery;
 use geoplumb_server::accuracy::{AccuracyQuery, accuracy_report};
 use geoplumb_server::build_vrt::{BuildVrtQuery, ResolutionStrategy, build_vrt};
 use geoplumb_server::chips::{ChipLayersQuery, ChipsQuery, Sampling, write_chips};
-use geoplumb_server::cli::{PyramidQuery, RunQuery, TiffArguments, write_layer, write_pyramid};
+use geoplumb_server::cli::{
+    PyramidPart, PyramidQuery, RunQuery, Shard, TiffArguments, write_layer, write_pyramid,
+};
 use geoplumb_server::info::file_info;
 use geoplumb_server::pixel_info::{PointCoordinates, pixel_values};
 use geoplumb_server::segment::{SegmentLabels, SegmentQuery, write_segments};
@@ -134,6 +136,19 @@ enum Command {
             help = "rfc 3339 start/end interval, the source's own when absent"
         )]
         t: Option<String>,
+        #[arg(
+            long,
+            value_name = "I/N",
+            default_value = "0/1",
+            help = "write one of n disjoint parts of the tiles, the parts counted from 0, so 0/4 to 3/4 together write them all. A raster layer needs --min-zoom equal to --max-zoom, and --overviews-only after the last part"
+        )]
+        shard: Shard,
+        #[arg(
+            long,
+            conflicts_with = "shard",
+            help = "build the png zooms below --max-zoom from the --max-zoom tiles already under the output directory"
+        )]
+        overviews_only: bool,
         #[arg(
             short = 'o',
             long = "output",
@@ -435,6 +450,8 @@ async fn main() {
             min_zoom,
             max_zoom,
             t,
+            shard,
+            overviews_only,
             output,
         } => {
             let query = PyramidQuery {
@@ -442,6 +459,10 @@ async fn main() {
                 min_zoom,
                 max_zoom,
                 t,
+                part: match overviews_only {
+                    true => PyramidPart::Overviews,
+                    false => PyramidPart::Shard(shard),
+                },
             };
             write_pyramid(&layers, &layer, query, &output)
                 .await

@@ -14,12 +14,18 @@ work list.
 ## 1. Sharded batch jobs
 
 `materialize`, `export::write_cog` and `geoplumb pyramid` loop over a chunk
-or tile grid. `--shard <i>/<n>` takes every tile whose index is `i` modulo
-`n` in the loop's order, so `n` machines, a Kubernetes indexed Job say,
-each write a disjoint part. Pyramid tiles are separate files and need
-nothing more. A COG is one file, so a sharded export writes each shard's
-tiles to its own file and a final step assembles them, or each shard
-exports one region of the grid. Halos at shard edges are computed twice.
+or tile grid. `--shard <i>/<n>` takes one of `n` disjoint parts of it, so `n`
+machines, a Kubernetes indexed Job say, each write a part. Vector pyramid
+tiles are separate files and need nothing more, and a part is every tile
+whose index is `i` modulo `n` in the loop's order. A png below the top zoom is built from the four tiles one zoom
+up, so raster shards write the top zoom and one `--overviews-only` process
+builds the zooms below from their files. A COG is one file, so a sharded
+export writes each shard's tiles to its own file and a final step assembles
+them, or each shard exports one region of the grid. Halos at shard edges are
+computed twice. So is every chunk that tiles of two shards share. With raster
+tiles taken modulo `n` that is most chunks, and 4 shards were 1.11 times as
+fast as one process. A raster part is therefore a contiguous run of tiles,
+which made 4 shards 2.80 times as fast. `proofs/pyramid-shard.sh` measures it.
 
 ## 2. Replicas sharing a chunk store
 
@@ -61,7 +67,8 @@ when step 2 measures duplicate work, or when GPU placement is needed.
 
 ## Phases
 
-- [ ] `--shard <i>/<n>` on `geoplumb pyramid`, then on `geoplumb run`.
+- [x] `--shard <i>/<n>` on `geoplumb pyramid`, and `--overviews-only`.
+- [ ] `--shard <i>/<n>` on `geoplumb run`.
 - [ ] A chunk store trait over the disk tier, and an object store backend.
 - [ ] Expiry for time-varying objects, generations, broadcast invalidation.
 - [ ] Chunk ownership by consistent hashing, fetch over RPC.

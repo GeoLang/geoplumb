@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use geoplumb::caps::{ValueKind, format_label};
@@ -438,11 +439,40 @@ pub async fn write_layer(
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Shard {
+    index: u32,
+    count: u32,
+}
+
+impl FromStr for Shard {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        text.split_once('/')
+            .and_then(|(index, count)| {
+                Some(Self {
+                    index: index.parse().ok()?,
+                    count: count.parse().ok()?,
+                })
+            })
+            .filter(|shard| shard.index < shard.count)
+            .ok_or_else(|| format!("{text} is not <i>/<n> with i from 0 to n - 1, like 0/4"))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PyramidPart {
+    Shard(Shard),
+    Overviews,
+}
+
 pub struct PyramidQuery {
     pub bbox: String,
     pub min_zoom: u8,
     pub max_zoom: u8,
     pub t: Option<String>,
+    pub part: PyramidPart,
 }
 
 #[derive(Clone, Copy)]
@@ -494,7 +524,7 @@ fn tile_path(output: &Path, tile: XyzTile, extension: &str) -> PathBuf {
 fn overview_tile(
     output: &Path,
     tile: XyzTile,
-    zoom_above: &HashSet<XyzTile>,
+    covering: &HashSet<XyzTile>,
     value_kind: ValueKind,
 ) -> Result<Vec<u8>, String> {
     let mut children: [[Option<Vec<u8>>; 2]; 2] = Default::default();
@@ -505,11 +535,15 @@ fn overview_tile(
                 x: 2 * tile.x + right as u32,
                 y: 2 * tile.y + down as u32,
             };
-            if !zoom_above.contains(&child_tile) {
+            if !covering.contains(&child_tile) {
                 continue;
             }
             let path = tile_path(output, child_tile, "png");
-            *child = Some(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+            let XyzTile { z, x, y } = child_tile;
+            *child = Some(
+                std::fs::read(&path)
+                    .map_err(|e| format!("tile {z}/{x}/{y}: {}: {e}", path.display()))?,
+            );
         }
     }
     png_overview(&children, value_kind)
@@ -527,6 +561,14 @@ pub async fn write_pyramid(
         return Err(format!(
             "zooms {} to {} are not a range within 0 to {MAX_ZOOM}",
             query.min_zoom, query.max_zoom
+        ));
+    }
+    let archive = tile_archive(output);
+    let whole = matches!(query.part, PyramidPart::Shard(shard) if shard.count == 1);
+    if archive.is_some() && !whole {
+        return Err(format!(
+            "--shard and --overviews-only write tiles under a directory, and {} is one file",
+            output.display()
         ));
     }
     let time = parse_time(query.t.as_deref())?;
@@ -554,7 +596,28 @@ pub async fn write_pyramid(
         Caps::Raster(raster) => Some(raster.value_kinds.band(0)),
         _ => None,
     };
-    let archive = tile_archive(output);
+    let one_zoom = query.min_zoom == query.max_zoom;
+    match (query.part, overview_value_kind) {
+        (PyramidPart::Shard(_), Some(_)) if !whole && !one_zoom => {
+            return Err(format!(
+                "--shard on raster layer {layer} writes --max-zoom alone: run every shard with \
+                 --min-zoom {max_zoom}, then once --min-zoom {} --overviews-only in place of --shard, \
+                 which builds the zooms below from their tiles",
+                query.min_zoom,
+                max_zoom = query.max_zoom
+            ));
+        }
+        (PyramidPart::Overviews, None) => {
+            return Err(format!(
+                "--overviews-only applies to a raster layer, and the zooms of vector layer {layer} \
+                 are not built from each other"
+            ));
+        }
+        (PyramidPart::Overviews, Some(_)) if one_zoom => {
+            return Err("--overviews-only needs --min-zoom below --max-zoom".into());
+        }
+        _ => {}
+    }
     let scratch = match archive {
         Some(_) => Some(
             tempfile::tempdir_in(output_directory(output))
@@ -563,42 +626,58 @@ pub async fn write_pyramid(
         None => None,
     };
     let tile_directory = scratch.as_ref().map_or(output, |scratch| scratch.path());
-    let mut statistics = LayerStatistics::default();
-    let mut tiles = Vec::new();
-    let mut zoom_above = HashSet::new();
-    for z in (query.min_zoom..=query.max_zoom).rev() {
-        let mut zoom_tiles = HashSet::new();
-        for tile in XyzTile::covering(z, &lonlat) {
-            let bytes = match overview_value_kind {
-                Some(value_kind) if z < query.max_zoom => {
-                    overview_tile(tile_directory, tile, &zoom_above, value_kind)?
-                }
-                Some(_) => {
-                    encode_tile(&served, tile, time, TileFormat::Png)
-                        .await
-                        .map_err(|e| match e {
-                            TileError::WrongFormat(message) => message,
-                            TileError::Engine(e) => format!("tile {z}/{}/{}: {e}", tile.x, tile.y),
-                        })?
-                        .1
-                }
-                None => {
-                    let mvt_layer = tile_layer(&served, tile, time)
-                        .await
-                        .map_err(|e| format!("tile {z}/{}/{}: {e}", tile.x, tile.y))?;
-                    statistics.add(&mvt_layer);
-                    encoded_tile(mvt_layer, tile)
-                }
-            };
-            let path = tile_path(tile_directory, tile, extension);
-            let directory = path.parent().expect("a tile path ends in z/x/y");
-            std::fs::create_dir_all(directory)
-                .map_err(|e| format!("{}: {e}", directory.display()))?;
-            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-            zoom_tiles.insert(tile);
-            tiles.push(tile);
+    let tiles_in_order: Vec<XyzTile> = (query.min_zoom..=query.max_zoom)
+        .rev()
+        .flat_map(|z| XyzTile::covering(z, &lonlat))
+        .collect();
+    let covering: HashSet<XyzTile> = tiles_in_order.iter().copied().collect();
+    let written: Vec<XyzTile> = match query.part {
+        PyramidPart::Shard(Shard { index, count }) if overview_value_kind.is_some() => {
+            let boundary =
+                |part: u64| (tiles_in_order.len() as u64 * part / u64::from(count)) as usize;
+            // neighbouring tiles share source chunks, with every n-th tile 4 shards were only 1.1 times as fast as one process
+            tiles_in_order[boundary(index.into())..boundary(u64::from(index) + 1)].to_vec()
         }
-        zoom_above = zoom_tiles;
+        PyramidPart::Shard(shard) => tiles_in_order
+            .iter()
+            .copied()
+            .skip(shard.index as usize)
+            .step_by(shard.count as usize)
+            .collect(),
+        PyramidPart::Overviews => tiles_in_order
+            .iter()
+            .copied()
+            .filter(|tile| tile.z < query.max_zoom)
+            .collect(),
+    };
+    let mut statistics = LayerStatistics::default();
+    for &tile in &written {
+        let in_tile = |message: String| format!("tile {}/{}/{}: {message}", tile.z, tile.x, tile.y);
+        let bytes = match overview_value_kind {
+            Some(value_kind) if tile.z < query.max_zoom => {
+                overview_tile(tile_directory, tile, &covering, value_kind)?
+            }
+            Some(_) => {
+                encode_tile(&served, tile, time, TileFormat::Png)
+                    .await
+                    .map_err(|e| match e {
+                        TileError::WrongFormat(message) => message,
+                        TileError::Engine(e) => in_tile(e.to_string()),
+                    })?
+                    .1
+            }
+            None => {
+                let mvt_layer = tile_layer(&served, tile, time)
+                    .await
+                    .map_err(|e| in_tile(e.to_string()))?;
+                statistics.add(&mvt_layer);
+                encoded_tile(mvt_layer, tile)
+            }
+        };
+        let path = tile_path(tile_directory, tile, extension);
+        let directory = path.parent().expect("a tile path ends in z/x/y");
+        std::fs::create_dir_all(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     if let Some(archive) = archive {
         let description = TilesetDescription {
@@ -611,9 +690,15 @@ pub async fn write_pyramid(
                 None => statistics.tileset_content(layer, query.min_zoom, query.max_zoom),
             },
         };
-        write_tile_archive(output, archive, &description, &tiles, tile_directory)?;
+        write_tile_archive(
+            output,
+            archive,
+            &description,
+            &tiles_in_order,
+            tile_directory,
+        )?;
     }
-    Ok(tiles.len())
+    Ok(written.len())
 }
 
 fn wgs84_scene_source(product: SceneProduct) -> Result<SensorSource, String> {

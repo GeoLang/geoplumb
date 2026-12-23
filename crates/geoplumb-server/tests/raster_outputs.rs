@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -86,20 +86,36 @@ fn run(layers: &str, layer: &str, output: &Path, more: &[&str]) -> Output {
     geoplumb(&arguments)
 }
 
-fn pyramid(layers: &str, layer: &str, output: &Path) -> Output {
-    geoplumb(&[
+fn pyramid_arguments<'a>(
+    layers: &'a str,
+    layer: &'a str,
+    bbox: &'a str,
+    min_zoom: &'a str,
+    output: &'a Path,
+) -> [&'a str; 11] {
+    [
         "pyramid",
         layers,
         layer,
         "--bbox",
-        "7.01,46.81,7.29,46.99",
+        bbox,
         "--min-zoom",
-        "8",
+        min_zoom,
         "--max-zoom",
         "10",
         "-o",
         output.to_str().unwrap(),
-    ])
+    ]
+}
+
+fn pyramid(layers: &str, layer: &str, output: &Path) -> Output {
+    geoplumb(&pyramid_arguments(
+        layers,
+        layer,
+        "7.01,46.81,7.29,46.99",
+        "8",
+        output,
+    ))
 }
 
 fn file_names(dir: &Path) -> Vec<String> {
@@ -302,4 +318,133 @@ fn vector_archives_read_back_with_typed_fields() {
         sites.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(sites, [("east".into(), 2.5), ("west".into(), 1.0)]);
     }
+}
+
+fn build_overviews(layers: &str, layer: &str, bbox: &str, output: &Path) -> Output {
+    let mut arguments = pyramid_arguments(layers, layer, bbox, "8", output).to_vec();
+    arguments.push("--overviews-only");
+    geoplumb(&arguments)
+}
+
+fn printed_tile_count(output: &Output) -> usize {
+    assert!(output.status.success(), "{}", stderr(output));
+    let line = String::from_utf8_lossy(&output.stdout);
+    line.split(' ').next().unwrap().parse().unwrap()
+}
+
+// the test raster ends at 7.3 degrees east, so the last tile column is empty
+const BBOX_PAST_THE_RASTER: &str = "6.9,46.7,7.6,47.1";
+
+#[test]
+fn pyramid_shards_run_at_once_write_each_tile_of_the_whole_run_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = write_layers(dir.path());
+    let bbox = BBOX_PAST_THE_RASTER;
+    for (layer, shard_min_zoom) in [("plain", "10"), ("sites", "8")] {
+        let whole = dir.path().join(format!("{layer}-whole"));
+        let written = geoplumb(&pyramid_arguments(&layers, layer, bbox, "8", &whole));
+        assert!(written.status.success(), "{}", stderr(&written));
+        let whole = directory_tiles(&whole);
+        let distinct: BTreeSet<&Vec<u8>> = whole.values().collect();
+        assert!(distinct.len() < whole.len(), "{layer} has no empty tiles");
+        for count in [2, 3, whole.len() + 2] {
+            let output = dir.path().join(format!("{layer}-{count}"));
+            let shards: Vec<_> = (0..count)
+                .map(|index| {
+                    Command::new(env!("CARGO_BIN_EXE_geoplumb"))
+                        .args(pyramid_arguments(
+                            &layers,
+                            layer,
+                            bbox,
+                            shard_min_zoom,
+                            &output,
+                        ))
+                        .args(["--shard", &format!("{index}/{count}")])
+                        .stdout(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap()
+                })
+                .collect();
+            let mut written: usize = shards
+                .into_iter()
+                .map(|shard| printed_tile_count(&shard.wait_with_output().unwrap()))
+                .sum();
+            if layer == "plain" {
+                written += printed_tile_count(&build_overviews(&layers, layer, bbox, &output));
+            }
+            assert_eq!(written, whole.len(), "{layer} in {count} shards");
+            assert!(
+                directory_tiles(&output) == whole,
+                "{layer} in {count} shards differs"
+            );
+        }
+    }
+}
+
+#[test]
+fn overviews_name_a_missing_or_cut_off_top_zoom_tile() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = write_layers(dir.path());
+    let output = dir.path().join("tiles");
+    let bbox = BBOX_PAST_THE_RASTER;
+    let top = geoplumb(&pyramid_arguments(&layers, "plain", bbox, "10", &output));
+    assert!(top.status.success(), "{}", stderr(&top));
+    let tiles = directory_tiles(&output);
+    let (&(zoom, column, row), empty_tile) = tiles.last_key_value().unwrap();
+    let equal_tiles = tiles.values().filter(|tile| *tile == empty_tile).count();
+    assert!(equal_tiles > 1, "the last tile is not empty");
+    let path = output.join(format!("{zoom}/{column}/{row}.png"));
+
+    std::fs::remove_file(&path).unwrap();
+    let refused = build_overviews(&layers, "plain", bbox, &output);
+    assert!(!refused.status.success());
+    let name = format!("tile {zoom}/{column}/{row}");
+    assert!(stderr(&refused).contains(&name), "{}", stderr(&refused));
+
+    std::fs::write(&path, &empty_tile[..empty_tile.len() / 2]).unwrap();
+    let refused = build_overviews(&layers, "plain", bbox, &output);
+    assert!(!refused.status.success());
+    let name = format!("tile {}/{}/{}", zoom - 1, column / 2, row / 2);
+    assert!(stderr(&refused).contains(&name), "{}", stderr(&refused));
+}
+
+#[test]
+fn shards_and_overviews_a_pyramid_cannot_be_split_into_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let layers = write_layers(dir.path());
+    let bbox = "7.01,46.81,7.29,46.99";
+    let refusal = |layer: &str, min_zoom: &str, output: &Path, more: &[&str]| {
+        let mut arguments = pyramid_arguments(&layers, layer, bbox, min_zoom, output).to_vec();
+        arguments.extend(more);
+        let refused = geoplumb(&arguments);
+        assert!(!refused.status.success(), "{layer} {more:?} was taken");
+        assert!(!output.exists());
+        stderr(&refused)
+    };
+    let tiles = dir.path().join("tiles");
+    for shard in ["3/3", "0/0", "a/b", "1", "1/", "/2", "0/2/3", "1.5/2", ""] {
+        let message = refusal("plain", "10", &tiles, &["--shard", shard]);
+        assert!(
+            message.contains("is not <i>/<n> with i from 0 to n - 1"),
+            "{message}"
+        );
+    }
+    for name in ["plain.mbtiles", "plain.pmtiles"] {
+        for part in [&["--shard", "0/2"][..], &["--overviews-only"]] {
+            let message = refusal("plain", "10", &dir.path().join(name), part);
+            assert!(message.contains("is one file"), "{message}");
+        }
+    }
+    let message = refusal("plain", "8", &tiles, &["--shard", "0/2"]);
+    assert!(
+        message.contains("--min-zoom 10") && message.contains("--min-zoom 8 --overviews-only"),
+        "{message}"
+    );
+    let message = refusal("sites", "8", &tiles, &["--overviews-only"]);
+    assert!(
+        message.contains("applies to a raster layer, and the zooms of vector layer sites"),
+        "{message}"
+    );
+    let message = refusal("plain", "10", &tiles, &["--overviews-only"]);
+    assert!(message.contains("needs --min-zoom below"), "{message}");
 }
