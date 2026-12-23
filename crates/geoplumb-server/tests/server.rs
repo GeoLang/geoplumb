@@ -12,6 +12,7 @@ mod hosted_directory;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::process::Command;
 
 use axum::Router;
 use axum::body::Body;
@@ -4049,6 +4050,60 @@ source = {{ kind = "cog", path = "{}", rpc = {{ height = 100 }} }}
         toml_path(&dir.join("scene.tif")),
         toml_path(&dir.join("scene.tif"))
     )
+}
+
+#[test]
+fn server_warns_when_no_searched_folder_has_a_proj_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let layer_file = dir.path().join("layers.toml");
+    let geoid_layers = rpc_layer_file(dir.path()).replacen("EPSG:4979", "EPSG:4326+3855", 1);
+    std::fs::write(&layer_file, geoid_layers).unwrap();
+    // a taken port ends the server once its layers are open
+    let taken_port = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = taken_port.local_addr().unwrap().port().to_string();
+    let user_folder = dir.path().join("user");
+    let data_folder = dir.path().join("data");
+    for folder in [&user_folder, &data_folder] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("proj.db"), "").unwrap();
+    }
+    let startup_messages = |data_variable: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_geoplumb-server"))
+            .env_remove("PROJ_DATA")
+            .env_remove("PROJ_SKIP_READ_USER_WRITABLE_DIRECTORY")
+            .env("PROJ_USER_WRITABLE_DIRECTORY", &user_folder)
+            .env(data_variable, &data_folder)
+            .env("GEOPLUMB_LAYERS", &layer_file)
+            .env("PORT", &port)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let grid = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../geoplumb/tests/rpc_fixture/us_nga_egm08_25.tif");
+    let searched = format!(
+        "no PROJ grid file in {}, {}.",
+        user_folder.display(),
+        data_folder.display()
+    );
+    for (data_variable, folder) in [
+        ("PROJ_DATA", &user_folder),
+        ("PROJ_DATA", &data_folder),
+        ("PROJ_LIB", &data_folder),
+    ] {
+        let without_grid = startup_messages(data_variable);
+        assert_eq!(without_grid.matches(&searched).count(), 1, "{without_grid}");
+        assert!(
+            without_grid.contains("the DEM CRS"),
+            "the geoid layer opened: {without_grid}"
+        );
+        let mounted = folder.join("us_nga_egm08_25.tif");
+        std::fs::copy(&grid, &mounted).unwrap();
+        let with_grid = startup_messages(data_variable);
+        assert!(!with_grid.contains("PROJ grid"), "{with_grid}");
+        assert!(with_grid.contains(&port), "{with_grid}");
+        std::fs::remove_file(mounted).unwrap();
+    }
 }
 
 #[test]

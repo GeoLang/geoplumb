@@ -105,15 +105,22 @@ fn open_sidecar(path: &Path, extension: &str) -> Result<Option<File>> {
     }
 }
 
-pub fn open_local_tiff(path: &Path) -> Result<(CogReader<File>, PamDataset)> {
-    let file = File::open(path).map_err(|e| Error::Source(e.to_string()))?;
-    let mut reader = CogReader::open(file)?;
+pub(crate) fn with_sidecar_overviews(
+    reader: CogReader<File>,
+    path: &Path,
+) -> Result<CogReader<File>> {
     // gdal reads overviews from an .ovr beside a tiff without internal ones
     if reader.levels().len() == 1
         && let Some(overviews) = open_sidecar(path, ".ovr")?
     {
-        reader = reader.with_overview_file(overviews)?;
+        return Ok(reader.with_overview_file(overviews)?);
     }
+    Ok(reader)
+}
+
+pub fn open_local_tiff(path: &Path) -> Result<(CogReader<File>, PamDataset)> {
+    let file = File::open(path).map_err(|e| Error::Source(e.to_string()))?;
+    let mut reader = with_sidecar_overviews(CogReader::open(file)?, path)?;
     // gdal reads the mask from a .msk beside a tiff without an internal one
     if !reader.levels()[0].masked()
         && let Some(masks) = open_sidecar(path, ".msk")?

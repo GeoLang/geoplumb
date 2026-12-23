@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use geoplumb::element::Source;
-use geoplumb::elements::{GpkgSrc, VecSrc};
-use geoplumb::{Bbox, Crs, Engine, Graph, VectorChunk, WindowReq};
+use geoplumb::elements::{GpkgSrc, VecSrc, read_geopackage};
+use geoplumb::{Bbox, Crs, Engine, Graph, VectorChunk, VectorFeature, WindowReq};
 use gpkg_fixture::{FixtureFeature, Layer, Srs, TABLE, WGS84, envelope, write_geopackage};
 use rusqlite::types::Value;
-use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
-use topoi_core::{Coord, LineString, Polygon};
+use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry, FeatureId};
+use topoi_core::{Coord, LineString, Point, Polygon};
 
 // 63 cells of side 2 every 33 units span 62 * 33 + 2 = 2048 units, so the
 // extent's longer side over 1024 and the median segment length are both 2:
@@ -290,5 +290,315 @@ fn read_features_returns_every_row_with_its_properties() {
     for (read, written) in read.features.iter().zip(&written.features) {
         assert_eq!(read.geometry, written.geometry);
         assert_eq!(read.properties, written.properties);
+    }
+}
+
+fn write_points(path: &Path, points: &[(f64, f64)]) {
+    let features: Vec<VectorFeature> = points
+        .iter()
+        .enumerate()
+        .map(|(index, &(x, y))| VectorFeature {
+            id: index as u64,
+            geometry: FeatureGeometry::Point(Point::new(x, y)),
+            properties: HashMap::from([("n".to_string(), serde_json::json!(index))]),
+        })
+        .collect();
+    geoplumb::elements::write_geopackage(path, "points", &features, &Crs::wgs84()).unwrap();
+    // geopackage rtree triggers call ST_ functions plain sqlite lacks
+    for suffix in [
+        "insert", "update2", "update4", "update5", "update6", "update7", "delete",
+    ] {
+        edit(path, &format!("DROP TRIGGER rtree_points_geom_{suffix}"));
+    }
+}
+
+fn edit(path: &Path, sql: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!("PRAGMA foreign_keys = OFF; {sql}"))
+        .unwrap();
+}
+
+fn point_blob(x: f64, y: f64) -> String {
+    let hex: String =
+        topoi_core::write_geopackage_geometry(&FeatureGeometry::Point(Point::new(x, y)), 4326)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+    format!("x'{hex}'")
+}
+
+#[test]
+fn a_whole_layer_read_takes_layers_the_tiled_source_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let two = &[(1.0, 2.0), (3.0, 4.0)][..];
+    let undefined = |srs_id: i32| {
+        format!(
+            "UPDATE gpkg_contents SET srs_id = {srs_id};
+             UPDATE gpkg_geometry_columns SET srs_id = {srs_id};"
+        )
+    };
+    let wgs84 = Some(Crs::wgs84());
+    for (case, points, sql, crs) in [
+        ("empty", &[][..], String::new(), wgs84.clone()),
+        ("one point", &two[..1], String::new(), wgs84.clone()),
+        (
+            "no rtree",
+            two,
+            "DROP TABLE rtree_points_geom".into(),
+            wgs84.clone(),
+        ),
+        (
+            "null extent",
+            two,
+            "UPDATE gpkg_contents SET min_x = NULL".into(),
+            wgs84,
+        ),
+        ("undefined cartesian", two, undefined(-1), None),
+        ("undefined geographic", two, undefined(0), None),
+    ] {
+        let path = dir.path().join(format!("{case}.gpkg"));
+        write_points(&path, points);
+        edit(&path, &sql);
+
+        open_error(&path, None, None);
+        let (collection, read_crs) = read_geopackage(&path, None, None).unwrap();
+        assert_eq!(read_crs, crs, "{case}");
+        let read: Vec<_> = collection
+            .features
+            .iter()
+            .map(|feature| {
+                (
+                    feature.id.clone(),
+                    feature.geometry.clone(),
+                    &feature.properties,
+                )
+            })
+            .collect();
+        assert_eq!(read.len(), points.len(), "{case}");
+        for (index, ((id, geometry, properties), &(x, y))) in read.iter().zip(points).enumerate() {
+            assert_eq!(*id, Some(FeatureId::from(index as u64)), "{case}");
+            assert_eq!(
+                *geometry,
+                Some(FeatureGeometry::Point(Point::new(x, y))),
+                "{case}"
+            );
+            assert_eq!(properties["n"], serde_json::json!(index), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_layer_read_returns_rows_the_rtree_and_the_geometry_column_lack() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.gpkg");
+    write_points(&path, &[(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)]);
+    edit(
+        &path,
+        "DELETE FROM rtree_points_geom WHERE id = 0;
+         UPDATE points SET geom = NULL WHERE fid = 2;",
+    );
+    let (collection, _) = read_geopackage(&path, None, None).unwrap();
+    let with_geometry: Vec<bool> = collection
+        .features
+        .iter()
+        .map(|feature| feature.geometry.is_some())
+        .collect();
+    assert_eq!(with_geometry, [true, true, false]);
+}
+
+#[test]
+fn a_whole_layer_read_defaults_to_the_layer_registered_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layers.gpkg");
+    let write = |layer: &str, x: f64| {
+        let feature = VectorFeature {
+            id: 0,
+            geometry: FeatureGeometry::Point(Point::new(x, 0.0)),
+            properties: HashMap::new(),
+        };
+        geoplumb::elements::write_geopackage(&path, layer, &[feature], &Crs::web_mercator())
+            .unwrap();
+    };
+    write("wells", 1.0);
+    write("Bores", 2.0);
+
+    for (layer, x) in [
+        (None, 1.0),
+        (Some("Bores"), 2.0),
+        // sqlite finds a table by its name in any case
+        (Some("bores"), 2.0),
+    ] {
+        let (collection, crs) = read_geopackage(&path, layer, None).unwrap();
+        assert_eq!(crs, Some(Crs::web_mercator()), "{layer:?}");
+        assert_eq!(
+            collection.features[0].geometry,
+            Some(FeatureGeometry::Point(Point::new(x, 0.0))),
+            "{layer:?}"
+        );
+    }
+    let error = read_geopackage(&path, Some("roads"), None).unwrap_err();
+    assert!(error.to_string().contains("table roads"), "{error}");
+}
+
+#[test]
+fn a_whole_layer_read_takes_ids_from_one_integer_primary_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let blob = point_blob(1.0, 2.0);
+    let text = |value: &str| serde_json::json!(value);
+    for (case, columns, values, id, properties) in [
+        (
+            "fid",
+            "fid INTEGER PRIMARY KEY, geom BLOB",
+            "41, {}",
+            Some(41),
+            vec![],
+        ),
+        (
+            "negative",
+            "fid INTEGER PRIMARY KEY, geom BLOB",
+            "-7, {}",
+            Some(-7),
+            vec![],
+        ),
+        (
+            "another name",
+            "code INTEGER PRIMARY KEY, geom BLOB",
+            "41, {}",
+            Some(41),
+            vec![("code", serde_json::json!(41))],
+        ),
+        (
+            "fid is a plain column",
+            "code INTEGER PRIMARY KEY, geom BLOB, fid TEXT",
+            "41, {}, 'a'",
+            Some(41),
+            vec![("code", serde_json::json!(41)), ("fid", text("a"))],
+        ),
+        (
+            "text key",
+            "fid TEXT PRIMARY KEY, geom BLOB",
+            "'a7', {}",
+            None,
+            vec![("fid", text("a7"))],
+        ),
+        (
+            "no key",
+            "code INTEGER, geom BLOB",
+            "41, {}",
+            None,
+            vec![("code", serde_json::json!(41))],
+        ),
+        (
+            "composite key",
+            "fid INTEGER, part INTEGER, geom BLOB, PRIMARY KEY (fid, part)",
+            "41, 2, {}",
+            None,
+            vec![
+                ("fid", serde_json::json!(41)),
+                ("part", serde_json::json!(2)),
+            ],
+        ),
+    ] {
+        let path = dir.path().join(format!("{case}.gpkg"));
+        write_points(&path, &[]);
+        edit(
+            &path,
+            &format!(
+                "DROP TABLE points; CREATE TABLE points ({columns});
+                 INSERT INTO points VALUES ({});",
+                values.replace("{}", &blob)
+            ),
+        );
+        let (collection, _) = read_geopackage(&path, None, None).unwrap();
+        let [feature] = &collection.features[..] else {
+            panic!("{case}: {} features", collection.features.len());
+        };
+        assert_eq!(
+            feature.id,
+            id.map(|id: i64| FeatureId::Number(id.into())),
+            "{case}"
+        );
+        let properties: HashMap<String, serde_json::Value> = properties
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        assert_eq!(feature.properties, properties, "{case}");
+    }
+}
+
+#[test]
+fn a_whole_layer_read_leaves_out_blobs_and_fails_on_values_json_cannot_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("values.gpkg");
+    write_points(&path, &[(1.0, 2.0)]);
+    edit(
+        &path,
+        "ALTER TABLE points ADD COLUMN photo BLOB; UPDATE points SET photo = x'ffd8';",
+    );
+    let (collection, _) = read_geopackage(&path, None, None).unwrap();
+    assert_eq!(
+        collection.features[0].properties,
+        HashMap::from([("n".to_string(), serde_json::json!(0))])
+    );
+
+    for value in ["CAST(x'ff41' AS TEXT)", "9e999"] {
+        edit(&path, &format!("UPDATE points SET n = {value}"));
+        let error = read_geopackage(&path, None, None).unwrap_err().to_string();
+        assert!(error.contains("table points: row 1: column n"), "{error}");
+    }
+}
+
+#[test]
+fn a_whole_layer_read_takes_the_crs_the_tiled_source_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crs.gpkg");
+    write_points(&path, &[(1.0, 2.0), (3.0, 4.0)]);
+    let utm = Crs::from_epsg(32632).unwrap();
+    let wkt2 = "PROJCRS[\"custom\",BASEGEOGCRS[\"WGS 84\",DATUM[\"World Geodetic System 1984\",\
+         ELLIPSOID[\"WGS 84\",6378137,298.257223563]]],CONVERSION[\"custom\",\
+         METHOD[\"Transverse Mercator\",ID[\"EPSG\",9807]],\
+         PARAMETER[\"Latitude of natural origin\",0],\
+         PARAMETER[\"Longitude of natural origin\",15.3],\
+         PARAMETER[\"Scale factor at natural origin\",0.9996],\
+         PARAMETER[\"False easting\",123456],PARAMETER[\"False northing\",0]],\
+         CS[Cartesian,2],AXIS[\"easting\",east],AXIS[\"northing\",north],\
+         LENGTHUNIT[\"metre\",1]]";
+    edit(
+        &path,
+        &format!(
+            "ALTER TABLE gpkg_spatial_ref_sys ADD COLUMN definition_12_063 TEXT;
+             INSERT INTO gpkg_spatial_ref_sys
+                 VALUES ('custom', 100000, 'NONE', 0, 'undefined', NULL, '{wkt2}');
+             UPDATE gpkg_geometry_columns SET srs_id = 100000;"
+        ),
+    );
+    let (_, crs) = read_geopackage(&path, None, None).unwrap();
+    assert_eq!(crs.as_ref().unwrap().to_string(), "custom");
+    assert_eq!(
+        crs.as_ref(),
+        Some(GpkgSrc::open(&path, None, None).unwrap().crs())
+    );
+
+    edit(&path, "UPDATE gpkg_geometry_columns SET srs_id = 555");
+    let error = read_geopackage(&path, None, None).unwrap_err().to_string();
+    assert!(error.contains("srs_id 555"), "{error}");
+    let (_, crs) = read_geopackage(&path, None, Some(utm.clone())).unwrap();
+    assert_eq!(crs, Some(utm));
+}
+
+#[test]
+fn a_whole_layer_read_fails_on_a_geometry_that_does_not_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    for stored in ["x'47500001'", "x''", "'POINT (1 2)'"] {
+        let path = dir.path().join("broken.gpkg");
+        write_points(&path, &[(1.0, 2.0), (3.0, 4.0)]);
+        edit(
+            &path,
+            &format!("UPDATE points SET geom = {stored} WHERE fid = 1"),
+        );
+        let error = read_geopackage(&path, None, None).unwrap_err().to_string();
+        assert!(error.contains("table points: row 2: geometry"), "{error}");
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -264,6 +264,15 @@ fn transform_from_wgs84(
     dem_crs: &iso19111::Crs,
     scene_point: (f64, f64),
 ) -> Result<Option<projicio_core::Transform>> {
+    if matches!(
+        dem_crs,
+        iso19111::Crs::Vertical(_) | iso19111::Crs::DerivedVertical(_)
+    ) {
+        return Err(Error::Crs(format!(
+            "the DEM CRS {} has heights and no horizontal CRS, name both, such as EPSG:4326+3855",
+            dem_crs.name()
+        )));
+    }
     let compound = matches!(dem_crs, iso19111::Crs::Compound(_));
     // gdal's GDALRPCOpenDEM starts from EPSG:4979 when the DEM CRS has a vertical part, so heights go through it too
     let wgs84 = if compound { "EPSG:4979" } else { "EPSG:4326" };
@@ -675,5 +684,61 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("us_nga_egm96_15.tif"), "{error}");
+    }
+
+    #[test]
+    fn a_dem_crs_without_a_horizontal_part_is_refused() {
+        for code in ["EPSG:3855", "EPSG:5773"] {
+            let crs = Crs::parse_projicio(code).unwrap();
+            let error = transform_from_wgs84(&crs, (12.5798, 41.8791))
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("no horizontal CRS"), "{error}");
+        }
+    }
+
+    #[test]
+    fn heights_over_a_compound_dem_crs_match_cs2cs() {
+        projicio_core::horizontal_shift_grid::register_from_directory(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture"),
+            "us_nga_egm08_25.tif",
+        )
+        .unwrap();
+        let (longitude, latitude) = (12.5798, 41.8791);
+        // cs2cs 9.8.1 of 41.8791 12.5798 0 from EPSG:4979 gives -48.46287609 for both, and 299179.23625411 4639185.25262083 in UTM
+        let egm2008_height = 48.46287609;
+        let (columns, rows) = (10, 10);
+        // each cell is ten times its row plus its column
+        let cells = DemWindow::new(0..columns, 0..rows, (0..100).map(f64::from).collect()).unwrap();
+        for (crs, west, north, resolution, cell) in [
+            ("EPSG:4326+3855", 12.0, 42.5, 0.1, 65.0),
+            ("EPSG:32633+3855", 290_000.0, 4_645_000.0, 1_000.0, 59.0),
+        ] {
+            let dem = Dem::new(
+                DemGrid {
+                    geotransform: [west, resolution, 0.0, north, 0.0, -resolution],
+                    columns,
+                    rows,
+                },
+                &Crs::parse_projicio(crs).unwrap(),
+                DemOptions {
+                    interpolation: DemInterpolation::Near,
+                    missing_value: None,
+                    height: 0.0,
+                    height_scale: 1.0,
+                },
+                (longitude, latitude),
+            )
+            .unwrap();
+            let heights = SensorHeights::Dem {
+                dem: &dem,
+                cells: &cells,
+            };
+            let height = heights.height(longitude, latitude).unwrap().unwrap();
+            assert!(
+                (height - (cell + egm2008_height)).abs() < 1e-8,
+                "{crs}: {height}"
+            );
+        }
     }
 }

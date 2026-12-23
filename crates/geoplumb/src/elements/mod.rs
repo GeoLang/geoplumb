@@ -124,7 +124,7 @@ pub use geojson::{geojson_crs, write_geojson_layer, write_rfc7946_layer};
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gml::{GmlFile, read_gml};
-pub use gpkg::{GpkgSrc, feature_tables, write_geopackage};
+pub use gpkg::{GpkgSrc, feature_tables, read_geopackage, write_geopackage};
 pub use gpx::{GPX_LAYERS, read_gpx_layer};
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use kml::{KmlLayer, read_kml, write_kml};
@@ -144,7 +144,7 @@ pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
 pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use remote::RemoteRange;
-pub use reproject::{GridResampling, Reproject};
+pub use reproject::{GridResampling, Reproject, project_geometry};
 pub use shapefile_reader::read_shapefile;
 pub use shapefile_writer::{RenamedField, write_shapefile};
 pub use sieve::{Connectedness, Sieve};

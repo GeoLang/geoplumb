@@ -642,7 +642,7 @@ readers.
       `-vrtnodata` and `-separate`, and `geoplumb info` on a `.vrt`. Proof:
       `proofs/vrt.sh`, 32 comparisons equal in every cell. Left:
       `VRTDerivedRasterBand` and pixel functions, warped VRTs,
-      `KernelFilteredSource`, `LUT` and `Exponent`, mask bands, overviews,
+      `KernelFilteredSource`, `LUT` and `Exponent`, mask bands, the VRT's own overviews,
       colour tables, resampling other than nearest across pixel sizes,
       sources other than GeoTIFF, nested VRTs among them, `vrt://`, and
       `.vrt` as a `run` output.

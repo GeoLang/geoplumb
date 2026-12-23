@@ -1191,19 +1191,22 @@ fn project_features(
     ))
 }
 
-pub(crate) fn project_geometry(
+pub fn project_geometry(
     geometry: &FeatureGeometry,
     transform: &projicio_core::Transform,
 ) -> Result<FeatureGeometry> {
     let mut coords = Vec::new();
     collect_coords(geometry, &mut coords);
-    let projected = transform
-        .convert_batch(&coords)
-        .map_err(|e| Error::Projection(e.to_string()))?;
-    let mut src = projected
+    let projected = coords
         .into_iter()
-        .map(|point| Coord::new(point.x, point.y));
-    Ok(rebuild(geometry, &mut src))
+        .map(|point| {
+            let converted = transform.convert(point).map_err(|e| {
+                Error::Projection(format!("the point ({}, {}): {e}", point.x, point.y))
+            })?;
+            Ok(Coord::new(converted.x, converted.y))
+        })
+        .collect::<Result<Vec<Coord>>>()?;
+    Ok(rebuild(geometry, &mut projected.into_iter()))
 }
 
 fn flat_point(c: &Coord) -> Coord3d {

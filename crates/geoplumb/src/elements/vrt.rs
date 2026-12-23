@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use projicio_core::iso19111::{WktDialect, WktLayout};
-use terrano_core::{CogReader, Nodata, SampleFormat, TypedBand};
+use terrano_core::{CogLevel, CogReader, Nodata, SampleFormat, TypedBand};
 
 use crate::bands::{NearestSource, RasterBands, absent_band, overlaid, saturated};
 use crate::caps::{
@@ -15,7 +16,9 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::Source;
-use crate::elements::cog::{LevelSampling, in_stored_row_order};
+use crate::elements::cog::{
+    LevelSampling, image_file_version, in_stored_row_order, with_sidecar_overviews,
+};
 use crate::elements::file_stamp;
 use crate::elements::square_grid::{StoredRaster, served_grid};
 use crate::elements::translate::{BandTranslation, LinearScale, translated_band};
@@ -405,6 +408,26 @@ struct SourceAxis {
 }
 
 impl SourceAxis {
+    fn enlargement(&self) -> f64 {
+        self.destination_size / self.source_size
+    }
+
+    fn file_offset(&self) -> f64 {
+        self.destination_offset - self.source_offset * self.enlargement()
+    }
+
+    fn at_level(&self, level_pixels: usize, composite_decimation: usize) -> SourceAxis {
+        let source_decimation = self.source_pixels as f64 / level_pixels as f64;
+        let composite_decimation = composite_decimation as f64;
+        SourceAxis {
+            source_offset: self.source_offset / source_decimation,
+            source_size: self.source_size / source_decimation,
+            destination_offset: self.destination_offset / composite_decimation,
+            destination_size: self.destination_size / composite_decimation,
+            source_pixels: level_pixels,
+        }
+    }
+
     fn covered(&self) -> Range<i64> {
         let start = self.source_offset.max(0.0);
         let end = (self.source_offset + self.source_size).min(self.source_pixels as f64);
@@ -493,9 +516,24 @@ impl SourceFile {
         let in_file = |message: String| Error::Source(format!("{}: {message}", path.display()));
         let file = File::open(path).map_err(|e| in_file(e.to_string()))?;
         let reader = CogReader::open(file).map_err(|e| in_file(e.to_string()))?;
+        let reader = with_sidecar_overviews(reader, path).map_err(|e| in_file(e.to_string()))?;
         // a vrt's SrcRect counts rows in the file
         let reader = in_stored_row_order(reader);
         let base = &reader.levels()[0];
+        let layout = |level: &CogLevel| (level.sample_format(), level.samples);
+        if let Some(overview) = reader
+            .levels()
+            .iter()
+            .find(|&level| layout(level) != layout(base))
+        {
+            return Err(in_file(format!(
+                "an overview has {} bands of {}, and the file has {} of {}",
+                overview.samples,
+                gdal_type_name(overview.sample_format()),
+                base.samples,
+                gdal_type_name(base.sample_format())
+            )));
+        }
         Ok(SourceFile {
             path: path.to_path_buf(),
             format: base.sample_format(),
@@ -508,13 +546,13 @@ impl SourceFile {
         })
     }
 
-    fn stored_window(&self, columns: &Range<usize>, rows: &Range<usize>) -> Result<Vec<Vec<f64>>> {
+    fn stored_window(&self, window: &SourceWindow) -> Result<Vec<Vec<f64>>> {
         let window = self.reader.read_window_bands(
-            0,
-            columns.start,
-            rows.start,
-            columns.len(),
-            rows.len(),
+            window.level,
+            window.column_span.start,
+            window.row_span.start,
+            window.column_span.len(),
+            window.row_span.len(),
         )?;
         Ok(window
             .into_bands()
@@ -539,7 +577,32 @@ struct PlacedSource {
     columns: SourceAxis,
     rows: SourceAxis,
     nodata: Option<Nodata>,
+    overviews_skip_nodata: bool,
     translation: BandTranslation,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct SourceWindow {
+    file: usize,
+    level: usize,
+    column_span: Range<usize>,
+    row_span: Range<usize>,
+}
+
+struct SampledSource {
+    window: SourceWindow,
+    columns: Vec<Option<usize>>,
+    rows: Vec<Option<usize>>,
+}
+
+struct CompositeWindow {
+    requested_decimation: f64,
+    decimation: usize,
+    pixel_size: f64,
+    column: usize,
+    row: usize,
+    columns: usize,
+    rows: usize,
 }
 
 struct CompositeBand {
@@ -558,48 +621,109 @@ struct VrtRaster {
     pixel_size: f64,
 }
 
+// nearest neighbour moves an overview pixel by up to half a composite cell, an eighth of the pixel at 4 cells
+const MOST_CELLS_PER_OVERVIEW_PIXEL_SIDE: usize = 4;
+
 impl VrtRaster {
+    fn source_level(&self, source: &PlacedSource, requested_decimation: f64) -> usize {
+        let file = &self.files[source.file];
+        if !source.overviews_skip_nodata {
+            return 0;
+        }
+        let enlargement = source.columns.enlargement().max(source.rows.enlargement());
+        file.reader
+            .select_level(requested_decimation / enlargement.max(1.0))
+    }
+
+    fn composite_decimation(&self, requested_decimation: f64) -> usize {
+        let source_decimations = self
+            .bands
+            .iter()
+            .flat_map(|band| &band.sources)
+            .map(|source| {
+                let level = self.source_level(source, requested_decimation);
+                let level = &self.files[source.file].reader.levels()[level];
+                let columns = level.pixel_width * source.columns.enlargement().min(1.0);
+                let rows = level.pixel_height * source.rows.enlargement().min(1.0);
+                columns.min(rows)
+            });
+        let finest = source_decimations.fold(requested_decimation, f64::min);
+        let finest = finest.round().max(1.0) as usize;
+        let on_file_corners = |decimation: usize| {
+            self.bands
+                .iter()
+                .flat_map(|band| &band.sources)
+                .all(|source| {
+                    [&source.columns, &source.rows]
+                        .iter()
+                        .all(|axis| (axis.file_offset() / decimation as f64).fract() == 0.0)
+                })
+        };
+        let least = finest.div_ceil(MOST_CELLS_PER_OVERVIEW_PIXEL_SIDE);
+        (least..=finest)
+            .rev()
+            .filter(|&decimation| finest.is_multiple_of(decimation))
+            .find(|&decimation| on_file_corners(decimation))
+            .unwrap_or(least)
+    }
+
+    fn sampled_source(
+        &self,
+        source: &PlacedSource,
+        composite: &CompositeWindow,
+    ) -> Option<SampledSource> {
+        let level = self.source_level(source, composite.requested_decimation);
+        let stored = &self.files[source.file].reader.levels()[level];
+        let columns = source
+            .columns
+            .at_level(stored.width, composite.decimation)
+            .window_pixels(composite.column, composite.columns);
+        let rows = source
+            .rows
+            .at_level(stored.height, composite.decimation)
+            .window_pixels(composite.row, composite.rows);
+        Some(SampledSource {
+            window: SourceWindow {
+                file: source.file,
+                level,
+                column_span: pixel_span(&columns)?,
+                row_span: pixel_span(&rows)?,
+            },
+            columns,
+            rows,
+        })
+    }
+
     fn composite_band(
         &self,
         band: &CompositeBand,
-        (column, row): (usize, usize),
-        (columns, rows): (usize, usize),
-        source_windows: &mut HashMap<(usize, [usize; 4]), Vec<Vec<f64>>>,
+        composite: &CompositeWindow,
+        source_windows: &mut HashMap<SourceWindow, Vec<Vec<f64>>>,
     ) -> Result<TypedBand> {
         let format = band.dtype.format();
         // gdal fills a vrt band with its nodata value, or zero without one, before the sources
         let band_nodata = band.nodata.and_then(Nodata::f64);
-        let mut values = vec![band_nodata.unwrap_or(0.0); columns * rows];
+        let mut values = vec![band_nodata.unwrap_or(0.0); composite.columns * composite.rows];
         for source in &band.sources {
             let file = &self.files[source.file];
-            let source_columns = source.columns.window_pixels(column, columns);
-            let source_rows = source.rows.window_pixels(row, rows);
-            let (Some(column_span), Some(row_span)) =
-                (pixel_span(&source_columns), pixel_span(&source_rows))
-            else {
+            let Some(sampled) = self.sampled_source(source, composite) else {
                 continue;
             };
-            let key = (
-                source.file,
-                [
-                    column_span.start,
-                    row_span.start,
-                    column_span.len(),
-                    row_span.len(),
-                ],
-            );
-            let window = match source_windows.entry(key) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(file.stored_window(&column_span, &row_span)?)
-                }
+            let SourceWindow {
+                column_span,
+                row_span,
+                ..
+            } = &sampled.window;
+            let window = match source_windows.entry(sampled.window.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(file.stored_window(&sampled.window)?),
             };
             let stored = &window[source.band];
             let stored_band = saturated(
                 Dtype::from_format(file.format, None::<f64>)?,
                 column_span.len(),
                 row_span.len(),
-                self.pixel_size,
+                composite.pixel_size,
                 stored.to_vec(),
             )?;
             let translated = translated_band(&stored_band, &source.translation)?
@@ -607,11 +731,11 @@ impl VrtRaster {
                 .into_owned();
             let source_nodata = source.nodata.and_then(Nodata::f64);
             let scaled = source.translation.scale.is_some();
-            for (out_row, source_row) in source_rows.iter().enumerate() {
+            for (out_row, source_row) in sampled.rows.iter().enumerate() {
                 let Some(source_row) = source_row else {
                     continue;
                 };
-                for (out_column, source_column) in source_columns.iter().enumerate() {
+                for (out_column, source_column) in sampled.columns.iter().enumerate() {
                     let Some(source_column) = source_column else {
                         continue;
                     };
@@ -621,7 +745,7 @@ impl VrtRaster {
                         masked_by_nodata(stored[at], nodata, file.format, format, scaled)
                     });
                     if !masked {
-                        values[out_row * columns + out_column] = translated.data()[at];
+                        values[out_row * composite.columns + out_column] = translated.data()[at];
                     }
                 }
             }
@@ -632,26 +756,34 @@ impl VrtRaster {
                 *value = f64::NAN;
             }
         }
-        saturated(band.dtype, columns, rows, self.pixel_size, values)
+        saturated(
+            band.dtype,
+            composite.columns,
+            composite.rows,
+            composite.pixel_size,
+            values,
+        )
     }
 
-    fn copied_band(
-        &self,
-        band: &CompositeBand,
-        (column, row): (usize, usize),
-        (columns, rows): (usize, usize),
-    ) -> Result<TypedBand> {
-        let mut composite = absent_band(band.dtype, columns, rows, self.pixel_size);
+    fn copied_band(&self, band: &CompositeBand, composite: &CompositeWindow) -> Result<TypedBand> {
+        let mut copied = absent_band(
+            band.dtype,
+            composite.columns,
+            composite.rows,
+            composite.pixel_size,
+        );
         for source in &band.sources {
-            let source_columns = source.columns.window_pixels(column, columns);
-            let source_rows = source.rows.window_pixels(row, rows);
-            let (Some(column_span), Some(row_span)) =
-                (pixel_span(&source_columns), pixel_span(&source_rows))
-            else {
+            let Some(sampled) = self.sampled_source(source, composite) else {
                 continue;
             };
+            let SourceWindow {
+                level,
+                column_span,
+                row_span,
+                ..
+            } = sampled.window;
             let window = self.files[source.file].reader.read_window_typed(
-                0,
+                level,
                 column_span.start,
                 row_span.start,
                 column_span.len(),
@@ -663,26 +795,26 @@ impl VrtRaster {
                     .map(|pixel| pixel.map(|pixel| pixel - start))
                     .collect()
             };
-            composite = overlaid(
-                &composite,
+            copied = overlaid(
+                &copied,
                 &NearestSource {
                     band: &window[source.band],
                     nodata: source.nodata,
-                    columns: in_window(source_columns, column_span.start),
-                    rows: in_window(source_rows, row_span.start),
+                    columns: in_window(sampled.columns, column_span.start),
+                    rows: in_window(sampled.rows, row_span.start),
                 },
             );
         }
-        Ok(composite)
+        Ok(copied)
     }
 
-    fn window(&self, origin: (usize, usize), size: (usize, usize)) -> Result<Vec<TypedBand>> {
+    fn window(&self, composite: &CompositeWindow) -> Result<Vec<TypedBand>> {
         let mut source_windows = HashMap::new();
         self.bands
             .iter()
             .map(|band| match band.dtype.fits_f64() {
-                true => self.composite_band(band, origin, size, &mut source_windows),
-                false => self.copied_band(band, origin, size),
+                true => self.composite_band(band, composite, &mut source_windows),
+                false => self.copied_band(band, composite),
             })
             .collect()
     }
@@ -764,6 +896,11 @@ impl VrtSrc {
                         source_pixels: opened.rows,
                     },
                     nodata: source.nodata,
+                    // overviews average in the cells whose nodata value only the vrt declares
+                    overviews_skip_nodata: source
+                        .nodata
+                        .or(band.nodata)
+                        .is_none_or(|nodata| opened.nodata == Some(nodata)),
                     translation: BandTranslation {
                         source: 0,
                         scale: source.scale,
@@ -783,7 +920,7 @@ impl VrtSrc {
             file_stamp(path)
         );
         for file in &files {
-            identity += &format!(" source={} {}", file.path.display(), file_stamp(&file.path));
+            identity += &format!(" source={}", image_file_version(&file.path));
         }
         let grid = served_grid(dataset.geotransform);
         let cells = VrtSrc {
@@ -813,16 +950,27 @@ fn read_chunk(
     value_kinds: &BandKinds,
     crs: Crs,
 ) -> Result<RasterChunk> {
+    let requested_decimation = req.resolution / raster.pixel_size;
+    let decimation = raster.composite_decimation(requested_decimation);
+    let pixel_size = raster.pixel_size * decimation as f64;
     let sampling = LevelSampling::new(
         req,
         (raster.origin_x, raster.origin_y),
-        (raster.pixel_size, raster.pixel_size),
-        (raster.columns, raster.rows),
+        (pixel_size, pixel_size),
+        (
+            raster.columns.div_ceil(decimation),
+            raster.rows.div_ceil(decimation),
+        ),
     );
-    let window = raster.window(
-        (sampling.columns.read_start, sampling.rows.read_start),
-        (sampling.columns.read_len, sampling.rows.read_len),
-    )?;
+    let window = raster.window(&CompositeWindow {
+        requested_decimation,
+        decimation,
+        pixel_size,
+        column: sampling.columns.read_start,
+        row: sampling.rows.read_start,
+        columns: sampling.columns.read_len,
+        rows: sampling.rows.read_len,
+    })?;
     let bands = window
         .iter()
         .enumerate()

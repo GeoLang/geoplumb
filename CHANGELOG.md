@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-23
+
+- `vrt` reads each GeoTIFF from its overviews, internal or `.ovr`, on a coarser pull. A 16x zoomed-out tile over one GLO-30 file reads 0.6 MB instead of 30.8 MB
+- A `sentinel1` product url tries every file naming when the server answers 403 for a missing file, and the error includes the 403 when none is found
+- `geoplumb-server` prints a warning at startup when none of the folders searched for PROJ grids has a grid file, with the folders and what is affected. `docs/reference.md` describes where grids are searched and how to mount a grid folder into the container
+- projicio 0.10.0, with the EPSG Dataset v13.108
+- A `dem_crs` of heights alone, such as `EPSG:3855`, fails at startup. The DEM was read with latitude and longitude swapped
+- `--crs` and `/export?crs=` with a CRS of heights alone say that a raster output takes a horizontal CRS. A GeoTIFF output failed with `write failed`
+- In the crate `elements::read_geopackage` returns every feature of one GeoPackage layer and its CRS, if it has one. It needs no rtree, extent or primary key
+- In the crate `elements::project_geometry` projects a whole geometry with a projicio `Transform`, and its error has the point that failed
+- A `gpkg` source reads geometries stored as WKB without the GeoPackage header
+
 ## 2026-12-22
 
 - JPEG 2000 reads and writes, GRIB2 fields included, go through the pure Rust `primejpeg` crate in place of the Grok library and hayro-jpeg2000. The `jp2` cargo feature is gone: every build has the `jp2` source, `.jp2` output, `geoplumb info` on `.jp2` and `.j2k`, and JPEG 2000 DIMAP tiles. A truncated or damaged file fails with an error, and so does a file with over 262144 tile-parts, or with a row of tiles of over 4 million precincts and code-blocks. GDAL reports a written file as `LOSSLESS (possibly)` where it said `LOSSLESS`

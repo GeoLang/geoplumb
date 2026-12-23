@@ -3,6 +3,7 @@ mod hosted_directory;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use axum::http::StatusCode;
 use futures::executor::block_on;
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
@@ -194,6 +195,36 @@ async fn a_small_window_of_a_product_behind_a_url_requests_the_image_tiles_under
             "{requested} of the image's {image_bytes} bytes were requested"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_403_for_one_archives_file_names_does_not_stop_the_search_for_the_others() {
+    let mut slice = speckled_slice();
+    slice.columns = 64;
+    slice.rows = 48;
+    slice.amplitudes.truncate(64 * 48);
+    let open_hosted = async |files| {
+        let hosted = HostedDirectory::new(files, false);
+        *hosted.missing_file_status.lock().unwrap() = StatusCode::FORBIDDEN;
+        let url = format!("{}/files", host_directory(hosted).await);
+        tokio::task::spawn_blocking(move || {
+            let location = ProductLocation::Url {
+                url,
+                sas_token_url: None,
+            };
+            open(location, None).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap()
+    };
+    let short_names = product(&slice, |name| name.replace(ESA_NAME, "iw-vv"));
+    assert_eq!(open_hosted(short_names).await, Ok(()));
+
+    let mut without_annotation = product(&slice, str::to_string);
+    without_annotation.retain(|name, _| !name.starts_with("annotation/"));
+    let error = open_hosted(without_annotation).await.unwrap_err();
+    assert!(error.contains("403"), "{error}");
+    assert!(error.contains("annotation/iw-vv.xml"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

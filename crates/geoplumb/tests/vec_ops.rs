@@ -9,7 +9,7 @@ use geoplumb::caps::{
 use geoplumb::element::Transform;
 use geoplumb::elements::{
     Expression, RasterSrc, Reproject, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    WhereClause,
+    WhereClause, project_geometry,
 };
 use geoplumb::{Bbox, Caps, Chunk, Crs, Engine, Graph, InputArea, VectorChunk, WindowReq};
 use projicio_core::Coord3d;
@@ -1387,4 +1387,40 @@ fn a_polygon_with_no_area_goes_whole_to_the_tile_holding_its_first_vertex() {
     let right = geoplumb::chunk::clip_geometry(&flat, &Bbox::new(9.0225, 53.8, 9.1, 53.9));
     assert_eq!(left, vec![flat]);
     assert!(right.is_empty());
+}
+
+#[test]
+fn a_whole_geometry_is_projected_past_the_web_mercator_latitudes() {
+    let transform = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
+    let ends = [(10.0, 89.0), (10.0, -89.0)];
+    let line = LineString::new(ends.map(|(x, y)| Coord::new(x, y)).to_vec());
+    let projected = project_geometry(&FeatureGeometry::LineString(line), &transform).unwrap();
+    let FeatureGeometry::LineString(projected) = projected else {
+        panic!("a line became {projected:?}");
+    };
+    // the spherical mercator northing, radius * ln(tan(45 degrees + latitude / 2))
+    let northing = |latitude: f64| {
+        6_378_137.0
+            * (std::f64::consts::FRAC_PI_4 + latitude.to_radians() / 2.0)
+                .tan()
+                .ln()
+    };
+    assert_eq!(projected.coords().len(), ends.len());
+    for (coord, (_, latitude)) in projected.coords().iter().zip(ends) {
+        assert!(
+            (coord.x - 6_378_137.0 * 10f64.to_radians()).abs() < 1e-6,
+            "{coord:?}"
+        );
+        assert!((coord.y - northing(latitude)).abs() < 1e-3, "{coord:?}");
+    }
+}
+
+#[test]
+fn a_point_the_target_crs_cannot_represent_fails_the_whole_geometry() {
+    let transform = projicio_core::Transform::new("EPSG:4326", "EPSG:3857").unwrap();
+    let points = MultiPoint::new(vec![Point::new(0.0, 0.0), Point::new(0.0, 91.0)]);
+    let error = project_geometry(&FeatureGeometry::MultiPoint(points), &transform)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("the point (0, 91)"), "{error}");
 }

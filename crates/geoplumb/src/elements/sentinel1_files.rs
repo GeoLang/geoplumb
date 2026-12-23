@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::elements::dimap::root_element;
 use crate::elements::file_stamp;
-use crate::elements::remote::{RemoteRange, SasToken};
+use crate::elements::remote::{HeadAnswer, RemoteRange, SasToken};
 use crate::elements::rpc::in_file;
 use crate::elements::scene_image::ImageFile;
 use crate::elements::sentinel1::Polarisation;
@@ -204,20 +204,33 @@ impl RemoteDirectory {
 
     fn found_naming(&self, manifest_files: &[String]) -> Result<ArchiveNaming> {
         let mut tried = Vec::new();
+        let mut first_forbidden = None;
         for naming in ArchiveNaming::ALL {
             let names = naming.names_in(ANNOTATION, manifest_files);
             let Some(name) = names.first() else {
                 continue;
             };
             let file = format!("{ANNOTATION}/{name}");
-            if self.range(&file)?.length_if_found()?.is_some() {
-                return Ok(naming);
+            match self.range(&file)?.head_length()? {
+                HeadAnswer::Found(_) => return Ok(naming),
+                HeadAnswer::NotFound => {}
+                // s3 answers 403 for a missing file to a caller without ListBucket permission
+                HeadAnswer::Forbidden(detail) => {
+                    first_forbidden.get_or_insert(detail);
+                }
             }
             tried.push(file);
         }
         if tried.is_empty() {
             return Err(Error::Source(format!(
                 "{}: its {MANIFEST} lists no file in {ANNOTATION}",
+                self.url
+            )));
+        }
+        if let Some(detail) = first_forbidden {
+            return Err(Error::Source(format!(
+                "{}: found none of {tried:?}, and the server answered 403 Forbidden, for lack of \
+                 permission or, on S3 without list permission, for a missing file: {detail}",
                 self.url
             )));
         }

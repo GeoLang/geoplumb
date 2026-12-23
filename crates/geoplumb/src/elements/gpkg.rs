@@ -10,7 +10,7 @@ use projicio_core::registry::CrsCode;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
-use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
+use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry, FeatureId};
 
 use super::file_stamp;
 use super::filegdb::{CoordinateResolution, Geometry, Shape, ogc_camel_name};
@@ -94,18 +94,11 @@ impl GpkgSrc {
                 source_error(format!("table {table} has no row in gpkg_geometry_columns"))
             })?;
 
-        let columns: Vec<(String, i64)> = connection
-            .prepare("SELECT name, pk FROM pragma_table_info(?1) ORDER BY cid")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([&table], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
-            })
-            .map_err(sql_error)?;
+        let columns = table_columns(&connection, &table).map_err(sql_error)?;
         let key_columns: Vec<&String> = columns
             .iter()
-            .filter(|(_, pk)| *pk > 0)
-            .map(|(name, _)| name)
+            .filter(|column| column.in_primary_key)
+            .map(|column| &column.name)
             .collect();
         let [primary_key] = key_columns[..] else {
             return Err(source_error(format!(
@@ -115,7 +108,7 @@ impl GpkgSrc {
         };
         let property_columns: Vec<String> = columns
             .iter()
-            .map(|(name, _)| name)
+            .map(|column| &column.name)
             .filter(|name| *name != primary_key && **name != geometry_column)
             .cloned()
             .collect();
@@ -242,6 +235,162 @@ impl GpkgSrc {
     pub fn rows_read(&self) -> u64 {
         self.table.rows_read.load(Ordering::Relaxed)
     }
+}
+
+struct TableColumn {
+    name: String,
+    in_primary_key: bool,
+}
+
+fn table_columns(connection: &Connection, table: &str) -> rusqlite::Result<Vec<TableColumn>> {
+    connection
+        .prepare("SELECT name, pk > 0 FROM pragma_table_info(?1) ORDER BY cid")?
+        .query_map([table], |row| {
+            Ok(TableColumn {
+                name: row.get(0)?,
+                in_primary_key: row.get(1)?,
+            })
+        })?
+        .collect()
+}
+
+pub fn read_geopackage(
+    path: &Path,
+    table: Option<&str>,
+    crs: Option<Crs>,
+) -> Result<(FeatureCollection, Option<Crs>)> {
+    let source_error = |message: String| Error::Source(format!("{}: {message}", path.display()));
+    let sql_error = |e: rusqlite::Error| source_error(e.to_string());
+    let connection = connect(path)?;
+
+    // sqlite matches table names ignoring ascii case, and compares text values exactly
+    let registered: Option<String> = connection
+        .query_row(
+            "SELECT table_name FROM gpkg_contents \
+             WHERE (?1 IS NULL AND data_type = 'features') OR table_name = ?1 COLLATE NOCASE \
+             ORDER BY rowid LIMIT 1",
+            [table],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    let table = registered
+        .or_else(|| table.map(str::to_string))
+        .ok_or_else(|| source_error("no feature table in gpkg_contents".into()))?;
+    let in_table = |message: String| source_error(format!("table {table}: {message}"));
+
+    let geometry_registration: Option<(String, i64)> = connection
+        .query_row(
+            "SELECT column_name, srs_id FROM gpkg_geometry_columns \
+             WHERE table_name = ?1 COLLATE NOCASE",
+            [&table],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    let (geometry_column, srs_id) = match geometry_registration {
+        Some((column, srs_id)) => (column, Some(srs_id)),
+        None => (GEOMETRY_COLUMN.to_string(), None),
+    };
+    let crs = match (crs, srs_id) {
+        (Some(crs), _) => Some(crs),
+        // the geopackage spec's undefined geographic and cartesian crs
+        (None, None | Some(0 | -1)) => None,
+        (None, Some(srs_id)) => Some(
+            srs_crs(&connection, srs_id)
+                .map_err(|e| in_table(format!("srs_id {srs_id}: {e}, pass a crs")))?,
+        ),
+    };
+
+    let columns = table_columns(&connection, &table).map_err(sql_error)?;
+    let geometry_index = columns
+        .iter()
+        .position(|column| column.name.eq_ignore_ascii_case(&geometry_column))
+        .ok_or_else(|| in_table(format!("has no geometry column {geometry_column}")))?;
+    let key_columns: Vec<usize> = (0..columns.len())
+        .filter(|&index| columns[index].in_primary_key)
+        .collect();
+    let id_index = match key_columns[..] {
+        [index] => Some(index),
+        _ => None,
+    };
+    let selected: Vec<String> = columns
+        .iter()
+        .map(|column| quote_identifier(&column.name).map_err(in_table))
+        .collect::<Result<_>>()?;
+    let query = format!(
+        "SELECT {} FROM {}",
+        selected.join(", "),
+        quote_identifier(&table).map_err(source_error)?
+    );
+
+    let mut statement = connection.prepare(&query).map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    let mut features = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let in_row = |message: String| in_table(format!("row {}: {message}", features.len() + 1));
+        let id = match id_index.map(|index| row.get_ref(index)).transpose() {
+            Ok(Some(ValueRef::Integer(key))) => Some(FeatureId::Number(key.into())),
+            Ok(_) => None,
+            Err(e) => return Err(sql_error(e)),
+        };
+        let geometry =
+            stored_geometry(row.get_ref(geometry_index).map_err(sql_error)?).map_err(in_row)?;
+        let mut properties = HashMap::new();
+        for (index, column) in columns.iter().enumerate() {
+            let is_feature_id = id.is_some()
+                && id_index == Some(index)
+                && column.name.eq_ignore_ascii_case(PRIMARY_KEY);
+            if index == geometry_index || is_feature_id {
+                continue;
+            }
+            let cell = row.get_ref(index).map_err(sql_error)?;
+            if let ValueRef::Real(number) = cell
+                && number.is_infinite()
+            {
+                return Err(in_row(format!(
+                    "column {}: json has no number for {number}",
+                    column.name
+                )));
+            }
+            let value =
+                property_value(cell).map_err(|e| in_row(format!("column {}: {e}", column.name)))?;
+            if let Some(value) = value {
+                properties.insert(column.name.clone(), value);
+            }
+        }
+        features.push(Feature {
+            id,
+            geometry,
+            properties,
+        });
+    }
+    Ok((FeatureCollection { features }, crs))
+}
+
+fn stored_geometry(cell: ValueRef) -> std::result::Result<Option<FeatureGeometry>, String> {
+    let blob = cell
+        .as_blob_or_null()
+        .map_err(|e| format!("geometry: {e}"))?;
+    blob.map(|blob| match blob.starts_with(b"GP") {
+        true => topoi_core::read_geopackage_geometry(blob),
+        false => topoi_core::read_wkb(blob),
+    })
+    .transpose()
+    .map_err(|e| format!("geometry: {e}"))
+}
+
+fn property_value(
+    cell: ValueRef,
+) -> std::result::Result<Option<serde_json::Value>, std::str::Utf8Error> {
+    Ok(match cell {
+        ValueRef::Null => Some(serde_json::Value::Null),
+        ValueRef::Integer(i) => Some(i.into()),
+        ValueRef::Real(r) => Some(r.into()),
+        ValueRef::Text(bytes) => Some(std::str::from_utf8(bytes)?.into()),
+        // a blob has no json form
+        ValueRef::Blob(_) => None,
+    })
 }
 
 pub fn feature_tables(path: &Path) -> Result<Vec<String>> {
@@ -377,29 +526,18 @@ impl FeatureTable {
             };
             let id = u64::try_from(pk).map_err(|_| row_error("negative primary key".into()))?;
             // VecSrc drops a feature with no geometry the same way
-            let Some(blob) = row
-                .get_ref(1)
-                .map_err(sql_error)?
-                .as_blob_or_null()
-                .map_err(|e| row_error(format!("geometry: {e}")))?
+            let Some(geometry) =
+                stored_geometry(row.get_ref(1).map_err(sql_error)?).map_err(row_error)?
             else {
                 continue;
             };
-            let geometry = topoi_core::read_geopackage_geometry(blob)
-                .map_err(|e| row_error(format!("geometry: {e}")))?;
             let mut properties = HashMap::new();
             for (column, name) in self.property_columns.iter().enumerate() {
-                let value = match row.get_ref(column + 2).map_err(sql_error)? {
-                    ValueRef::Null => serde_json::Value::Null,
-                    ValueRef::Integer(i) => serde_json::Value::from(i),
-                    ValueRef::Real(r) => serde_json::Value::from(r),
-                    ValueRef::Text(bytes) => std::str::from_utf8(bytes)
-                        .map_err(|e| row_error(format!("column {name}: {e}")))?
-                        .into(),
-                    // a blob has no json form
-                    ValueRef::Blob(_) => continue,
-                };
-                properties.insert(name.clone(), value);
+                let value = property_value(row.get_ref(column + 2).map_err(sql_error)?)
+                    .map_err(|e| row_error(format!("column {name}: {e}")))?;
+                if let Some(value) = value {
+                    properties.insert(name.clone(), value);
+                }
             }
             features.push(VectorFeature {
                 id,

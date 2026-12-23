@@ -3250,10 +3250,11 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "projicio-core"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc620510190adca32038b5008398fb6124ec49a9c76ede7e0afd3d7370d663fe"
+checksum = "72367ad1fb8117b85fc389ca65a6ee22ea4b523b84367ef54a357283081a98c7"
 dependencies = [
+ "fearless_simd",
  "geolang-geotiff-reader",
  "jiff",
  "projicio-epsg-format",
@@ -3263,9 +3264,9 @@ dependencies = [
 
 [[package]]
 name = "projicio-epsg-format"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300a9ae401ad4a6e70f1677ca0d8f1ef90a4a081c28f5901220fb781ad334205"
+checksum = "6b4aa17f8d60a670f3988cac47e0a84991eebfb9ea2e10fbf8eedc371ffaa03e"
 
 [[package]]
 name = "protobuf"

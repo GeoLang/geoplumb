@@ -144,6 +144,22 @@ impl SasToken {
     }
 }
 
+pub(crate) enum HeadAnswer<T> {
+    Found(T),
+    NotFound,
+    Forbidden(String),
+}
+
+impl<T> HeadAnswer<T> {
+    fn if_found(self) -> Result<Option<T>> {
+        match self {
+            HeadAnswer::Found(found) => Ok(Some(found)),
+            HeadAnswer::NotFound => Ok(None),
+            HeadAnswer::Forbidden(detail) => Err(Error::Source(detail)),
+        }
+    }
+}
+
 struct StoreObject {
     store: Arc<dyn ObjectStore>,
     path: object_store::path::Path,
@@ -245,10 +261,13 @@ impl StoreObject {
         }
     }
 
-    async fn head(&self, url: &str) -> core::result::Result<Option<ObjectMeta>, String> {
+    async fn head(&self, url: &str) -> core::result::Result<HeadAnswer<ObjectMeta>, String> {
         match self.store.head(&self.path).await {
-            Ok(meta) => Ok(Some(meta)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Ok(meta) => Ok(HeadAnswer::Found(meta)),
+            Err(object_store::Error::NotFound { .. }) => Ok(HeadAnswer::NotFound),
+            Err(e @ object_store::Error::PermissionDenied { .. }) => {
+                Ok(HeadAnswer::Forbidden(self.failure(url, e)))
+            }
             Err(e) => Err(self.failure(url, e)),
         }
     }
@@ -257,6 +276,7 @@ impl StoreObject {
         FETCH_RT
             .block_on(self.head(url))
             .map_err(Error::Source)?
+            .if_found()?
             .ok_or_else(|| Error::Source(format!("{url}: not found")))
     }
 
@@ -708,7 +728,7 @@ impl RangeCache {
 async fn head_once(
     url: &str,
     token: Option<&SasToken>,
-) -> core::result::Result<Option<reqwest::header::HeaderMap>, (bool, String)> {
+) -> core::result::Result<HeadAnswer<reqwest::header::HeaderMap>, (bool, String)> {
     let requested = requested_url(url, token)
         .await
         .map_err(|(transient, detail)| (transient, format!("{url}: {detail}")))?;
@@ -718,31 +738,33 @@ async fn head_once(
     })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+        return Ok(HeadAnswer::NotFound);
     }
-    if let Some(refusal) = token_refusal(url, token, status) {
+    let refusal = token_refusal(url, token, status);
+    let failure = || format!("{url}: head request failed: status {status}");
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return Ok(HeadAnswer::Forbidden(refusal.unwrap_or_else(failure)));
+    }
+    if let Some(refusal) = refusal {
         return Err((false, refusal));
     }
     if !status.is_success() {
-        return Err((
-            is_transient(status),
-            format!("{url}: head request failed: status {status}"),
-        ));
+        return Err((is_transient(status), failure()));
     }
-    Ok(Some(resp.headers().clone()))
+    Ok(HeadAnswer::Found(resp.headers().clone()))
 }
 
-fn head_headers_if_found(
+fn head_answer(
     url: &str,
     token: Option<&SasToken>,
-) -> Result<Option<reqwest::header::HeaderMap>> {
+) -> Result<HeadAnswer<reqwest::header::HeaderMap>> {
     FETCH_RT
         .block_on(retried(|| head_once(url, token)))
         .map_err(Error::Source)
 }
 
 fn head_headers(url: &str, token: Option<&SasToken>) -> Result<reqwest::header::HeaderMap> {
-    head_headers_if_found(url, token)?.ok_or_else(|| {
+    head_answer(url, token)?.if_found()?.ok_or_else(|| {
         Error::Source(format!(
             "{url}: head request failed: status {}",
             reqwest::StatusCode::NOT_FOUND
@@ -928,17 +950,27 @@ impl RemoteRange {
     }
 
     pub(crate) fn length_if_found(&self) -> Result<Option<u64>> {
+        self.head_length()?.if_found()
+    }
+
+    pub(crate) fn head_length(&self) -> Result<HeadAnswer<u64>> {
         let token = match &self.protocol {
             RemoteProtocol::Http { token, .. } => token.as_deref(),
             RemoteProtocol::Store(object) => {
-                let meta = FETCH_RT
+                let answer = FETCH_RT
                     .block_on(object.head(&self.url))
                     .map_err(Error::Source)?;
-                return Ok(meta.map(|meta| meta.size));
+                return Ok(match answer {
+                    HeadAnswer::Found(meta) => HeadAnswer::Found(meta.size),
+                    HeadAnswer::NotFound => HeadAnswer::NotFound,
+                    HeadAnswer::Forbidden(detail) => HeadAnswer::Forbidden(detail),
+                });
             }
         };
-        let Some(headers) = head_headers_if_found(&self.url, token)? else {
-            return Ok(None);
+        let headers = match head_answer(&self.url, token)? {
+            HeadAnswer::Found(headers) => headers,
+            HeadAnswer::NotFound => return Ok(HeadAnswer::NotFound),
+            HeadAnswer::Forbidden(detail) => return Ok(HeadAnswer::Forbidden(detail)),
         };
         let named = |detail: &str| Error::Source(format!("{}: {detail}", self.url));
         // reqwest's content_length() measures the empty HEAD body, not this header
@@ -948,7 +980,7 @@ impl RemoteRange {
             .to_str()
             .ok()
             .and_then(|length| length.parse().ok())
-            .map(Some)
+            .map(HeadAnswer::Found)
             .ok_or_else(|| named("head response content length is not a byte count"))
     }
 
@@ -1140,6 +1172,39 @@ mod tests {
         let (transient, detail) = fetch_object_once(&range, 4096).await.unwrap_err();
         assert!(transient);
         assert!(detail.contains("body read failed"), "{detail}");
+    }
+
+    #[test]
+    fn an_s3_object_answered_403_is_forbidden_and_not_missing() {
+        let forbidden =
+            axum::Router::new().fallback(|| async { axum::http::StatusCode::FORBIDDEN });
+        let address = FETCH_RT.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, forbidden).await.unwrap() });
+            address
+        });
+        let store = AmazonS3Builder::new()
+            .with_bucket_name("products")
+            .with_endpoint(format!("http://{address}"))
+            .with_allow_http(true)
+            .with_skip_signature(true)
+            .build()
+            .unwrap();
+        let range = RemoteRange {
+            url: "s3://products/annotation/iw-vv.xml".into(),
+            protocol: RemoteProtocol::Store(StoreObject {
+                store: Arc::new(store),
+                path: "annotation/iw-vv.xml".into(),
+                pinned: None,
+                signed_s3: false,
+            }),
+        };
+        assert!(matches!(
+            range.head_length().unwrap(),
+            HeadAnswer::Forbidden(_)
+        ));
+        assert!(range.length_if_found().is_err());
     }
 
     #[tokio::test]

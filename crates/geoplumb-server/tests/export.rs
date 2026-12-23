@@ -322,6 +322,10 @@ async fn an_export_it_cannot_serve_is_refused_naming_the_problem() {
             "EPSG:1 is not in the registry",
         ),
         (
+            format!("/export/dem?bbox={bbox}&crs=EPSG:3855&resolution=100"),
+            "no horizontal crs",
+        ),
+        (
             format!("/export/dem?bbox={bbox}&crs=EPSG:5498&resolution=100"),
             "has a vertical part",
         ),
@@ -982,7 +986,7 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
     let utm_bbox = format!("{min_x},{min_y},{max_x},{max_y}");
     let lon_lat_bbox = "7.2,46.7,7.4,46.9";
     let missing = dir.path().join("missing.toml").display().to_string();
-    let cases: [(&str, &str, &str, &str, &str, &str); 10] = [
+    let cases: [(&str, &str, &str, &str, &str, &str); 11] = [
         (
             &layers,
             "dem",
@@ -998,6 +1002,14 @@ fn geoplumb_run_refuses_a_job_it_cannot_write_and_writes_no_file() {
             "EPSG:32632+5773",
             "dem.tif",
             "has a vertical part",
+        ),
+        (
+            &layers,
+            "dem",
+            &utm_bbox,
+            "EPSG:3855",
+            "dem.tif",
+            "no horizontal crs",
         ),
         (
             &layers,

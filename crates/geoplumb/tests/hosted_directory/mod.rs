@@ -11,6 +11,7 @@ pub struct HostedDirectory {
     pub issued_tokens: AtomicUsize,
     pub sent_bytes: Mutex<HashMap<String, usize>>,
     pub etag: Mutex<&'static str>,
+    pub missing_file_status: Mutex<StatusCode>,
 }
 
 impl HostedDirectory {
@@ -21,6 +22,7 @@ impl HostedDirectory {
             issued_tokens: AtomicUsize::new(0),
             sent_bytes: Mutex::default(),
             etag: Mutex::new("\"first\""),
+            missing_file_status: Mutex::new(StatusCode::NOT_FOUND),
         })
     }
 }
@@ -42,7 +44,11 @@ async fn serve_file(
         return (StatusCode::CONFLICT, sent, Vec::new());
     }
     let Some(bytes) = hosted.files.get(&name) else {
-        return (StatusCode::NOT_FOUND, sent, Vec::new());
+        return (
+            *hosted.missing_file_status.lock().unwrap(),
+            sent,
+            Vec::new(),
+        );
     };
     let etag = *hosted.etag.lock().unwrap();
     sent.insert(header::ETAG, HeaderValue::from_static(etag));

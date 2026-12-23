@@ -283,6 +283,14 @@ pub(crate) fn parse_bbox(text: &str) -> Result<Bbox, String> {
 
 pub(crate) fn refuse_vertical_part(text: &str) -> Result<(), String> {
     let written = Crs::parse_projicio(text).map_err(|error| error.to_string())?;
+    if matches!(
+        written,
+        iso19111::Crs::Vertical(_) | iso19111::Crs::DerivedVertical(_)
+    ) {
+        return Err(format!(
+            "crs {text:?} has heights and no horizontal crs, a raster output takes a horizontal crs"
+        ));
+    }
     if matches!(written, iso19111::Crs::Compound(_)) {
         return Err(format!(
             "crs {text:?} has a vertical part, and geoplumb shifts no raster values to a vertical datum, \

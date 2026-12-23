@@ -1,6 +1,6 @@
 # sentinel-1 backscatter near solothurn on 25 october 2025 from two slices of one ascending pass, which meet at 47.19
 # north there. both have the pixel grid of resolution = 10, so mosaic takes their pixels as they are. dem_crs needs
-# PROJ's us_nga_egm08_25.tif
+# PROJ's us_nga_egm08_25.tif, see PROJ grids in docs/reference.md
 [[layer]]
 name = "glo30"
 source = { kind = "cog", url = "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N47_00_E007_00_DEM/Copernicus_DSM_COG_10_N47_00_E007_00_DEM.tif" }
