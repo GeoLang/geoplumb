@@ -1,0 +1,21 @@
+# sentinel-1 backscatter near solothurn on 25 october 2025 from two slices of one ascending pass, which meet at 47.19
+# north there. both have the pixel grid of resolution = 10, so mosaic takes their pixels as they are. dem_crs needs
+# PROJ's us_nga_egm08_25.tif
+[[layer]]
+name = "glo30"
+source = { kind = "cog", url = "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N47_00_E007_00_DEM/Copernicus_DSM_COG_10_N47_00_E007_00_DEM.tif" }
+
+[[layer]]
+name = "sentinel1-slices"
+gray = { min = 0, max = 0.5 }
+fanin = { kind = "mosaic" }
+
+[[layer.input]]
+source = { kind = "sentinel1", item = "https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-grd/items/S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B", sas_token_url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-grd", polarisations = [
+    "VV",
+], calibration = "gamma0", ortho = { dem = "glo30", dem_crs = "EPSG:4326+3855", dem_missing_value = 0, crs = "EPSG:32632", resolution = 10 } }
+
+[[layer.input]]
+source = { kind = "sentinel1", item = "https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-grd/items/S1A_IW_GRDH_1SDV_20251025T172405_20251025T172430_061585_07B12B", sas_token_url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-grd", polarisations = [
+    "VV",
+], calibration = "gamma0", ortho = { dem = "glo30", dem_crs = "EPSG:4326+3855", dem_missing_value = 0, crs = "EPSG:32632", resolution = 10 } }

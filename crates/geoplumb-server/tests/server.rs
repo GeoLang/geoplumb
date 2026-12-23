@@ -7,6 +7,9 @@ mod gpkg_fixture;
 #[path = "../../geoplumb/tests/hosted_file/mod.rs"]
 mod hosted_file;
 
+#[path = "../../geoplumb/tests/hosted_directory/mod.rs"]
+mod hosted_directory;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -1085,6 +1088,17 @@ fn the_sentinel2_median_example_masks_each_item_on_scl_before_the_median() {
         search.datetime.as_deref(),
         Some("2025-08-01T00:00:00Z/2025-09-01T00:00:00Z")
     );
+}
+
+#[test]
+fn the_sentinel1_slices_example_puts_both_slices_on_one_pixel_grid() {
+    let config = Config::parse(include_str!("../../../examples/sentinel1-slices.toml")).unwrap();
+    let inputs = &config.layers[1].inputs;
+    assert_eq!(inputs.len(), 2);
+    for input in inputs {
+        let scene = input.source.sensor_scene().unwrap().unwrap();
+        assert_eq!(scene.ortho.resolution, Some(10.0));
+    }
 }
 
 #[test]
@@ -4521,7 +4535,16 @@ source = {{ kind = "sentinel1", path = "{}", {options} }}
         assert!(info.lines().any(|found| found == line), "{line} in {info}");
     }
 
+    let two_locations = r#"url = "https://example.com/S1A.SAFE", polarisations"#;
+    let signed_path = r#"sas_token_url = "https://example.com/token", polarisations"#;
     for (from, to, expected) in [
+        (
+            "polarisations",
+            two_locations,
+            "exactly one of path, url and item",
+        ),
+        ("polarisations", signed_path, "a url or an item"),
+        ("height = 700", "resolution = 0", "no pixel size"),
         (r#"["VV"]"#, r#"["VV", "VV"]"#, "each polarisation"),
         (r#"["VV"]"#, "[]", "each polarisation"),
         ("height = 700", r#"dem = "dem""#, "ortho names a dem"),
@@ -4530,4 +4553,65 @@ source = {{ kind = "sentinel1", path = "{}", {options} }}
         let error = Config::parse(&text).unwrap_err();
         assert!(error.contains(expected), "{to}: {error}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sentinel1_layer_over_a_url_serves_the_tile_of_its_path_on_the_named_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    write_sentinel1_product(dir.path());
+    let name = "s1a-iw-grd-vv-1-2-3-4-001";
+    let mut files = std::collections::HashMap::new();
+    let mut objects = String::new();
+    for (folder, table, extension) in [
+        ("annotation", "", "xml"),
+        ("annotation/calibration", "calibration-", "xml"),
+        ("annotation/calibration", "noise-", "xml"),
+        ("measurement", "", "tiff"),
+    ] {
+        let short = format!("{folder}/{table}iw-vv.{extension}");
+        files.insert(
+            short.clone(),
+            std::fs::read(dir.path().join(short)).unwrap(),
+        );
+        objects += &format!(
+            r#"<dataObject><byteStream><fileLocation href="./{folder}/{table}{name}.{extension}"/></byteStream></dataObject>"#
+        );
+    }
+    let manifest = std::fs::read_to_string(dir.path().join("manifest.safe")).unwrap();
+    let manifest = manifest.replace(
+        "</ns0:XFDU>",
+        &format!("<dataObjectSection>{objects}</dataObjectSection></ns0:XFDU>"),
+    );
+    files.insert("manifest.safe".into(), manifest.into_bytes());
+    let hosted = hosted_directory::HostedDirectory::new(files, true);
+    let base = hosted_directory::host_directory(hosted.clone()).await;
+
+    let orbit =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/sentinel1_fixture/orbit.EOF");
+    let toml_path = |path: &Path| path.display().to_string().replace('\\', "/");
+    let layer = |location: String| {
+        format!(
+            r#"
+[[layer]]
+name = "sigma0"
+gray = {{ min = 0, max = 4 }}
+source = {{ kind = "sentinel1", {location}, orbit = "{}", polarisations = ["VV"], calibration = "sigma0", ortho = {{ height = 700, crs = "EPSG:32631", resolution = 10 }} }}
+"#,
+            toml_path(&orbit)
+        )
+    };
+    let over_url = layer(format!(
+        r#"url = "{base}/files", sas_token_url = "{base}/token""#
+    ));
+    // tokio panics when RemoteRange blocks on its runtime from inside this one
+    let url_app = tokio::task::spawn_blocking(move || app(&over_url))
+        .await
+        .unwrap();
+    let path_app = app(&layer(format!(r#"path = "{}""#, toml_path(dir.path()))));
+    let (x, y) = tile_of(18, 5.7957, 45.4217);
+    let uri = format!("/tiles/sigma0/18/{x}/{y}.png");
+    let (status, from_url) = get(&url_app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(opaque_pixels(&from_url) > 0, "the tile rendered nothing");
+    assert_eq!(from_url, get(&path_app, &uri).await.1);
 }

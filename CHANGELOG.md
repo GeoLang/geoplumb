@@ -11,7 +11,10 @@
 - A `sentinel1` source serves a Sentinel-1 GRD `.SAFE` product as `sigma0`, `beta0` or `gamma0` on a map grid over a DEM, with the thermal noise removed. `geoplumb info` prints such a product
 - `proofs/sentinel1-otb.sh` compares the `sentinel1` source with Orfeo ToolBox 10.0.0. Calibration and noise removal agree on every pixel. `OrthoRectification` takes 3.7% of the pixels of the 10 km window from the next line, because its azimuth time is up to 0.044 lines off there. `despeckle` agrees with OTB's `Despeckle` on every cell
 - In the crate `InputArea` has the input's `grid`, which `FaninInput` had, and no longer implements `Default`
-- In the crate `elements::rpc`'s `RpcSceneFile`, `RpcSource`, `RpcOrtho`, `RpcImagePixels` and `SceneFormat` are `SensorSceneFile`, `SensorSource`, `SensorOrtho`, `SensorImagePixels` and `SceneFormat` in `elements::sensor_ortho`, and `RpcHeights` and the DEM types are `SensorHeights` and the same names in `elements::sensor_heights`. `Dem::new` takes a point of the scene in place of its RPCs. `RpcModel`'s methods are those of the `SensorModel` trait
+- In the crate `elements::rpc`'s `RpcSceneFile`, `RpcSource`, `RpcOrtho`, `RpcImagePixels` and `SceneFormat` are `SensorSceneOptions`, `SensorSource`, `SensorOrtho`, `SensorImagePixels` and `SceneProduct` in `elements::sensor_ortho`, and `RpcHeights` and the DEM types are `SensorHeights` and the same names in `elements::sensor_heights`. `Dem::new` takes a point of the scene in place of its RPCs. `RpcModel`'s methods are those of the `SensorModel` trait. `SceneProduct` has the path of its product, and `SceneTile` has `location()` in place of `path`
+- A `sentinel1` source reads a product from an archive with `url`, or with `item` for a STAC item, and requests only the image tiles under a pull. `sas_token_url` signs the requests. `orbit` takes the state vectors of an `.EOF` orbit file. `examples/sentinel1-slices.toml` joins two slices of one pass
+- `resolution` in an `rpc` or `ortho` table sets the pixel size, with pixel edges at its multiples, so images of one `resolution` and `crs` have one pixel grid
+- The HEAD request that opens a remote file is sent again after a 5xx, a 429 or a connection error, as range requests are
 
 ## 2026-12-21
 

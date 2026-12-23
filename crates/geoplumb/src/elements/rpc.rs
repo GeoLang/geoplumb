@@ -857,7 +857,7 @@ mod tests {
         Dem, DemCells, DemGrid, DemInterpolation, DemOptions, DemWindow, SourceDemCells,
     };
     use crate::elements::sensor_ortho::{
-        SceneFormat, SensorImagePixels, SensorOrtho, SensorSceneFile, SensorSource,
+        SceneProduct, SensorImagePixels, SensorOrtho, SensorSceneOptions, SensorSource,
     };
     use crate::resample::Kernel;
     use crate::window::{Bbox, WindowReq};
@@ -1202,14 +1202,14 @@ mod tests {
                 "cubic" => (ValueKind::Continuous, Kernel::Cubic),
                 other => panic!("{other}"),
             };
-            let file = SensorSceneFile {
-                path: scene.clone(),
-                format: SceneFormat::GeoTiff,
+            let file = SensorSceneOptions {
+                product: SceneProduct::GeoTiff(scene.clone()),
                 value_kinds: value_kind.into(),
                 nodata: None,
                 continuous_kernel,
                 toa_reflectance: false,
                 crs: Crs::parse(warp["crs"].as_str().unwrap()).unwrap(),
+                resolution: None,
             };
             let chunk = match warp["dem"].as_str() {
                 None => {
@@ -1273,14 +1273,14 @@ mod tests {
         )
         .unwrap();
         for continuous_kernel in [Kernel::Bilinear, Kernel::Cubic] {
-            let file = SensorSceneFile {
-                path: scene.clone(),
-                format: SceneFormat::GeoTiff,
+            let file = SensorSceneOptions {
+                product: SceneProduct::GeoTiff(scene.clone()),
                 value_kinds: ValueKind::Continuous.into(),
                 nodata: None,
                 continuous_kernel,
                 toa_reflectance: false,
                 crs: Crs::wgs84(),
+                resolution: None,
             };
             let source = SensorSource::open(file, Some(0.0)).unwrap();
             // rpc_scene.tif's last overview is at 9
@@ -1349,14 +1349,14 @@ mod tests {
         fs::copy(fixtures.join("rpc_scene.tif"), &scene).unwrap();
         fs::write(&rpb, MD_DG_RPB).unwrap();
         let identity = || {
-            let file = SensorSceneFile {
-                path: scene.clone(),
-                format: SceneFormat::GeoTiff,
+            let file = SensorSceneOptions {
+                product: SceneProduct::GeoTiff(scene.clone()),
                 value_kinds: ValueKind::Continuous.into(),
                 nodata: None,
                 continuous_kernel: Kernel::Bilinear,
                 toa_reflectance: false,
                 crs: Crs::wgs84(),
+                resolution: None,
             };
             SensorSource::open(file, Some(0.0)).unwrap().identity()
         };

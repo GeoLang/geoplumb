@@ -172,7 +172,7 @@ ZSTD, nodata 0 and 210 tiepoints as `Georeferencing::Tiepoints`, and all
 an original SAFE TIFF is one uint16 band, BigTIFF above 4 GB. That layout
 is supported too, but no original file was tried. `CogSrc` needs a pixel
 grid and refuses both, so the scene goes through `SceneImage`, whose
-`TileReader` has no such need.
+`PixelReader` has no such need.
 
 An original SAFE has no overviews, so a zoomed out tile reads the whole
 image. The README entry has the `gdaladdo -ro -r rms` command, whose `.ovr`
@@ -297,10 +297,11 @@ the DEM along the image's edges.
 - [x] `proofs/sentinel1.sh` against sarsen, and the reflectors.
 - [x] Calibration and noise against OTB 10.0.0's `SARCalibration`, in
       `proofs/sentinel1-otb.sh`.
-- [ ] Orthorectification against OTB 10.0.0's `OrthoRectification`, in the
-      same script. 96.3% of the pixels are the same source pixel, under the
-      99% below. The script passes on OTB's positions less the error of
-      its azimuth time, see `gdal-parity.md`.
+- [x] Orthorectification against OTB 10.0.0's `OrthoRectification`, in the
+      same script. 96.31% of the pixels are the same source pixel as OTB
+      takes, and 99.85% after the error of OTB's azimuth time is removed,
+      which is the comparison the 99% below applies to. Against sarsen it
+      is 99.99%. See `gdal-parity.md`.
 - [ ] The second opinion of SNAP 14.
 
 ### Tests
@@ -389,21 +390,42 @@ Computer's manifest equals the one in the CDSE item, so both should be the
 same file with RMS overviews. Only Planetary Computer's was read. The CDSE
 settings and AWS reads were not tried.
 
-- [ ] `SceneImage` over any `RangeRead`, so `path` can be a url.
-- [ ] A STAC item as a scene: `item = "<url>"`. Annotation paths come from
+In Planetary Computer and AWS the files are `iw-vv.xml` and `iw-vv.tiff`,
+and in CDSE they have ESA's names with `-cog` before the extension (checked
+in the STAC items of all three). Planetary Computer's manifest has ESA's
+names (checked). The manifests of the other two were not read.
+
+- [x] `SceneImage` over any `RangeRead`, so the product can be at a `url`.
+      The key is `url` beside `path`, as on the other sources.
+- [x] A STAC item as a scene: `item = "<url>"`. Annotation paths come from
       the manifest and the known file names, not from the
       `schema-product-*` assets.
-- [ ] `orbit = "<file>.EOF"`: state vectors every 10 s from a RESORB or
+- [x] `orbit = "<file>.EOF"`: state vectors every 10 s from a RESORB or
       POEORB file. POEORB has about 20 days of delay and 5 cm accuracy,
       PREORB 1 m ([SentiWiki][proc]). RESORB and POEORB are within
       3 cm in the guide, so this matters for near real time products and
       InSAR. ASF's public bucket [`s1-orbits`][orbits] needs no account
-      (checked).
-- [ ] A mosaic of slices of one pass, by the `mosaic` fan-in.
+      (checked). In the fixture's product the PREORB orbit is 4 to 5 cm
+      from the POEORB one. A vector whose `Quality` is `DEGRADED` is
+      refused, that file has 61 of them in 9361.
+- [x] A mosaic of slices of one pass, by the `mosaic` fan-in. Slices are
+      contiguous: the next one starts one line after the last (checked on
+      three slices). `resolution` in `ortho` puts them on one pixel grid,
+      since each slice's suggested grid has another origin and pixel size,
+      and `mosaic` would resample all but one a second time.
 
-Tests: a local HTTP server with the phase 3 scene gives equal cells to the
-path. An orbit file gives state vectors equal to its text, and moves the
-scene by less than 1 m against the annotation of the same orbit type.
+Checked on 2026-12-22 against Planetary Computer: `sigma0` of VV and
+`gamma0` of VH read through the STAC item have the same source pixel as
+sarsen on 99.994% of the pixels of the phase 3 window, as from the disk.
+With the POEORB file 99.86% of the pixels are unchanged. The two slices of
+`examples/sentinel1-slices.toml` leave none of the 1000 by 1000 pixels
+across their seam missing.
+
+Tests: a local HTTP server with a product gives equal cells to the path and
+is asked for under a tenth of the image's bytes. An orbit file gives state
+vectors equal to its text, and moves the scene by less than 1 m against the
+annotation. Two slices of a synthetic pass join with every cell equal to one
+of them and none missing.
 
 A `stac` source that calibrates and orthorectifies every item of a search
 is left out. Phase 1 has that use, and each item costs a grid and a DEM

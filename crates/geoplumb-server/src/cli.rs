@@ -6,8 +6,10 @@ use std::sync::Arc;
 use geoplumb::caps::{ValueKind, format_label};
 use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::rpc_coefficients;
-use geoplumb::elements::sensor_ortho::{SceneFormat, SensorSceneFile, SensorSource};
-use geoplumb::elements::sentinel1::{Backscatter, Sentinel1Bands, Sentinel1Product};
+use geoplumb::elements::sensor_ortho::{SceneProduct, SensorSceneOptions, SensorSource};
+use geoplumb::elements::sentinel1::{
+    Backscatter, ProductLocation, Sentinel1Bands, Sentinel1Product, Sentinel1Scene,
+};
 use geoplumb::elements::write_jp2;
 use geoplumb::elements::{
     TilesetContent, TilesetDescription, write_mbtiles, write_netcdf, write_pmtiles, write_zarr,
@@ -614,18 +616,18 @@ pub async fn write_pyramid(
     Ok(tiles.len())
 }
 
-fn wgs84_scene_source(path: &Path, format: SceneFormat) -> Result<SensorSource, String> {
-    let file = SensorSceneFile {
-        path: path.to_path_buf(),
-        format,
+fn wgs84_scene_source(product: SceneProduct) -> Result<SensorSource, String> {
+    let options = SensorSceneOptions {
+        product,
         value_kinds: ValueKind::Continuous.into(),
         nodata: None,
         continuous_kernel: Kernel::Bilinear,
         toa_reflectance: false,
         crs: Crs::wgs84(),
+        resolution: None,
     };
     // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326
-    SensorSource::open(file, None).map_err(|e| e.to_string())
+    SensorSource::open(options, None).map_err(|e| e.to_string())
 }
 
 fn grid_line(name: &str, source: &SensorSource) -> String {
@@ -652,7 +654,8 @@ fn overview_lines(sizes: impl ExactSizeIterator<Item = (usize, usize)>) -> Vec<S
 }
 
 pub fn sentinel1_info(directory: &Path) -> Result<String, String> {
-    let product = Sentinel1Product::open(directory).map_err(|e| e.to_string())?;
+    let location = ProductLocation::Directory(directory.to_path_buf());
+    let product = Sentinel1Product::open(&location).map_err(|e| e.to_string())?;
     let polarisations: Vec<&str> = product
         .polarisations
         .iter()
@@ -677,16 +680,20 @@ pub fn sentinel1_info(directory: &Path) -> Result<String, String> {
         backscatter: Backscatter::Sigma0,
         remove_noise: true,
     };
-    let image = scene_info(directory, SceneFormat::Sentinel1(bands))?;
+    let image = scene_info(SceneProduct::Sentinel1(Sentinel1Scene {
+        location,
+        bands,
+        orbit: None,
+    }))?;
     Ok(lines.join("\n") + "\n" + &image)
 }
 
-pub fn scene_info(path: &Path, format: SceneFormat) -> Result<String, String> {
-    let grid_name = match format {
-        SceneFormat::Sentinel1(_) => "grid",
-        SceneFormat::GeoTiff | SceneFormat::Dimap | SceneFormat::Til => "rpc grid",
+pub fn scene_info(product: SceneProduct) -> Result<String, String> {
+    let grid_name = match product {
+        SceneProduct::Sentinel1(_) => "grid",
+        SceneProduct::GeoTiff(_) | SceneProduct::Dimap(_) | SceneProduct::Til(_) => "rpc grid",
     };
-    let source = wgs84_scene_source(path, format)?;
+    let source = wgs84_scene_source(product)?;
     let image = source.image();
     let (base, overviews) = image
         .levels()
@@ -703,7 +710,7 @@ pub fn scene_info(path: &Path, format: SceneFormat) -> Result<String, String> {
     lines.extend(image.tiles().iter().map(|tile| {
         format!(
             "- {} at column {}, row {}, {} x {}, bands {} to {}",
-            tile.path.display(),
+            tile.location(),
             tile.column,
             tile.row,
             tile.columns,
@@ -753,7 +760,10 @@ pub fn cog_info(path: &Path) -> Result<String, String> {
                 true => vec![
                     "geotransform: none".to_string(),
                     "rpc: yes".to_string(),
-                    grid_line("rpc grid", &wgs84_scene_source(path, SceneFormat::GeoTiff)?),
+                    grid_line(
+                        "rpc grid",
+                        &wgs84_scene_source(SceneProduct::GeoTiff(path.to_path_buf()))?,
+                    ),
                 ],
                 false => vec!["geotransform: none".to_string()],
             }

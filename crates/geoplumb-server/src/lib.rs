@@ -48,7 +48,9 @@ use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
-use geoplumb::elements::sensor_ortho::{SceneFormat, SensorOrtho, SensorSceneFile, SensorSource};
+use geoplumb::elements::sensor_ortho::{
+    SceneProduct, SensorOrtho, SensorSceneOptions, SensorSource,
+};
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Despeckle, Expression,
@@ -920,11 +922,17 @@ fn add_source_node(
     source: &SourceConfig,
     files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs, LayerInfo), String> {
-    if let Some(scene) = source.sensor_scene() {
-        let (path, ortho) = (scene.path, scene.ortho);
-        let file = SensorSceneFile {
-            path: path.to_path_buf(),
-            format: scene.format.clone(),
+    if let Some(scene) = source.sensor_scene()? {
+        let ortho = scene.ortho;
+        let location = scene.product.to_string();
+        let source = match scene.product {
+            SceneProduct::GeoTiff(_) => "cog",
+            SceneProduct::Dimap(_) => "dimap",
+            SceneProduct::Til(_) => "til",
+            SceneProduct::Sentinel1(_) => "sentinel1",
+        };
+        let options = SensorSceneOptions {
+            product: scene.product,
             value_kinds: ValueKind::from(scene.value_kind).into(),
             nodata: scene.nodata,
             continuous_kernel: match ortho.resampling {
@@ -936,18 +944,14 @@ fn add_source_node(
                 Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
                 None => Crs::wgs84(),
             },
+            resolution: ortho.resolution,
         };
-        let crs = file.crs.clone();
-        let node = add_sensor_scene(graph, file, ortho, files)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let crs = options.crs.clone();
+        let node = add_sensor_scene(graph, options, ortho, files)
+            .map_err(|e| format!("{location}: {e}"))?;
         let info = LayerInfo {
             name: layer.to_string(),
-            source: match scene.format {
-                SceneFormat::GeoTiff => "cog",
-                SceneFormat::Dimap => "dimap",
-                SceneFormat::Til => "til",
-                SceneFormat::Sentinel1(_) => "sentinel1",
-            },
+            source,
             collection: None,
             default_datetime: None,
             temporal_extent: None,
@@ -961,12 +965,12 @@ fn add_source_node(
 
 fn add_sensor_scene(
     graph: &mut Graph,
-    file: SensorSceneFile,
+    scene: SensorSceneOptions,
     ortho: &OrthoConfig,
     files: ChainFiles<'_>,
 ) -> Result<NodeId, String> {
     let (Some(dem), Some(dem_crs)) = (&ortho.dem, &ortho.dem_crs) else {
-        let source = SensorSource::open(file, ortho.height).map_err(|e| e.to_string())?;
+        let source = SensorSource::open(scene, ortho.height).map_err(|e| e.to_string())?;
         return Ok(graph.add_source(Box::new(source)));
     };
     let dem_layer = config::dem_layer(files.layer_file, dem)?;
@@ -986,7 +990,7 @@ fn add_sensor_scene(
         height_scale: ortho.height_scale.unwrap_or(1.0),
     };
     let dem_crs = Crs::parse_projicio(dem_crs).map_err(|e| e.to_string())?;
-    let transform = SensorOrtho::open(file, dem_source.as_ref(), &dem_crs, options)
+    let transform = SensorOrtho::open(scene, dem_source.as_ref(), &dem_crs, options)
         .map_err(|e| format!("over the dem layer {dem}: {e}"))?;
     let dem_node = graph.add_shared_source(dem_source);
     Ok(graph.add_transform(dem_node, Box::new(transform)))

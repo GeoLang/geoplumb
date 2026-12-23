@@ -260,7 +260,7 @@ struct Jp2Reader {
 impl Jp2Reader {
     fn open(path: &Path) -> std::result::Result<Jp2Reader, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        // primejpeg 0.1.5 decodes some tiles of a file mapped by its io::Source as zeros, with no error
+        // primejpeg before 4ef3cbe drops 2 MiB of an io::Source at once, and linux 7.0 and 7.1 can then give wrong pixels
         let bytes = unsafe { Mmap::map(&file) }.map_err(|e| e.to_string())?;
         let boxes = is_jp2(&bytes)
             .then(|| Jp2::parse(&bytes))

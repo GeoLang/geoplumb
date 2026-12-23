@@ -709,11 +709,7 @@ fn open_asset(
     sas_token: Option<&Arc<SasToken>>,
 ) -> Result<CogReader<RemoteRange>> {
     let in_asset = |e: Error| Error::Source(format!("stac item asset {asset} at {href}: {e}"));
-    let range = match sas_token {
-        None => RemoteRange::new(href),
-        Some(token) => RemoteRange::signed(href, token.clone()),
-    }
-    .map_err(in_asset)?;
+    let range = RemoteRange::with_token(href, sas_token.cloned()).map_err(in_asset)?;
     let reader = CogReader::open(range).map_err(|e| in_asset(e.into()))?;
     pixel_grid(&reader).map_err(in_asset)?;
     Ok(reader)

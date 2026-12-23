@@ -10,8 +10,7 @@ RUN cargo build --release -p geoplumb-server
 FROM debian:bookworm-slim
 
 # ca-certificates for https stac searches and cog range requests, curl for
-# the healthcheck. no PROJ: projicio is pure rust (proj4rs plus embedded
-# crs definitions), so there is no native library or grid share to stage.
+# the healthcheck
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*

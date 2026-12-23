@@ -573,7 +573,10 @@ fn storage_error(error: impl std::fmt::Display) -> StorageError {
 
 impl ReadableStorageTraits for ZarrRemoteStore {
     fn get(&self, key: &StoreKey) -> core::result::Result<MaybeBytes, StorageError> {
-        let object = self.object(key)?.read_object().map_err(storage_error)?;
+        let object = self
+            .object(key)?
+            .read_object(u64::MAX)
+            .map_err(storage_error)?;
         Ok(object.map(|bytes| Bytes::copy_from_slice(&bytes)))
     }
 

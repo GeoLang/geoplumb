@@ -375,7 +375,7 @@ impl TileService {
         // gdal's WMTS driver fills a tile answered 204 or 404 with zeros
         let Some(bytes) = RemoteRange::new(&url)
             .map_err(named)?
-            .read_object()
+            .read_object(u64::MAX)
             .map_err(|e| named(e.into()))?
         else {
             return Ok(None);

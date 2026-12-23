@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::elements::reflectance::digital_globe_reflectance_scales;
 use crate::elements::rpc::{KeywordText, in_file, sibling, sidecar_rpc_coefficients};
-use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile, TileReader};
+use crate::elements::scene_image::{ImageFile, LevelSize, SceneImage, SceneTile};
 use crate::elements::sensor_ortho::OpenedScene;
 use crate::elements::xml::parse_xml;
 use crate::error::Result;
@@ -91,8 +91,7 @@ pub(crate) fn til_scene(til: &Path, toa_reflectance: bool) -> Result<OpenedScene
                     format!("names tile {filename}, outside its directory"),
                 ));
             }
-            let path = directory.join(relative);
-            let reader = TileReader::open(&path)?;
+            let file = ImageFile::open(&directory.join(relative))?;
             let offset = |name: &str| keyword_count(&keywords, til, &key(name));
             let (column, row) = (offset("ULColOffset")?, offset("ULRowOffset")?);
             // gdal's TILDataset takes the lower right offsets as the last pixel of the tile
@@ -113,8 +112,7 @@ pub(crate) fn til_scene(til: &Path, toa_reflectance: bool) -> Result<OpenedScene
                 ));
             }
             Ok(SceneTile {
-                path,
-                reader,
+                file,
                 column,
                 row,
                 columns: (last_column - column + 1).min(size.width - column),
@@ -127,7 +125,7 @@ pub(crate) fn til_scene(til: &Path, toa_reflectance: bool) -> Result<OpenedScene
         .first()
         .ok_or_else(|| in_file(til, "has numTiles 0".to_string()))?;
     let bands = u16::try_from(first.bands())
-        .map_err(|_| in_file(&first.path, format!("has {} bands", first.bands())))?;
+        .map_err(|_| first.file.error(format!("has {} bands", first.bands())))?;
     Ok(OpenedScene {
         image: SceneImage::mosaic(size, bands, tiles)?,
         geometry: Box::new(coefficients),

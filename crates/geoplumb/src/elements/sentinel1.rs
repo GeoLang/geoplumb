@@ -1,4 +1,3 @@
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -14,11 +13,14 @@ use crate::elements::range_doppler::{
     GridPoint, GroundRangeRecord, RangeDopplerAnnotation, RangeDopplerGeometry, StateVector,
 };
 use crate::elements::rpc::in_file;
-use crate::elements::scene_image::{LevelSize, SceneImage, TileReader};
+use crate::elements::scene_image::{LevelSize, SceneImage};
 use crate::elements::sensor_ortho::{LevelRatio, OpenedScene, Radiometry, SceneWindow};
+use crate::elements::sentinel1_files::{ANNOTATION, CALIBRATION, ProductDirectory, ProductText};
 use crate::elements::stac::parse_rfc3339;
 use crate::elements::xml::Element;
 use crate::error::{Error, Result};
+
+pub use crate::elements::sentinel1_files::ProductLocation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Polarisation {
@@ -70,6 +72,13 @@ pub struct Sentinel1Bands {
     pub remove_noise: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sentinel1Scene {
+    pub location: ProductLocation,
+    pub bands: Sentinel1Bands,
+    pub orbit: Option<PathBuf>,
+}
+
 #[derive(Debug)]
 pub struct Sentinel1Product {
     pub processor_version: String,
@@ -88,69 +97,6 @@ fn software_version<'a>(element: &'a Element, software: &str) -> Option<&'a str>
         .children
         .iter()
         .find_map(|child| software_version(child, software))
-}
-
-fn polarisation_file(
-    directory: &Path,
-    prefix: &str,
-    extensions: &[&str],
-    polarisation: Polarisation,
-) -> Result<Option<PathBuf>> {
-    let entries = fs::read_dir(directory).map_err(|e| in_file(directory, e.to_string()))?;
-    let mut found: Option<PathBuf> = None;
-    for entry in entries {
-        let path = entry.map_err(|e| in_file(directory, e.to_string()))?.path();
-        let extension = path.extension().and_then(|extension| extension.to_str());
-        let stem = path.file_stem().and_then(|stem| stem.to_str());
-        let (Some(extension), Some(stem)) = (extension, stem) else {
-            continue;
-        };
-        // esa names files s1a-iw-grd-vv-<times>.xml, and planetary computer iw-vv.xml
-        let named = stem.strip_prefix(prefix).is_some_and(|name| {
-            name.split('-')
-                .any(|part| part.eq_ignore_ascii_case(polarisation.name()))
-        });
-        if !named || !extensions.contains(&extension) {
-            continue;
-        }
-        if let Some(other) = found {
-            return Err(in_file(
-                &path,
-                format!(
-                    "and {} are both {} files",
-                    other.display(),
-                    polarisation.name()
-                ),
-            ));
-        }
-        found = Some(path);
-    }
-    Ok(found)
-}
-
-fn required_file(
-    directory: PathBuf,
-    prefix: &str,
-    extensions: &[&str],
-    polarisation: Polarisation,
-) -> Result<PathBuf> {
-    polarisation_file(&directory, prefix, extensions, polarisation)?.ok_or_else(|| {
-        in_file(
-            &directory,
-            format!("has no {prefix}{} file", polarisation.name()),
-        )
-    })
-}
-
-fn document_with_root(path: &Path, root: &str) -> Result<Element> {
-    let document = parsed_document(path)?;
-    match document.name == root {
-        true => Ok(document),
-        false => Err(in_file(
-            path,
-            format!("is a <{}> file, not a <{root}> file", document.name),
-        )),
-    }
 }
 
 fn parsed<T: FromStr>(element: &Element, file: &Path, name: &str) -> Result<T> {
@@ -218,6 +164,7 @@ fn list_items<'a>(
 }
 
 pub(crate) struct Annotation {
+    mission: String,
     size: LevelSize,
     first_line: i64,
     noise_removed: bool,
@@ -232,8 +179,9 @@ fn vector(element: &Element, file: &Path, name: &str) -> Result<[f64; 3]> {
 }
 
 impl Annotation {
-    pub(crate) fn read(file: &Path) -> Result<Annotation> {
-        let root = document_with_root(file, "product")?;
+    pub(crate) fn read(text: &ProductText) -> Result<Annotation> {
+        let root = text.root_named("product")?;
+        let file = &text.location;
         let product_type = text_at(&root, file, "adsHeader.productType")?;
         if product_type != "GRD" {
             return Err(in_file(
@@ -310,6 +258,7 @@ impl Annotation {
         })
         .collect::<Result<Vec<_>>>()?;
         Ok(Annotation {
+            mission: text_at(&root, file, "adsHeader.missionId")?.to_string(),
             size: LevelSize {
                 width: parsed(&root, file, &format!("{information}.numberOfSamples"))?,
                 height: parsed(&root, file, &format!("{information}.numberOfLines"))?,
@@ -329,6 +278,72 @@ impl Annotation {
             },
         })
     }
+}
+
+fn orbit_file_vectors(file: &Path, annotation: &Annotation) -> Result<Vec<StateVector>> {
+    let root = parsed_document(file)?;
+    let mission = annotation.mission.replacen('S', "Sentinel-", 1);
+    for (name, expected) in [
+        ("Fixed_Header.Mission", mission.as_str()),
+        ("Variable_Header.Ref_Frame", "EARTH_FIXED"),
+        ("Variable_Header.Time_Reference", "UTC"),
+    ] {
+        let found = text_at(&root, file, &format!("Earth_Explorer_Header.{name}"))?;
+        if found != expected {
+            return Err(in_file(
+                file,
+                format!("has {name} {found:?}, and the product needs {expected:?}"),
+            ));
+        }
+    }
+    let vectors: Vec<&Element> =
+        list_items(&root, file, "Data_Block.List_of_OSVs", "OSV")?.collect();
+    let seconds = vectors
+        .iter()
+        .map(|vector| {
+            let text = text_at(vector, file, "UTC")?;
+            let time = text
+                .strip_prefix("UTC=")
+                .ok_or_else(|| in_file(file, format!("has UTC {text:?}")))?;
+            Ok((microseconds(file, time)? - annotation.first_line) as f64 / 1e6)
+        })
+        .collect::<Result<Vec<f64>>>()?;
+    let annotated = &annotation.geometry.state_vectors;
+    let (Some(first), Some(last)) = (annotated.first(), annotated.last()) else {
+        return Err(in_file(
+            file,
+            "replaces the orbit of an annotation with no state vectors".to_string(),
+        ));
+    };
+    let after_first = seconds.partition_point(|&time| time <= first.seconds);
+    let after_last = seconds.partition_point(|&time| time < last.seconds);
+    if after_first == 0 || after_last == seconds.len() {
+        return Err(in_file(
+            file,
+            "does not cover the time of the product's annotated orbit".to_string(),
+        ));
+    }
+    (after_first - 1..=after_last)
+        .map(|index| {
+            let vector = vectors[index];
+            let quality = text_at(vector, file, "Quality")?;
+            if quality != "NOMINAL" {
+                return Err(in_file(
+                    file,
+                    format!(
+                        "has a {quality} state vector at {}",
+                        text_at(vector, file, "UTC")?
+                    ),
+                ));
+            }
+            let number = |name: &str| finite(vector, file, name);
+            Ok(StateVector {
+                seconds: seconds[index],
+                position: [number("X")?, number("Y")?, number("Z")?],
+                velocity: [number("VX")?, number("VY")?, number("VZ")?],
+            })
+        })
+        .collect()
 }
 
 struct Segment {
@@ -443,8 +458,9 @@ impl TableColumns {
     }
 }
 
-fn calibration_table(file: &Path, backscatter: Backscatter) -> Result<Table> {
-    let root = document_with_root(file, "calibration")?;
+fn calibration_table(text: &ProductText, backscatter: Backscatter) -> Result<Table> {
+    let root = text.root_named("calibration")?;
+    let file = &text.location;
     let vectors = list_items(&root, file, "calibrationVectorList", "calibrationVector")?
         .map(|vector| {
             Ok((
@@ -464,8 +480,9 @@ struct NoiseBlock {
     azimuth_noise: Samples,
 }
 
-fn noise_blocks(file: &Path, annotation: &Annotation) -> Result<Vec<NoiseBlock>> {
-    let root = document_with_root(file, "noise")?;
+fn noise_blocks(text: &ProductText, annotation: &Annotation) -> Result<Vec<NoiseBlock>> {
+    let root = text.root_named("noise")?;
+    let file = &text.location;
     let clock = ProductClock {
         file,
         first_line: annotation.first_line,
@@ -689,66 +706,76 @@ impl Radiometry for Sentinel1Radiometry {
     }
 }
 
+fn product_summary(directory: &ProductDirectory) -> Result<Sentinel1Product> {
+    let manifest = &directory.manifest.location;
+    let document = directory.manifest.root()?;
+    let processor_version = software_version(&document, "Sentinel-1 IPF")
+        .ok_or_else(|| in_file(manifest, "has no Sentinel-1 IPF version".to_string()))?;
+    let version_parts: Option<(u32, u32)> = processor_version
+        .split_once('.')
+        .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
+    match version_parts {
+        // esa's note on no value pixels: the ipf writes 0 along the edges from 2.90, and small values before
+        Some(version) if version >= (2, 90) => {}
+        Some(_) => {
+            return Err(in_file(
+                manifest,
+                format!(
+                    "was made by IPF {processor_version}, whose image edges have nonzero noise, and sentinel1 reads products from IPF 2.90, of March 2018, or later"
+                ),
+            ));
+        }
+        None => {
+            return Err(in_file(
+                manifest,
+                format!("has Sentinel-1 IPF version {processor_version:?}"),
+            ));
+        }
+    }
+    let mut polarisations = Vec::new();
+    for polarisation in Polarisation::ALL {
+        if directory
+            .polarisation_file(ANNOTATION, "", &["xml"], polarisation)?
+            .is_some()
+        {
+            polarisations.push(polarisation);
+        }
+    }
+    let first = *polarisations.first().ok_or_else(|| {
+        directory.error(
+            ANNOTATION,
+            "has no xml file named for a polarisation".to_string(),
+        )
+    })?;
+    let annotation = directory.xml(ANNOTATION, "", first)?;
+    let file = &annotation.location;
+    let root = annotation.root_named("product")?;
+    let text = |path: &str| text_at(&root, file, path).map(str::to_string);
+    Ok(Sentinel1Product {
+        processor_version: processor_version.to_string(),
+        polarisations,
+        mode: text("adsHeader.mode")?,
+        pass: text("generalAnnotation.productInformation.pass")?,
+        first_line_time: text("imageAnnotation.imageInformation.productFirstLineUtcTime")?,
+        noise_removed: flag(
+            &root,
+            file,
+            "imageAnnotation.processingInformation.thermalNoiseCorrectionPerformed",
+        )?,
+    })
+}
+
 impl Sentinel1Product {
-    pub fn open(directory: &Path) -> Result<Sentinel1Product> {
-        let manifest = directory.join("manifest.safe");
-        let document = parsed_document(&manifest)?;
-        let processor_version = software_version(&document, "Sentinel-1 IPF")
-            .ok_or_else(|| in_file(&manifest, "has no Sentinel-1 IPF version".to_string()))?;
-        let version_parts: Option<(u32, u32)> = processor_version
-            .split_once('.')
-            .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
-        match version_parts {
-            // esa's note on no value pixels: the ipf writes 0 along the edges from 2.90, and small values before
-            Some(version) if version >= (2, 90) => {}
-            Some(_) => {
-                return Err(in_file(
-                    directory,
-                    format!(
-                        "was made by IPF {processor_version}, whose image edges have nonzero noise, and sentinel1 reads products from IPF 2.90, of March 2018, or later"
-                    ),
-                ));
-            }
-            None => {
-                return Err(in_file(
-                    &manifest,
-                    format!("has Sentinel-1 IPF version {processor_version:?}"),
-                ));
-            }
-        }
-        let annotations = directory.join("annotation");
-        let mut polarisations = Vec::new();
-        for polarisation in Polarisation::ALL {
-            if polarisation_file(&annotations, "", &["xml"], polarisation)?.is_some() {
-                polarisations.push(polarisation);
-            }
-        }
-        let first = *polarisations.first().ok_or_else(|| {
-            in_file(
-                &annotations,
-                "has no xml file named for a polarisation".to_string(),
-            )
-        })?;
-        let file = required_file(annotations, "", &["xml"], first)?;
-        let root = document_with_root(&file, "product")?;
-        let text = |path: &str| text_at(&root, &file, path).map(str::to_string);
-        Ok(Sentinel1Product {
-            processor_version: processor_version.to_string(),
-            polarisations,
-            mode: text("adsHeader.mode")?,
-            pass: text("generalAnnotation.productInformation.pass")?,
-            first_line_time: text("imageAnnotation.imageInformation.productFirstLineUtcTime")?,
-            noise_removed: flag(
-                &root,
-                &file,
-                "imageAnnotation.processingInformation.thermalNoiseCorrectionPerformed",
-            )?,
-        })
+    pub fn open(location: &ProductLocation) -> Result<Sentinel1Product> {
+        product_summary(&ProductDirectory::open(location)?)
     }
 }
 
-pub(crate) fn sentinel1_scene(directory: &Path, wanted: &Sentinel1Bands) -> Result<OpenedScene> {
-    let product = Sentinel1Product::open(directory)?;
+pub(crate) fn sentinel1_scene(options: &Sentinel1Scene) -> Result<OpenedScene> {
+    let wanted = &options.bands;
+    let in_product = |message: String| Error::Source(format!("{}: {message}", options.location));
+    let directory = ProductDirectory::open(&options.location)?;
+    let product = product_summary(&directory)?;
     let mut scene: Option<Annotation> = None;
     let mut versions = Vec::new();
     let mut files = Vec::new();
@@ -756,59 +783,40 @@ pub(crate) fn sentinel1_scene(directory: &Path, wanted: &Sentinel1Bands) -> Resu
     for &polarisation in &wanted.polarisations {
         if !product.polarisations.contains(&polarisation) {
             let present: Vec<&str> = product.polarisations.iter().map(|p| p.name()).collect();
-            return Err(in_file(
-                directory,
-                format!(
-                    "has {}, and no {}",
-                    present.join(" and "),
-                    polarisation.name()
-                ),
-            ));
+            return Err(in_product(format!(
+                "has {}, and no {}",
+                present.join(" and "),
+                polarisation.name()
+            )));
         }
-        let annotation_directory = directory.join("annotation");
-        let calibration_directory = annotation_directory.join("calibration");
-        let xml = |directory: PathBuf, prefix: &str| {
-            required_file(directory, prefix, &["xml"], polarisation)
-        };
-        let annotation_file = xml(annotation_directory, "")?;
-        let calibration_file = xml(calibration_directory.clone(), "calibration-")?;
-        let annotation = Annotation::read(&annotation_file)?;
-        let mut read = vec![annotation_file.clone(), calibration_file.clone()];
-        let noise_blocks = match wanted.remove_noise && !annotation.noise_removed {
-            true => {
-                let noise_file = xml(calibration_directory, "noise-")?;
-                let blocks = noise_blocks(&noise_file, &annotation)?;
-                read.push(noise_file);
-                Some(blocks)
-            }
+        let annotation_text = directory.xml(ANNOTATION, "", polarisation)?;
+        let calibration_text = directory.xml(CALIBRATION, "calibration-", polarisation)?;
+        let annotation = Annotation::read(&annotation_text)?;
+        let noise_text = match wanted.remove_noise && !annotation.noise_removed {
+            true => Some(directory.xml(CALIBRATION, "noise-", polarisation)?),
             false => None,
         };
         versions.extend(
-            read.iter()
-                .map(|file| format!("{file:?} {}", file_stamp(file))),
+            [&annotation_text, &calibration_text]
+                .into_iter()
+                .chain(&noise_text)
+                .map(|text| format!("{:?} {}", text.location, text.version)),
         );
         bands.push(BandCalibration {
-            table: calibration_table(&calibration_file, wanted.backscatter)?,
-            noise_blocks,
+            table: calibration_table(&calibration_text, wanted.backscatter)?,
+            noise_blocks: noise_text
+                .map(|text| noise_blocks(&text, &annotation))
+                .transpose()?,
         });
-        let path = required_file(
-            directory.join("measurement"),
-            "",
-            &["tiff", "tif"],
-            polarisation,
-        )?;
-        let reader = TileReader::open(&path)?;
-        let size = reader.levels()[0];
+        let file = directory.image(polarisation)?;
+        let size = file.levels()[0];
         if size != annotation.size {
-            return Err(in_file(
-                &path,
-                format!(
-                    "is {} by {} pixels, and its annotation has {} by {}",
-                    size.width, size.height, annotation.size.width, annotation.size.height
-                ),
-            ));
+            return Err(file.error(format!(
+                "is {} by {} pixels, and its annotation has {} by {}",
+                size.width, size.height, annotation.size.width, annotation.size.height
+            )));
         }
-        files.push((path, reader));
+        files.push(file);
         match &scene {
             None => scene = Some(annotation),
             Some(first)
@@ -816,7 +824,7 @@ pub(crate) fn sentinel1_scene(directory: &Path, wanted: &Sentinel1Bands) -> Resu
                     && first.geometry == annotation.geometry => {}
             Some(_) => {
                 return Err(in_file(
-                    &annotation_file,
+                    &annotation_text.location,
                     format!(
                         "has another orbit or image geometry than the annotation of {}",
                         wanted.polarisations[0].name()
@@ -825,12 +833,16 @@ pub(crate) fn sentinel1_scene(directory: &Path, wanted: &Sentinel1Bands) -> Resu
             }
         }
     }
-    let scene = scene
+    let mut scene = scene
         .ok_or_else(|| Error::Source("sentinel1 needs at least one polarisation".to_string()))?;
+    if let Some(orbit) = &options.orbit {
+        versions.push(format!("{orbit:?} {}", file_stamp(orbit)));
+        scene.geometry.state_vectors = orbit_file_vectors(orbit, &scene)?;
+    }
     let identity = format!("{versions:?}");
     let line_interval = scene.geometry.line_interval;
-    let geometry = RangeDopplerGeometry::new(scene.geometry, identity.clone())
-        .map_err(|message| in_file(directory, message))?;
+    let geometry =
+        RangeDopplerGeometry::new(scene.geometry, identity.clone()).map_err(in_product)?;
     Ok(OpenedScene {
         image: SceneImage::one_file_per_band(files)?,
         geometry: Box::new(Arc::new(geometry)),
@@ -854,17 +866,24 @@ mod tests {
     use crate::chunk::RasterChunk;
     use crate::element::{Source, Transform};
     use crate::elements::RasterSrc;
-    use crate::elements::sensor_heights::{DemInterpolation, DemOptions};
-    use crate::elements::sensor_ortho::{SceneFormat, SensorOrtho, SensorSceneFile, SensorSource};
+    use crate::elements::sensor_heights::{DemInterpolation, DemOptions, SensorHeights};
+    use crate::elements::sensor_ortho::{
+        SceneProduct, SensorGeometry, SensorOrtho, SensorSceneOptions, SensorSource,
+    };
     use crate::resample::Kernel;
     use crate::window::{Bbox, WindowReq};
     use futures::executor::block_on;
+    use std::fs;
     use terrano_core::{BandedRaster, Raster};
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/sentinel1_fixture")
             .join(name)
+    }
+
+    fn fixture_text(name: &str) -> ProductText {
+        ProductText::read(&fixture(name)).unwrap()
     }
 
     fn assert_close(found: &[f64], expected: &[f64]) {
@@ -879,7 +898,7 @@ mod tests {
 
     #[test]
     fn calibration_is_annotated_at_nodes_and_linear_between_them() {
-        let file = fixture("annotation/calibration/calibration-iw-vv.xml");
+        let file = fixture_text("annotation/calibration/calibration-iw-vv.xml");
         for (backscatter, expected) in [
             (Backscatter::Sigma0, [662.136, 662.0, 557.3541]),
             (Backscatter::Beta0, [474.0, 474.0, 474.0]),
@@ -895,8 +914,8 @@ mod tests {
 
     #[test]
     fn noise_is_interpolated_inside_its_subswath() {
-        let annotation = Annotation::read(&fixture("annotation/iw-vv.xml")).unwrap();
-        let file = fixture("annotation/calibration/noise-iw-vv.xml");
+        let annotation = Annotation::read(&fixture_text("annotation/iw-vv.xml")).unwrap();
+        let file = fixture_text("annotation/calibration/noise-iw-vv.xml");
         let blocks = noise_blocks(&file, &annotation).unwrap();
         assert_eq!(blocks.len(), 3);
         let positions = ScenePositions {
@@ -912,6 +931,84 @@ mod tests {
         // line 5: 2598.827 + 19.906 * 5 * 0.0014985402 s / 0.999526 s, times (1.11355 + 1.110733) / 2
         assert_close(&noise[5..6], &[2890.4295]);
         assert_eq!(noise[9], 0.0);
+    }
+
+    fn edited_orbit(from: &str, to: &str) -> tempfile::NamedTempFile {
+        let text = fs::read_to_string(fixture("orbit.EOF")).unwrap();
+        assert!(text.contains(from), "{from}");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), text.replace(from, to)).unwrap();
+        file
+    }
+
+    #[test]
+    fn an_orbit_file_gives_its_state_vectors_and_moves_the_image_by_centimetres() {
+        let annotation = || Annotation::read(&fixture_text("annotation/iw-vv.xml")).unwrap();
+        let vectors = orbit_file_vectors(&fixture("orbit.EOF"), &annotation()).unwrap();
+        // the annotated orbit goes from 17:22:38.940637 to 17:25:08.940637, and the first line is at 17:23:40.368618
+        assert_eq!(vectors.len(), 17);
+        assert_eq!(vectors[0].seconds, -68.368618);
+        assert_eq!(vectors[16].seconds, 91.631382);
+        assert_eq!(
+            vectors[7].position,
+            [5031355.087790, 108034.410823, 4964870.234356]
+        );
+        assert_eq!(
+            vectors[7].velocity,
+            [-5133.142522, -1979.273470, 5231.326504]
+        );
+
+        let pixel_line = |state_vectors: Vec<StateVector>| {
+            let geometry = RangeDopplerAnnotation {
+                state_vectors,
+                ..annotation().geometry
+            };
+            let geometry = Arc::new(RangeDopplerGeometry::new(geometry, String::new()).unwrap());
+            let heights = SensorHeights::Constant(500.0);
+            let ratio = LevelRatio {
+                column: 1.0,
+                row: 1.0,
+            };
+            let model = geometry.level_model(ratio, &heights).unwrap();
+            model.pixel_line(7.3, 46.4, &heights).unwrap().unwrap()
+        };
+        let annotated = pixel_line(annotation().geometry.state_vectors);
+        let precise = pixel_line(vectors);
+        // pixels are 10 m apart
+        let moved = 10.0 * (precise.0 - annotated.0).hypot(precise.1 - annotated.1);
+        assert!(moved > 0.001 && moved < 1.0, "{moved} m");
+    }
+
+    #[test]
+    fn a_scene_with_an_orbit_file_is_placed_by_its_state_vectors() {
+        let directory = tempfile::tempdir().unwrap();
+        small_product(directory.path(), |text| text);
+        let extent = |orbit: Option<PathBuf>| {
+            let mut options = scene_options(directory.path(), sigma0(&[Polarisation::Vv]));
+            let SceneProduct::Sentinel1(scene) = &mut options.product else {
+                unreachable!()
+            };
+            scene.orbit = orbit;
+            let source = SensorSource::open(options, Some(500.0)).unwrap();
+            source.extent().unwrap()
+        };
+        let moved = (extent(Some(fixture("orbit.EOF"))).min_x - extent(None).min_x).abs();
+        assert!(moved > 0.001 && moved < 1.0, "{moved} m");
+    }
+
+    #[test]
+    fn orbit_files_that_do_not_fit_the_product_are_refused() {
+        let annotation = Annotation::read(&fixture_text("annotation/iw-vv.xml")).unwrap();
+        for (from, to, expected) in [
+            ("Sentinel-1A<", "Sentinel-1C<", "Sentinel-1C"),
+            ("EARTH_FIXED", "MEAN_OF_DATE", "MEAN_OF_DATE"),
+            ("=2025-10-25T17:25:", "=2025-10-25T17:24:", "does not cover"),
+            ("NOMINAL", "DEGRADED", "DEGRADED state vector at UTC=2025"),
+        ] {
+            let file = edited_orbit(from, to);
+            let error = orbit_file_vectors(file.path(), &annotation).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     fn amplitude_tiff(columns: usize, rows: usize, amplitude: u16) -> Vec<u8> {
@@ -976,15 +1073,19 @@ mod tests {
         }
     }
 
-    fn scene_file(directory: &Path, bands: Sentinel1Bands) -> SensorSceneFile {
-        SensorSceneFile {
-            path: directory.to_path_buf(),
-            format: SceneFormat::Sentinel1(bands),
+    fn scene_options(directory: &Path, bands: Sentinel1Bands) -> SensorSceneOptions {
+        SensorSceneOptions {
+            product: SceneProduct::Sentinel1(Sentinel1Scene {
+                location: ProductLocation::Directory(directory.to_path_buf()),
+                bands,
+                orbit: None,
+            }),
             value_kinds: ValueKind::Continuous.into(),
             nodata: None,
             continuous_kernel: Kernel::Bilinear,
             toa_reflectance: false,
             crs: Crs::from_epsg(32631).unwrap(),
+            resolution: None,
         }
     }
 
@@ -1003,7 +1104,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         small_product(directory.path(), |text| text);
         let bands = |bands: Sentinel1Bands| -> Vec<Vec<f64>> {
-            let source = SensorSource::open(scene_file(directory.path(), bands), None).unwrap();
+            let source = SensorSource::open(scene_options(directory.path(), bands), None).unwrap();
             let request = middle(source.extent().unwrap(), source.grid().base_resolution);
             let chunk = block_on(source.read(&request)).unwrap();
             let raster = chunk.raster().unwrap();
@@ -1061,7 +1162,7 @@ mod tests {
                 }
             });
             let error =
-                SensorSource::open(scene_file(directory.path(), sigma0(polarisations)), None)
+                SensorSource::open(scene_options(directory.path(), sigma0(polarisations)), None)
                     .err()
                     .unwrap()
                     .to_string();
@@ -1083,7 +1184,7 @@ mod tests {
             ValueKind::Continuous,
         );
         let ortho = SensorOrtho::open(
-            scene_file(directory.path(), sigma0(&[Polarisation::Vv])),
+            scene_options(directory.path(), sigma0(&[Polarisation::Vv])),
             &dem,
             &Crs::parse_projicio("EPSG:4979").unwrap(),
             DemOptions {

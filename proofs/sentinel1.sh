@@ -4,7 +4,8 @@
 # iw grdh scene of 2025-10-25 over the bernese alps, 10 km by 10 km of it on the layer's grid in utm 32n, over
 # copernicus glo-30 n46 e007 shifted to the ellipsoid by gdalwarp. sarsen gives the zero doppler time, the slant range
 # and the ground range of every output pixel, xarray-sentinel the calibration and noise tables. each table and both
-# polarisations run declared categorical, so each output pixel is one image pixel. thresholds, those of docs/sar-plan.md
+# polarisations run declared categorical, so each output pixel is one image pixel. the last two read the product from
+# planetary computer as a stac item, the others from the disk. thresholds, those of docs/sar-plan.md
 # for the comparison with orfeo toolbox, fixed before the first run: at least 99% of the pixels from the same source
 # pixel with values within 1e-6 of the larger of the pixel's and the noise's power, and the others within 0.01 pixel of
 # a rounding boundary. the first run took 1e-6 of the pixel's power alone, which 3 dark vh pixels were past
@@ -25,18 +26,23 @@ cat >"$work/layers.toml" <<TOML
 name = "dem"
 source = { kind = "cog", path = "$work/dem.tif" }
 TOML
+api=https://planetarycomputer.microsoft.com/api
+on_disk="path = \"$sentinel1_grd\""
+in_archive="item = \"$api/stac/v1/collections/sentinel-1-grd/items/S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B\", sas_token_url = \"$api/sas/v1/token/sentinel-1-grd\""
 cases=()
-for entry in "sigma0|vv|sigmaNought|noise removed" "beta0|vv|betaNought|noise removed" "gamma0|vv|gamma|noise removed" \
-  "sigma0|vh|sigmaNought|noise removed" "sigma0|vh|sigmaNought|noise kept"; do
-  IFS='|' read -r calibration polarisation table noise <<<"$entry"
-  name="$calibration-$polarisation-${noise// /-}"
+for entry in "sigma0|vv|sigmaNought|noise removed|on_disk" "beta0|vv|betaNought|noise removed|on_disk" \
+  "gamma0|vv|gamma|noise removed|on_disk" "sigma0|vh|sigmaNought|noise removed|on_disk" \
+  "sigma0|vh|sigmaNought|noise kept|on_disk" "sigma0|vv|sigmaNought|noise removed|in_archive" \
+  "gamma0|vh|gamma|noise removed|in_archive"; do
+  IFS='|' read -r calibration polarisation table noise location <<<"$entry"
+  name="$calibration-$polarisation-${noise// /-}-$location"
   remove_noise=true
   [ "$noise" = "noise kept" ] && remove_noise=false
   cat >>"$work/layers.toml" <<TOML
 
 [[layer]]
 name = "$name"
-source = { kind = "sentinel1", path = "$sentinel1_grd", polarisations = ["${polarisation^^}"], calibration = "$calibration", remove_noise = $remove_noise, value_kind = "categorical", ortho = { dem = "dem", dem_crs = "EPSG:4979", dem_missing_value = 0, crs = "EPSG:32632" } }
+source = { kind = "sentinel1", ${!location}, polarisations = ["${polarisation^^}"], calibration = "$calibration", remove_noise = $remove_noise, value_kind = "categorical", ortho = { dem = "dem", dem_crs = "EPSG:4979", dem_missing_value = 0, crs = "EPSG:32632" } }
 TOML
   cases+=("$name|$polarisation|$table|$noise|$work/$name.tif")
 done

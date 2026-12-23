@@ -299,8 +299,13 @@ impl StoreObject {
         Ok(bytes.to_vec())
     }
 
-    async fn fetch_object(&self, url: &str) -> core::result::Result<Option<Vec<u8>>, String> {
+    async fn fetch_object(
+        &self,
+        url: &str,
+        max_bytes: u64,
+    ) -> core::result::Result<Option<Vec<u8>>, String> {
         match self.store.get(&self.path).await {
+            Ok(fetched) if fetched.meta.size > max_bytes => Err(over_the_limit(url, max_bytes)),
             Ok(fetched) => {
                 let bytes = fetched.bytes().await.map_err(|e| self.failure(url, e))?;
                 Ok(Some(bytes.to_vec()))
@@ -396,6 +401,52 @@ fn is_transient(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
 }
 
+async fn requested_url(
+    url: &str,
+    token: Option<&SasToken>,
+) -> core::result::Result<String, (bool, String)> {
+    let Some(token) = token else {
+        return Ok(url.to_string());
+    };
+    let separator = if url.contains('?') { '&' } else { '?' };
+    Ok(format!("{url}{separator}{}", token.query().await?))
+}
+
+fn token_refusal(
+    url: &str,
+    token: Option<&SasToken>,
+    status: reqwest::StatusCode,
+) -> Option<String> {
+    token.filter(|_| token_is_refused(status)).map(|token| {
+        format!(
+            "{url} refused the token of {}: status {status}, the collection may require an account",
+            token.token_url
+        )
+    })
+}
+
+fn over_the_limit(url: &str, max_bytes: u64) -> String {
+    format!("{url} answers with more than the {max_bytes} bytes expected at most")
+}
+
+async fn body_up_to(
+    mut response: reqwest::Response,
+    url: &str,
+    max_bytes: u64,
+) -> core::result::Result<Vec<u8>, (bool, String)> {
+    let mut body = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(|e| {
+        let detail = e.without_url();
+        (true, format!("body read failed: {detail} at {url}"))
+    })? {
+        if (body.len() + part.len()) as u64 > max_bytes {
+            return Err((false, over_the_limit(url, max_bytes)));
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(body)
+}
+
 async fn fetch_http_range(
     url: &str,
     pinned: Option<&PinnedVersion>,
@@ -404,15 +455,8 @@ async fn fetch_http_range(
     len: u64,
 ) -> core::result::Result<Vec<u8>, (bool, String)> {
     let end = offset + len - 1;
-    let requested_url = match token {
-        None => url.to_string(),
-        Some(token) => {
-            let separator = if url.contains('?') { '&' } else { '?' };
-            format!("{url}{separator}{}", token.query().await?)
-        }
-    };
     let mut request = FETCH_CLIENT
-        .get(requested_url)
+        .get(requested_url(url, token).await?)
         .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
     if let Some(pinned) = pinned {
         request = request.header(&pinned.request_header, &pinned.value);
@@ -429,16 +473,8 @@ async fn fetch_http_range(
             format!("{url} changed since it was opened (status {status})"),
         ));
     }
-    if let Some(token) = token
-        && token_is_refused(status)
-    {
-        return Err((
-            false,
-            format!(
-                "{url} refused the token of {}: status {status}, the collection may require an account",
-                token.token_url
-            ),
-        ));
+    if let Some(refusal) = token_refusal(url, token, status) {
+        return Err((false, refusal));
     }
     if status.is_client_error() || status.is_server_error() {
         return Err((
@@ -460,39 +496,44 @@ async fn fetch_http_range(
             )
         })?;
     }
-    let bytes = resp.bytes().await.map_err(|e| {
-        let detail = e.without_url();
-        (true, format!("range body read failed: {detail} at {url}"))
-    })?;
+    let bytes = body_up_to(resp, url, len).await?;
     if bytes.len() as u64 != len {
         return Err((
             true,
             format!("range returned {} bytes, wanted {len}", bytes.len()),
         ));
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 async fn fetch_object_once(
     range: &RemoteRange,
+    max_bytes: u64,
 ) -> core::result::Result<Option<Vec<u8>>, (bool, String)> {
-    let url = match &range.protocol {
-        RemoteProtocol::Http { .. } => &range.url,
+    let url = &range.url;
+    let token = match &range.protocol {
+        RemoteProtocol::Http { token, .. } => token.as_deref(),
         RemoteProtocol::Store(object) => {
             return object
-                .fetch_object(&range.url)
+                .fetch_object(url, max_bytes)
                 .await
                 .map_err(|detail| (false, detail));
         }
     };
     let resp = FETCH_CLIENT
-        .get(url)
+        .get(requested_url(url, token).await?)
         .send()
         .await
-        .map_err(|e| (true, format!("request failed: {e}")))?;
+        .map_err(|e| {
+            let detail = e.without_url();
+            (true, format!("request failed: {detail} at {url}"))
+        })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
+    }
+    if let Some(refusal) = token_refusal(url, token, status) {
+        return Err((false, refusal));
     }
     if status.is_client_error() || status.is_server_error() {
         return Err((
@@ -500,14 +541,10 @@ async fn fetch_object_once(
             format!("request failed: status {status}"),
         ));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| (true, format!("body read failed: {e}")))?;
-    Ok(Some(bytes.to_vec()))
+    body_up_to(resp, url, max_bytes).await.map(Some)
 }
 
-async fn retried<T, F, Attempt>(attempt: F) -> core::result::Result<T, terrano_core::Error>
+async fn retried<T, F, Attempt>(attempt: F) -> core::result::Result<T, String>
 where
     F: Fn() -> Attempt,
     Attempt: std::future::Future<Output = core::result::Result<T, (bool, String)>>,
@@ -524,7 +561,7 @@ where
             Err((transient, detail)) => {
                 attempts += 1;
                 if !transient || attempts == RANGE_ATTEMPTS {
-                    return Err(terrano_core::Error::Format(detail));
+                    return Err(detail);
                 }
                 tokio::time::sleep(delay).await;
                 delay *= 4;
@@ -538,7 +575,9 @@ async fn fetch_range(
     offset: u64,
     len: u64,
 ) -> core::result::Result<Vec<u8>, terrano_core::Error> {
-    retried(|| fetch_once(range, offset, len)).await
+    retried(|| fetch_once(range, offset, len))
+        .await
+        .map_err(terrano_core::Error::Format)
 }
 
 /// process-wide budget for cached range bytes, compressed as fetched
@@ -666,26 +705,53 @@ impl RangeCache {
     }
 }
 
-fn head_headers(url: &str) -> Result<reqwest::header::HeaderMap> {
-    let named = |detail: String| Error::Source(format!("{url}: {detail}"));
-    FETCH_RT.block_on(async {
-        let resp = FETCH_CLIENT
-            .head(url)
-            .send()
-            .await
-            .map_err(|e| named(format!("head request failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(named(format!(
-                "head request failed: status {}",
-                resp.status()
-            )));
-        }
-        Ok(resp.headers().clone())
+async fn head_once(
+    url: &str,
+    token: Option<&SasToken>,
+) -> core::result::Result<Option<reqwest::header::HeaderMap>, (bool, String)> {
+    let requested = requested_url(url, token)
+        .await
+        .map_err(|(transient, detail)| (transient, format!("{url}: {detail}")))?;
+    let resp = FETCH_CLIENT.head(requested).send().await.map_err(|e| {
+        let detail = e.without_url();
+        (true, format!("{url}: head request failed: {detail}"))
+    })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if let Some(refusal) = token_refusal(url, token, status) {
+        return Err((false, refusal));
+    }
+    if !status.is_success() {
+        return Err((
+            is_transient(status),
+            format!("{url}: head request failed: status {status}"),
+        ));
+    }
+    Ok(Some(resp.headers().clone()))
+}
+
+fn head_headers_if_found(
+    url: &str,
+    token: Option<&SasToken>,
+) -> Result<Option<reqwest::header::HeaderMap>> {
+    FETCH_RT
+        .block_on(retried(|| head_once(url, token)))
+        .map_err(Error::Source)
+}
+
+fn head_headers(url: &str, token: Option<&SasToken>) -> Result<reqwest::header::HeaderMap> {
+    head_headers_if_found(url, token)?.ok_or_else(|| {
+        Error::Source(format!(
+            "{url}: head request failed: status {}",
+            reqwest::StatusCode::NOT_FOUND
+        ))
     })
 }
 
-fn http_pin(url: &str) -> Result<PinnedVersion> {
-    let headers = head_headers(url)?;
+fn http_pin(url: &str, token: Option<&SasToken>) -> Result<PinnedVersion> {
+    let headers = head_headers(url, token)?;
     // http If-Match never matches weak etags
     let strong_etag = headers
         .get(reqwest::header::ETAG)
@@ -737,8 +803,12 @@ impl RemoteRange {
         Ok(RemoteRange { url, protocol })
     }
 
-    pub(crate) fn signed(url: impl Into<String>, token: Arc<SasToken>) -> Result<Self> {
-        let RemoteRange { url, protocol } = RemoteRange::new(url)?;
+    pub(crate) fn with_token(url: impl Into<String>, token: Option<Arc<SasToken>>) -> Result<Self> {
+        let range = RemoteRange::new(url)?;
+        if token.is_none() {
+            return Ok(range);
+        }
+        let RemoteRange { url, protocol } = range;
         let RemoteProtocol::Http { pinned, .. } = protocol else {
             return Err(Error::Source(format!(
                 "{url}: a sas token signs http urls only"
@@ -746,19 +816,20 @@ impl RemoteRange {
         };
         Ok(RemoteRange {
             url,
-            protocol: RemoteProtocol::Http {
-                pinned,
-                token: Some(token),
-            },
+            protocol: RemoteProtocol::Http { pinned, token },
         })
     }
 
     pub fn pinned(url: impl Into<String>) -> Result<Self> {
-        let RemoteRange { url, protocol } = RemoteRange::new(url)?;
+        RemoteRange::new(url)?.at_current_version()
+    }
+
+    pub(crate) fn at_current_version(self) -> Result<Self> {
+        let RemoteRange { url, protocol } = self;
         let protocol = match protocol {
-            RemoteProtocol::Http { .. } => RemoteProtocol::Http {
-                pinned: Some(http_pin(&url)?),
-                token: None,
+            RemoteProtocol::Http { token, .. } => RemoteProtocol::Http {
+                pinned: Some(http_pin(&url, token.as_deref())?),
+                token,
             },
             RemoteProtocol::Store(mut object) => {
                 object.pinned = Some(object.head_found(&url)?);
@@ -827,7 +898,7 @@ impl RemoteRange {
 
     pub fn version(&self) -> Result<String> {
         let headers = match &self.protocol {
-            RemoteProtocol::Http { .. } => head_headers(&self.url)?,
+            RemoteProtocol::Http { token, .. } => head_headers(&self.url, token.as_deref())?,
             RemoteProtocol::Store(object) => {
                 let meta = object.head_found(&self.url)?;
                 return Ok(format!(
@@ -857,47 +928,40 @@ impl RemoteRange {
     }
 
     pub(crate) fn length_if_found(&self) -> Result<Option<u64>> {
-        if let RemoteProtocol::Store(object) = &self.protocol {
-            let meta = FETCH_RT
-                .block_on(object.head(&self.url))
-                .map_err(Error::Source)?;
-            return Ok(meta.map(|meta| meta.size));
-        }
-        let named = |detail: String| Error::Source(format!("{}: {detail}", self.url));
-        FETCH_RT.block_on(async {
-            let resp = FETCH_CLIENT
-                .head(&self.url)
-                .send()
-                .await
-                .map_err(|e| named(format!("head request failed: {e}")))?;
-            let status = resp.status();
-            if status == reqwest::StatusCode::NOT_FOUND {
-                return Ok(None);
+        let token = match &self.protocol {
+            RemoteProtocol::Http { token, .. } => token.as_deref(),
+            RemoteProtocol::Store(object) => {
+                let meta = FETCH_RT
+                    .block_on(object.head(&self.url))
+                    .map_err(Error::Source)?;
+                return Ok(meta.map(|meta| meta.size));
             }
-            if !status.is_success() {
-                return Err(named(format!("head request failed: status {status}")));
-            }
-            // reqwest's content_length() measures the empty HEAD body, not this header
-            resp.headers()
-                .get(reqwest::header::CONTENT_LENGTH)
-                .ok_or_else(|| named("head response has no content length".into()))?
-                .to_str()
-                .ok()
-                .and_then(|length| length.parse().ok())
-                .map(Some)
-                .ok_or_else(|| named("head response content length is not a byte count".into()))
-        })
+        };
+        let Some(headers) = head_headers_if_found(&self.url, token)? else {
+            return Ok(None);
+        };
+        let named = |detail: &str| Error::Source(format!("{}: {detail}", self.url));
+        // reqwest's content_length() measures the empty HEAD body, not this header
+        headers
+            .get(reqwest::header::CONTENT_LENGTH)
+            .ok_or_else(|| named("head response has no content length"))?
+            .to_str()
+            .ok()
+            .and_then(|length| length.parse().ok())
+            .map(Some)
+            .ok_or_else(|| named("head response content length is not a byte count"))
     }
 
     pub(crate) fn read_object(
         &self,
+        max_bytes: u64,
     ) -> core::result::Result<Option<Arc<Vec<u8>>>, terrano_core::Error> {
         // whole objects share the range cache under a length no byte range has
         let key = (self.url.clone(), 0, u64::MAX);
         if let Some(bytes) = RANGE_CACHE.get_or_claim(&key) {
             return Ok(Some(bytes));
         }
-        match FETCH_RT.block_on(retried(|| fetch_object_once(self))) {
+        match FETCH_RT.block_on(retried(|| fetch_object_once(self, max_bytes))) {
             Ok(Some(bytes)) => {
                 let bytes = Arc::new(bytes);
                 RANGE_CACHE.publish(&key, Some(bytes.clone()));
@@ -907,9 +971,9 @@ impl RemoteRange {
                 RANGE_CACHE.publish(&key, None);
                 Ok(None)
             }
-            Err(e) => {
+            Err(detail) => {
                 RANGE_CACHE.publish(&key, None);
-                Err(e)
+                Err(terrano_core::Error::Format(detail))
             }
         }
     }
@@ -990,6 +1054,7 @@ impl RangeRead for RemoteRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt;
 
     #[tokio::test]
     async fn a_range_request_to_a_server_that_never_answers_fails() {
@@ -1038,5 +1103,59 @@ mod tests {
             assert!(detail.contains("status 500"), "{detail}");
         }
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    async fn hosted(app: axum::Router) -> RemoteRange {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file.xml", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        RemoteRange::new(url).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_body_longer_than_the_limit_is_an_error() {
+        let app = axum::Router::new().fallback(|| async {
+            let parts = futures::stream::repeat(vec![b'x'; 1024]).take(16);
+            axum::body::Body::from_stream(parts.map(Ok::<_, std::io::Error>))
+        });
+        let range = hosted(app).await;
+        let (transient, detail) = fetch_object_once(&range, 4096).await.unwrap_err();
+        assert!(!transient);
+        assert!(detail.contains("more than the 4096 bytes"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn a_body_that_ends_before_its_content_length_is_an_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file.xml", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let received = connection.read(&mut [0; 4096]).await.unwrap();
+            assert!(received > 0);
+            let cut = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n<product>";
+            connection.write_all(cut).await.unwrap();
+        });
+        let range = RemoteRange::new(url).unwrap();
+        let (transient, detail) = fetch_object_once(&range, 4096).await.unwrap_err();
+        assert!(transient);
+        assert!(detail.contains("body read failed"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn a_head_request_answered_503_once_is_sent_again() {
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = axum::Router::new().fallback(move || {
+            let first = requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            async move {
+                match first {
+                    true => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    false => axum::http::StatusCode::OK,
+                }
+            }
+        });
+        let range = hosted(app).await;
+        let found = tokio::task::spawn_blocking(move || range.length_if_found());
+        assert_eq!(found.await.unwrap().unwrap(), Some(0));
     }
 }

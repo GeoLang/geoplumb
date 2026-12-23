@@ -528,7 +528,7 @@ impl TileServiceSrc {
     pub fn wmts(wmts: &WmtsLayer) -> Result<Self> {
         let named = |detail: String| Error::Source(format!("{}: {detail}", wmts.capabilities_url));
         let bytes = RemoteRange::new(&wmts.capabilities_url)?
-            .read_object()?
+            .read_object(u64::MAX)?
             .ok_or_else(|| named("not found".into()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| named(e.to_string()))?;
         let document = parse_xml(text).map_err(named)?;

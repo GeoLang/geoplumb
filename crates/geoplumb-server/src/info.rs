@@ -6,7 +6,7 @@ use geoplumb::caps::format_label;
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::Jp2Dataset;
 use geoplumb::elements::filegdb::GeometryDefinition;
-use geoplumb::elements::sensor_ortho::SceneFormat;
+use geoplumb::elements::sensor_ortho::SceneProduct;
 use geoplumb::elements::vec_ops::geometry_type;
 use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
@@ -619,8 +619,8 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         (Some("jp2" | "j2k"), None) => jp2_info(path),
         (Some("tif" | "tiff"), None) => cog_info(path),
         (Some("safe"), None) => sentinel1_info(path),
-        (Some("til"), None) => scene_info(path, SceneFormat::Til),
-        (Some("xml"), None) => scene_info(path, SceneFormat::Dimap),
+        (Some("til"), None) => scene_info(SceneProduct::Til(path.to_path_buf())),
+        (Some("xml"), None) => scene_info(SceneProduct::Dimap(path.to_path_buf())),
         _ => match RasterFileFormat::detect(path).map_err(|e| e.to_string())? {
             Some(format) => raster_file_info(path, format),
             None => cog_info(path),

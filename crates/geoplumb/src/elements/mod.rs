@@ -61,6 +61,7 @@ pub mod scene_image;
 pub mod sensor_heights;
 pub mod sensor_ortho;
 pub mod sentinel1;
+pub(crate) mod sentinel1_files;
 mod shapefile_reader;
 mod shapefile_writer;
 pub mod sieve;

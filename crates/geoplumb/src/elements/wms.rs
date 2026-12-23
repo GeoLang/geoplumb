@@ -158,7 +158,7 @@ impl WmsService {
         let named = |e: Error| Error::Source(format!("{url}: {e}"));
         let bytes = RemoteRange::new(url)
             .map_err(named)?
-            .read_object()
+            .read_object(u64::MAX)
             .map_err(|e| named(e.into()))?
             .ok_or_else(|| named(Error::Source("not found".into())))?;
         // gdal's WMS driver fills a block answered 204, which has no body, with zeros

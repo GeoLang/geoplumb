@@ -523,12 +523,13 @@ mod tests {
         Dem, DemGrid, DemInterpolation, DemOptions, SourceDemCells,
     };
     use crate::elements::sentinel1::Annotation;
+    use crate::elements::sentinel1_files::ProductText;
     use terrano_core::{BandedRaster, Raster};
 
     fn geometry() -> Arc<RangeDopplerGeometry> {
         let file = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/sentinel1_fixture/annotation/iw-vv.xml");
-        let annotation = Annotation::read(&file).unwrap();
+        let annotation = Annotation::read(&ProductText::read(&file).unwrap()).unwrap();
         Arc::new(RangeDopplerGeometry::new(annotation.geometry, String::new()).unwrap())
     }
 

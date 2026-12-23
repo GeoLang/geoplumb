@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
-use geoplumb::elements::sensor_ortho::SceneFormat;
-use geoplumb::elements::sentinel1::{Backscatter, Polarisation, Sentinel1Bands};
+use geoplumb::elements::sensor_ortho::SceneProduct;
+use geoplumb::elements::sentinel1::{
+    Backscatter, Polarisation, ProductLocation, Sentinel1Bands, Sentinel1Scene,
+};
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
     ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SearchEllipse, StacSearch,
@@ -186,7 +188,11 @@ pub enum SourceConfig {
         rpc: OrthoConfig,
     },
     Sentinel1 {
-        path: PathBuf,
+        path: Option<PathBuf>,
+        url: Option<String>,
+        item: Option<String>,
+        sas_token_url: Option<String>,
+        orbit: Option<PathBuf>,
         polarisations: Vec<PolarisationConfig>,
         calibration: BackscatterConfig,
         #[serde(default = "removes_noise")]
@@ -472,6 +478,7 @@ pub struct OrthoConfig {
     pub height: Option<f64>,
     pub height_scale: Option<f64>,
     pub resampling: Option<OrthoResamplingConfig>,
+    pub resolution: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -495,6 +502,12 @@ impl OrthoConfig {
             return Err(format!(
                 "{table} sets resampling, and categorical bands are resampled by nearest pixel"
             ));
+        }
+        if self
+            .resolution
+            .is_some_and(|resolution| !(resolution.is_finite() && resolution > 0.0))
+        {
+            return Err(format!("{table} has a resolution that is no pixel size"));
         }
         let dem_keys = [
             ("dem_crs", self.dem_crs.is_some()),
@@ -1180,7 +1193,7 @@ impl Config {
                 if let Some(SensorSceneConfig {
                     ortho: OrthoConfig { dem: Some(dem), .. },
                     ..
-                }) = source.sensor_scene()
+                }) = source.sensor_scene().map_err(named)?
                 {
                     dem_layer(&config.layers, dem).map_err(named)?;
                 }
@@ -1195,6 +1208,9 @@ fn is_color_relief(op: &OpConfig) -> bool {
 }
 
 pub(crate) const COG_NEEDS_ONE_LOCATION: &str = "the cog source names exactly one of path and url";
+
+pub(crate) const SENTINEL1_NEEDS_ONE_LOCATION: &str =
+    "the sentinel1 source names exactly one of path, url and item";
 
 pub(crate) const COPC_NEEDS_ONE_LOCATION: &str =
     "the copc source names exactly one of path and url";
@@ -1619,17 +1635,15 @@ pub(crate) fn dem_layer<'a>(
             format!("a source names the dem layer {name}, which the file does not hold")
         })?;
     // SensorOrtho reads the DEM source at startup for its grid, and those cells must be the ones it pulls
-    let plain_source = matches!(dem.shape()?, LayerShape::Single(_)) && dem.ops.is_empty();
-    if !plain_source {
-        return Err(format!(
-            "the dem layer {name} must be one source with no op, as the grid of the layer over it reads that source"
-        ));
-    }
-    if dem
-        .source
-        .as_ref()
-        .is_some_and(|source| source.sensor_scene().is_some())
-    {
+    let source = match dem.shape()? {
+        LayerShape::Single(source) if dem.ops.is_empty() => source,
+        _ => {
+            return Err(format!(
+                "the dem layer {name} must be one source with no op, as the grid of the layer over it reads that source"
+            ));
+        }
+    };
+    if source.sensor_scene()?.is_some() {
         return Err(format!("the dem layer {name} is a satellite image itself"));
     }
     Ok(dem)
@@ -1841,8 +1855,7 @@ impl FaninConfig {
 }
 
 pub struct SensorSceneConfig<'a> {
-    pub path: &'a Path,
-    pub format: SceneFormat,
+    pub product: SceneProduct,
     pub value_kind: ValueKindConfig,
     pub nodata: Option<f64>,
     pub toa_reflectance: bool,
@@ -1850,71 +1863,92 @@ pub struct SensorSceneConfig<'a> {
 }
 
 impl SourceConfig {
-    pub fn sensor_scene(&self) -> Option<SensorSceneConfig<'_>> {
-        match self {
+    pub fn sensor_scene(&self) -> Result<Option<SensorSceneConfig<'_>>, String> {
+        let scene = match self {
             SourceConfig::Cog {
                 path: Some(path),
                 value_kind,
                 nodata,
                 rpc: Some(rpc),
                 ..
-            } => Some(SensorSceneConfig {
-                path,
-                format: SceneFormat::GeoTiff,
+            } => SensorSceneConfig {
+                product: SceneProduct::GeoTiff(path.clone()),
                 value_kind: *value_kind,
                 nodata: *nodata,
                 toa_reflectance: false,
                 ortho: rpc,
-            }),
+            },
             SourceConfig::Dimap {
                 path,
                 value_kind,
                 nodata,
                 toa_reflectance,
                 rpc,
-            } => Some(SensorSceneConfig {
-                path,
-                format: SceneFormat::Dimap,
+            } => SensorSceneConfig {
+                product: SceneProduct::Dimap(path.clone()),
                 value_kind: *value_kind,
                 nodata: *nodata,
                 toa_reflectance: *toa_reflectance,
                 ortho: rpc,
-            }),
+            },
             SourceConfig::Til {
                 path,
                 value_kind,
                 nodata,
                 toa_reflectance,
                 rpc,
-            } => Some(SensorSceneConfig {
-                path,
-                format: SceneFormat::Til,
+            } => SensorSceneConfig {
+                product: SceneProduct::Til(path.clone()),
                 value_kind: *value_kind,
                 nodata: *nodata,
                 toa_reflectance: *toa_reflectance,
                 ortho: rpc,
-            }),
+            },
             SourceConfig::Sentinel1 {
                 path,
+                url,
+                item,
+                sas_token_url,
+                orbit,
                 polarisations,
                 calibration,
                 remove_noise,
                 value_kind,
                 ortho,
-            } => Some(SensorSceneConfig {
-                path,
-                format: SceneFormat::Sentinel1(Sentinel1Bands {
-                    polarisations: polarisations.iter().map(|&p| p.into()).collect(),
-                    backscatter: (*calibration).into(),
-                    remove_noise: *remove_noise,
+            } => SensorSceneConfig {
+                product: SceneProduct::Sentinel1(Sentinel1Scene {
+                    location: match (path.clone(), url.clone(), item.clone()) {
+                        (Some(path), None, None) if sas_token_url.is_none() => {
+                            ProductLocation::Directory(path)
+                        }
+                        (Some(_), None, None) => {
+                            return Err("sas_token_url is for a url or an item, not a path".into());
+                        }
+                        (None, Some(url), None) => ProductLocation::Url {
+                            url,
+                            sas_token_url: sas_token_url.clone(),
+                        },
+                        (None, None, Some(url)) => ProductLocation::StacItem {
+                            url,
+                            sas_token_url: sas_token_url.clone(),
+                        },
+                        _ => return Err(SENTINEL1_NEEDS_ONE_LOCATION.into()),
+                    },
+                    bands: Sentinel1Bands {
+                        polarisations: polarisations.iter().map(|&p| p.into()).collect(),
+                        backscatter: (*calibration).into(),
+                        remove_noise: *remove_noise,
+                    },
+                    orbit: orbit.clone(),
                 }),
                 value_kind: *value_kind,
                 nodata: None,
                 toa_reflectance: false,
                 ortho,
-            }),
-            _ => None,
-        }
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(scene))
     }
 
     /// the search a stac layer opens with, `None` for any other kind

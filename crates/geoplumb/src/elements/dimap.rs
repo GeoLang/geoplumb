@@ -7,7 +7,7 @@ use crate::elements::reflectance::dimap_reflectance_scales;
 use crate::elements::rpc::{
     RpcMetadata, coefficients_from_metadata, fifteen_significant_digits, in_file, sibling,
 };
-use crate::elements::scene_image::{LevelSize, SceneImage, SceneTile, TileReader};
+use crate::elements::scene_image::{ImageFile, LevelSize, SceneImage, SceneTile};
 use crate::elements::sensor_ortho::OpenedScene;
 use crate::elements::xml::{Element, parse_xml};
 use crate::error::Result;
@@ -17,7 +17,11 @@ const SENSOR_PROFILES: [&str; 4] = ["PHR_SENSOR", "S6_SENSOR", "S7_SENSOR", "PNE
 
 pub(crate) fn parsed_document(path: &Path) -> Result<Element> {
     let text = fs::read_to_string(path).map_err(|e| in_file(path, e.to_string()))?;
-    let mut document = parse_xml(&text).map_err(|message| in_file(path, message))?;
+    root_element(path, &text)
+}
+
+pub(crate) fn root_element(path: &Path, text: &str) -> Result<Element> {
+    let mut document = parse_xml(text).map_err(|message| in_file(path, message))?;
     match document.children.is_empty() {
         true => Err(in_file(path, "has no root element".to_string())),
         false => Ok(document.children.swap_remove(0)),
@@ -298,7 +302,7 @@ pub(crate) fn dimap_scene(dim: &Path, toa_reflectance: bool) -> Result<OpenedSce
     let tiles = entries
         .into_iter()
         .map(|entry| {
-            let reader = TileReader::open(&entry.path)?;
+            let file = ImageFile::open(&entry.path)?;
             let tile_size = match (tile_size, one_tile) {
                 (Some(tile_size), _) => tile_size,
                 (None, true) => size,
@@ -317,21 +321,20 @@ pub(crate) fn dimap_scene(dim: &Path, toa_reflectance: bool) -> Result<OpenedSce
                     ),
                 ));
             }
-            let tile_bands = reader.bands();
+            let tile_bands = file.bands();
             let first_band = match (two_files_per_tile, entry.part) {
                 (false, 0) if tile_bands == bands => 0,
                 (true, 0) if tile_bands == 3 && bands == 6 => 0,
                 (true, 1) if tile_bands == 3 && bands == 6 => 3,
                 _ => {
-                    return Err(in_file(
-                        &entry.path,
-                        format!("has {tile_bands} bands in part {} of a {spectral_processing} product of {bands}", entry.part + 1),
-                    ));
+                    return Err(file.error(format!(
+                        "has {tile_bands} bands in part {} of a {spectral_processing} product of {bands}",
+                        entry.part + 1
+                    )));
                 }
             };
             Ok(SceneTile {
-                path: entry.path,
-                reader,
+                file,
                 column,
                 row,
                 columns: tile_size.width.min(size.width - column),

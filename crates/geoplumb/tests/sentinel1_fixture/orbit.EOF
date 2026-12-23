@@ -1,0 +1,347 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<Earth_Explorer_File>
+
+  <Earth_Explorer_Header>
+    <Fixed_Header>
+      <File_Name>S1A_OPER_AUX_POEORB_OPOD_20251114T070406_V20251024T225942_20251026T005942</File_Name>
+      <File_Description>Precise Orbit Ephemerides (POE) Orbit File</File_Description>
+      <Notes></Notes>
+      <Mission>Sentinel-1A</Mission>
+      <File_Class>OPER</File_Class>
+      <File_Type>AUX_POEORB</File_Type>
+      <Validity_Period>
+        <Validity_Start>UTC=2025-10-24T22:59:42</Validity_Start>
+        <Validity_Stop>UTC=2025-10-26T00:59:42</Validity_Stop>
+      </Validity_Period>
+      <File_Version>0001</File_Version>
+      <Source>
+        <System>OPOD</System>
+        <Creator>OPOD</Creator>
+        <Creator_Version>3.14.0</Creator_Version>
+        <Creation_Date>UTC=2025-11-14T07:04:06</Creation_Date>
+      </Source>
+    </Fixed_Header>
+    <Variable_Header>
+      <Ref_Frame>EARTH_FIXED</Ref_Frame>
+      <Time_Reference>UTC</Time_Reference>
+    </Variable_Header>
+  </Earth_Explorer_Header>
+
+  <Data_Block type="xml">
+    <List_of_OSVs count="24">
+      <OSV>
+        <TAI>TAI=2025-10-25T17:22:39.000000</TAI>
+        <UTC>UTC=2025-10-25T17:22:02.000000</UTC>
+        <UT1>UT1=2025-10-25T17:22:02.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5514085.189328</X>
+        <Y unit="m">308579.334547</Y>
+        <Z unit="m">4414717.865351</Z>
+        <VX unit="m/s">-4512.298699</VX>
+        <VY unit="m/s">-2026.366952</VY>
+        <VZ unit="m/s">5761.388034</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:22:49.000000</TAI>
+        <UTC>UTC=2025-10-25T17:22:12.000000</UTC>
+        <UT1>UT1=2025-10-25T17:22:12.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5468639.207448</X>
+        <Y unit="m">288331.806493</Y>
+        <Z unit="m">4472081.383055</Z>
+        <VX unit="m/s">-4576.811713</VX>
+        <VY unit="m/s">-2023.085130</VY>
+        <VZ unit="m/s">5711.207714</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:22:59.000000</TAI>
+        <UTC>UTC=2025-10-25T17:22:22.000000</UTC>
+        <UT1>UT1=2025-10-25T17:22:22.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5422550.687093</X>
+        <Y unit="m">268118.700527</Y>
+        <Z unit="m">4528939.874066</Z>
+        <VX unit="m/s">-4640.805118</VX>
+        <VY unit="m/s">-2019.482723</VY>
+        <VZ unit="m/s">5660.383643</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:23:09.000000</TAI>
+        <UTC>UTC=2025-10-25T17:22:32.000000</UTC>
+        <UT1>UT1=2025-10-25T17:22:32.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5375824.862559</X>
+        <Y unit="m">247943.216652</Y>
+        <Z unit="m">4585286.929791</Z>
+        <VX unit="m/s">-4704.271270</VX>
+        <VY unit="m/s">-2015.560906</VY>
+        <VZ unit="m/s">5608.921616</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:23:19.000000</TAI>
+        <UTC>UTC=2025-10-25T17:22:42.000000</UTC>
+        <UT1>UT1=2025-10-25T17:22:42.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5328467.044317</X>
+        <Y unit="m">227808.542884</Y>
+        <Z unit="m">4641116.199927</Z>
+        <VX unit="m/s">-4767.202585</VX>
+        <VY unit="m/s">-2011.320904</VY>
+        <VZ unit="m/s">5556.827504</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:23:29.000000</TAI>
+        <UTC>UTC=2025-10-25T17:22:52.000000</UTC>
+        <UT1>UT1=2025-10-25T17:22:52.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5280482.618384</X>
+        <Y unit="m">207717.854777</Y>
+        <Z unit="m">4696421.393186</Z>
+        <VX unit="m/s">-4829.591546</VX>
+        <VY unit="m/s">-2006.763988</VY>
+        <VZ unit="m/s">5504.107244</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:23:39.000000</TAI>
+        <UTC>UTC=2025-10-25T17:23:02.000000</UTC>
+        <UT1>UT1=2025-10-25T17:23:02.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5231877.045657</X>
+        <Y unit="m">187674.314945</Y>
+        <Z unit="m">4751196.278029</Z>
+        <VX unit="m/s">-4891.430700</VX>
+        <VY unit="m/s">-2001.891476</VY>
+        <VZ unit="m/s">5450.766846</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:23:49.000000</TAI>
+        <UTC>UTC=2025-10-25T17:23:12.000000</UTC>
+        <UT1>UT1=2025-10-25T17:23:12.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5182655.861250</X>
+        <Y unit="m">167681.072570</Y>
+        <Z unit="m">4805434.683435</Z>
+        <VX unit="m/s">-4952.712659</VX>
+        <VY unit="m/s">-1996.704733</VY>
+        <VZ unit="m/s">5396.812391</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:23:59.000000</TAI>
+        <UTC>UTC=2025-10-25T17:23:22.000000</UTC>
+        <UT1>UT1=2025-10-25T17:23:22.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5132824.673815</X>
+        <Y unit="m">147741.262944</Y>
+        <Z unit="m">4859130.499557</Z>
+        <VX unit="m/s">-5013.430104</VX>
+        <VY unit="m/s">-1991.205171</VY>
+        <VZ unit="m/s">5342.250026</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:24:09.000000</TAI>
+        <UTC>UTC=2025-10-25T17:23:32.000000</UTC>
+        <UT1>UT1=2025-10-25T17:23:32.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5082389.164805</X>
+        <Y unit="m">127858.006995</Y>
+        <Z unit="m">4912277.678373</Z>
+        <VX unit="m/s">-5073.575785</VX>
+        <VY unit="m/s">-1985.394248</VY>
+        <VZ unit="m/s">5287.085969</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:24:19.000000</TAI>
+        <UTC>UTC=2025-10-25T17:23:42.000000</UTC>
+        <UT1>UT1=2025-10-25T17:23:42.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">5031355.087790</X>
+        <Y unit="m">108034.410823</Y>
+        <Z unit="m">4964870.234356</Z>
+        <VX unit="m/s">-5133.142522</VX>
+        <VY unit="m/s">-1979.273470</VY>
+        <VZ unit="m/s">5231.326504</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:24:29.000000</TAI>
+        <UTC>UTC=2025-10-25T17:23:52.000000</UTC>
+        <UT1>UT1=2025-10-25T17:23:52.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4979728.267778</X>
+        <Y unit="m">88273.565245</Y>
+        <Z unit="m">5016902.245127</Z>
+        <VX unit="m/s">-5192.123203</VX>
+        <VY unit="m/s">-1972.844389</VY>
+        <VZ unit="m/s">5174.977979</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:24:39.000000</TAI>
+        <UTC>UTC=2025-10-25T17:24:02.000000</UTC>
+        <UT1>UT1=2025-10-25T17:24:02.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4927514.600558</X>
+        <Y unit="m">68578.545355</Y>
+        <Z unit="m">5068367.852085</Z>
+        <VX unit="m/s">-5250.510791</VX>
+        <VY unit="m/s">-1966.108600</VY>
+        <VZ unit="m/s">5118.046809</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:24:49.000000</TAI>
+        <UTC>UTC=2025-10-25T17:24:12.000000</UTC>
+        <UT1>UT1=2025-10-25T17:24:12.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4874720.051953</X>
+        <Y unit="m">48952.410059</Y>
+        <Z unit="m">5119261.261066</Z>
+        <VX unit="m/s">-5308.298320</VX>
+        <VY unit="m/s">-1959.067747</VY>
+        <VZ unit="m/s">5060.539471</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:24:59.000000</TAI>
+        <UTC>UTC=2025-10-25T17:24:22.000000</UTC>
+        <UT1>UT1=2025-10-25T17:24:22.093631</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4821350.657098</X>
+        <Y unit="m">29398.201614</Y>
+        <Z unit="m">5169576.743024</Z>
+        <VX unit="m/s">-5365.478895</VX>
+        <VY unit="m/s">-1951.723515</VY>
+        <VZ unit="m/s">5002.462504</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:25:09.000000</TAI>
+        <UTC>UTC=2025-10-25T17:24:32.000000</UTC>
+        <UT1>UT1=2025-10-25T17:24:32.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4767412.519708</X>
+        <Y unit="m">9918.945191</Y>
+        <Z unit="m">5219308.634645</Z>
+        <VX unit="m/s">-5422.045697</VX>
+        <VY unit="m/s">-1944.077634</VY>
+        <VZ unit="m/s">4943.822510</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:25:19.000000</TAI>
+        <UTC>UTC=2025-10-25T17:24:42.000000</UTC>
+        <UT1>UT1=2025-10-25T17:24:42.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4712911.811334</X>
+        <Y unit="m">-9482.351559</Y>
+        <Z unit="m">5268451.338935</Z>
+        <VX unit="m/s">-5477.991977</VX>
+        <VY unit="m/s">-1936.131878</VY>
+        <VZ unit="m/s">4884.626151</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:25:29.000000</TAI>
+        <UTC>UTC=2025-10-25T17:24:52.000000</UTC>
+        <UT1>UT1=2025-10-25T17:24:52.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4657854.770598</X>
+        <Y unit="m">-28802.698927</Y>
+        <Z unit="m">5316999.325798</Z>
+        <VX unit="m/s">-5533.311062</VX>
+        <VY unit="m/s">-1927.888062</VY>
+        <VZ unit="m/s">4824.880148</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:25:39.000000</TAI>
+        <UTC>UTC=2025-10-25T17:25:02.000000</UTC>
+        <UT1>UT1=2025-10-25T17:25:02.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4602247.702470</X>
+        <Y unit="m">-48039.125576</Y>
+        <Z unit="m">5364947.132658</Z>
+        <VX unit="m/s">-5587.996354</VX>
+        <VY unit="m/s">-1919.348044</VY>
+        <VZ unit="m/s">4764.591285</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:25:49.000000</TAI>
+        <UTC>UTC=2025-10-25T17:25:12.000000</UTC>
+        <UT1>UT1=2025-10-25T17:25:12.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4546096.977570</X>
+        <Y unit="m">-67188.678943</Y>
+        <Z unit="m">5412289.365043</Z>
+        <VX unit="m/s">-5642.041329</VX>
+        <VY unit="m/s">-1910.513724</VY>
+        <VZ unit="m/s">4703.766401</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:25:59.000000</TAI>
+        <UTC>UTC=2025-10-25T17:25:22.000000</UTC>
+        <UT1>UT1=2025-10-25T17:25:22.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4489409.031391</X>
+        <Y unit="m">-86248.425664</Y>
+        <Z unit="m">5459020.697181</Z>
+        <VX unit="m/s">-5695.439540</VX>
+        <VY unit="m/s">-1901.387044</VY>
+        <VZ unit="m/s">4642.412398</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:26:09.000000</TAI>
+        <UTC>UTC=2025-10-25T17:25:32.000000</UTC>
+        <UT1>UT1=2025-10-25T17:25:32.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4432190.363525</X>
+        <Y unit="m">-105215.451999</Y>
+        <Z unit="m">5505135.872598</Z>
+        <VX unit="m/s">-5748.184616</VX>
+        <VY unit="m/s">-1891.969986</VY>
+        <VZ unit="m/s">4580.536231</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:26:19.000000</TAI>
+        <UTC>UTC=2025-10-25T17:25:42.000000</UTC>
+        <UT1>UT1=2025-10-25T17:25:42.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4374447.536874</X>
+        <Y unit="m">-124086.864256</Y>
+        <Z unit="m">5550629.704720</Z>
+        <VX unit="m/s">-5800.270262</VX>
+        <VY unit="m/s">-1882.264574</VY>
+        <VZ unit="m/s">4518.144915</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+      <OSV>
+        <TAI>TAI=2025-10-25T17:26:29.000000</TAI>
+        <UTC>UTC=2025-10-25T17:25:52.000000</UTC>
+        <UT1>UT1=2025-10-25T17:25:52.093632</UT1>
+        <Absolute_Orbit>+61585</Absolute_Orbit>
+        <X unit="m">4316187.176885</X>
+        <Y unit="m">-142859.789189</Y>
+        <Z unit="m">5595497.077410</Z>
+        <VX unit="m/s">-5851.690262</VX>
+        <VY unit="m/s">-1872.272871</VY>
+        <VZ unit="m/s">4455.245521</VZ>
+        <Quality>NOMINAL</Quality>
+      </OSV>
+    </List_of_OSVs>
+  </Data_Block>
+
+</Earth_Explorer_File>

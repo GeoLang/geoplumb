@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -13,16 +14,16 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{Source, Transform};
-use crate::elements::cog::{image_file_version, open_local_tiff};
+use crate::elements::cog::open_local_tiff;
 use crate::elements::dimap::dimap_scene;
 use crate::elements::reflectance::digital_globe_reflectance_scales;
 use crate::elements::reproject::{ImagePixelTransform, converted, suggested_warp_output};
 use crate::elements::rpc::{in_file, rpc_coefficients};
-use crate::elements::scene_image::{LevelSize, SceneImage};
+use crate::elements::scene_image::{ImageFile, LevelSize, SceneImage};
 use crate::elements::sensor_heights::{
     Dem, DemGrid, DemOptions, DemWindow, SensorHeights, SourceDemCells,
 };
-use crate::elements::sentinel1::{Sentinel1Bands, sentinel1_scene};
+use crate::elements::sentinel1::{Sentinel1Scene, sentinel1_scene};
 use crate::elements::til::til_scene;
 use crate::error::{Error, Result};
 use crate::resample::{Kernel, Resampling, ScaleWindow, kernel_scale, resampled_bands};
@@ -120,25 +121,36 @@ impl ImagePixelTransform for SensorImagePixels<'_> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SceneFormat {
-    GeoTiff,
-    Dimap,
-    Til,
-    Sentinel1(Sentinel1Bands),
+pub enum SceneProduct {
+    GeoTiff(PathBuf),
+    Dimap(PathBuf),
+    Til(PathBuf),
+    Sentinel1(Sentinel1Scene),
 }
 
-pub struct SensorSceneFile {
-    pub path: PathBuf,
-    pub format: SceneFormat,
+impl fmt::Display for SceneProduct {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SceneProduct::GeoTiff(path) | SceneProduct::Dimap(path) | SceneProduct::Til(path) => {
+                write!(formatter, "{}", path.display())
+            }
+            SceneProduct::Sentinel1(scene) => write!(formatter, "{}", scene.location),
+        }
+    }
+}
+
+pub struct SensorSceneOptions {
+    pub product: SceneProduct,
     pub value_kinds: BandKinds,
     pub nodata: Option<f64>,
     pub continuous_kernel: Kernel,
     pub toa_reflectance: bool,
     pub crs: Crs,
+    pub resolution: Option<f64>,
 }
 
 struct SensorScene {
-    path: PathBuf,
+    location: String,
     image: SceneImage,
     nodata: Option<f64>,
     bands_share_nodata: bool,
@@ -169,34 +181,34 @@ pub(crate) struct OpenedScene {
     pub(crate) dem_near_output_resolution: bool,
 }
 
-fn open_scene(file: &SensorSceneFile) -> Result<OpenedScene> {
-    match &file.format {
-        SceneFormat::GeoTiff => {
-            let (reader, _) = open_local_tiff(&file.path)?;
-            let coefficients = rpc_coefficients(&file.path, &reader)?.ok_or_else(|| {
+fn open_scene(options: &SensorSceneOptions) -> Result<OpenedScene> {
+    match &options.product {
+        SceneProduct::GeoTiff(path) => {
+            let (reader, _) = open_local_tiff(path)?;
+            let coefficients = rpc_coefficients(path, &reader)?.ok_or_else(|| {
                 in_file(
-                    &file.path,
+                    path,
                     "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
                 )
             })?;
             Ok(OpenedScene {
-                radiometry: match file.toa_reflectance {
+                radiometry: match options.toa_reflectance {
                     true => Some(Box::new(digital_globe_reflectance_scales(
-                        &file.path,
+                        path,
                         reader.levels()[0].samples,
                     )?)),
                     false => None,
                 },
-                image: SceneImage::single(file.path.clone(), reader)?,
+                image: SceneImage::single(ImageFile::of_local_tiff(path, reader))?,
                 geometry: Box::new(coefficients),
                 center_height: None,
                 band_nodata: None,
                 dem_near_output_resolution: false,
             })
         }
-        SceneFormat::Dimap => dimap_scene(&file.path, file.toa_reflectance),
-        SceneFormat::Til => til_scene(&file.path, file.toa_reflectance),
-        SceneFormat::Sentinel1(bands) => sentinel1_scene(&file.path, bands),
+        SceneProduct::Dimap(path) => dimap_scene(path, options.toa_reflectance),
+        SceneProduct::Til(path) => til_scene(path, options.toa_reflectance),
+        SceneProduct::Sentinel1(scene) => sentinel1_scene(scene),
     }
 }
 
@@ -269,9 +281,21 @@ fn narrowed_with_partial_nodata(
         .collect()
 }
 
+fn target_aligned(extent: &Bbox, resolution: f64) -> Bbox {
+    // gdalwarp -tr with -tap puts pixel edges at multiples of the resolution
+    let below = |coordinate: f64| (coordinate / resolution).floor() * resolution;
+    let above = |coordinate: f64| (coordinate / resolution).ceil() * resolution;
+    Bbox::new(
+        below(extent.min_x),
+        below(extent.min_y),
+        above(extent.max_x),
+        above(extent.max_y),
+    )
+}
+
 impl SensorScene {
     fn new(
-        file: SensorSceneFile,
+        options: SensorSceneOptions,
         opened: OpenedScene,
         heights: &SensorHeights,
     ) -> Result<SensorScene> {
@@ -282,28 +306,25 @@ impl SensorScene {
             band_nodata,
             ..
         } = opened;
-        let nodata = band_nodata.or(file.nodata);
+        let location = options.product.to_string();
+        let nodata = band_nodata.or(options.nodata);
         let bands = image.bands();
-        if !file.value_kinds.fits(usize::from(bands)) {
+        if !options.value_kinds.fits(usize::from(bands)) {
             return Err(Error::Source(format!(
-                "{:?} does not fit the {bands} bands of {}",
-                file.value_kinds,
-                file.path.display()
+                "{:?} does not fit the {bands} bands of {location}",
+                options.value_kinds
             )));
         }
-        if (0..usize::from(bands)).any(|band| file.value_kinds.band(band) == ValueKind::Peak) {
-            return Err(in_file(
-                &file.path,
-                "is resampled by a kernel or by nearest pixel, and a peak band takes neither"
-                    .to_string(),
-            ));
+        if (0..usize::from(bands)).any(|band| options.value_kinds.band(band) == ValueKind::Peak) {
+            return Err(Error::Source(format!(
+                "{location}: is resampled by a kernel or by nearest pixel, and a peak band takes neither"
+            )));
         }
         let dtype = image.dtype(nodata)?;
         if image.masked() && !dtype.marks_absent_cells() {
-            return Err(in_file(
-                &file.path,
-                "has a mask and no nodata value, and an rpc layer reads no mask".to_string(),
-            ));
+            return Err(Error::Source(format!(
+                "{location}: has a mask and no nodata value, and an rpc layer reads no mask"
+            )));
         }
         let dtype = match &radiometry {
             Some(_) => Dtype::F32,
@@ -319,8 +340,8 @@ impl SensorScene {
             projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
                 .map_err(|e| Error::Projection(e.to_string()))
         };
-        let wgs84_to_output = transform(&Crs::wgs84(), &file.crs)?;
-        let output_to_wgs84 = transform(&file.crs, &Crs::wgs84())?;
+        let wgs84_to_output = transform(&Crs::wgs84(), &options.crs)?;
+        let output_to_wgs84 = transform(&options.crs, &Crs::wgs84())?;
         let image_pixels = SensorImagePixels {
             model: level_models[0].as_ref(),
             heights,
@@ -329,29 +350,41 @@ impl SensorScene {
         };
         let suggested =
             suggested_warp_output(&image_pixels, base.width as f64, base.height as f64)?;
+        let (origin, base_resolution, extent) = match options.resolution {
+            Some(resolution) => (
+                (0.0, 0.0),
+                resolution,
+                target_aligned(&suggested.extent, resolution),
+            ),
+            None => (
+                (suggested.extent.min_x, suggested.extent.max_y),
+                suggested.resolution,
+                suggested.extent,
+            ),
+        };
         let grid = GridSpec {
-            origin_x: suggested.extent.min_x,
-            origin_y: suggested.extent.max_y,
-            base_resolution: suggested.resolution,
+            origin_x: origin.0,
+            origin_y: origin.1,
+            base_resolution,
             chunk_px: 256,
             chunk_px_halving_levels: 0,
         };
         Ok(SensorScene {
-            path: file.path,
+            location,
             image,
             nodata,
             bands_share_nodata: band_nodata.is_none(),
-            continuous_kernel: file.continuous_kernel,
+            continuous_kernel: options.continuous_kernel,
             radiometry,
             dtype,
             bands,
-            value_kinds: file.value_kinds,
-            crs: file.crs,
+            value_kinds: options.value_kinds,
+            crs: options.crs,
             geometry,
             level_models,
             output_to_wgs84,
             grid,
-            extent: suggested.extent,
+            extent,
         })
     }
 
@@ -422,10 +455,10 @@ impl SensorScene {
 
     fn identity(&self) -> String {
         let tiles = self.image.tiles().iter();
-        let tile_versions: Vec<String> = tiles.map(|tile| image_file_version(&tile.path)).collect();
+        let tile_versions: Vec<&str> = tiles.map(|tile| tile.version()).collect();
         format!(
-            "path={:?} tiles={tile_versions:?} geometry={} nodata={:?} continuous_kernel={:?} radiometry={:?} value_kinds={:?} crs={:?}",
-            self.path,
+            "location={:?} tiles={tile_versions:?} geometry={} nodata={:?} continuous_kernel={:?} radiometry={:?} value_kinds={:?} crs={:?} grid={:?}",
+            self.location,
             self.geometry.identity(),
             self.nodata,
             self.continuous_kernel,
@@ -433,7 +466,8 @@ impl SensorScene {
                 .as_ref()
                 .map(|radiometry| radiometry.identity()),
             self.value_kinds,
-            self.crs
+            self.crs,
+            self.grid
         )
     }
 
@@ -679,12 +713,12 @@ pub struct SensorSource {
 }
 
 impl SensorSource {
-    pub fn open(file: SensorSceneFile, height: Option<f64>) -> Result<SensorSource> {
-        let opened = open_scene(&file)?;
+    pub fn open(options: SensorSceneOptions, height: Option<f64>) -> Result<SensorSource> {
+        let opened = open_scene(&options)?;
         // gdal's RPC transformer takes the product's HEIGHT_DEFAULT when given no height and no DEM, else 0
         let height = height.or(opened.center_height).unwrap_or(0.0);
         let heights = SensorHeights::Constant(height);
-        let scene = SensorScene::new(file, opened, &heights)?;
+        let scene = SensorScene::new(options, opened, &heights)?;
         Ok(SensorSource {
             whole_scene_warps: Arc::new(scene.whole_scene_warps(&heights)?),
             scene: Arc::new(scene),
@@ -762,16 +796,16 @@ const DEM_PLAN_MARGIN_CELLS: f64 = 3.0;
 
 impl SensorOrtho {
     pub fn open(
-        file: SensorSceneFile,
+        options: SensorSceneOptions,
         dem_source: &dyn Source,
         dem_crs: &iso19111::Crs,
-        options: DemOptions,
+        dem_options: DemOptions,
     ) -> Result<SensorOrtho> {
-        let opened = open_scene(&file)?;
+        let opened = open_scene(&options)?;
         let dem = Dem::new(
             DemGrid::of_source(dem_source)?,
             dem_crs,
-            options,
+            dem_options,
             opened.geometry.scene_point(),
         )?;
         let cells = SourceDemCells::new(dem_source)?;
@@ -780,7 +814,7 @@ impl SensorOrtho {
             cells: &cells,
         };
         let dem_near_output_resolution = opened.dem_near_output_resolution;
-        let scene = SensorScene::new(file, opened, &heights)?;
+        let scene = SensorScene::new(options, opened, &heights)?;
         let coarser_dems = match dem_near_output_resolution {
             true => Some(CoarserDems {
                 cells_per_unit: scene.dem_cells_per_unit(&dem)?,
