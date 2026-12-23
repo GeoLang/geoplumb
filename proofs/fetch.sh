@@ -27,6 +27,26 @@ fetch_ranges() {
   echo "$sha256  $file" | sha256sum -c --quiet || { echo "$file is not the file the parity results were measured on"; exit 1; }
 }
 
+# fetch_sentinel2 <bucket directory> <product directory> <metadata file> <sha256 of its files' sorted sha256sum lines>
+#   <file in the granule>...
+fetch_sentinel2() {
+  local url=https://storage.googleapis.com/gcp-public-data-sentinel-2/$1/$(basename "$2") directory=$2 metadata=$3 sha256=$4
+  local images granule file
+  shift 4
+  if [ ! -d "$directory" ]; then
+    rm -rf "$directory.part"
+    curl -sSf --create-dirs -o "$directory.part/$metadata" "$url/$metadata"
+    images=$(grep -o '<IMAGE_FILE>[^<]*' "$directory.part/$metadata" | sed 's/<IMAGE_FILE>//' | grep -v _TCI)
+    granule=$(head -n 1 <<<"$images" | cut -d/ -f1,2)
+    for file in "$granule/MTD_TL.xml" "${@/#/$granule/}" ${images//$'\n'/.jp2 }.jp2; do
+      curl -sSf --retry 3 --create-dirs -o "$directory.part/$file" "$url/$file"
+    done
+    mv "$directory.part" "$directory"
+  fi
+  [ "$(cd "$directory" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum)" = "$sha256  -" ] \
+    || { echo "$directory is not the product the parity results were measured on"; exit 1; }
+}
+
 mkdir -p "$GEOPLUMB_PROOF_DATA"
 # copernicus glo-30 public, aws open data bucket copernicus-dem-30m
 fetch https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N46_00_E007_00_DEM/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif \
@@ -220,4 +240,9 @@ python3 -I "$(dirname "$0")/sentinel1_scene.py" S1A_IW_GRDH_1SDV_20251025T172340
 echo "62325ee40fe3212d7eb0112e6236bc742e9ba4fc26d932784243c00322519a2e  $sentinel1_grd/measurement/iw-vv.tiff
 ac43872ed06eac11204f6b086770790523748f26936a72b3ac1901074222d16f  $sentinel1_grd/measurement/iw-vh.tiff" | sha256sum -c --quiet \
   || { echo "$sentinel1_grd is not the product the parity results were measured on"; exit 1; }
+# sentinel-2 products from google's public bucket gcp-public-data-sentinel-2, 300 MB
+fetch_sentinel2 tiles/32/T/MT "$sentinel2_l1c" MTD_MSIL1C.xml 7ab97fc2142bc5caeeeda8bd5707da63e8a62661eacd8d7739f915984ff5b0db
+fetch_sentinel2 tiles/32/T/MT "$sentinel2_l1c_before_offsets" MTD_MSIL1C.xml 8fb12042db3616efa45d1fab5cb5421ac1af2cbab02ce6e45f37a0149bf158d2
+# gdal gives its 20 and 60 m datasets no overviews without the cloud and snow masks
+fetch_sentinel2 L2/tiles/32/T/MT "$sentinel2_l2a" MTD_MSIL2A.xml beda0d5a5ddeaf44b022367c42b0539d69508c4d09261298d66b8863a7815e38 QI_DATA/MSK_{CLDPRB,SNWPRB}_{20,60}m.jp2
 echo "inputs in $GEOPLUMB_PROOF_DATA"

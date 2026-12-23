@@ -35,7 +35,7 @@ use crate::elements::remote::{RemoteRange, SasToken, SasTokenService};
 use crate::elements::reproject::{inverse_window, local_scale, warp_to_grid};
 use crate::engine::align_outward;
 use crate::error::{Error, Result};
-use crate::resample::resample_to_grid;
+use crate::resample::resampled_from_grid;
 use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 use futures::future::BoxFuture;
 use projicio_core::Coord3d;
@@ -1236,26 +1236,12 @@ fn read_resampled(
     value_kinds: &BandKinds,
 ) -> Result<RasterChunk> {
     let meta = reader.meta()?;
-    let (origin_x, origin_y) = (meta.origin_x, meta.origin_y);
+    let origin = (meta.origin_x, meta.origin_y);
     let level_resolution = reader.levels()[reader.select_level(req.resolution)].pixel_width;
-    let resolution = (req.resolution / level_resolution).round().max(1.0) * level_resolution;
-    let region = align_outward(
-        &req.bbox.expand(2.0 * resolution),
-        origin_x,
-        origin_y,
-        resolution,
-    );
-    let chunk = read_chunk(
-        reader,
-        &req.with_window(region, resolution),
-        CogGrid::in_crs_units(origin_x, origin_y),
-        crs,
-        value_kinds,
-        CogRead::Typed(None),
-    )?;
-    let cols = (req.bbox.width() / req.resolution).round() as usize;
-    let rows = (req.bbox.height() / req.resolution).round() as usize;
-    resample_to_grid(&chunk, &req.bbox, cols, rows, value_kinds)
+    resampled_from_grid(req, origin, level_resolution, value_kinds, |source| {
+        let grid = CogGrid::in_crs_units(origin.0, origin.1);
+        read_chunk(reader, source, grid, crs, value_kinds, CogRead::Typed(None))
+    })
 }
 
 /// one asset of an item whose crs is not the anchor's: read the region

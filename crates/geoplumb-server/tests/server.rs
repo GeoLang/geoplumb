@@ -4524,6 +4524,42 @@ source = { kind = "cog", path = "/data/dem.tif" }
     assert!(message.contains("layer's own ops"), "{message}");
 }
 
+#[test]
+fn info_on_a_sentinel2_product_lists_its_bands_and_scaling() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/sentinel2_fixture");
+    let dir = tempfile::tempdir().unwrap();
+    let product = dir.path().join("S2B_MSIL2A.SAFE");
+    let granule = product.join("GRANULE/L2A_T32TMT_A050713_20261121T102751");
+    std::fs::create_dir_all(&granule).unwrap();
+    for (name, directory) in [("MTD_MSIL2A.xml", &product), ("MTD_TL.xml", &granule)] {
+        std::fs::copy(fixture.join("L2A").join(name), directory.join(name)).unwrap();
+    }
+    let info = geoplumb_server::info::file_info(&product, None).unwrap();
+    for line in [
+        "level: L2A",
+        "satellite: Sentinel-2B",
+        "processing baseline: 05.13",
+        "crs: EPSG:32632",
+        "saturated count: 32767",
+        "- B04: 264 x 264, geotransform: 399960, 10, 0, 5300040, 0, -10, offset -1000, quantification value 10000, image file missing",
+        "- WVP: 264 x 264, geotransform: 399960, 10, 0, 5300040, 0, -10, offset 0, quantification value 1000, image file missing",
+        "- SCL: 132 x 132, geotransform: 399960, 20, 0, 5300040, 0, -20, class codes, image file missing",
+    ] {
+        assert!(info.lines().any(|found| found == line), "{line} in {info}");
+    }
+    assert!(!info.contains("B10"), "{info}");
+
+    let layer = |bands: &str| {
+        let path = product.display().to_string().replace('\\', "/");
+        format!(
+            "[[layer]]\nname = \"scene\"\ngray = {{ min = 0, max = 1 }}\nsource = {{ kind = \"sentinel2\", path = \"{path}\", bands = {bands} }}\n"
+        )
+    };
+    assert!(Config::parse(&layer(r#"["B04", "B8A", "SCL"]"#)).is_ok());
+    let error = Config::parse(&layer(r#"["B13"]"#)).unwrap_err();
+    assert!(error.contains("B13") && error.contains("B8A"), "{error}");
+}
+
 // the sentinel1 fixture's annotation over an image of its first 64 by 48 pixels, each of amplitude 1000
 fn write_sentinel1_product(directory: &Path) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../geoplumb/tests/sentinel1_fixture");

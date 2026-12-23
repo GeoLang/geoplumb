@@ -99,13 +99,13 @@ fn software_version<'a>(element: &'a Element, software: &str) -> Option<&'a str>
         .find_map(|child| software_version(child, software))
 }
 
-fn parsed<T: FromStr>(element: &Element, file: &Path, name: &str) -> Result<T> {
+pub(crate) fn parsed<T: FromStr>(element: &Element, file: &Path, name: &str) -> Result<T> {
     let text = text_at(element, file, name)?;
     text.parse()
         .map_err(|_| in_file(file, format!("has {name} {text:?}, which is no number")))
 }
 
-fn finite(element: &Element, file: &Path, name: &str) -> Result<f64> {
+pub(crate) fn finite(element: &Element, file: &Path, name: &str) -> Result<f64> {
     let value: f64 = parsed(element, file, name)?;
     match value.is_finite() {
         true => Ok(value),

@@ -824,7 +824,16 @@ and the result is a row in `docs/gdal-parity.md`. 12.1 to 12.4 come first.
       SpatiaLite blobs, compressed ones included, WKB, WKT and FGF, and JSON
       list columns. `proofs/esrijson.sh` passes 19 reads, 18 infos and the
       paging, `proofs/sqlite.sh` 24 reads and 28 infos.
-- [ ] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
+- [x] 12.10 SENTINEL2: L1C and L2A SAFE products, after 10.15.
+      Built: the `sentinel2` source over a `.SAFE` directory, bands of 10, 20
+      and 60 m with AOT, WVP and SCL in one layer on the finest band's grid,
+      as reflectance with the product's offsets and quantification value, and
+      `geoplumb info`. Proof: `proofs/sentinel2.sh`, two L1C products and one
+      L2A product against GDAL's SENTINEL2 driver. Left: products over HTTP,
+      since the `jp2` reader maps local files, products from before December
+      2016 with several granules, L1B, TCI, the cloud and snow probability
+      and quality masks, and zoomed out pixels along the swath edge, where
+      the images' lower resolutions average count 0 with the values.
 - [ ] 12.11 HDF4, for older MODIS and other NASA products.
 - [x] 12.12 MBTiles raster read and a WCS source.
       Built: the `mbtiles_raster` source and `geoplumb info` on PNG, JPEG

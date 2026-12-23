@@ -591,6 +591,22 @@ impl LevelSampling {
             .collect()
     }
 
+    pub(crate) fn in_strips(
+        &self,
+        most_rows_read: usize,
+        read_strip: impl Fn(&LevelSampling) -> Result<RasterBands>,
+    ) -> Result<RasterBands> {
+        let mut strips = self
+            .row_strips(most_rows_read)
+            .iter()
+            .map(read_strip)
+            .collect::<Result<Vec<_>>>()?;
+        match strips.len() {
+            1 => Ok(strips.remove(0)),
+            _ => stacked(&strips),
+        }
+    }
+
     pub(crate) fn output_band(
         &self,
         window_band: &TypedBand,
@@ -667,15 +683,9 @@ pub(crate) fn read_chunk<R: RangeRead>(
     let cells_per_row = sampling.columns.read_len.max(1) * cog_level.samples;
     // strips shorter than the file's blocks decode the same blocks again
     let most_rows_read = (MOST_CELLS_PER_READ / cells_per_row).max(cog_level.tile_height);
-    let mut strips = sampling
-        .row_strips(most_rows_read)
-        .iter()
-        .map(|strip| read_strip(reader, level, strip, value_kinds, read))
-        .collect::<Result<Vec<_>>>()?;
-    let bands = match strips.len() {
-        1 => strips.remove(0),
-        _ => stacked(&strips)?,
-    };
+    let bands = sampling.in_strips(most_rows_read, |strip| {
+        read_strip(reader, level, strip, value_kinds, read)
+    })?;
     Ok(RasterChunk {
         bands,
         bbox: req.bbox,

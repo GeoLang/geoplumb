@@ -12,11 +12,11 @@ use geoplumb::elements::vector::{OgrFieldType, geometries_extent};
 use geoplumb::elements::{
     DomainKind, ESRIJSON_URL_LAYER, FeatureQuery, FieldDomain, FileGdbTable, FlatgeobufSrc,
     GPX_LAYERS, Geodatabase, GpkgSrc, MbtilesImages, OgrLayer, OsmLayer, PostgisLayer, PostgisSrc,
-    RangeBound, RasterFile, RasterFileFormat, Relationship, SqliteDatabase, StoredRaster,
-    VectorTileFormat, VrtDataset, feature_tables, geojson_crs, geometry_tables, is_esrijson,
-    is_likely_esrijson_url, is_sqlite, mbtiles_format, read_csv, read_dxf, read_esrijson,
-    read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_mapinfo, read_osm, read_shapefile,
-    vector_tile_layers,
+    RangeBound, RasterFile, RasterFileFormat, Relationship, Sentinel2Product, SqliteDatabase,
+    StoredRaster, VectorTileFormat, VrtDataset, feature_tables, geojson_crs, geometry_tables,
+    is_esrijson, is_likely_esrijson_url, is_sentinel2_product, is_sqlite, mbtiles_format, read_csv,
+    read_dxf, read_esrijson, read_esrijson_url, read_gml, read_gpx_layer, read_kml, read_mapinfo,
+    read_osm, read_shapefile, vector_tile_layers,
 };
 use geoplumb::{Bbox, Crs, Source};
 use topoi_core::geojson::{FeatureCollection, read_geojson};
@@ -442,6 +442,50 @@ fn jp2_info(path: &Path) -> Result<String, String> {
     Ok(lines.join("\n") + "\n")
 }
 
+fn sentinel2_info(directory: &Path) -> Result<String, String> {
+    let product = Sentinel2Product::open(directory).map_err(|e| e.to_string())?;
+    let mut lines = vec![
+        format!("level: {}", product.level),
+        format!("satellite: {}", product.satellite),
+        format!("sensing start: {}", product.sensing_start),
+        format!("processing baseline: {}", product.baseline),
+        format!("crs: {}", product.crs),
+        format!("nodata count: {}", product.nodata),
+        format!("saturated count: {}", product.saturated),
+        "bands:".to_string(),
+    ];
+    lines.extend(product.images.iter().map(|image| {
+        let pixel_size = f64::from(image.band.resolution());
+        let geotransform = [
+            image.origin_x,
+            pixel_size,
+            0.0,
+            image.origin_y,
+            0.0,
+            -pixel_size,
+        ];
+        let values = match image.scaling {
+            Some(scaling) => format!(
+                "offset {}, quantification value {}",
+                scaling.offset, scaling.quantification
+            ),
+            None => "class codes".to_string(),
+        };
+        let missing = match image.path.exists() {
+            true => "",
+            false => ", image file missing",
+        };
+        format!(
+            "- {}: {} x {}, {}, {values}{missing}",
+            image.band.name(),
+            image.columns,
+            image.rows,
+            geotransform_line(&geotransform)
+        )
+    }));
+    Ok(lines.join("\n") + "\n")
+}
+
 fn sqlite_info(path: &Path) -> Result<String, String> {
     let mut head = [0; 100];
     std::fs::File::open(path)
@@ -653,6 +697,7 @@ pub fn file_info(path: &Path, csv_coordinates: Option<(&str, &str)>) -> Result<S
         (Some("vrt"), None) => vrt_info(path),
         (Some("jp2" | "j2k"), None) => jp2_info(path),
         (Some("tif" | "tiff"), None) => cog_info(path),
+        (Some("safe"), None) if is_sentinel2_product(path) => sentinel2_info(path),
         (Some("safe"), None) => sentinel1_info(path),
         (Some("til"), None) => scene_info(SceneProduct::Til(path.to_path_buf())),
         (Some("xml"), None) => scene_info(SceneProduct::Dimap(path.to_path_buf())),

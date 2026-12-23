@@ -38,8 +38,8 @@ a random forest.
       to top-of-atmosphere reflectance from the gains, biases, solar
       irradiance, sun elevation and acquisition date in the metadata, for
       Pleiades, SPOT 6/7 and WorldView 2. Sentinel-2 L1C is already
-      reflectance, and `bandmath` applies its quantification value and
-      band offset.
+      reflectance, and the `sentinel2` source applies its quantification
+      value and band offset.
       Levels `toatoim` and `toc` need an atmosphere model and stay out.
 - [x] Pansharpening, as `Pansharpening` and `BundleToPerfectSensor`: the
       multispectral bands resampled onto the panchromatic grid, then the

@@ -15,7 +15,8 @@ use geoplumb::elements::sentinel1::{
 };
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
-    ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SasTokenService, SearchEllipse, StacSearch,
+    ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SasTokenService, SearchEllipse,
+    Sentinel2Band, StacSearch,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use projicio_core::registry::CrsCode;
@@ -200,6 +201,11 @@ pub enum SourceConfig {
         #[serde(default)]
         value_kind: ValueKindConfig,
         ortho: OrthoConfig,
+    },
+    // bands of a sentinel-2 L1C or L2A .SAFE directory in the order named, as reflectance
+    Sentinel2 {
+        path: PathBuf,
+        bands: Vec<Sentinel2Band>,
     },
     /// a feature collection read whole at startup, lon/lat per rfc 7946
     Geojson {
@@ -1992,6 +1998,7 @@ impl SourceConfig {
             | SourceConfig::Dimap { .. }
             | SourceConfig::Til { .. }
             | SourceConfig::Sentinel1 { .. }
+            | SourceConfig::Sentinel2 { .. }
             | SourceConfig::Geojson { .. }
             | SourceConfig::Gpkg { .. }
             | SourceConfig::Geoparquet { .. }

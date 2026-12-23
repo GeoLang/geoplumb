@@ -7,8 +7,9 @@ use terrano_core::{Raster, TypedBand};
 use crate::bands::{RasterBands, f64_cells, narrowed_cells, narrowed_like, picked};
 use crate::caps::{BandKinds, ValueKind};
 use crate::chunk::RasterChunk;
+use crate::engine::align_outward;
 use crate::error::Result;
-use crate::window::Bbox;
+use crate::window::{Bbox, WindowReq};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resampling {
@@ -641,6 +642,26 @@ pub fn resample_to_grid(
         resolution: out_res_x,
         crs: src.crs.clone(),
     })
+}
+
+pub(crate) fn resampled_from_grid(
+    req: &WindowReq,
+    (origin_x, origin_y): (f64, f64),
+    level_resolution: f64,
+    value_kinds: &BandKinds,
+    read: impl FnOnce(&WindowReq) -> Result<RasterChunk>,
+) -> Result<RasterChunk> {
+    let resolution = (req.resolution / level_resolution).round().max(1.0) * level_resolution;
+    let region = align_outward(
+        &req.bbox.expand(2.0 * resolution),
+        origin_x,
+        origin_y,
+        resolution,
+    );
+    let chunk = read(&req.with_window(region, resolution))?;
+    let cols = (req.bbox.width() / req.resolution).round() as usize;
+    let rows = (req.bbox.height() / req.resolution).round() as usize;
+    resample_to_grid(&chunk, &req.bbox, cols, rows, value_kinds)
 }
 
 pub(crate) struct OutputGrid {

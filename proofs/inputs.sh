@@ -4,6 +4,10 @@ dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N46_00_E007_00_DEM.tif
 northern_dem=$GEOPLUMB_PROOF_DATA/Copernicus_DSM_COG_10_N60_00_E007_00_DEM.tif
 # tiles of a sentinel-1 iw grdh product under lines 7800 to 11400 and pixels 16000 to 20300, the rest of each file empty
 sentinel1_grd=$GEOPLUMB_PROOF_DATA/S1A_IW_GRDH_1SDV_20251025T172340_20251025T172405_061585_07B12B_A629.SAFE
+# the metadata and band images of three products of tile T32TMT, which each cover a part of it
+sentinel2_l1c=$GEOPLUMB_PROOF_DATA/S2B_MSIL1C_20261121T102239_N0513_R065_T32TMT_20261121T142942.SAFE
+sentinel2_l1c_before_offsets=$GEOPLUMB_PROOF_DATA/S2A_MSIL1C_20220124T103331_N0301_R108_T32TMT_20220124T123744.SAFE
+sentinel2_l2a=$GEOPLUMB_PROOF_DATA/S2B_MSIL2A_20261121T102239_N0513_R065_T32TMT_20261121T144600.SAFE
 worldcover=$GEOPLUMB_PROOF_DATA/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif
 countries=$GEOPLUMB_PROOF_DATA/ne_110m_admin_0_countries.geojson
 provinces=$GEOPLUMB_PROOF_DATA/ne_10m_admin_1_states_provinces.geojson

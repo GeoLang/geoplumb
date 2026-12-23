@@ -698,37 +698,36 @@ impl Jp2Dataset {
         self.nodata.len()
     }
 
-    fn levels(&self) -> impl Iterator<Item = Jp2Level> + '_ {
+    fn levels(&self) -> Vec<Jp2Level> {
         let base = Jp2Level {
             columns: self.columns,
             rows: self.rows,
         };
-        std::iter::once(base).chain(self.overviews.iter().copied())
+        std::iter::once(base)
+            .chain(self.overviews.iter().copied())
+            .collect()
     }
 }
 
-struct LevelGrid {
-    reduce: u8,
-    level: Jp2Level,
-    pixel_width: f64,
-    pixel_height: f64,
+pub(crate) struct LevelGrid {
+    pub(crate) reduce: u8,
+    pub(crate) level: Jp2Level,
+    pub(crate) pixel_width: f64,
+    pub(crate) pixel_height: f64,
 }
 
-fn level_for(dataset: &Jp2Dataset, resolution: f64) -> LevelGrid {
-    let grids = dataset
-        .levels()
-        .enumerate()
-        .map(|(reduce, level)| LevelGrid {
-            reduce: reduce as u8,
-            level,
-            // gdal sizes an overview's pixels by the ratio of the image's size to the overview's
-            pixel_width: dataset.pixel_size * dataset.columns as f64 / level.columns as f64,
-            pixel_height: dataset.pixel_size * dataset.rows as f64 / level.rows as f64,
-        });
+pub(crate) fn level_for(levels: &[Jp2Level], pixel_size: f64, resolution: f64) -> LevelGrid {
+    let base = levels[0];
+    let mut grids = levels.iter().enumerate().map(|(reduce, &level)| LevelGrid {
+        reduce: reduce as u8,
+        level,
+        // gdal sizes an overview's pixels by the ratio of the image's size to the overview's
+        pixel_width: pixel_size * base.columns as f64 / level.columns as f64,
+        pixel_height: pixel_size * base.rows as f64 / level.rows as f64,
+    });
     // the coarsest level as fine as the pull, as CogReader::select_level picks
     grids
-        .filter(|grid| grid.reduce == 0 || grid.pixel_width <= resolution * (1.0 + 1e-9))
-        .last()
+        .rfind(|grid| grid.reduce == 0 || grid.pixel_width <= resolution * (1.0 + 1e-9))
         .expect("level 0 passes the filter")
 }
 
@@ -738,13 +737,15 @@ struct Jp2File {
     dtypes: Vec<Dtype>,
 }
 
-fn level_sampling(dataset: &Jp2Dataset, grid: &LevelGrid, req: &WindowReq) -> LevelSampling {
-    LevelSampling::new(
-        req,
-        (dataset.origin_x, dataset.origin_y),
-        (grid.pixel_width, grid.pixel_height),
-        (grid.level.columns, grid.level.rows),
-    )
+impl LevelGrid {
+    pub(crate) fn sampling(&self, origin: (f64, f64), req: &WindowReq) -> LevelSampling {
+        LevelSampling::new(
+            req,
+            origin,
+            (self.pixel_width, self.pixel_height),
+            (self.level.columns, self.level.rows),
+        )
+    }
 }
 
 fn read_window(sampling: &LevelSampling) -> PixelWindow {
@@ -773,10 +774,10 @@ fn read_typed_batch<T: DecodedSample>(
     send: &mut (impl FnMut(usize, Result<Chunk>) + Send),
 ) {
     let dataset = &file.dataset;
-    let grid = level_for(dataset, reqs[0].resolution);
+    let grid = level_for(&dataset.levels(), dataset.pixel_size, reqs[0].resolution);
     let samplings: Vec<LevelSampling> = reqs
         .iter()
-        .map(|req| level_sampling(dataset, &grid, req))
+        .map(|req| grid.sampling((dataset.origin_x, dataset.origin_y), req))
         .collect();
     let chunk = |index: usize, window: &PixelWindow, samples: Vec<Vec<T>>| {
         let sampling = &samplings[index];
@@ -897,6 +898,11 @@ impl Jp2Tile {
         &self.levels
     }
 
+    pub(crate) fn chunk_layout(&self) -> Option<ChunkLayout> {
+        let info = &self.reader.info;
+        chunk_layout((info.tile_width, info.tile_height), &self.levels)
+    }
+
     pub(crate) fn read_window(
         &self,
         level: usize,
@@ -939,9 +945,54 @@ impl Jp2Tile {
     }
 }
 
-fn tile_chunks(dataset: &Jp2Dataset) -> bool {
-    let single_tile = dataset.tile_columns >= dataset.columns && dataset.tile_rows >= dataset.rows;
-    dataset.tile_columns == dataset.tile_rows && !single_tile
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChunkLayout {
+    pub(crate) chunk_px: u32,
+    pub(crate) chunk_px_halving_levels: u8,
+}
+
+fn chunk_layout((tile_width, tile_height): (u32, u32), levels: &[Jp2Level]) -> Option<ChunkLayout> {
+    let base = levels[0];
+    let single_tile = tile_width as usize >= base.columns && tile_height as usize >= base.rows;
+    (tile_width == tile_height && !single_tile).then_some(ChunkLayout {
+        chunk_px: tile_width,
+        chunk_px_halving_levels: levels.len() as u8 - 1,
+    })
+}
+
+const UNTILED_CHUNKS: ChunkLayout = ChunkLayout {
+    chunk_px: 256,
+    chunk_px_halving_levels: 0,
+};
+
+pub(crate) fn chunked_constraint(
+    layout: Option<ChunkLayout>,
+    pattern: impl Fn(SetField<u32>) -> RasterPattern,
+) -> Constraint {
+    // primejpeg parses the packet headers of a whole tile for every read that touches it
+    let tile_sized = layout.map(|layout| SetField::one(layout.chunk_px));
+    Constraint::Produces(CapsSet {
+        alternatives: tile_sized
+            .into_iter()
+            .chain([SetField::Any])
+            .map(|chunk_px| CapsPattern::Raster(pattern(chunk_px)))
+            .collect(),
+    })
+}
+
+pub(crate) fn chunked_grid(
+    layout: Option<ChunkLayout>,
+    (origin_x, origin_y): (f64, f64),
+    pixel_size: f64,
+) -> GridSpec {
+    let layout = layout.unwrap_or(UNTILED_CHUNKS);
+    GridSpec {
+        origin_x,
+        origin_y,
+        base_resolution: pixel_size,
+        chunk_px: layout.chunk_px,
+        chunk_px_halving_levels: layout.chunk_px_halving_levels,
+    }
 }
 
 pub struct Jp2Src {
@@ -981,6 +1032,12 @@ impl Jp2Src {
             identity,
         })
     }
+
+    fn chunk_layout(&self) -> Option<ChunkLayout> {
+        let dataset = &self.file.dataset;
+        let tile_size = (dataset.tile_columns as u32, dataset.tile_rows as u32);
+        chunk_layout(tile_size, &dataset.levels())
+    }
 }
 
 impl Source for Jp2Src {
@@ -990,42 +1047,21 @@ impl Source for Jp2Src {
 
     fn constraint(&self) -> Constraint {
         let dataset = &self.file.dataset;
-        let pattern = |chunk_px| {
-            CapsPattern::Raster(RasterPattern {
-                dtypes: SetField::one(BandDtypes::from_bands(self.file.dtypes.clone())),
-                bands: SetField::one(dataset.bands() as u16),
-                crs: SetField::one(dataset.crs.clone()),
-                resolution: ResRange::at_least(dataset.pixel_size),
-                chunk_px,
-                value_kinds: SetField::one(self.value_kinds.clone()),
-                masked: SetField::one(false),
-            })
-        };
-        if !tile_chunks(dataset) {
-            return Constraint::Produces(CapsSet::one(pattern(SetField::Any)));
-        }
-        // primejpeg parses the packet headers of a whole tile for every read that touches it
-        Constraint::Produces(CapsSet {
-            alternatives: vec![
-                pattern(SetField::one(dataset.tile_columns as u32)),
-                pattern(SetField::Any),
-            ],
+        chunked_constraint(self.chunk_layout(), |chunk_px| RasterPattern {
+            dtypes: SetField::one(BandDtypes::from_bands(self.file.dtypes.clone())),
+            bands: SetField::one(dataset.bands() as u16),
+            crs: SetField::one(dataset.crs.clone()),
+            resolution: ResRange::at_least(dataset.pixel_size),
+            chunk_px,
+            value_kinds: SetField::one(self.value_kinds.clone()),
+            masked: SetField::one(false),
         })
     }
 
     fn grid(&self) -> GridSpec {
         let dataset = &self.file.dataset;
-        let (chunk_px, chunk_px_halving_levels) = match tile_chunks(dataset) {
-            true => (dataset.tile_columns as u32, dataset.overviews.len() as u8),
-            false => (256, 0),
-        };
-        GridSpec {
-            origin_x: dataset.origin_x,
-            origin_y: dataset.origin_y,
-            base_resolution: dataset.pixel_size,
-            chunk_px,
-            chunk_px_halving_levels,
-        }
+        let origin = (dataset.origin_x, dataset.origin_y);
+        chunked_grid(self.chunk_layout(), origin, dataset.pixel_size)
     }
 
     fn extent(&self) -> Option<Bbox> {
