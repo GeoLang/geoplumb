@@ -84,7 +84,7 @@ enum Entry {
     Spilled { bytes: usize, last_used: u64 },
     Pending {
         pending_id: u64,
-        waiters: Vec<oneshot::Sender<()>>,
+        waiters: Vec<oneshot::Sender<Arc<Chunk>>>,
     },
 }
 
@@ -779,7 +779,7 @@ impl Engine {
 
     async fn chunk(&self, node: usize, key: ChunkKey) -> Result<Arc<Chunk>> {
         enum Action {
-            Wait(oneshot::Receiver<()>),
+            Wait(oneshot::Receiver<Arc<Chunk>>),
             Compute { pending_id: u64 },
             Load { pending_id: u64 },
         }
@@ -819,8 +819,10 @@ impl Engine {
             };
             match action {
                 Action::Wait(rx) => {
-                    // ok = computed, err = computer cancelled or entry invalidated, retry either way
-                    let _ = rx.await;
+                    // the sender is dropped when the compute is cancelled or its entry invalidated
+                    if let Ok(chunk) = rx.await {
+                        return Ok(chunk);
+                    }
                 }
                 Action::Load { pending_id } => {
                     let guard = guard(pending_id);
@@ -1008,7 +1010,7 @@ impl ChunkCache {
             },
         ) {
             for w in waiters {
-                let _ = w.send(());
+                let _ = w.send(chunk.clone());
             }
         }
         match cache_budget(domain) {
