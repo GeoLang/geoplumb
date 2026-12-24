@@ -107,7 +107,7 @@ fn inverse_distance_value(
         weight_sum += weight;
         value_sum += f64::from(quadrant.value) * weight;
     }
-    (weight_sum > 0.0).then(|| (value_sum / weight_sum) as f32)
+    (weight_sum > 0.0).then_some((value_sum / weight_sum) as f32)
 }
 
 fn smooth(cells: &mut [Option<f32>], interpolated: &[bool], width: usize, iterations: u32) {

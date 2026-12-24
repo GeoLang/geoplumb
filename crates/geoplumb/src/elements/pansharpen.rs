@@ -110,12 +110,10 @@ impl Pansharpen {
             || (scale, scale),
             |column, row| {
                 let point = grid.ground_point(column, row);
-                is_inside(extent, point).then(|| {
-                    (
-                        (point.0 - chunk.bbox.min_x) / chunk.resolution,
-                        (chunk.bbox.max_y - point.1) / chunk.resolution,
-                    )
-                })
+                is_inside(extent, point).then_some((
+                    (point.0 - chunk.bbox.min_x) / chunk.resolution,
+                    (chunk.bbox.max_y - point.1) / chunk.resolution,
+                ))
             },
         )?;
         let rasters = RasterBands::new(upsampled)?.into_rasters()?;

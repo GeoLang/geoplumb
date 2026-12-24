@@ -605,7 +605,7 @@ impl Dem {
                 weight_sum += weight;
             }
         }
-        Ok((weight_sum != 0.0).then(|| weighted_sum / weight_sum))
+        Ok((weight_sum != 0.0).then_some(weighted_sum / weight_sum))
     }
 
     pub(crate) fn edge_height(

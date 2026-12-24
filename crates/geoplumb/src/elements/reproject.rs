@@ -453,12 +453,10 @@ fn warp_by_method(
         let output_point =
             Coord3d::new(out.bbox.min_x + col * res, out.bbox.max_y - row * res, 0.0);
         let point = inverse.convert(output_point).ok()?;
-        (!point.x.is_nan() && !point.y.is_nan()).then(|| {
-            (
-                (point.x - input.bbox.min_x) / input.resolution,
-                (input.bbox.max_y - point.y) / input.resolution,
-            )
-        })
+        (!point.x.is_nan() && !point.y.is_nan()).then_some((
+            (point.x - input.bbox.min_x) / input.resolution,
+            (input.bbox.max_y - point.y) / input.resolution,
+        ))
     };
     let extent = resampling.scale_extent;
     let scale_window = ScaleWindow {
