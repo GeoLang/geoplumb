@@ -2,6 +2,7 @@
 
 ## 2026-12-24
 
+- `geoplumb pyramid` has a memory cache of up to 2 GiB, where it had 256 MiB. A pyramid with three chained neighbourhood ops takes 3.6 s in place of 19.6 s on 4 cores, with a peak memory of 761 MB in place of 485
 - A pull waiting for a chunk another pull computes gets that chunk. When the cache had already evicted it, it was computed again
 
 ## 2026-12-23
@@ -22,7 +23,7 @@
 - An `rpc` or `sentinel1` layer across 180 degrees reads a longitude and latitude DEM in two windows, one on each side. It read the DEM around the whole world for each chunk
 - `sas_token = { url, storage_host }` replaces `sas_token_url` on `stac` and `sentinel1`. The token is sent only to `storage_host`. It was added to every asset url
 - Peak memory of `geoplumb run` is lower: hillshade 324 to 172 MB, warp 430 to 231, contours 515 to 343, COG export 189 to 155
-- A pull at a transform or fanin starts at most one chunk per core at a time. Peak memory of a pyramid with three chained neighbourhood ops falls from 1416 to 479 MB, but it takes 21 s in place of 10 s on 4 cores, because the cache evicts chunks that are needed again. A longer chain slows down more, one or two ops do not
+- A pull at a transform or fanin starts at most one chunk per core at a time, which lowers peak memory. With three or more chained neighbourhood ops and a cache too small for them, it takes longer, because evicted chunks are computed again. For the server, raise `GEOPLUMB_CACHE_BYTES`
 - In the crate `StacSearch` and `ProductLocation` have `sas_token`, a `SasTokenService`, `VrtSource` has `uses_mask`, `Transform` has `plan_windows` and `compute_windows`, and `gdaldem_hillshade` takes any `ElevationCells`, which `Raster` implements
 - `vrt` reads each GeoTIFF from its overviews, internal or `.ovr`, on a coarser pull of `continuous` bands. A 16x zoomed-out tile over one GLO-30 file reads 0.6 MB instead of 30.8 MB
 - A `sentinel1` product url tries every file naming when the server answers 403 for a missing file, and the error includes the 403 when none is found
