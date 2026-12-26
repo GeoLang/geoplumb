@@ -14,7 +14,7 @@
 # lossless files: every cell equal, at full resolution and at every overview.
 # lossy files: every cell within 3 counts for 8 bit samples and within 1 count for 16 bit samples. both decoders
 # dequantize the same coefficients and differ only in how they round inside the inverse 9/7 wavelet. openjpeg, which
-# gdal reads through, lifts in float32. primejpeg 0.1.5 lifts the last 2 levels of samples of 8 bits or less in int16
+# gdal reads through, lifts in float32. excalibur 0.1.5 lifts the last 2 levels of samples of 8 bits or less in int16
 # with 5 fraction bits, so each of the 4 lifting steps of a level rounds by up to 1/64, and with a synthesis gain under
 # 2^2.79 the sum stays under 0.9 counts, so a rounded cell is within 3. 16 bit samples lift in float32 on both sides,
 # where a step's error is about 2^16 * 2^-24 = 0.004 and the same sum stays under 0.5, so a rounded cell is within 1.

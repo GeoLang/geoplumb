@@ -3,17 +3,17 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use excalibur::api::{Info, Region, View};
+use excalibur::codestream::TilePart;
+use excalibur::decode::Image;
+use excalibur::decode::geom::{self, CodingShape};
+use excalibur::decode::t2::tile_coding;
+use excalibur::jp2::{Colour, JBox, Jp2, Meta, Palette, Stream, is_jp2};
+use excalibur::{Codestream, Document};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use memmap2::Mmap;
-use primejpeg::api::{Info, Region, View};
-use primejpeg::codestream::TilePart;
-use primejpeg::decode::Image;
-use primejpeg::decode::geom::{self, CodingShape};
-use primejpeg::decode::t2::tile_coding;
-use primejpeg::jp2::{Colour, JBox, Jp2, Meta, Palette, Stream, is_jp2};
-use primejpeg::{Codestream, Document};
 use terrano_core::{CogReader, Nodata, SampleFormat, TypedBand};
 
 use crate::bands::{RasterBands, Sample};
@@ -62,7 +62,7 @@ pub(crate) const GEOJP2_UUID: [u8; 16] = [
 ];
 
 pub(crate) fn on_rayon_threads<R: Send>(codec_call: impl FnOnce() -> R + Send) -> R {
-    // primejpeg starts one more thread per core when a call does not come from a rayon thread
+    // excalibur starts one more thread per core when a call does not come from a rayon thread
     rayon::scope(|_| codec_call())
 }
 
@@ -105,7 +105,7 @@ fn has_every_tile_part(codestream: &Codestream, bytes: &[u8]) -> bool {
     })
 }
 
-// primejpeg takes about 350 bytes for a code-block, so 1.5 GB at this limit
+// excalibur takes about 350 bytes for a code-block, so 1.5 GB at this limit
 const MAX_TABLE_ENTRIES: u64 = 1 << 22;
 
 fn table_entries(codestream: &Codestream, tile: u32) -> std::result::Result<u64, String> {
@@ -146,7 +146,7 @@ fn table_entries(codestream: &Codestream, tile: u32) -> std::result::Result<u64,
 fn check_table_sizes(codestream: &Codestream) -> std::result::Result<(), String> {
     let tiles = codestream.siz.tile_count() as u32;
     let across = codestream.siz.tiles_across();
-    // primejpeg holds the tables of a row of tiles at a time
+    // excalibur holds the tables of a row of tiles at a time
     for first_tile in (0..tiles).step_by(across as usize) {
         let mut entries = 0;
         for tile in first_tile..first_tile + across {
@@ -162,7 +162,7 @@ fn check_table_sizes(codestream: &Codestream) -> std::result::Result<(), String>
 }
 
 fn parse_codestream(bytes: &[u8]) -> std::result::Result<Document, String> {
-    // primejpeg takes about 600 bytes for each tile-part, and empty ones are 14 bytes in the file
+    // excalibur takes about 600 bytes for each tile-part, and empty ones are 14 bytes in the file
     const MAX_TILE_PARTS: usize = 1 << 18;
     let tile_parts = tile_part_count(bytes);
     if tile_parts > MAX_TILE_PARTS {
@@ -171,7 +171,7 @@ fn parse_codestream(bytes: &[u8]) -> std::result::Result<Document, String> {
         ));
     }
     let codestream = Codestream::parse_strict(bytes).map_err(|e| e.to_string())?;
-    // primejpeg decodes tiles and tile-parts the file does not have as zeros, with no error
+    // excalibur decodes tiles and tile-parts the file does not have as zeros, with no error
     let has_every_tile = codestream.tiles_seen() as u64 == codestream.siz.tile_count();
     if !has_every_tile || !has_every_tile_part(&codestream, bytes) {
         return Err("the codestream is cut short, some of its tiles are missing".into());
@@ -260,7 +260,7 @@ struct Jp2Reader {
 impl Jp2Reader {
     fn open(path: &Path) -> std::result::Result<Jp2Reader, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        // primejpeg before 4ef3cbe drops 2 MiB of an io::Source at once, and linux 7.0 and 7.1 can then give wrong pixels
+        // excalibur before 4ef3cbe drops 2 MiB of an io::Source at once, and linux 7.0 and 7.1 can then give wrong pixels
         let bytes = unsafe { Mmap::map(&file) }.map_err(|e| e.to_string())?;
         let boxes = is_jp2(&bytes)
             .then(|| Jp2::parse(&bytes))
@@ -432,7 +432,7 @@ macro_rules! decoded_sample {
     ($($sample:ty),*) => {$(
         impl DecodedSample for $sample {
             fn from_decoded(sample: i32) -> Self {
-                // primejpeg clamps samples to the precision of their component
+                // excalibur clamps samples to the precision of their component
                 sample as $sample
             }
         }
@@ -969,7 +969,7 @@ pub(crate) fn chunked_constraint(
     layout: Option<ChunkLayout>,
     pattern: impl Fn(SetField<u32>) -> RasterPattern,
 ) -> Constraint {
-    // primejpeg parses the packet headers of a whole tile for every read that touches it
+    // excalibur parses the packet headers of a whole tile for every read that touches it
     let tile_sized = layout.map(|layout| SetField::one(layout.chunk_px));
     Constraint::Produces(CapsSet {
         alternatives: tile_sized

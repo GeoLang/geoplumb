@@ -37,7 +37,7 @@
 
 ## 2026-12-22
 
-- JPEG 2000 reads and writes, GRIB2 fields included, go through the pure Rust `primejpeg` crate in place of the Grok library and hayro-jpeg2000. The `jp2` cargo feature is gone: every build has the `jp2` source, `.jp2` output, `geoplumb info` on `.jp2` and `.j2k`, and JPEG 2000 DIMAP tiles. A truncated or damaged file fails with an error, and so does a file with over 262144 tile-parts, or with a row of tiles of over 4 million precincts and code-blocks. GDAL reports a written file as `LOSSLESS (possibly)` where it said `LOSSLESS`
+- JPEG 2000 reads and writes, GRIB2 fields included, go through the pure Rust `excalibur` crate in place of the Grok library and hayro-jpeg2000. The `jp2` cargo feature is gone: every build has the `jp2` source, `.jp2` output, `geoplumb info` on `.jp2` and `.j2k`, and JPEG 2000 DIMAP tiles. A truncated or damaged file fails with an error, and so does a file with over 262144 tile-parts, or with a row of tiles of over 4 million precincts and code-blocks. GDAL reports a written file as `LOSSLESS (possibly)` where it said `LOSSLESS`
 - A striped GeoTIFF export reads its source 512 rows at a time in place of one strip at a time
 - In the crate `Engine::advise_read` takes whether the node is read once in order, in place of a window, and `BatchSource` has no `advise_read`
 - A coarse read of a multi-page GeoTIFF returns its first page. It returned the pixels of another page. A JPEG or WebP block whose header size is not its tile's is refused before it is decoded

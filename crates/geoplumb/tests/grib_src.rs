@@ -493,9 +493,9 @@ fn jpeg_2000_message(bits: u8, codestream: &[u8]) -> Vec<u8> {
 async fn jpeg_2000_values_spread_over_the_bitmap_and_a_damaged_codestream_fails() {
     let packed: Vec<i32> = (0..POINTS as i32 - 1).map(|index| index * 300).collect();
     let image =
-        primejpeg::api::image_from_samples(packed.len() as u32, 1, 1, 12, false, false, &packed)
+        excalibur::api::image_from_samples(packed.len() as u32, 1, 1, 12, false, false, &packed)
             .unwrap();
-    let codestream = primejpeg::encode::encode(&image, &Default::default()).unwrap();
+    let codestream = excalibur::encode::encode(&image, &Default::default()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("jpeg2000.grib2");
     let read = |message: Vec<u8>| {
@@ -516,8 +516,8 @@ async fn jpeg_2000_values_spread_over_the_bitmap_and_a_damaged_codestream_fails(
 
     assert!(read(jpeg_2000_message(12, &codestream[..codestream.len() - 6])).is_err());
     let one_more =
-        primejpeg::api::image_from_samples(POINTS as u32, 1, 1, 12, false, false, &[0; POINTS]);
-    let too_long = primejpeg::encode::encode(&one_more.unwrap(), &Default::default()).unwrap();
+        excalibur::api::image_from_samples(POINTS as u32, 1, 1, 12, false, false, &[0; POINTS]);
+    let too_long = excalibur::encode::encode(&one_more.unwrap(), &Default::default()).unwrap();
     let error = read(jpeg_2000_message(12, &too_long))
         .err()
         .unwrap()

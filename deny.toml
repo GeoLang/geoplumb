@@ -53,6 +53,6 @@ allow-git = [
     "https://github.com/GeoLang/projicio.git",
     "https://github.com/GeoLang/geotiff-reader",
     "https://github.com/GeoLang/copc-rust.git",
-    "https://github.com/GeoLang/PrimeJPEG.git",
+    "https://github.com/GeoLang/excalibur.git",
 ]
 

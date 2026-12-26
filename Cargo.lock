@@ -1032,6 +1032,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "excalibur"
+version = "0.1.5"
+source = "git+https://github.com/GeoLang/excalibur.git?branch=master#c5869acd90318512baa463657b63b51b67c5b676"
+dependencies = [
+ "libc",
+ "memmap2 0.9.12",
+ "miniz_oxide 0.9.1",
+ "moxcms",
+ "rayon",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1320,6 +1334,7 @@ dependencies = [
  "csv",
  "cudarc",
  "encoding_rs",
+ "excalibur",
  "flate2",
  "flatgeobuf",
  "futures",
@@ -1342,7 +1357,6 @@ dependencies = [
  "pmtiles",
  "png",
  "postgres",
- "primejpeg",
  "projicio-core",
  "quick-xml",
  "rayon",
@@ -3236,20 +3250,6 @@ name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
-
-[[package]]
-name = "primejpeg"
-version = "0.1.5"
-source = "git+https://github.com/GeoLang/PrimeJPEG.git?branch=geolang#c7bca40bd3ad978e0fc10104487b60c758a01a1d"
-dependencies = [
- "libc",
- "memmap2 0.9.12",
- "miniz_oxide 0.9.1",
- "moxcms",
- "rayon",
- "zune-core",
- "zune-jpeg",
-]
 
 [[package]]
 name = "proc-macro-crate"

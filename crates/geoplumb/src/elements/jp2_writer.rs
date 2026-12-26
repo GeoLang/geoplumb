@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use primejpeg::decode::{Component, Image};
-use primejpeg::encode::{self, Options};
-use primejpeg::jp2::{Jp2, association_box, label_box, xml_box};
+use excalibur::decode::{Component, Image};
+use excalibur::encode::{self, Options};
+use excalibur::jp2::{Jp2, association_box, label_box, xml_box};
 use terrano_core::{
     CogParams, Compression, GeoKeyDirectory, Nodata, Raster, SampleFormat, TypedBand, write_cog,
 };
@@ -177,7 +177,7 @@ fn with_gmljp2_requirement(file: Vec<u8>, profile_1: bool) -> Result<Vec<u8>> {
     ];
     let no_vendor_requirements = [0, 0];
     Ok([
-        &primejpeg::jp2::SIGNATURE,
+        &excalibur::jp2::SIGNATURE,
         &boxed(b"ftyp", b"jpx \0\0\0\0jp2 jpx ")[..],
         &boxed(
             b"rreq",
@@ -195,7 +195,7 @@ fn encoded_jp2(
     geotiff: Option<Vec<u8>>,
     gml: Option<&str>,
 ) -> Result<Vec<u8>> {
-    let failed = |e: primejpeg::Error| Error::Write(e.to_string());
+    let failed = |e: excalibur::Error| Error::Write(e.to_string());
     let bands = image.components.len();
     let profile_1 = layout.profile_1;
     let options = Options {
@@ -220,7 +220,7 @@ fn encoded_jp2(
         ..Options::default()
     };
     let codestream = on_rayon_threads(|| encode::encode(image, &options)).map_err(failed)?;
-    // primejpeg writes the length of the codestream box in 32 bits and drops the bits above
+    // excalibur writes the length of the codestream box in 32 bits and drops the bits above
     if codestream.len() > u32::MAX as usize - 8 {
         return Err(Error::Write(format!(
             "the jpeg 2000 codestream takes {} bytes, and its box holds at most 4 GiB",
