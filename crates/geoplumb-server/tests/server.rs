@@ -5310,3 +5310,82 @@ async fn a_table_dropped_after_startup_answers_500() {
         assert!(message.contains("source read failed"), "{route}: {message}");
     }
 }
+
+fn cog_of_columns(elevation: impl Fn(usize) -> f64) -> Vec<u8> {
+    let data = (0..W * H).map(|index| elevation(index % W)).collect();
+    let raster = Raster::from_vec(W, H, data, CELL, f64::NAN).unwrap();
+    let mut cog = std::io::Cursor::new(Vec::new());
+    write_cog(&raster, &cog_params(), &mut cog).unwrap();
+    cog.into_inner()
+}
+
+#[tokio::test]
+async fn a_rounded_ridge_bends_down_its_slope_and_not_along_its_contours() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ridge.tif");
+    let metres_per_column = CELL * 111_319.5 * 46.8f64.to_radians().cos();
+    // the second derivative is 2e-6 per metre and the slope is under 0.05
+    let elevation = |col: usize| -1e-6 * ((col as f64 - 300.0) * metres_per_column).powi(2);
+    std::fs::write(&path, cog_of_columns(elevation)).unwrap();
+    let path = path.display().to_string().replace('\\', "/");
+    let layers = ["profile", "plan"].map(|curvature| {
+        format!(
+            r#"
+[[layer]]
+name = "{curvature}"
+source = {{ kind = "cog", path = "{path}" }}
+gray = {{ min = -4e-6, max = 4e-6 }}
+
+[[layer.op]]
+kind = "{curvature}_curvature"
+"#
+        )
+    });
+    let app = app(&layers.concat());
+    let (x, y) = tile_of(12, 7.4, 46.8);
+    for (layer, expected) in [("profile", 190..=192), ("plan", 127..=128)] {
+        let (status, png) = get(&app, &format!("/tiles/{layer}/12/{x}/{y}.png")).await;
+        assert_eq!(status, StatusCode::OK, "{layer}");
+        let grays = opaque_grays(&png);
+        assert!(!grays.is_empty(), "{layer}");
+        let outside = grays.iter().find(|gray| !expected.contains(*gray));
+        assert_eq!(outside, None, "{layer}");
+    }
+}
+
+#[tokio::test]
+async fn a_geomorphon_layer_serves_only_the_colours_of_its_landforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let toml_path = |name: &str| {
+        let path = dir.path().join(name);
+        path.display().to_string().replace('\\', "/")
+    };
+    // parallel ridges 20 columns apart, 10 m per column from crest to valley
+    let elevation = |col: usize| 10.0 * (col % 20).abs_diff(10) as f64;
+    std::fs::write(toml_path("ridges.tif"), cog_of_columns(elevation)).unwrap();
+    let ramp = include_str!("../../../examples/landforms.txt");
+    std::fs::write(toml_path("landforms.txt"), ramp).unwrap();
+    let layer_file = format!(
+        r#"
+[[layer]]
+name = "landforms"
+source = {{ kind = "cog", path = "{}" }}
+ramp = "{}"
+
+[[layer.op]]
+kind = "geomorphon"
+search_metres = 400.0
+flatness_degrees = 1.0
+"#,
+        toml_path("ridges.tif"),
+        toml_path("landforms.txt")
+    );
+    let pixels = relief_tile(&layer_file, "landforms").await;
+    let colours: HashSet<[u8; 4]> = pixels.into_iter().filter(|pixel| pixel[3] != 0).collect();
+    let [ridge, slope, valley] = [
+        [200, 62, 48, 255],
+        [250, 238, 170, 255],
+        [66, 122, 190, 255],
+    ];
+    assert_eq!(colours, HashSet::from([ridge, slope, valley]));
+}

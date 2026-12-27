@@ -785,6 +785,14 @@ pub enum OpConfig {
         radius: u32,
     },
     Despeckle(DespeckleConfig),
+    // r.slope.aspect pcurvature, and its tcurvature over the sine of the slope
+    ProfileCurvature,
+    PlanCurvature,
+    // r.geomorphon -m with its search and flat
+    Geomorphon {
+        search_metres: f64,
+        flatness_degrees: f64,
+    },
     // otb's MeanShiftSmoothing, `radius` in pixels and `range` in the units of the bands
     MeanShift {
         radius: u32,
@@ -1874,6 +1882,9 @@ impl LayerConfig {
                 | OpConfig::FloodDepth { .. }
                 | OpConfig::CumulativeCost { .. }
                 | OpConfig::WalkingTime { .. }
+                | OpConfig::Geomorphon { .. }
+                | OpConfig::ProfileCurvature
+                | OpConfig::PlanCurvature
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness

@@ -198,6 +198,10 @@ pub mod focal;
 pub use focal::{Focal, FocalOp};
 pub mod despeckle;
 pub use despeckle::Despeckle;
+pub mod curvature;
+pub use curvature::{Curvature, CurvatureBand};
+pub mod geomorphon;
+pub use geomorphon::Geomorphon;
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity

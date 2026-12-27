@@ -47,6 +47,8 @@ use geoplumb::caps::{BandDtypes, ValueKind};
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
+use geoplumb::elements::curvature::{Curvature, CurvatureBand};
+use geoplumb::elements::geomorphon::Geomorphon;
 use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
 use geoplumb::elements::sensor_ortho::{
     SceneProduct, SensorOrtho, SensorSceneOptions, SensorSource,
@@ -642,6 +644,20 @@ fn add_ops(
                 };
                 let despeckle = Despeckle::new(filter, radius).map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(despeckle))
+            }
+            OpConfig::ProfileCurvature => {
+                graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Profile)))
+            }
+            OpConfig::PlanCurvature => {
+                graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Plan)))
+            }
+            OpConfig::Geomorphon {
+                search_metres,
+                flatness_degrees,
+            } => {
+                let geomorphon = Geomorphon::new(*search_metres, *flatness_degrees)
+                    .map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(geomorphon))
             }
             OpConfig::MeanShift { radius, range } => {
                 let mean_shift = MeanShift::new(*radius, *range).map_err(|e| e.to_string())?;

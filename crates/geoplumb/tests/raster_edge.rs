@@ -1,9 +1,10 @@
 use geoplumb::caps::{Constraint, ValueKind};
 use geoplumb::elements::{
-    Aspect, CogSrc, Combine, Contours, CumulativeCost, FloodDepth, FlowAccumulation, FlowDirection,
-    Focal, FocalOp, GridResampling, HeightAboveDrainage, Hillshade, LeastCostSearch, MeanShift,
-    Mosaic, Observer, Polygonize, Reproject, RuggednessAlgorithm, Slope, StreamOrder, TerrainIndex,
-    TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
+    Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
+    FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
+    HeightAboveDrainage, Hillshade, LeastCostSearch, MeanShift, Mosaic, Observer, Polygonize,
+    Reproject, RuggednessAlgorithm, Slope, StreamOrder, TerrainIndex, TerrainIndexBand, Texture,
+    TravelCost, Viewshed, Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -120,17 +121,23 @@ fn assert_same(byte: &[f64], float: &[f64], tolerance: f64, name: &str) {
 async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
     let index_band = |index| Box::new(TerrainIndexBand::new(index)) as Box<dyn Transform>;
     type Build = fn() -> Box<dyn Transform>;
-    let float_output_ops: [(&str, Build); 6] = [
+    let ops: [(&str, Build); 8] = [
         ("focal", || Box::new(Focal::new(FocalOp::Mean, 2))),
         ("slope", || Box::new(Slope::default())),
         ("aspect", || Box::new(Aspect::default())),
         ("hillshade", || Box::new(Hillshade::new(315.0, 45.0))),
+        ("curvature", || {
+            Box::new(CurvatureBand::new(Curvature::Plan))
+        }),
+        ("geomorphon", || {
+            Box::new(Geomorphon::new(45.0, 1.0).unwrap())
+        }),
         ("mean_shift", || Box::new(MeanShift::new(2, 10.0).unwrap())),
         ("texture", || {
             Box::new(Texture::new(90.0, 140.0, 8, 2, [1, 1]).unwrap())
         }),
     ];
-    for (name, build) in float_output_ops {
+    for (name, build) in ops {
         let [byte, float] = FORMATS.map(|format| transformed(format, build()));
         assert_same(&byte.await, &float.await, 0.0, name);
     }

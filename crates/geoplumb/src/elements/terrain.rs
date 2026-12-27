@@ -13,7 +13,7 @@ use crate::window::{Bbox, DirtyArea, WindowReq};
 use projicio_core::iso19111;
 use terrano_core::{Raster, SampleGrid, TypedBand};
 
-const HALO_CELLS: f64 = 1.0;
+pub(crate) const HALO_CELLS: f64 = 1.0;
 
 pub(crate) fn single_band() -> CapsSet {
     CapsSet::one(CapsPattern::Raster(RasterPattern {
@@ -22,11 +22,11 @@ pub(crate) fn single_band() -> CapsSet {
     }))
 }
 
-fn plan_with_halo(out: &WindowReq) -> WindowReq {
+pub(crate) fn plan_with_halo(out: &WindowReq) -> WindowReq {
     out.with_window(out.bbox.expand(HALO_CELLS * out.resolution), out.resolution)
 }
 
-fn crop(result: TypedBand, input: &RasterChunk, out: &WindowReq) -> Result<Chunk> {
+pub(crate) fn crop(result: TypedBand, input: &RasterChunk, out: &WindowReq) -> Result<Chunk> {
     let full = RasterChunk {
         bands: RasterBands::new(vec![result])?,
         bbox: input.bbox,
@@ -71,7 +71,7 @@ impl GroundMetres {
             iso19111::Crs::Geographic(geographic) => {
                 let extent = extent.ok_or_else(|| {
                 Error::Crs(format!(
-                    "hillshade and slope over {crs} need their input's extent for the latitude that scales degrees to metres"
+                    "terrain ops over {crs} need their input's extent for the latitude that scales degrees to metres"
                 ))
             })?;
                 let radians_per_unit = geographic.coordinate_system.axes[0].unit.conversion_to_si;
@@ -91,7 +91,7 @@ impl GroundMetres {
                 })
             }
             _ => Err(Error::Crs(format!(
-                "hillshade and slope need a geographic or projected crs, {crs} is neither"
+                "terrain ops need a geographic or projected crs, {crs} is neither"
             ))),
         }
     }
