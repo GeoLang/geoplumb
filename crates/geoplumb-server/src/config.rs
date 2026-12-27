@@ -613,6 +613,15 @@ pub enum CompositeConfig {
     Percentile(f64),
     StdDev,
     Count,
+    GapFill {
+        longest_gap_days: u32,
+        #[serde(default = "default_days_band")]
+        days_band: bool,
+    },
+}
+
+fn default_days_band() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1269,6 +1278,13 @@ impl From<CompositeConfig> for Composite {
             CompositeConfig::Percentile(percent) => Composite::Percentile(percent),
             CompositeConfig::StdDev => Composite::StdDev,
             CompositeConfig::Count => Composite::Count,
+            CompositeConfig::GapFill {
+                longest_gap_days,
+                days_band,
+            } => Composite::GapFill {
+                longest_gap_days,
+                days_band,
+            },
         }
     }
 }
@@ -1293,6 +1309,7 @@ impl Config {
                 return Err(format!("two layers are named {}", layer.name));
             }
             let named = |e: String| format!("layer {}: {e}", layer.name);
+            check_days_band(layer).map_err(named)?;
             match layer.shape().map_err(named)? {
                 LayerShape::Single(source) => {
                     check_branch(source, &layer.ops).map_err(named)?;
@@ -1351,6 +1368,69 @@ impl Config {
         }
         Ok(config)
     }
+}
+
+impl LayerConfig {
+    pub(crate) fn ends_in_a_days_band(&self) -> bool {
+        self.source.as_ref().is_some_and(has_days_band)
+            && !self
+                .ops
+                .iter()
+                .any(|op| matches!(op, OpConfig::Bandmath { .. }))
+    }
+}
+
+fn has_days_band(source: &SourceConfig) -> bool {
+    matches!(
+        source,
+        SourceConfig::Stac {
+            composite: Some(CompositeConfig::GapFill {
+                days_band: true,
+                ..
+            }),
+            ..
+        }
+    )
+}
+
+fn check_days_band(layer: &LayerConfig) -> Result<(), String> {
+    let refused = |reader: &str| {
+        format!(
+            "{reader} reads every band as a measurement, and the last band of a gapfill composite \
+             is the days to the nearest clear date, so set days_band = false beside \
+             longest_gap_days, or pick one band with bandmath before {reader}"
+        )
+    };
+    let after_ops = |mut days_band: bool, ops: &[OpConfig]| {
+        for op in ops {
+            let reader = match op {
+                OpConfig::Bandmath { .. } => {
+                    days_band = false;
+                    continue;
+                }
+                OpConfig::Onnx(_) => "onnx",
+                OpConfig::Classifier { .. } => "classifier",
+                OpConfig::PrincipalComponents { .. } => "pca",
+                OpConfig::KMeans { .. } => "kmeans",
+                OpConfig::MeanShift { .. } => "mean_shift",
+                _ => continue,
+            };
+            if days_band {
+                return Err(refused(reader));
+            }
+        }
+        Ok(days_band)
+    };
+    let mut days_band = layer.source.as_ref().is_some_and(has_days_band);
+    for input in &layer.inputs {
+        days_band |= after_ops(has_days_band(&input.source), &input.ops)?;
+    }
+    match &layer.fanin {
+        Some(FaninConfig::Onnx(_)) if days_band => return Err(refused("onnx")),
+        Some(FaninConfig::Pansharpen) if days_band => return Err(refused("pansharpen")),
+        _ => {}
+    }
+    after_ops(days_band, &layer.ops).map(|_| ())
 }
 
 fn is_color_relief(op: &OpConfig) -> bool {
@@ -1472,11 +1552,9 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
             );
         }
         SourceConfig::Stac { .. } => {
-            source
-                .stac_search()
-                .expect("a stac source has a search")
-                .asset_value_kinds()
-                .map_err(|e| e.to_string())?;
+            let search = source.stac_search().expect("a stac source has a search");
+            search.asset_value_kinds().map_err(|e| e.to_string())?;
+            search.searched_time(None).map_err(|e| e.to_string())?;
         }
         SourceConfig::Cog { path, url, .. } if path.is_some() == url.is_some() => {
             return Err(COG_NEEDS_ONE_LOCATION.into());

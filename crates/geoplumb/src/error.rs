@@ -2,6 +2,7 @@ use terrano_core::SampleFormat;
 
 use crate::caps::{CapsSet, gdal_type_name};
 use crate::graph::NodeId;
+use crate::window::TimeInterval;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -83,6 +84,11 @@ pub enum Error {
         cap: u32,
         longest_search_metres: f64,
     },
+    #[error(
+        "a gapfill composite fills the holes of one utc date, and {} covers more than one",
+        time.to_stac_datetime()
+    )]
+    SeveralDates { time: TimeInterval },
     #[error("least cost search: {0}")]
     LeastCostInput(String),
     #[error(transparent)]

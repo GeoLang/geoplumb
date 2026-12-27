@@ -889,6 +889,7 @@ fn a_categorical_stac_layer_refuses_the_composites_that_blend_values() {
         ("\"median\"", "median"),
         ("{ percentile = 90.0 }", "percentile"),
         ("\"stddev\"", "stddev"),
+        ("{ gapfill = { longest_gap_days = 30 } }", "gapfill"),
     ] {
         let err = Config::parse(&CATEGORICAL_STAC.replace("COMPOSITE", composite))
             .expect_err("a blending composite parsed over categorical values");
@@ -1394,6 +1395,150 @@ source = {{ kind = "stac", api = "https://example.test/v1", collection = "c", as
             .expect("a stac source");
         assert_eq!(search.composite, want, "{toml_value}");
     }
+}
+
+const GAP_FILLED_STAC: &str = r#"
+[[layer]]
+name = "gapless"
+source = { kind = "stac", api = "https://example.test", collection = "s2", assets = ["red"], bbox = [7.0, 46.3, 8.0, 46.9], datetime = "2024-06-15T00:00:00Z", composite = { gapfill = { longest_gap_days = 30 } } }
+gray = { min = 0.0, max = 100.0 }
+"#;
+
+#[test]
+fn a_gap_fill_layer_names_one_date_and_its_longest_gap() {
+    let config = Config::parse(GAP_FILLED_STAC).unwrap();
+    let search = source_of(&config.layers[0]).stac_search().unwrap();
+    assert_eq!(
+        search.composite,
+        geoplumb::elements::Composite::GapFill {
+            longest_gap_days: 30,
+            days_band: true,
+        }
+    );
+    for (written, replacement, said) in [
+        ("{ longest_gap_days = 30 }", "{}", "longest_gap_days"),
+        ("= 30", "= 1", "longest_gap_days"),
+        (
+            "datetime = \"2024-06-15T00:00:00Z\", ",
+            "",
+            "needs a datetime",
+        ),
+        (
+            "2024-06-15T00:00:00Z",
+            "2024-06-15T00:00:00Z/2024-07-15T00:00:00Z",
+            "one utc date",
+        ),
+    ] {
+        let error = Config::parse(&GAP_FILLED_STAC.replace(written, replacement)).unwrap_err();
+        assert!(error.contains(said), "{replacement}: {error}");
+    }
+}
+
+#[test]
+fn the_documented_gap_fill_layer_parses() {
+    let reference = include_str!("../../../docs/reference.md");
+    let after = &reference[reference.find("- `composite = { gapfill").unwrap()..];
+    let start = after.find("```toml").unwrap() + "```toml".len();
+    let example = &after[start..start + after[start..].find("```").unwrap()];
+    Config::parse(example).unwrap();
+}
+
+#[test]
+fn ops_that_read_every_band_refuse_the_days_band() {
+    const REGION: &str = "crs = \"EPSG:32632\"\nregion = [0.0, 0.0, 1.0, 1.0]\nresolution = 10.0";
+    let bandmath = "[[layer.op]]\nkind = \"bandmath\"\nexpr = \"b0\"\nmin = 0.0\nmax = 1.0\n";
+    for (kind, settings) in [
+        ("kmeans", format!("{REGION}\nclusters = 3")),
+        ("pca", format!("{REGION}\ncomponents = 1")),
+        ("mean_shift", "radius = 2\nrange = 10.0".to_string()),
+        (
+            "classifier",
+            "labels = { kind = \"geojson\", path = \"labels.geojson\" }\nproperty = \"class\"\n\
+             crs = \"EPSG:32632\"\nresolution = 10.0"
+                .to_string(),
+        ),
+    ] {
+        let op = format!("[[layer.op]]\nkind = \"{kind}\"\n{settings}\n");
+        let error = Config::parse(&format!("{GAP_FILLED_STAC}{op}")).unwrap_err();
+        assert!(
+            error.contains(kind) && error.contains("days_band = false"),
+            "{error}"
+        );
+        let without_days = GAP_FILLED_STAC.replace("= 30 }", "= 30, days_band = false }");
+        Config::parse(&format!("{without_days}{op}")).unwrap();
+        Config::parse(&format!("{GAP_FILLED_STAC}{bandmath}{op}")).unwrap();
+    }
+}
+
+#[test]
+fn a_model_fanin_refuses_the_days_band() {
+    let text = r#"
+[[layer]]
+name = "sharp"
+gray = { min = 0.0, max = 1.0 }
+fanin = { kind = "pansharpen" }
+
+[[layer.input]]
+source = { kind = "cog", path = "pan.tif" }
+
+[[layer.input]]
+source = { kind = "stac", api = "https://example.test", collection = "s2", assets = ["red"], bbox = [7.0, 46.3, 8.0, 46.9], datetime = "2024-06-15T00:00:00Z", composite = { gapfill = { longest_gap_days = 30 } } }
+"#;
+    let error = Config::parse(text).unwrap_err();
+    assert!(error.contains("days_band = false"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_filled_layer_with_a_ramp_serves_one_date_and_refuses_several() {
+    let hosted = std::sync::Arc::new(std::sync::RwLock::new(hosted_dem(dem_cog(), "\"dem\"")));
+    let scene = hosted_file::host(hosted).await;
+    let bbox = [
+        ORIGIN_X,
+        ORIGIN_Y - H as f64 * CELL,
+        ORIGIN_X + W as f64 * CELL,
+        ORIGIN_Y,
+    ];
+    let found = serde_json::json!({ "features": [{
+        "id": "scene",
+        "bbox": bbox,
+        "properties": { "datetime": "2024-06-15T10:00:00Z", "proj:epsg": 4326 },
+        "assets": { "data": { "href": scene } }
+    }] })
+    .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let search = Router::new().route(
+        "/search",
+        axum::routing::get(move || std::future::ready(found.clone())),
+    );
+    tokio::spawn(async move { axum::serve(listener, search).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let colors = dir.path().join("colors.txt");
+    std::fs::write(&colors, "300 0 0 255\n700 255 0 0\n").unwrap();
+    let text = format!(
+        r#"
+[[layer]]
+name = "gapless"
+source = {{ kind = "stac", api = "{api}", collection = "c", assets = ["data"], bbox = {bbox:?}, datetime = "2024-06-15T00:00:00Z", composite = {{ gapfill = {{ longest_gap_days = 30 }} }} }}
+ramp = "{}"
+"#,
+        colors.display()
+    );
+    let app = tokio::task::spawn_blocking(move || app(&text))
+        .await
+        .unwrap();
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let tile = format!("/tiles/gapless/12/{x}/{y}.png");
+    let one_day = "2024-06-15T00:00:00Z/2024-06-16T00:00:00Z";
+    assert_eq!(
+        get(&app, &format!("{tile}?t={one_day}")).await.0,
+        StatusCode::OK
+    );
+    let two_days = "2024-06-15T00:00:00Z/2024-06-17T00:00:00Z";
+    let (status, body) = get(&app, &format!("{tile}?t={two_days}")).await;
+    let message = String::from_utf8(body).unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("one utc date"), "{message}");
 }
 
 #[test]

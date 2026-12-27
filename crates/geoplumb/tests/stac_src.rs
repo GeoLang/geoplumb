@@ -2626,6 +2626,13 @@ fn a_categorical_search_refuses_the_composites_that_blend_values() {
         (Composite::Median, "median"),
         (Composite::Percentile(90.0), "percentile"),
         (Composite::StdDev, "stddev"),
+        (
+            Composite::GapFill {
+                longest_gap_days: 30,
+                days_band: true,
+            },
+            "gapfill",
+        ),
     ] {
         let search = class_search(
             "http://127.0.0.1:9",
@@ -3730,4 +3737,390 @@ async fn a_projected_window_across_180_degrees_searches_the_blocks_beside_it() {
     assert!(west_of_180 > 1000 && east_of_180 > 1000);
     // the one at open, and the blocks 178 to 180 east and 180 to 178 west
     assert_eq!(mock.searches.load(Ordering::SeqCst), 3);
+}
+
+const FLAT_COLS: usize = 700;
+const FLAT_ROWS: usize = 40;
+const FLAT_BBOX: [f64; 4] = [
+    ORIGIN_X,
+    ORIGIN_Y - FLAT_ROWS as f64 * CELL,
+    ORIGIN_X + FLAT_COLS as f64 * CELL,
+    ORIGIN_Y,
+];
+
+struct FlatScene {
+    datetime: &'static str,
+    value: f64,
+    cols: usize,
+    clear: &'static [(usize, usize)],
+}
+
+static GAP_SCENES: [FlatScene; 5] = [
+    FlatScene {
+        datetime: "2024-06-25T10:00:00Z",
+        value: 300.0,
+        cols: 700,
+        clear: &[(0, 600)],
+    },
+    FlatScene {
+        datetime: "2024-06-18T01:00:00Z",
+        value: 200.0,
+        cols: 700,
+        clear: &[(0, 300)],
+    },
+    FlatScene {
+        datetime: "2024-06-15T10:00:00Z",
+        value: 50.0,
+        cols: 700,
+        clear: &[(0, 100)],
+    },
+    // this scene ends at column 400, so the third chunk of a row finds four items and not five
+    FlatScene {
+        datetime: "2024-06-13T10:00:00Z",
+        value: 100.0,
+        cols: 400,
+        clear: &[(0, 400)],
+    },
+    FlatScene {
+        datetime: "2024-06-10T23:00:00Z",
+        value: 400.0,
+        cols: 700,
+        clear: &[(0, 500), (600, 700)],
+    },
+];
+
+async fn start_flat_scene_mock(scenes: &'static [FlatScene]) -> String {
+    let (base, _mock) = start_mock_with(|base| {
+        let mut cogs = std::collections::HashMap::new();
+        let mut features = Vec::new();
+        for scene in scenes {
+            let data = grid_cog(&class_params(), scene.cols, FLAT_ROWS, |_, _| scene.value);
+            let mask = grid_cog(&class_params(), scene.cols, FLAT_ROWS, |col, _| match scene
+                .clear
+                .iter()
+                .any(|&(start, end)| (start..end).contains(&col))
+            {
+                true => CLEAR_CODE,
+                false => CLOUD_CODE,
+            });
+            let names = ["data", "mask"].map(|asset| format!("{asset}-{}.tif", scene.value));
+            cogs.insert(names[0].clone(), data);
+            cogs.insert(names[1].clone(), mask);
+            let bbox = [
+                FLAT_BBOX[0],
+                FLAT_BBOX[1],
+                ORIGIN_X + scene.cols as f64 * CELL,
+                FLAT_BBOX[3],
+            ];
+            features.push(asset_item(
+                scene.datetime,
+                scene.datetime,
+                &[
+                    ("data", format!("{base}/cog/{}", names[0])),
+                    ("mask", format!("{base}/cog/{}", names[1])),
+                ],
+                bbox,
+                4326,
+            ));
+        }
+        (cogs, features)
+    })
+    .await;
+    base
+}
+
+fn gap_fill_search(base: &str, longest_gap_days: u32) -> StacSearch {
+    let mut search = StacSearch::new(base, "s2", "data", FLAT_BBOX);
+    search.datetime = Some("2024-06-15T00:00:00Z/2024-06-16T00:00:00Z".into());
+    search.composite = Composite::GapFill {
+        longest_gap_days,
+        days_band: true,
+    };
+    search.item_mask = Some(ItemMask {
+        asset: "mask".into(),
+        valid_values: vec![CLEAR_CODE],
+    });
+    search
+}
+
+fn gap_window(time: Option<&str>) -> WindowReq {
+    WindowReq {
+        bbox: Bbox::new(FLAT_BBOX[0], FLAT_BBOX[1], FLAT_BBOX[2], FLAT_BBOX[3]),
+        resolution: CELL,
+        time: time.map(|time| TimeInterval::parse(time).unwrap()),
+    }
+}
+
+fn assert_gap_columns(
+    chunk: &RasterChunk,
+    value_and_days_per_100_columns: [Option<(f64, f64)>; 7],
+) {
+    assert_eq!(chunk.bands.band_count(), 2);
+    each_pixel(chunk, |band, x, y, got| {
+        let hundred = ((x - ORIGIN_X) / CELL).floor() as usize / 100;
+        match value_and_days_per_100_columns[hundred] {
+            None => assert!(got.is_nan(), "columns {hundred}00 band {band}: {got}"),
+            Some((value, days)) => close(got, [value, days][band], (x, y)),
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_weights_the_nearest_clear_dates_by_their_days() {
+    let base = start_flat_scene_mock(&GAP_SCENES).await;
+    let read = async |longest_gap_days, time| {
+        let src = open_search(gap_fill_search(&base, longest_gap_days)).await;
+        assert_eq!(src.bands(), 2);
+        let window = gap_window(time);
+        src.read(&window).await.unwrap().into_raster().unwrap()
+    };
+    let twelve_days = 100.0 + 200.0 * 2.0 / 12.0;
+    let fifteen_days = 400.0 - 100.0 * 5.0 / 15.0;
+    let want = [
+        Some((50.0, 0.0)),
+        Some((140.0, 2.0)),
+        Some((140.0, 2.0)),
+        Some((twelve_days, 2.0)),
+        Some((fifteen_days, 5.0)),
+        None,
+        None,
+    ];
+    assert_gap_columns(&read(15, None).await, want);
+    let mut without_the_longest = want;
+    without_the_longest[4] = None;
+    assert_gap_columns(&read(14, None).await, without_the_longest);
+
+    let next_day = Some("2024-06-16T00:00:00Z/2024-06-17T00:00:00Z");
+    let moved = read(15, next_day).await;
+    assert_gap_columns(
+        &moved,
+        [
+            Some((50.0 + 150.0 / 3.0, 1.0)),
+            Some((160.0, 2.0)),
+            Some((160.0, 2.0)),
+            Some((100.0 + 200.0 * 3.0 / 12.0, 3.0)),
+            Some((400.0 - 100.0 * 6.0 / 15.0, 6.0)),
+            None,
+            None,
+        ],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_pulled_in_chunks_equals_the_whole_window() {
+    let base = start_flat_scene_mock(&GAP_SCENES).await;
+    let src = Arc::new(open_search(gap_fill_search(&base, 15)).await);
+    let whole = src
+        .read(&gap_window(None))
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    let (engine, node) = engine_over(src);
+    let chunked = engine
+        .pull(node, gap_window(None))
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    for band in 0..2 {
+        let cells =
+            |chunk: &RasterChunk| bits(chunk.bands.band(band).unwrap().to_raster().unwrap().data());
+        assert_eq!(cells(&chunked), cells(&whole), "band {band}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_takes_one_date_and_a_gap_of_two_days_or_more() {
+    let base = start_flat_scene_mock(&GAP_SCENES).await;
+    let src = open_search(gap_fill_search(&base, 15)).await;
+    let two_days = gap_window(Some("2024-06-15T00:00:00Z/2024-06-17T00:00:00Z"));
+    let error = src.read(&two_days).await.unwrap_err().to_string();
+    assert!(error.contains("one utc date"), "{error}");
+
+    let mut undated = gap_fill_search(&base, 15);
+    undated.datetime = None;
+    let error = undated.searched_time(None).unwrap_err().to_string();
+    assert!(error.contains("needs a datetime"), "{error}");
+    let error = gap_fill_search(&base, 1).searched_time(None).unwrap_err();
+    assert!(error.to_string().contains("longest_gap_days"), "{error}");
+    let endless = gap_fill_search(&base, u32::MAX);
+    let error = endless.searched_time(None).unwrap_err().to_string();
+    assert!(error.contains("years 0 to 9999"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_with_no_hole_left_reads_no_further_date() {
+    let (base, _mock) = start_mock_with(|base| {
+        let mut cogs = std::collections::HashMap::new();
+        let mut features = Vec::new();
+        for day in 1..=15 {
+            let name = format!("day-{day}.tif");
+            // the scenes of the first days are listed with a cog the mock cannot serve
+            if day > 5 {
+                cogs.insert(
+                    name.clone(),
+                    grid_cog(&class_params(), FLAT_COLS, FLAT_ROWS, |_, _| f64::from(day)),
+                );
+            }
+            features.push(item(
+                &name,
+                &format!("2024-06-{day:02}T10:00:00Z"),
+                &format!("{base}/cog/{name}"),
+                FLAT_BBOX,
+                4326,
+            ));
+        }
+        (cogs, features)
+    })
+    .await;
+    let mut search = gap_fill_search(&base, 30);
+    search.item_mask = None;
+    let src = open_search(search).await;
+    let chunk = src
+        .read(&gap_window(None))
+        .await
+        .unwrap()
+        .into_raster()
+        .unwrap();
+    assert_gap_columns(&chunk, [Some((15.0, 0.0)); 7]);
+}
+
+const EVERY_COLUMN: &[(usize, usize)] = &[(0, FLAT_COLS)];
+
+const fn clear_scene(datetime: &'static str, value: f64) -> FlatScene {
+    FlatScene {
+        datetime,
+        value,
+        cols: FLAT_COLS,
+        clear: EVERY_COLUMN,
+    }
+}
+
+async fn read_flat(scenes: &'static [FlatScene], longest_gap_days: u32) -> RasterChunk {
+    let base = start_flat_scene_mock(scenes).await;
+    let src = open_search(gap_fill_search(&base, longest_gap_days)).await;
+    let window = gap_window(None);
+    src.read(&window).await.unwrap().into_raster().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_newest_clear_scene_of_a_day_fills_the_gap() {
+    static SCENES: [FlatScene; 4] = [
+        clear_scene("2024-06-13T09:00:00Z", 900.0),
+        clear_scene("2024-06-13T11:00:00Z", 100.0),
+        clear_scene("2024-06-17T09:00:00Z", 800.0),
+        clear_scene("2024-06-17T11:00:00Z", 200.0),
+    ];
+    assert_gap_columns(&read_flat(&SCENES, 10).await, [Some((150.0, 2.0)); 7]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenes_of_one_instant_fill_the_same_way_in_any_listing_order() {
+    static LISTED: [FlatScene; 3] = [
+        clear_scene("2024-06-13T10:00:00Z", 100.0),
+        clear_scene("2024-06-13T10:00:00Z", 300.0),
+        clear_scene("2024-06-17T10:00:00Z", 200.0),
+    ];
+    static LISTED_OTHERWISE: [FlatScene; 3] = [
+        clear_scene("2024-06-13T10:00:00Z", 300.0),
+        clear_scene("2024-06-13T10:00:00Z", 100.0),
+        clear_scene("2024-06-17T10:00:00Z", 200.0),
+    ];
+    for scenes in [&LISTED, &LISTED_OTHERWISE] {
+        assert_gap_columns(&read_flat(scenes, 10).await, [Some((150.0, 2.0)); 7]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_searches_to_the_ends_of_its_longest_gap() {
+    static LATE_PARTNER: [FlatScene; 2] = [
+        clear_scene("2024-06-14T10:00:00Z", 100.0),
+        clear_scene("2024-06-24T23:59:59Z", 200.0),
+    ];
+    static EARLY_PARTNER: [FlatScene; 2] = [
+        clear_scene("2024-06-06T00:00:00Z", 200.0),
+        clear_scene("2024-06-16T10:00:00Z", 100.0),
+    ];
+    for scenes in [&LATE_PARTNER, &EARLY_PARTNER] {
+        assert_gap_columns(&read_flat(scenes, 10).await, [Some((110.0, 1.0)); 7]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_days_band_is_continuous_and_can_be_left_out() {
+    let base = start_flat_scene_mock(&GAP_SCENES).await;
+    let mut search = gap_fill_search(&base, 15);
+    search.value_kinds = BTreeMap::from([("data".to_string(), ValueKind::Peak)]);
+    let (engine, node) = engine_over(Arc::new(open_search(search.clone()).await));
+    let kinds = engine.caps(node).raster().value_kinds.clone();
+    assert_eq!(
+        [kinds.band(0), kinds.band(1)],
+        [ValueKind::Peak, ValueKind::Continuous]
+    );
+
+    search.composite = Composite::GapFill {
+        longest_gap_days: 15,
+        days_band: false,
+    };
+    let src = open_search(search).await;
+    assert_eq!(src.bands(), 1);
+    let window = gap_window(None);
+    let chunk = src.read(&window).await.unwrap().into_raster().unwrap();
+    assert_eq!(chunk.bands.band_count(), 1);
+}
+
+async fn start_crowded_mock(crowd_bbox: [f64; 4]) -> String {
+    let (base, _mock) = start_mock_with(|base| {
+        let href = format!("{base}/cog/scene.tif");
+        let mut features = vec![item(
+            "scene",
+            "2024-06-15T12:00:00Z",
+            &href,
+            FLAT_BBOX,
+            4326,
+        )];
+        features.extend((0..1001).map(|index| {
+            item(
+                &format!("crowd-{index}"),
+                "2024-06-15T10:00:00Z",
+                &format!("{base}/cog/crowd-{index}.tif"),
+                crowd_bbox,
+                4326,
+            )
+        }));
+        let scene = grid_cog(&class_params(), FLAT_COLS, FLAT_ROWS, |_, _| 5.0);
+        (
+            std::collections::HashMap::from([("scene.tif".to_string(), scene)]),
+            features,
+        )
+    })
+    .await;
+    base
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_searches_the_layers_bbox_and_not_the_block_around_it() {
+    let elsewhere_in_the_block = [6.1, 46.1, 6.2, 46.2];
+    let base = start_crowded_mock(elsewhere_in_the_block).await;
+    let mut search = gap_fill_search(&base, 30);
+    search.item_mask = None;
+    search.bbox[2] = ORIGIN_X + 300.0 * CELL;
+    let src = open_search(search).await;
+    let window = gap_window(None);
+    let chunk = src.read(&window).await.unwrap().into_raster().unwrap();
+    let inside = Some((5.0, 0.0));
+    assert_gap_columns(&chunk, [inside, inside, inside, None, None, None, None]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_fill_over_too_many_scenes_is_refused_when_it_is_opened() {
+    let base = start_crowded_mock(FLAT_BBOX).await;
+    let search = gap_fill_search(&base, 30);
+    let opened = tokio::task::spawn_blocking(move || StacSrc::open(&search)).await;
+    let Err(error) = opened.unwrap() else {
+        panic!("a layer over 1002 scenes opened");
+    };
+    let error = error.to_string();
+    assert!(error.contains("longest_gap_days = 30"), "{error}");
 }

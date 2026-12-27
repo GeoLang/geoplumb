@@ -253,7 +253,11 @@ impl Layer {
                     .into());
             }
             Caps::Vector(_) => LayerOutput::Vector,
-            Caps::Raster(raster) if cfg.ramp.is_some() && raster.bands != 1 => {
+            Caps::Raster(raster)
+                if cfg.ramp.is_some()
+                    && raster.bands != 1
+                    && !(raster.bands == 2 && cfg.ends_in_a_days_band()) =>
+            {
                 return Err(format!(
                     "a ramp colours one band, the chain ends in {}",
                     raster.bands
@@ -2008,6 +2012,7 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::CopyOnlyBands { .. }
         | geoplumb::Error::DryStartingPoint { .. }
         | geoplumb::Error::SearchTooLong { .. }
+        | geoplumb::Error::SeveralDates { .. }
         | geoplumb::Error::LeastCostInput(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

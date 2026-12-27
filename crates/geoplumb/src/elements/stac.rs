@@ -39,7 +39,7 @@ use crate::resample::resampled_from_grid;
 use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 use futures::future::BoxFuture;
 use projicio_core::Coord3d;
-use terrano_core::{CogReader, GeoTiffMetadata};
+use terrano_core::{CogReader, GapFill, GeoTiffMetadata};
 
 /// lon/lat side of one search block. two degrees keeps a glo-30 block
 /// (one item per degree square) far under the default page limit
@@ -252,6 +252,10 @@ pub enum Composite {
     StdDev,
     /// how many items had a value at the pixel
     Count,
+    GapFill {
+        longest_gap_days: u32,
+        days_band: bool,
+    },
 }
 
 impl Composite {
@@ -260,11 +264,19 @@ impl Composite {
             (Composite::Count, _) => Some(ValueKind::Continuous),
             (Composite::Latest | Composite::Min | Composite::Max, _) => Some(input),
             (
-                Composite::Mean | Composite::Median | Composite::Percentile(_) | Composite::StdDev,
+                Composite::Mean
+                | Composite::Median
+                | Composite::Percentile(_)
+                | Composite::StdDev
+                | Composite::GapFill { .. },
                 ValueKind::Continuous | ValueKind::Peak,
             ) => Some(input),
             (
-                Composite::Mean | Composite::Median | Composite::Percentile(_) | Composite::StdDev,
+                Composite::Mean
+                | Composite::Median
+                | Composite::Percentile(_)
+                | Composite::StdDev
+                | Composite::GapFill { .. },
                 ValueKind::Categorical,
             ) => None,
         }
@@ -277,10 +289,19 @@ impl Composite {
             | Composite::Median
             | Composite::Percentile(_)
             | Composite::StdDev
-            | Composite::Count => Dtype::F64,
+            | Composite::Count
+            | Composite::GapFill { .. } => Dtype::F64,
         }
     }
 }
+
+const DAY_MS: i64 = 86_400_000;
+
+fn utc_date(epoch_ms: i64) -> i64 {
+    epoch_ms.div_euclid(DAY_MS)
+}
+
+const SHORTEST_GAP_DAYS: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemMask {
@@ -368,6 +389,55 @@ impl StacSearch {
             })
             .collect()
     }
+
+    pub fn searched_time(&self, pull_time: Option<TimeInterval>) -> Result<Option<TimeInterval>> {
+        let Composite::GapFill {
+            longest_gap_days, ..
+        } = self.composite
+        else {
+            return Ok(pull_time);
+        };
+        if longest_gap_days < SHORTEST_GAP_DAYS {
+            return Err(Error::Source(format!(
+                "a gapfill composite needs a longest_gap_days of at least {SHORTEST_GAP_DAYS}, the \
+                 days from a clear date before a hole to one after it, not {longest_gap_days}"
+            )));
+        }
+        let date = self.filled_date(pull_time)?;
+        // an item this many days off has its partner on the other side at least one day off
+        let furthest_days = i64::from(longest_gap_days) - 1;
+        let (first, last) = (date - furthest_days, date + furthest_days + 1);
+        // rfc 3339 years have four digits
+        if first < days_from_civil(0, 1, 1) || last >= days_from_civil(10_000, 1, 1) {
+            return Err(Error::Source(format!(
+                "longest_gap_days = {longest_gap_days} searches dates outside the years 0 to 9999"
+            )));
+        }
+        Ok(Some(TimeInterval::new(first * DAY_MS, last * DAY_MS)))
+    }
+
+    fn filled_date(&self, pull_time: Option<TimeInterval>) -> Result<i64> {
+        let time = match (pull_time, &self.datetime) {
+            (Some(time), _) => time,
+            (None, Some(datetime)) if datetime.contains('/') => TimeInterval::parse(datetime)?,
+            (None, Some(datetime)) => {
+                let instant = parse_rfc3339(datetime)?;
+                TimeInterval::new(instant, instant)
+            }
+            (None, None) => {
+                return Err(Error::Source(
+                    "a gapfill composite fills the holes of one date, so its search needs a \
+                     datetime"
+                        .into(),
+                ));
+            }
+        };
+        let date = utc_date(time.start_ms);
+        if utc_date((time.end_ms - 1).max(time.start_ms)) != date {
+            return Err(Error::SeveralDates { time });
+        }
+        Ok(date)
+    }
 }
 
 struct Found {
@@ -418,7 +488,13 @@ impl Reprojection {
     }
 }
 
-type SearchKey = (i32, i32, Option<TimeInterval>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum SearchArea {
+    Block(i32, i32),
+    Layer,
+}
+
+type SearchKey = (SearchArea, Option<TimeInterval>);
 type ItemPool = Arc<Mutex<HashMap<String, Weak<Item>>>>;
 
 struct SearchResult {
@@ -453,7 +529,7 @@ struct SearchCache {
     entries: HashMap<SearchKey, CachedSearch>,
     match_references: usize,
     tick: u64,
-    evicted_blocks: HashSet<(i32, i32)>,
+    evicted_areas: HashSet<SearchArea>,
 }
 
 impl SearchCache {
@@ -507,8 +583,7 @@ impl SearchCache {
             };
             let removed = self.entries.remove(&oldest_key).unwrap();
             self.match_references -= removed.result.items.len();
-            let (ix, iy, _) = oldest_key;
-            self.evicted_blocks.insert((ix, iy));
+            self.evicted_areas.insert(oldest_key.0);
         }
     }
 }
@@ -530,6 +605,8 @@ struct Inner {
     to_native: Option<projicio_core::Transform>,
     /// the anchor crs to lon/lat for pull windows, `None` when it is 4326
     to_lonlat: Option<projicio_core::Transform>,
+    // the anchor search bbox in the anchor crs, which sizes a reprojected grid
+    extent: Bbox,
     /// the open search is fixed configuration state, capped by
     /// `MAX_SEARCH_ITEMS`, and supplies the anchor readers
     anchor_items: Vec<Arc<Item>>,
@@ -543,8 +620,6 @@ pub struct StacSrc {
     inner: Arc<Inner>,
     origin_x: f64,
     origin_y: f64,
-    // the anchor search bbox in the anchor crs, which sizes a reprojected grid
-    extent: Bbox,
     bands: u16,
     crs: Crs,
     value_kinds: BandKinds,
@@ -591,8 +666,20 @@ fn search_page(
             .ok_or_else(|| fail("stac search response has no features".into()))?;
         seen += features.len();
         if seen > MAX_SEARCH_ITEMS {
+            let advice = match (search.composite, time) {
+                (
+                    Composite::GapFill {
+                        longest_gap_days, ..
+                    },
+                    Some(time),
+                ) => format!(
+                    "longest_gap_days = {longest_gap_days} searches {} days, so make it or the layer's bbox smaller",
+                    (time.end_ms - time.start_ms) / DAY_MS
+                ),
+                _ => "narrow the search".into(),
+            };
             return Err(fail(format!(
-                "stac search over bbox {minx},{miny},{maxx},{maxy} passed {MAX_SEARCH_ITEMS} items across its pages, narrow the search"
+                "stac search over bbox {minx},{miny},{maxx},{maxy} passed {MAX_SEARCH_ITEMS} items across its pages, {advice}"
             )));
         }
         for f in features {
@@ -738,7 +825,7 @@ impl StacSrc {
         }
         let asset_value_kinds = search.asset_value_kinds()?;
         let client = reqwest::blocking::Client::new();
-        let mut found = search_page(&client, search, search.bbox, None)?;
+        let mut found = search_page(&client, search, search.bbox, search.searched_time(None)?)?;
         if found.is_empty() {
             return Err(Error::Source(format!(
                 "stac search matched no items with assets {:?}",
@@ -816,10 +903,18 @@ impl StacSrc {
                 std::iter::repeat_n(*dtype, usize::from(*asset_band_count))
             })
             .collect();
+        let days_to_nearest_clear = matches!(
+            search.composite,
+            Composite::GapFill {
+                days_band: true,
+                ..
+            }
+        );
         let dtypes = BandDtypes::from_bands(
             band_dtypes
                 .iter()
                 .map(|dtype| search.composite.output_dtype(*dtype))
+                .chain(days_to_nearest_clear.then_some(Dtype::F64))
                 .collect(),
         );
         let item_dtypes = BandDtypes::from_bands(band_dtypes);
@@ -835,9 +930,14 @@ impl StacSrc {
                         .expect("asset_value_kinds refuses a composite that blends an asset");
                     std::iter::repeat_n(served, usize::from(*asset_band_count))
                 })
+                .chain(days_to_nearest_clear.then_some(ValueKind::Continuous))
                 .collect(),
         );
 
+        let extent = native_bboxes(to_native.as_ref(), &search.bbox)?
+            .into_iter()
+            .reduce(|a, b| a.union(&b))
+            .expect("a bbox has at least one part");
         let item_pool = Arc::new(Mutex::new(HashMap::new()));
         let mut inner = Inner {
             search: search.clone(),
@@ -856,6 +956,7 @@ impl StacSrc {
             bands,
             to_native,
             to_lonlat,
+            extent,
             anchor_items: Vec::new(),
             item_pool,
             searches: Mutex::new(SearchCache::default()),
@@ -877,17 +978,11 @@ impl StacSrc {
                 "a fresh anchor item has no readers yet"
             );
         }
-        let extent = inner
-            .native_bboxes(&inner.search.bbox)?
-            .into_iter()
-            .reduce(|a, b| a.union(&b))
-            .expect("a bbox has at least one part");
         Ok(StacSrc {
             inner: Arc::new(inner),
             origin_x: finest.origin_x,
             origin_y: finest.origin_y,
-            extent,
-            bands,
+            bands: bands + u16::from(days_to_nearest_clear),
             crs,
             value_kinds,
         })
@@ -905,10 +1000,44 @@ impl StacSrc {
         &self.crs
     }
 
-    /// the band count all kept items share: the anchor item's cog bands,
-    /// summed across the search's assets
+    /// the anchor item's cog bands summed across the search's assets, plus
+    /// the days band of a gap fill
     pub fn bands(&self) -> u16 {
         self.bands
+    }
+}
+
+fn native_bbox(to_native: Option<&projicio_core::Transform>, b: &[f64; 4]) -> Result<Bbox> {
+    match to_native {
+        None => Ok(Bbox::new(b[0], b[1], b[2], b[3])),
+        Some(t) => {
+            let edges = densified_edges(b[0], b[1], b[2], b[3]);
+            let converted = t
+                .convert_batch(&edges)
+                .map_err(|e| Error::Source(e.to_string()))?;
+            let mut min = (f64::INFINITY, f64::INFINITY);
+            let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for Coord3d { x, y, .. } in converted {
+                min = (min.0.min(x), min.1.min(y));
+                max = (max.0.max(x), max.1.max(y));
+            }
+            Ok(Bbox::new(min.0, min.1, max.0, max.1))
+        }
+    }
+}
+
+fn native_bboxes(
+    to_native: Option<&projicio_core::Transform>,
+    bbox: &[f64; 4],
+) -> Result<Vec<Bbox>> {
+    let [west, south, east, north] = *bbox;
+    // geojson bboxes across 180 degrees have a west greater than their east
+    match west > east {
+        true => Ok(vec![
+            native_bbox(to_native, &[west, south, 180.0, north])?,
+            native_bbox(to_native, &[-180.0, south, east, north])?,
+        ]),
+        false => Ok(vec![native_bbox(to_native, bbox)?]),
     }
 }
 
@@ -922,37 +1051,6 @@ fn block_bbox(ix: i32, iy: i32) -> [f64; 4] {
 }
 
 impl Inner {
-    fn native_bbox(&self, b: &[f64; 4]) -> Result<Bbox> {
-        match &self.to_native {
-            None => Ok(Bbox::new(b[0], b[1], b[2], b[3])),
-            Some(t) => {
-                let edges = densified_edges(b[0], b[1], b[2], b[3]);
-                let converted = t
-                    .convert_batch(&edges)
-                    .map_err(|e| Error::Source(e.to_string()))?;
-                let mut min = (f64::INFINITY, f64::INFINITY);
-                let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-                for Coord3d { x, y, .. } in converted {
-                    min = (min.0.min(x), min.1.min(y));
-                    max = (max.0.max(x), max.1.max(y));
-                }
-                Ok(Bbox::new(min.0, min.1, max.0, max.1))
-            }
-        }
-    }
-
-    fn native_bboxes(&self, bbox: &[f64; 4]) -> Result<Vec<Bbox>> {
-        let [west, south, east, north] = *bbox;
-        // geojson bboxes across 180 degrees have a west greater than their east
-        match west > east {
-            true => Ok(vec![
-                self.native_bbox(&[west, south, 180.0, north])?,
-                self.native_bbox(&[-180.0, south, east, north])?,
-            ]),
-            false => Ok(vec![self.native_bbox(bbox)?]),
-        }
-    }
-
     fn lonlat_bboxes(&self, b: &Bbox) -> Result<Vec<[f64; 4]>> {
         match &self.to_lonlat {
             None => Ok(vec![[b.min_x, b.min_y, b.max_x, b.max_y]]),
@@ -1015,7 +1113,7 @@ impl Inner {
                 false => Some(Reprojection::new(&self.crs, f.crs)?),
             };
             let candidate = Arc::new(Item {
-                bboxes: self.native_bboxes(&f.bbox)?,
+                bboxes: native_bboxes(self.to_native.as_ref(), &f.bbox)?,
                 readers: f.hrefs.iter().map(|_| OnceLock::new()).collect(),
                 hrefs: f.hrefs,
                 datetime: f.datetime,
@@ -1038,16 +1136,23 @@ impl Inner {
             .collect())
     }
 
-    fn search_block(&self, key: SearchKey) -> Result<Arc<SearchResult>> {
+    fn search_area(&self, key: SearchKey) -> Result<Arc<SearchResult>> {
         if let Some(result) = self.searches.lock().unwrap().get(&key) {
             return Ok(result);
         }
-        let result = self.request_block(key)?;
+        let result = self.request_area(key)?;
         Ok(self.searches.lock().unwrap().insert(key, result))
     }
 
-    fn request_block(&self, (ix, iy, time): SearchKey) -> Result<Arc<SearchResult>> {
-        let found = search_page(&self.client, &self.search, block_bbox(ix, iy), time)?;
+    fn request_area(&self, (area, time): SearchKey) -> Result<Arc<SearchResult>> {
+        let bboxes = match area {
+            SearchArea::Block(ix, iy) => vec![block_bbox(ix, iy)],
+            SearchArea::Layer => self.lonlat_bboxes(&self.extent)?,
+        };
+        let mut found = Vec::new();
+        for bbox in bboxes {
+            found.extend(search_page(&self.client, &self.search, bbox, time)?);
+        }
         Ok(Arc::new(SearchResult {
             items: self.intern(found)?,
             item_pool: self.item_pool.clone(),
@@ -1064,20 +1169,25 @@ impl Inner {
         };
         let mut changed = Vec::new();
         for (key, earlier) in earlier {
-            let found = self.request_block(key)?;
+            let found = self.request_area(key)?;
             if found.item_keys() != earlier.item_keys() {
                 changed.push((key, found));
             }
         }
         let mut searches = self.searches.lock().unwrap();
         // engines keep serving chunks of an evicted search, which no later poll repeats
-        let mut stale_blocks = searches.evicted_blocks.clone();
-        stale_blocks.extend(changed.iter().map(|((ix, iy, _), _)| (*ix, *iy)));
-        let stale_areas = stale_blocks
+        let mut changed_areas = searches.evicted_areas.clone();
+        changed_areas.extend(changed.iter().map(|((area, _), _)| *area));
+        let stale_areas = changed_areas
             .into_iter()
-            .map(|(ix, iy)| self.native_bbox(&block_bbox(ix, iy)))
+            .map(|area| match area {
+                SearchArea::Block(ix, iy) => {
+                    native_bbox(self.to_native.as_ref(), &block_bbox(ix, iy))
+                }
+                SearchArea::Layer => Ok(self.extent),
+            })
             .collect::<Result<Vec<Bbox>>>()?;
-        searches.evicted_blocks.clear();
+        searches.evicted_areas.clear();
         for (key, found) in changed {
             searches.replace(&key, found);
         }
@@ -1102,7 +1212,7 @@ impl Inner {
             for [west, south, east, north] in windows {
                 for iy in block(*south, 90.0)..=block(*north, 90.0) {
                     for ix in block(*west, 180.0)..=block(*east, 180.0) {
-                        let key = (ix, iy, time);
+                        let key = (SearchArea::Block(ix, iy), time);
                         match searches.get(&key) {
                             Some(result) => results.push(result),
                             None => missing.push(key),
@@ -1118,7 +1228,7 @@ impl Inner {
             )));
         }
         for key in missing {
-            results.push(self.search_block(key)?);
+            results.push(self.search_area(key)?);
         }
         Ok(results)
     }
@@ -1204,7 +1314,11 @@ impl Inner {
     /// search coverage for the window at the pull's time, then collect
     /// the matching items once across every touched block
     fn intersecting_items(&self, req: &WindowReq) -> Result<Vec<Arc<Item>>> {
-        let results = self.search_results(&self.lonlat_bboxes(&req.bbox)?, req.time)?;
+        let results = match self.search.composite {
+            // a chunk of a small layer lies in a whole block of scenes the layer does not touch
+            Composite::GapFill { .. } => vec![self.search_area((SearchArea::Layer, req.time))?],
+            _ => self.search_results(&self.lonlat_bboxes(&req.bbox)?, req.time)?,
+        };
         let mut seen = HashSet::new();
         let mut items = Vec::new();
         for result in results {
@@ -1604,7 +1718,10 @@ impl FoldOp {
             Composite::Max => Some(FoldOp::Max),
             Composite::StdDev => Some(FoldOp::StdDev),
             Composite::Count => Some(FoldOp::Count),
-            Composite::Latest | Composite::Median | Composite::Percentile(_) => None,
+            Composite::Latest
+            | Composite::Median
+            | Composite::Percentile(_)
+            | Composite::GapFill { .. } => None,
         }
     }
 }
@@ -1758,6 +1875,92 @@ async fn fold_window(
     .await
 }
 
+fn clear_cells_past(extent: &Bbox, req: &WindowReq, band: &mut terrano_core::Raster) {
+    let cols = band.width();
+    for (index, value) in band.data_mut().iter_mut().enumerate() {
+        let x = req.bbox.min_x + ((index % cols) as f64 + 0.5) * req.resolution;
+        let y = req.bbox.max_y - ((index / cols) as f64 + 0.5) * req.resolution;
+        let inside = (extent.min_x..=extent.max_x).contains(&x)
+            && (extent.min_y..=extent.max_y).contains(&y);
+        if !inside {
+            *value = f64::NAN;
+        }
+    }
+}
+
+// items decoded at once by one gap fill, a date is one item or two where tiles overlap
+const GAP_FILL_WAVE: usize = 8;
+
+async fn gap_filled_window(
+    inner: &Arc<Inner>,
+    items: Vec<Arc<Item>>,
+    req: &WindowReq,
+    filled_date: i64,
+    longest_gap_days: u32,
+    days_band: bool,
+) -> Result<RasterChunk> {
+    let mut dated = items
+        .into_iter()
+        .map(|item| {
+            let epoch_ms = parse_rfc3339(&item.datetime)?;
+            Ok((utc_date(epoch_ms) - filled_date, epoch_ms, item))
+        })
+        .collect::<Result<Vec<(i64, i64, Arc<Item>)>>>()?;
+    // chunks list items in different orders, so items of one instant need an order of their own
+    dated.sort_by(|(a_days, a_ms, a), (b_days, b_ms, b)| {
+        (a_days.abs(), b_ms, &a.hrefs).cmp(&(b_days.abs(), a_ms, &b.hrefs))
+    });
+    let mut fill = GapFill::new(
+        (req.bbox.width() / req.resolution).round() as usize,
+        (req.bbox.height() / req.resolution).round() as usize,
+        req.resolution,
+        usize::from(inner.bands),
+        f64::from(longest_gap_days),
+    );
+    for wave in dated.chunks(GAP_FILL_WAVE) {
+        let (days, items): (Vec<f64>, Vec<Arc<Item>>) = wave
+            .iter()
+            .map(|(days, _, item)| (*days as f64, item.clone()))
+            .unzip();
+        if fill.is_settled_from(days[0].abs()) {
+            break;
+        }
+        let chunks = read_items(inner, &items, req, &req.bbox).await?;
+        fill = crate::engine::offload(move || -> Result<GapFill> {
+            for (chunk, days) in chunks.into_iter().zip(days) {
+                let bands = chunk
+                    .bands
+                    .bands()
+                    .iter()
+                    .map(|band| band.to_raster())
+                    .collect::<core::result::Result<Vec<_>, _>>()?;
+                fill.add_date(&bands, days)?;
+            }
+            Ok(fill)
+        })
+        .await?;
+    }
+    let (req, crs, extent) = (*req, inner.crs.clone(), inner.extent);
+    crate::engine::offload(move || {
+        let filled = fill.finish();
+        let mut bands = filled.bands;
+        if days_band {
+            bands.push(filled.days_to_nearest_clear);
+        }
+        // the search covers the extent alone, so cells past it lack the scenes that do not touch it
+        for band in &mut bands {
+            clear_cells_past(&extent, &req, band);
+        }
+        Ok(RasterChunk {
+            bands: RasterBands::from_rasters(bands)?,
+            bbox: req.bbox,
+            resolution: req.resolution,
+            crs,
+        })
+    })
+    .await
+}
+
 const MIN_PERCENT: f64 = 0.0;
 const MAX_PERCENT: f64 = 100.0;
 
@@ -1800,6 +2003,7 @@ fn reduce_values(vals: &mut [f64], op: Composite) -> f64 {
             variance.sqrt()
         }
         Composite::Count => vals.len() as f64,
+        Composite::GapFill { .. } => unreachable!("a gap fill needs the date of every value"),
     }
 }
 
@@ -1846,7 +2050,7 @@ impl Source for StacSrc {
     }
 
     fn extent(&self) -> Option<Bbox> {
-        Some(self.extent)
+        Some(self.inner.extent)
     }
 
     fn data_bounds(&self) -> Option<Bbox> {
@@ -1870,11 +2074,29 @@ impl Source for StacSrc {
         let inner = self.inner.clone();
         let req = *req;
         Box::pin(async move {
+            let searched = req.with_time(inner.search.searched_time(req.time)?);
             let items = {
                 let inner = inner.clone();
-                crate::engine::offload(move || inner.intersecting_items(&req)).await?
+                crate::engine::offload(move || inner.intersecting_items(&searched)).await?
             };
             let composite = inner.search.composite;
+            if let Composite::GapFill {
+                longest_gap_days,
+                days_band,
+            } = composite
+            {
+                let filled_date = inner.search.filled_date(req.time)?;
+                return gap_filled_window(
+                    &inner,
+                    items,
+                    &req,
+                    filled_date,
+                    longest_gap_days,
+                    days_band,
+                )
+                .await
+                .map(Chunk::Raster);
+            }
             let merged = if composite == Composite::Latest {
                 latest_window(&inner, &items, &req).await?
             } else if let Some(op) = FoldOp::of(composite) {
@@ -2164,17 +2386,20 @@ mod cache_tests {
         let item_pool = Arc::new(Mutex::new(HashMap::new()));
         let mut cache = SearchCache::default();
         for index in 0..MAX_CACHED_SEARCHES {
-            cache.insert((index as i32, 0, None), result(&item_pool, index, 0));
+            cache.insert(
+                (SearchArea::Block(index as i32, 0), None),
+                result(&item_pool, index, 0),
+            );
         }
-        cache.get(&(0, 0, None)).unwrap();
+        cache.get(&(SearchArea::Block(0, 0), None)).unwrap();
         cache.insert(
-            (MAX_CACHED_SEARCHES as i32, 0, None),
+            (SearchArea::Block(MAX_CACHED_SEARCHES as i32, 0), None),
             result(&item_pool, MAX_CACHED_SEARCHES, 0),
         );
 
         assert_eq!(cache.entries.len(), MAX_CACHED_SEARCHES);
-        assert!(cache.entries.contains_key(&(0, 0, None)));
-        assert!(!cache.entries.contains_key(&(1, 0, None)));
+        assert!(cache.entries.contains_key(&(SearchArea::Block(0, 0), None)));
+        assert!(!cache.entries.contains_key(&(SearchArea::Block(1, 0), None)));
     }
 
     #[test]
@@ -2185,7 +2410,7 @@ mod cache_tests {
         let searches = MAX_CACHED_SEARCH_MATCHES / matches_per_search + 1;
         for index in 0..searches {
             cache.insert(
-                (index as i32, 0, None),
+                (SearchArea::Block(index as i32, 0), None),
                 result(&item_pool, index, matches_per_search),
             );
         }
@@ -2206,12 +2431,15 @@ mod cache_tests {
         let item_pool = Arc::new(Mutex::new(HashMap::new()));
         let mut cache = SearchCache::default();
         let active = result(&item_pool, 0, 1);
-        cache.insert((0, 0, None), active.clone());
+        cache.insert((SearchArea::Block(0, 0), None), active.clone());
         for index in 1..=MAX_CACHED_SEARCHES {
-            cache.insert((index as i32, 0, None), result(&item_pool, index, 0));
+            cache.insert(
+                (SearchArea::Block(index as i32, 0), None),
+                result(&item_pool, index, 0),
+            );
         }
 
-        assert!(!cache.entries.contains_key(&(0, 0, None)));
+        assert!(!cache.entries.contains_key(&(SearchArea::Block(0, 0), None)));
         assert_eq!(active.items.len(), 1);
         drop(active);
         assert!(
