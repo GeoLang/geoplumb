@@ -5147,13 +5147,18 @@ fn config_checks_the_rpc_dem_keys_and_layer() {
         let error = Config::parse(&text.replacen(from, to, 1)).unwrap_err();
         assert!(error.contains(expected), "{to}: {error}");
     }
-    let dem_with_op = text.replacen(
-        "name = \"dem\"\nsource",
-        "name = \"dem\"\nop = [{ kind = \"slope\" }]\nsource",
-        1,
-    );
-    let error = Config::parse(&dem_with_op).unwrap_err();
-    assert!(error.contains("one source with no op"), "{error}");
+    for setting in [
+        "op = [{ kind = \"slope\" }]",
+        "work_area = { crs = \"EPSG:32632\", region = [0.0, 0.0, 10.0, 10.0], resolution = 1.0 }",
+    ] {
+        let dem = text.replacen(
+            "name = \"dem\"\nsource",
+            &format!("name = \"dem\"\n{setting}\nsource"),
+            1,
+        );
+        let error = Config::parse(&dem).unwrap_err();
+        assert!(error.contains("no op and no work_area"), "{error}");
+    }
 }
 
 #[tokio::test]

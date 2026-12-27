@@ -1972,10 +1972,10 @@ pub(crate) fn dem_layer<'a>(
         })?;
     // SensorOrtho reads the DEM source at startup for its grid, and those cells must be the ones it pulls
     let source = match dem.shape()? {
-        LayerShape::Single(source) if dem.ops.is_empty() => source,
+        LayerShape::Single(source) if dem.ops.is_empty() && dem.work_area.is_none() => source,
         _ => {
             return Err(format!(
-                "the dem layer {name} must be one source with no op, as the layer over it reads that source"
+                "the dem layer {name} must be one source with no op and no work_area, as the layer over it reads that source"
             ));
         }
     };
