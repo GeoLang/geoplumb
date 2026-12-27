@@ -58,10 +58,10 @@ use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
     Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
     FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
-    LeastCostSearch, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
-    Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc,
-    Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc,
-    Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc,
+    LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
+    NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
+    PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
+    RasterSrc, Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc,
     StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
     ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
     VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
@@ -429,9 +429,13 @@ fn add_layer_chain(
             }
             let joined = match fanin {
                 FaninConfig::Mosaic => graph.add_fanin(&tips, Box::new(Mosaic::default())),
-                FaninConfig::Combine { op } => {
-                    graph.add_fanin(&tips, Box::new(Combine::new((*op).into())))
-                }
+                FaninConfig::Combine { op } => tips
+                    .iter()
+                    .copied()
+                    .reduce(|joined, next| {
+                        graph.add_fanin(&[joined, next], Box::new(Combine::new((*op).into())))
+                    })
+                    .expect("combine has two or more inputs"),
                 FaninConfig::Pansharpen => {
                     let bands = graph.raster_bands(tips[1]).map_err(|e| e.to_string())?;
                     graph.add_fanin(&tips, Box::new(Pansharpen::new(bands)))
@@ -882,6 +886,16 @@ fn add_ops(
                 let search = least_cost_search(&crs, *region, starts, (*minimize).into())?;
                 let destination = projected_point(&crs, *destination, "destination")?;
                 graph.add_transform(node, Box::new(LeastCostPath::new(search, destination)))
+            }
+            OpConfig::LsFactor {
+                crs: to,
+                region,
+                longest_slope_metres,
+            } => {
+                crs = to.0.clone();
+                let element =
+                    LsFactor::new(crs.clone(), region_bbox(*region), *longest_slope_metres);
+                graph.add_transform(node, Box::new(element))
             }
             OpConfig::SolarEnergy {
                 crs: to,

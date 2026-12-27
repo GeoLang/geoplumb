@@ -34,7 +34,8 @@ A served layer file can name these:
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
-- Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine`, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
+- Soil loss op: `ls_factor`, the slope length and steepness factor of the soil loss equation RUSLE over a one-band DEM. See below.
+- Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a `combine` of two or more inputs, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
 
 Every `url` a source takes, and every STAC asset href, may name an object in cloud storage: `s3://bucket/key`, `gs://bucket/key` or `az://container/key`. Credentials come from the environment and the machine, never from the layer file. S3 takes `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a web identity token file, or the container's or instance's role, and `AWS_REGION`, `AWS_ENDPOINT` with `AWS_ALLOW_HTTP=true` for an S3-compatible server, and `AWS_REQUEST_PAYER=requester` for a requester-pays bucket. `~/.aws/credentials` and `AWS_PROFILE` are not read. A public bucket reads unsigned only with `AWS_NO_SIGN_REQUEST=YES`, as in GDAL, and an S3 read that fails for want of credentials names that variable. Google Cloud Storage takes `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_KEY`, and Azure `AZURE_STORAGE_ACCOUNT_NAME` with `AZURE_STORAGE_ACCOUNT_KEY` or a service principal's `AZURE_STORAGE_CLIENT_ID`, `AZURE_STORAGE_CLIENT_SECRET` and `AZURE_STORAGE_TENANT_ID`. These are the variables object_store 0.14 reads.
 
@@ -110,7 +111,7 @@ A `cog` source with `poll_seconds` serves a file that is replaced while the serv
 
 A `stac` source with `poll_seconds` serves scenes published while the server runs. Without it, a tile or zonal request that names no `t`, or repeats a `t`, gives the scenes of the first one until the server restarts. At that interval the server repeats every search it has made, one for each 2 by 2 degree block and `t` requested, at most 256, so pick an interval the API allows. Where a search lists other scenes than before, the cached tiles over its block are dropped. A scene whose files are replaced under the same asset urls is not noticed.
 
-Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
+Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `ls_factor` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
 
@@ -220,6 +221,82 @@ crs = "EPSG:32632"
 region = [381810.0, 5152080.0, 411810.0, 5182080.0]
 date = "2026-12-21"
 ```
+
+`ls_factor` gives the slope length and steepness factor of the soil loss equation RUSLE, a number without a unit, from a DEM with heights in metres. It takes `crs` and `region` as the hydrology ops do, and web mercator is refused. The method is Desmet and Govers (1996): the ground that drains into a cell, split over all lower neighbours, takes the place of the slope's length, so ground where flow converges gets a higher factor. It departs from their published equation in one point: that equation gives slopes that face between the compass points up to 32 percent too little, so the drained ground is divided by the mean step the flow takes to its neighbours and not by the width of the cell across the slope. The mean over a straight slope is then within 5 percent of the factor of the RUSLE handbook, whichever way the slope faces, and within 10 percent where flow spreads or converges evenly. Depressions are cut through as with `breach`. `longest_slope_metres` limits the length, 121.92 (400 feet) when absent. The RUSLE manual of the USDA says that slopes usually do not exceed it. Set the measured length where you know it, such as from a road or ditch down to the next one, and never more than 304.8 (1000 feet), since on most land the runoff gathers in channels before that. In the Alps 304.8 gives a mean factor 1.6 times that of 121.92, on farmland 1.3 times. Cells steeper than 60 percent are nodata, since the table of the handbook ends there, and their runoff still reaches the ground below. The region has to reach uphill to where the runoff starts, and its outermost cells and cells next to nodata have no value. The factor depends on the cell size, so export at the resolution of the DEM. Warp the DEM to `crs` first and give the export a bbox on its cell edges, otherwise the export is resampled and cells steeper than 60 percent get the values of their neighbours. Give no other input of the layer smaller cells: the layer is worked out on the cells of its finest input. The layer names its own `gray`.
+
+Yearly soil loss in tonnes per hectare is the product `R * K * LS * C * P`, a `combine` that multiplies the layers of the factors, with the constant ones in a `unary` after it. Nothing checks the units, and a mix of SI and US factors gives a wrong number without an error:
+
+| factor | SI unit | from a US value |
+|---|---|---|
+| `R`, rain | MJ mm / (ha h year) | times 17.02 |
+| `K`, soil | t ha h / (ha MJ mm), 0.003 to 0.09 | times 0.1317 |
+| `LS`, `C` cover, `P` practice | none | the same |
+| soil loss | t / (ha year) | tons per acre times 2.242 |
+
+`K` from US tables, GRASS `r.uslek` among them, is 0.02 to 0.7 and needs the conversion.
+
+```toml
+# land cover in cells of 10 m, to be put on the cells of the DEM
+[[layer]]
+name = "worldcover"
+source = { kind = "cog", path = "worldcover.tif", value_kind = "categorical" }
+
+[[layer]]
+name = "soil-loss"
+fanin = { kind = "combine", op = "multiply" }
+gray = { min = 0.0, max = 50.0 }
+
+[[layer.input]]
+source = { kind = "cog", path = "dem-utm32.tif" }
+
+[[layer.input.op]]
+kind = "ls_factor"
+crs = "EPSG:32632"
+region = [356000.0, 5190000.0, 386000.0, 5205000.0]
+
+# K in t ha h / (ha MJ mm)
+[[layer.input]]
+source = { kind = "cog", path = "soil-erodibility.tif" }
+
+# C by land cover class, here 0.003 for forest and 0.2 for cropland
+[[layer.input]]
+source = { kind = "cog", path = "worldcover-30m.tif", value_kind = "categorical" }
+
+[[layer.input.op]]
+kind = "reclassify"
+classes = [
+    { min = 10.0, max = 11.0, value = 0.003 },
+    { min = 40.0, max = 41.0, value = 0.2 },
+]
+
+# nodata in channels, cells that drain 10 hectares or more
+[[layer.input]]
+source = { kind = "cog", path = "dem-utm32.tif" }
+
+[[layer.input.op]]
+kind = "flow_accumulation"
+crs = "EPSG:32632"
+region = [356000.0, 5190000.0, 386000.0, 5205000.0]
+
+[[layer.input.op]]
+kind = "reclassify"
+classes = [{ min = 0.0, max = 100000.0, value = 1.0 }]
+
+# R of 1000 MJ mm / (ha h year) times P of 1
+[[layer.op]]
+kind = "unary"
+op = { multiply = 1000.0 }
+```
+
+The first command warps the DEM, the second writes the land cover on its 30 m cells, each with its most frequent class, the third the soil loss. All three have the same bbox and cell size.
+
+```sh
+gdalwarp -t_srs EPSG:32632 -tr 30 30 -te 356000 5190000 386000 5205000 -r bilinear -of COG dem.tif dem-utm32.tif
+geoplumb run layers.toml worldcover --bbox 356000,5190000,386000,5205000 --crs EPSG:32632 --resolution 30 --resampling mode -o worldcover-30m.tif
+geoplumb run layers.toml soil-loss --bbox 356000,5190000,386000,5205000 --crs EPSG:32632 --resolution 30 -o soil-loss.tif
+```
+
+The result is the mean yearly loss by sheet and rill erosion over many years. It is not the loss of one storm or one year. Gullies, stream banks and landslides are not in it, and neither is deposition: soil that settles at the foot of a slope or in a hedge still counts as lost, so the sum over a catchment is not the sediment that reaches its stream. Use a terrain model of the bare ground: in a surface model such as Copernicus GLO-30 the edge of a forest or a building is a steep slope with a high factor. A road, ditch or field edge that is not in the DEM does not stop the flow, and the factor below it is too high. The values are higher than those of the European Union's LS map (Panagos and others 2015), which leaves out slopes over 50 percent and has means of 3.7 for grass and 6.6 for forest in Austria. The map was made with the tool `LS-Factor, Field Based` of SAGA. With its default settings that tool gives 1.9 for the last 30 m of a straight slope of 10 percent and 300 m, where the equation of Desmet and Govers gives 6.7: it puts in the drained area per metre of contour, in m, where the equation takes the area in m2. The paper does not give the settings used for the map, so whether this explains its lower values is not known. Do not mix factors from the two in one report.
 
 `fill_nodata`, `sieve` and `proximity` give what `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity` give on the same raster, cell for cell.
 

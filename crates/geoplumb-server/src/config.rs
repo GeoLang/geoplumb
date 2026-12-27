@@ -84,7 +84,7 @@ pub enum LayerShape<'a> {
 
 /// how a fan-in layer joins its inputs. `mosaic` takes the first input
 /// with a value at a pixel, `combine` runs a per-cell binary op across
-/// exactly two, `pansharpen` sharpens a multispectral input with a
+/// two or more from first to last, `pansharpen` sharpens a multispectral input with a
 /// panchromatic one, `onnx` feeds them to a model's inputs in the model's order
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -96,7 +96,7 @@ pub enum FaninConfig {
     Onnx(Box<OnnxConfig>),
 }
 
-/// the per-cell operation a `combine` runs over its two inputs, none of
+/// the per-cell operation a `combine` runs over its inputs, none of
 /// them taking a constant
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -942,6 +942,12 @@ pub enum OpConfig {
         #[serde(default)]
         minimize: TravelCostConfig,
     },
+    LsFactor {
+        crs: CrsConfig,
+        region: [f64; 4],
+        #[serde(default = "default_longest_slope_metres")]
+        longest_slope_metres: f64,
+    },
     // watt hours per square metre over one clear day, or its hours of direct sun
     SolarEnergy {
         crs: CrsConfig,
@@ -1160,6 +1166,11 @@ pub(crate) fn default_trees() -> u16 {
 
 fn default_max_samples() -> usize {
     10_000
+}
+
+fn default_longest_slope_metres() -> f64 {
+    // usda's rusle manual gives 400 feet as the length slopes usually do not exceed
+    121.92
 }
 
 fn default_linke_turbidity() -> f64 {
@@ -1937,6 +1948,7 @@ impl LayerConfig {
                 | OpConfig::Geomorphon { .. }
                 | OpConfig::ProfileCurvature
                 | OpConfig::TangentialCurvature
+                | OpConfig::LsFactor { .. }
                 | OpConfig::SolarEnergy { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
@@ -2012,8 +2024,8 @@ impl FaninConfig {
             FaninConfig::Mosaic if count < 2 => Err(format!(
                 "mosaic joins two or more inputs, the layer names {count}"
             )),
-            FaninConfig::Combine { .. } if count != 2 => Err(format!(
-                "combine joins exactly two inputs, the layer names {count}"
+            FaninConfig::Combine { .. } if count < 2 => Err(format!(
+                "combine joins two or more inputs, the layer names {count}"
             )),
             FaninConfig::Pansharpen if count != 2 => Err(format!(
                 "pansharpen joins a panchromatic and a multispectral input, the layer names {count}"

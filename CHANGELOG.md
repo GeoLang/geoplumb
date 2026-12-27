@@ -9,6 +9,7 @@
 - `profile_curvature` and `tangential_curvature` layer ops, the `pcurvature` and `tcurvature` of GRASS `r.slope.aspect`
 - `solar_energy` layer op, the clear sky solar energy or the hours of direct sun of one day over a DEM, with terrain shadows. The energy is within 0.9% of GRASS `r.sun` on average over the Alps
 - `spline` layer op over the points of a `las` or `copc` source: a smooth surface by the method of GRASS `v.surf.rst`, with `tension`, `smoothing` and `resolution`. A source has at most 1000000 points
+- `ls_factor` layer op, the slope length and steepness factor of the soil loss equation RUSLE. Cells steeper than 60 percent are nodata, and slopes count up to 121.92 m unless the layer file sets another length. `combine` joins two or more inputs, so a layer file gives yearly soil loss in t/ha as the product of its factors
 
 ## 2026-12-24
 

@@ -2,9 +2,9 @@ use geoplumb::caps::{Constraint, ValueKind};
 use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
-    HeightAboveDrainage, Hillshade, LeastCostSearch, MeanShift, Mosaic, Observer, Polygonize,
-    Reproject, RuggednessAlgorithm, Slope, SolarEnergy, SolarOutput, StreamOrder, TerrainIndex,
-    TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
+    HeightAboveDrainage, Hillshade, LeastCostSearch, LsFactor, MeanShift, Mosaic, Observer,
+    Polygonize, Reproject, RuggednessAlgorithm, Slope, SolarEnergy, SolarOutput, StreamOrder,
+    TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -288,7 +288,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 9] = [
+    let elements: [(&str, Build); 10] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -319,6 +319,9 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         }),
         ("viewshed", |_, observer| {
             Box::new(Viewshed::new(observer, 30.0 * CELL))
+        }),
+        ("ls_factor", |region, _| {
+            Box::new(LsFactor::new(utm_32n(), region, 304.8))
         }),
         ("solar_energy", |region, _| {
             let sky = ClearSky {

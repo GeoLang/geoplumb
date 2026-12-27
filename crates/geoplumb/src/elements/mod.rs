@@ -206,6 +206,8 @@ pub mod curvature;
 pub use curvature::{Curvature, CurvatureBand};
 pub mod geomorphon;
 pub use geomorphon::Geomorphon;
+pub mod ls_factor;
+pub use ls_factor::LsFactor;
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity

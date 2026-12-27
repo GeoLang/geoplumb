@@ -1497,19 +1497,6 @@ source = { kind = "cog", path = "/a.tif" }"#,
         (
             r#"[[layer]]
 name = "a"
-fanin = { kind = "combine", op = "subtract" }
-gray = { min = 0.0, max = 1.0 }
-[[layer.input]]
-source = { kind = "cog", path = "/a.tif" }
-[[layer.input]]
-source = { kind = "cog", path = "/b.tif" }
-[[layer.input]]
-source = { kind = "cog", path = "/c.tif" }"#,
-            "combine with three inputs",
-        ),
-        (
-            r#"[[layer]]
-name = "a"
 fanin = { kind = "mosaic" }
 gray = { min = 0.0, max = 1.0 }
 [[layer.input]]
@@ -3825,10 +3812,14 @@ fn write_walled_valley(dir: &Path) -> String {
             if row == 10 { ground.max(99.0) } else { ground }
         })
         .collect();
-    let dem = Raster::from_vec(
+    write_walled_valley_grid(&dir.join("walled-valley.tif"), elevations)
+}
+
+fn write_walled_valley_grid(path: &Path, values: Vec<f64>) -> String {
+    let grid = Raster::from_vec(
         WALLED_VALLEY_SIDE,
         WALLED_VALLEY_SIDE,
-        elevations,
+        values,
         WALLED_VALLEY_CELL,
         f64::NAN,
     )
@@ -3842,8 +3833,7 @@ fn write_walled_valley(dir: &Path) -> String {
         pixel_height: WALLED_VALLEY_CELL,
         ..cog_params()
     };
-    let path = dir.join("walled-valley.tif");
-    write_cog(&dem, &params, &mut std::fs::File::create(&path).unwrap()).unwrap();
+    write_cog(&grid, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
     path.display().to_string().replace('\\', "/")
 }
 
@@ -3950,6 +3940,121 @@ async fn hydrology_ops_breach_depressions_unless_the_layer_file_names_fill() {
         assert_eq!(default, export("breach").await, "{op}");
         assert_ne!(default, export("fill").await, "{op}");
     }
+}
+
+const SOIL_LOSS: &str = r#"
+[[layer]]
+name = "ls"
+source = { kind = "cog", path = "DEM_PATH" }
+gray = { min = 0.0, max = 20.0 }
+
+[[layer.op]]
+kind = "ls_factor"
+crs = "EPSG:32632"
+region = REGION
+longest_slope_metres = 304.8
+
+[[layer]]
+name = "soil-loss"
+fanin = { kind = "combine", op = "multiply" }
+gray = { min = 0.0, max = 50.0 }
+
+[[layer.input]]
+source = { kind = "cog", path = "DEM_PATH" }
+
+[[layer.input.op]]
+kind = "ls_factor"
+crs = "EPSG:32632"
+region = REGION
+longest_slope_metres = 304.8
+
+[[layer.input]]
+source = { kind = "cog", path = "ERODIBILITY_PATH" }
+
+[[layer.input]]
+source = { kind = "cog", path = "LAND_COVER_PATH", value_kind = "categorical" }
+
+[[layer.input.op]]
+kind = "reclassify"
+classes = [
+    { min = 10.0, max = 11.0, value = 0.003 },
+    { min = 40.0, max = 41.0, value = 0.25 },
+]
+
+[[layer.op]]
+kind = "unary"
+op = { multiply = 850.0 }
+"#;
+
+#[tokio::test]
+async fn soil_loss_is_the_product_of_the_ls_factor_and_the_other_factors() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, value: fn(usize, usize) -> f64| {
+        let side = WALLED_VALLEY_SIDE;
+        let cells = (0..side * side).map(|index| value(index / side, index % side));
+        write_walled_valley_grid(&dir.path().join(name), cells.collect())
+    };
+    let erodibility = |_, column| if column < 10 { 0.03 } else { 0.04 };
+    let land_cover = |row, _| if row < 8 { 10.0 } else { 40.0 };
+    let text = SOIL_LOSS
+        .replace(
+            "DEM_PATH",
+            &write("plane.tif", |row, _| 500.0 - 3.0 * row as f64),
+        )
+        .replace("ERODIBILITY_PATH", &write("erodibility.tif", erodibility))
+        .replace("LAND_COVER_PATH", &write("cover.tif", land_cover))
+        .replace("REGION", &format!("{WALLED_VALLEY_REGION:?}"));
+    let app = walled_valley_app(&text, dir.path());
+    let ls = walled_valley_export(&app, "ls").await;
+    let soil_loss = walled_valley_export(&app, "soil-loss").await;
+
+    // the stretch of 30 m that ends at the longest slope, 121.92 m when the layer file names none
+    for (setting, expected) in [("longest_slope_metres = 100.0", 3.5661), ("", 4.0181)] {
+        let other = text.replace("longest_slope_metres = 304.8", setting);
+        let factors = walled_valley_export(&walled_valley_app(&other, dir.path()), "ls").await;
+        let factor = factors[5 * WALLED_VALLEY_SIDE + 10];
+        assert!((factor - expected).abs() < 1e-3, "{setting}: {factor}");
+    }
+
+    // a 10 percent slope 150 to 180 m from its top, then one the longest slope ends at 304.8 m
+    let at = |row: usize| ls[row * WALLED_VALLEY_SIDE + 10];
+    assert!((at(5) - 5.0329).abs() < 1e-3, "{}", at(5));
+    assert!((at(10) - 6.7393).abs() < 1e-3, "{}", at(10));
+    for (index, (&factor, &loss)) in ls.iter().zip(&soil_loss).enumerate() {
+        let (row, column) = (index / WALLED_VALLEY_SIDE, index % WALLED_VALLEY_SIDE);
+        let last = WALLED_VALLEY_SIDE - 1;
+        if row == 0 || column == 0 || row == last || column == last {
+            assert!(factor.is_nan() && loss.is_nan(), "({row},{column})");
+            continue;
+        }
+        let cover = if row < 8 { 0.003 } else { 0.25 };
+        let expected = 850.0 * factor * erodibility(row, column) * cover;
+        assert!(
+            (loss - expected).abs() < 1e-9 * expected,
+            "({row},{column}): {loss} is not {expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn combine_subtracts_every_later_input_from_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = String::from(
+        r#"
+[[layer]]
+name = "left"
+fanin = { kind = "combine", op = "subtract" }
+gray = { min = 0.0, max = 100.0 }
+"#,
+    );
+    for value in [100.0, 7.0, 20.0] {
+        let cells = vec![value; WALLED_VALLEY_SIDE * WALLED_VALLEY_SIDE];
+        let path = write_walled_valley_grid(&dir.path().join(format!("{value}.tif")), cells);
+        text += &format!("\n[[layer.input]]\nsource = {{ kind = \"cog\", path = \"{path}\" }}\n");
+    }
+    let app = walled_valley_app(&text, dir.path());
+    let left = walled_valley_export(&app, "left").await;
+    assert!(left.iter().all(|value| *value == 73.0), "{left:?}");
 }
 
 #[tokio::test]

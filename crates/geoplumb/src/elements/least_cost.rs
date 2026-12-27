@@ -7,7 +7,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, tile_contains};
 use crate::element::{InputArea, Transform};
-use crate::elements::hydrology::check_crs_and_region;
+use crate::elements::hydrology::{check_crs_and_region, check_ground_distances};
 use crate::elements::raster_vector::raster_to_features;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
@@ -107,11 +107,8 @@ impl LeastCostSearch {
 
     fn check(&self, element: &str) -> Result<()> {
         check_crs_and_region(element, &self.crs, &self.region)?;
-        if self.travel_cost == TravelCost::WalkingTime && self.crs == Crs::web_mercator() {
-            return Err(Error::InvalidGraph(format!(
-                "{element} needs ground distances, and those of web mercator are too long by \
-                 1 / cos(latitude), so name another projected crs such as a utm zone"
-            )));
+        if self.travel_cost == TravelCost::WalkingTime {
+            check_ground_distances(element, &self.crs)?;
         }
         if self.starts.is_empty() {
             return Err(Error::InvalidGraph(format!("{element} needs a start")));

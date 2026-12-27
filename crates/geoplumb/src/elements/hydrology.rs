@@ -46,6 +46,16 @@ pub(crate) fn check_crs_and_region(element: &str, crs: &Crs, region: &Bbox) -> R
     check_region(element, region)
 }
 
+pub(crate) fn check_ground_distances(element: &str, crs: &Crs) -> Result<()> {
+    if *crs == Crs::web_mercator() {
+        return Err(Error::InvalidGraph(format!(
+            "{element} needs ground distances, and those of web mercator are too long by \
+             1 / cos(latitude), so name another projected crs such as a utm zone"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {
     let edges = [region.min_x, region.min_y, region.max_x, region.max_y];
     let has_area = region.min_x < region.max_x && region.min_y < region.max_y;
@@ -57,7 +67,7 @@ pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {
     Ok(())
 }
 
-fn drained_dem(
+pub(crate) fn drained_dem(
     out: &WindowReq,
     input: &Chunk,
     data_bounds: Option<Bbox>,

@@ -144,7 +144,7 @@ source = { kind = "cog", path = "/data/dem-north.tif" }
 source = { kind = "cog", path = "/data/dem-south.tif" }
 
 # how much a summer lost against the one before it, ndvi per year and the
-# later minus the earlier. combine takes exactly two inputs and runs a
+# later minus the earlier. combine takes two or more inputs and runs a
 # per-cell `add`, `subtract`, `multiply`, `divide`, `min` or `max` across
 # them. nothing after the join fixes a range, so the layer names its own.
 [[layer]]
