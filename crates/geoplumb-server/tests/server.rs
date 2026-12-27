@@ -5000,6 +5000,43 @@ source = {{ kind = "sentinel1", {location}, orbit = "{}", polarisations = ["VV"]
     assert_eq!(from_url, get(&path_app, &uri).await.1);
 }
 
+#[tokio::test]
+async fn a_geomorphon_search_over_1000_cells_answers_400_with_the_longest_that_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let layer_file = format!(
+        r#"
+[[layer]]
+name = "landforms"
+source = {{ kind = "cog", path = "{}" }}
+gray = {{ min = 1.0, max = 10.0 }}
+
+[[layer.op]]
+kind = "geomorphon"
+search_metres = 100000.0
+flatness_degrees = 1.0
+"#,
+        write_dem(dir.path())
+    );
+    let app = app(&layer_file);
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let (status, body) = get(&app, &format!("/tiles/landforms/12/{x}/{y}.png")).await;
+    let message = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("search_metres = 100000"), "{message}");
+    let longest = message.split("fits is ").nth(1).unwrap();
+    let longest: f64 = longest.trim_end_matches(" m").parse().unwrap();
+    let cell_metres = CELL * 111_319.5 * 46.8f64.to_radians().cos();
+    assert!(
+        (longest / (1000.0 * cell_metres) - 1.0).abs() < 1e-3,
+        "{message}"
+    );
+
+    // the coarser level has cells twice as wide or more, so the search fits
+    let (x, y) = tile_of(9, 7.3, 46.8);
+    let (status, body) = get(&app, &format!("/tiles/landforms/9/{x}/{y}.png")).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+}
+
 const LEAST_COST_START: [f64; 2] = [7.32, 46.76];
 const LEAST_COST_DESTINATION: [f64; 2] = [7.35, 46.78];
 

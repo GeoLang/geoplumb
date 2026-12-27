@@ -8,6 +8,8 @@ use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use terrano_core::{CellSpacing, Raster, geomorphon};
 
+// exporting 256 by 256 cells takes 324 MB at 1000 cells and 2.3 GB at 3333
+const LONGEST_SEARCH_CELLS: u32 = 1000;
 const GEOMORPHON_DTYPE: Dtype = Dtype::U8 { nodata: Some(255) };
 
 pub struct Geomorphon {
@@ -89,6 +91,15 @@ impl Transform for Geomorphon {
     }
 
     fn plan(&self, out: &WindowReq) -> Result<WindowReq> {
+        let cell = self.cell_spacing(out.resolution);
+        let longest_search_metres = f64::from(LONGEST_SEARCH_CELLS) * cell.x.min(cell.y);
+        if self.search_metres > longest_search_metres {
+            return Err(Error::SearchTooLong {
+                search_metres: self.search_metres,
+                cap: LONGEST_SEARCH_CELLS,
+                longest_search_metres,
+            });
+        }
         Ok(out.with_window(self.widened(&out.bbox, out.resolution), out.resolution))
     }
 

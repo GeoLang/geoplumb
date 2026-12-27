@@ -1985,6 +1985,7 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         geoplumb::Error::RegionTooLarge { .. }
         | geoplumb::Error::CopyOnlyBands { .. }
         | geoplumb::Error::DryStartingPoint { .. }
+        | geoplumb::Error::SearchTooLong { .. }
         | geoplumb::Error::LeastCostInput(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

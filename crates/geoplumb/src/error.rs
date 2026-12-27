@@ -75,6 +75,14 @@ pub enum Error {
         ground: Option<f64>,
         water_level: f64,
     },
+    #[error(
+        "geomorphon search_metres = {search_metres} is over {cap} cells at this resolution, the longest search that fits is {longest_search_metres} m"
+    )]
+    SearchTooLong {
+        search_metres: f64,
+        cap: u32,
+        longest_search_metres: f64,
+    },
     #[error("least cost search: {0}")]
     LeastCostInput(String),
     #[error(transparent)]
