@@ -6,8 +6,7 @@ use geoplumb::{Bbox, Crs, Engine, Graph, NodeId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::config::LayerConfig;
-use crate::{ChainFiles, DEFAULT_CACHE_BYTES, add_layer_chain};
+use crate::{ChainFiles, DEFAULT_CACHE_BYTES};
 
 pub(crate) struct TrainingGrid {
     pub crs: Crs,
@@ -43,11 +42,11 @@ pub(crate) struct TrainingChain {
 impl TrainingChain {
     pub(crate) fn new(
         mut graph: Graph,
-        image_layer: &LayerConfig,
+        image: NodeId,
+        layer_name: &str,
         grid: TrainingGrid,
         files: ChainFiles<'_>,
     ) -> Result<TrainingChain, String> {
-        let image = add_layer_chain(&mut graph, image_layer, files)?;
         let onto_grid = Reproject::onto_grid(
             grid.crs,
             grid.origin_x,
@@ -55,10 +54,10 @@ impl TrainingChain {
             grid.resolution,
             None,
         );
-        let node = graph.add_transform(image.node, Box::new(onto_grid));
+        let node = graph.add_transform(image, Box::new(onto_grid));
         let engine = Engine::new(graph, DEFAULT_CACHE_BYTES).map_err(|e| e.to_string())?;
         Ok(TrainingChain {
-            layer_name: image_layer.name.clone(),
+            layer_name: layer_name.to_string(),
             trained_dir: files
                 .trained_dir
                 .filter(|_| engine.survives_restart(node))

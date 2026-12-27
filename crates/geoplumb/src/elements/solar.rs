@@ -32,13 +32,13 @@ fn days_since_2000(date: &str) -> Result<i64> {
     Ok(days - days_from_civil(2000, 1, 1))
 }
 
-struct EarthPositions {
+pub(crate) struct EarthPositions {
     to_lonlat: projicio_core::Transform,
     to_geocentric: projicio_core::Transform,
 }
 
 impl EarthPositions {
-    fn new(crs: &Crs) -> Result<EarthPositions> {
+    pub(crate) fn new(crs: &Crs) -> Result<EarthPositions> {
         let transform = |from: &str, to: &str| {
             projicio_core::Transform::new(from, to)
                 .map_err(|e| Error::Crs(format!("{from} to {to}: {e}")))
@@ -49,7 +49,7 @@ impl EarthPositions {
         })
     }
 
-    fn cell(&self, x: f64, y: f64, resolution: f64) -> Result<CellOnEarth> {
+    pub(crate) fn cell(&self, x: f64, y: f64, resolution: f64) -> Result<CellOnEarth> {
         let convert = |transform: &projicio_core::Transform, point: Coord3d| {
             transform
                 .convert(point)

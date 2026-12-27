@@ -4,7 +4,8 @@ use geoplumb::elements::{
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
     HeightAboveDrainage, Hillshade, LeastCostSearch, LsFactor, MeanShift, Mosaic, Observer,
     Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SolarEnergy, SolarOutput,
-    StreamOrder, TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
+    StreamOrder, SunIncidence, TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed,
+    Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -12,7 +13,9 @@ use geoplumb::zonal::{PixelStatistics, window_statistics, zonal_statistics};
 use geoplumb::{
     Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, VectorFeature, WindowReq,
 };
-use terrano_core::{BinaryOp, ClearSky, CogParams, Raster, SampleFormat, Storm, write_cog};
+use terrano_core::{
+    BinaryOp, ClearSky, CogParams, Raster, SampleFormat, Storm, SunPosition, write_cog,
+};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
 
@@ -221,6 +224,22 @@ async fn combine_is_nodata_where_one_byte_raster_ends() {
         let (engine, node) = two_inputs(format, Box::new(Combine::new(BinaryOp::Add)));
         let sums = values(&engine, node, extent()).await;
         assert!(sums.iter().all(|value| value.is_nan()), "{format:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_sun_incidence_leaves_out_the_cells_past_a_byte_dem() {
+    let sun = SunPosition {
+        zenith_degrees: 45.0,
+        azimuth_degrees: 180.0,
+    };
+    let [byte, float] = FORMATS.map(|format| transformed(format, Box::new(SunIncidence::new(sun))));
+    let (byte, float) = (byte.await, float.await);
+    assert_same(&byte, &float, 0.0, "sun_incidence");
+    for (index, cosine) in byte.iter().enumerate() {
+        let (column, row) = (index % SIDE, index / SIDE);
+        let has_neighbours = (1..SIDE - 1).contains(&column) && (1..SIDE - 1).contains(&row);
+        assert_eq!(cosine.is_finite(), has_neighbours, "{column} {row}");
     }
 }
 

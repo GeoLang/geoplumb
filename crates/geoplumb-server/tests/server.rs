@@ -1452,6 +1452,13 @@ fn ops_that_read_every_band_refuse_the_days_band() {
         ("pca", format!("{REGION}\ncomponents = 1")),
         ("mean_shift", "radius = 2\nrange = 10.0".to_string()),
         (
+            "topographic_correction",
+            format!(
+                "dem = \"heights\"\nsun_zenith = 40.0\nsun_azimuth = 160.0\n{REGION}\n\
+                 [[layer]]\nname = \"heights\"\nsource = {{ kind = \"cog\", path = \"dem.tif\" }}"
+            ),
+        ),
+        (
             "classifier",
             "labels = { kind = \"geojson\", path = \"labels.geojson\" }\nproperty = \"class\"\n\
              crs = \"EPSG:32632\"\nresolution = 10.0"
@@ -3871,6 +3878,276 @@ async fn a_solar_layer_serves_the_energy_and_the_sun_hours_of_its_date() {
         .err()
         .expect("a date with slashes was accepted");
     assert!(error.to_string().contains("YYYY-MM-DD"), "{error}");
+}
+
+const TOPOGRAPHIC_CORRECTION: &str = r#"
+[[layer]]
+name = "heights"
+source = { kind = "cog", path = "DEM_PATH" }
+
+[[layer]]
+name = "corrected"
+source = { kind = "cog", path = "IMAGE_PATH" }
+gray = { min = 0.0, max = 300.0 }
+
+[[layer.op]]
+kind = "topographic_correction"
+dem = "heights"
+sun_zenith = 50.0
+sun_azimuth = 180.0
+crs = "EPSG:32632"
+region = [350000.0, 5170000.0, 370000.0, 5195000.0]
+resolution = 100.0
+"#;
+
+fn write_rows(dir: &Path, name: &str, tile_side: u32, value_of_row: fn(usize) -> f64) -> String {
+    write_cells(dir, name, tile_side, |row, _| value_of_row(row))
+}
+
+fn write_cells(
+    dir: &Path,
+    name: &str,
+    tile_side: u32,
+    value_at: impl Fn(usize, usize) -> f64,
+) -> String {
+    let values = (0..W * H)
+        .map(|index| value_at(index / W, index % W))
+        .collect();
+    let raster = Raster::from_vec(W, H, values, CELL, f64::NAN).unwrap();
+    let path = dir.join(name);
+    let params = CogParams {
+        tile_width: tile_side,
+        tile_height: tile_side,
+        ..cog_params()
+    };
+    write_cog(&raster, &params, &mut std::fs::File::create(&path).unwrap()).unwrap();
+    path.display().to_string().replace('\\', "/")
+}
+
+// rows are 111.2 m, so the ground rises southward at 10 degrees, is level and falls southward at 20 degrees
+fn write_slopes(dir: &Path) -> String {
+    write_rows(dir, "dem.tif", 512, |row| {
+        9000.0 + 19.6 * row.min(130) as f64 - 40.5 * row.max(270) as f64
+    })
+}
+
+// 50 and 200 times the cosine of the 60, 50 and 30 degrees between the slopes and a sun 40 degrees high in the south
+fn brightness(row: usize) -> f64 {
+    match row {
+        ..129 => 150.0,
+        132..269 => 178.6,
+        272.. => 223.2,
+        _ => f64::NAN,
+    }
+}
+
+#[tokio::test]
+async fn a_topographic_correction_layer_serves_one_value_for_every_slope() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = TOPOGRAPHIC_CORRECTION
+        .replace("DEM_PATH", &write_slopes(dir.path()))
+        .replace(
+            "IMAGE_PATH",
+            &write_rows(dir.path(), "image.tif", 256, brightness),
+        );
+    let served = app(&text);
+    let (x, y) = tile_of(10, 7.2, 46.8);
+    let values = tile_band(&served, &format!("/tiles/corrected/10/{x}/{y}.tif")).await;
+    let finite: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
+    assert!(finite.len() > 10_000, "{}", finite.len());
+    for value in finite {
+        assert!((value - 178.6).abs() < 0.5, "{value}");
+    }
+
+    let no_dem = Config::parse(&text.replace("dem = \"heights\"", "dem = \"other\"")).unwrap_err();
+    assert!(no_dem.contains("dem layer other"), "{no_dem}");
+    for (angles, expected) in [
+        ("", "only a stac source"),
+        ("sun_azimuth = 180.0\n", "together"),
+    ] {
+        let given = "sun_zenith = 50.0\nsun_azimuth = 180.0\n";
+        let error = Config::parse(&text.replace(given, angles)).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    let below_horizon = Config::parse(&text.replace("50.0", "95.0")).unwrap();
+    let error = Layer::build_all(below_horizon, 64 << 20, None, None)
+        .err()
+        .expect("a sun below the horizon was accepted");
+    assert!(error.contains("zenith angle"), "{error}");
+}
+
+#[tokio::test]
+async fn a_topographic_correction_layer_takes_its_classes_from_another_layer() {
+    // the second cover is lit twice as brightly by direct light and as brightly by the sky
+    fn class_at(column: usize) -> f64 {
+        if column < 150 { 1.0 } else { 2.0 }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let image = write_cells(dir.path(), "image.tif", 256, |row, column| {
+        let first_cover = brightness(row);
+        class_at(column) * (first_cover - 50.0) + 50.0
+    });
+    let classes = write_cells(dir.path(), "classes.tif", 512, |_, column| class_at(column));
+    let text = TOPOGRAPHIC_CORRECTION
+        .replace("DEM_PATH", &write_slopes(dir.path()))
+        .replace("IMAGE_PATH", &image)
+        .replace(
+            "dem = \"heights\"",
+            "dem = \"heights\"\nclasses = \"cover\"",
+        );
+    let class_layer = format!(
+        "[[layer]]\nname = \"cover\"\nsource = {{ kind = \"cog\", path = \"{classes}\", value_kind = \"categorical\" }}\n"
+    );
+    let served = app(&format!("{class_layer}{text}"));
+    let (x, y) = tile_of(10, 7.2, 46.8);
+    let values = tile_band(&served, &format!("/tiles/corrected/10/{x}/{y}.tif")).await;
+    let near = |expected: f64| {
+        let same = values.iter().filter(|v| (*v - expected).abs() < 0.5);
+        same.count()
+    };
+    let finite = values.iter().filter(|v| v.is_finite()).count();
+    let (first, second) = (near(178.6), near(307.2));
+    assert!(first > 5000 && second > 5000, "{first} {second}");
+    // web mercator pixels over the border of the covers have values of both
+    assert!(
+        first + second > finite * 98 / 100,
+        "{first} {second} {finite}"
+    );
+
+    let missing = Config::parse(&text).unwrap_err();
+    assert!(missing.contains("class layer cover"), "{missing}");
+    let itself = text.replace("classes = \"cover\"", "classes = \"corrected\"");
+    let itself = Config::parse(&itself).unwrap_err();
+    assert!(itself.contains("without either"), "{itself}");
+    let continuous = class_layer.replace(", value_kind = \"categorical\"", "");
+    let continuous = Config::parse(&format!("{continuous}{text}")).unwrap();
+    let error = Layer::build_all(continuous, 64 << 20, None, None)
+        .err()
+        .expect("a continuous raster was accepted as classes");
+    assert!(error.contains("categorical"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tile_with_a_time_is_corrected_with_an_older_dem_and_older_classes() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = write_rows(dir.path(), "image.tif", 256, brightness);
+    let classes = write_rows(dir.path(), "classes.tif", 512, |_| 1.0);
+    let mut hosted = Vec::new();
+    for path in [write_slopes(dir.path()), classes] {
+        let file = hosted_dem(std::fs::read(path).unwrap(), "\"file\"");
+        let file = std::sync::Arc::new(std::sync::RwLock::new(file));
+        hosted.push(hosted_file::host(file).await);
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let search = move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+        let query = query.unwrap();
+        let file = &hosted[usize::from(query.contains("collections=cover"))];
+        let item = serde_json::json!({
+            "id": "of-2021",
+            "bbox": [7.0, 46.6, 7.6, 47.0],
+            "properties": { "datetime": "2021-01-01T00:00:00Z", "proj:epsg": 4326 },
+            "assets": { "data": { "href": file } }
+        });
+        let items = if query.contains("2021") {
+            vec![item]
+        } else {
+            vec![]
+        };
+        std::future::ready(serde_json::json!({ "features": items }).to_string())
+    };
+    let search = Router::new().route("/search", axum::routing::get(search));
+    tokio::spawn(async move { axum::serve(listener, search).await.unwrap() });
+    let stac = |collection: &str, value_kind: &str| {
+        format!(
+            "{{ kind = \"stac\", api = \"{api}\", collection = \"{collection}\", assets = [\"data\"], \
+             bbox = [7.0, 46.6, 7.6, 47.0], datetime = \"2021-01-01T00:00:00Z\", value_kind = \"{value_kind}\" }}"
+        )
+    };
+    let corrected = TOPOGRAPHIC_CORRECTION
+        .replace(
+            "{ kind = \"cog\", path = \"DEM_PATH\" }",
+            &stac("heights", "continuous"),
+        )
+        .replace("IMAGE_PATH", &image)
+        .replace(
+            "dem = \"heights\"",
+            "dem = \"heights\"\nclasses = \"cover\"",
+        );
+    let text = format!(
+        "[[layer]]\nname = \"cover\"\nsource = {}\n{corrected}",
+        stac("cover", "categorical")
+    );
+    let served = tokio::task::spawn_blocking(move || app(&text))
+        .await
+        .unwrap();
+    let (x, y) = tile_of(10, 7.2, 46.8);
+    let tile = format!("/tiles/corrected/10/{x}/{y}.tif");
+    let with_values = |values: Vec<f64>| values.iter().filter(|v| v.is_finite()).count();
+    let without_time = with_values(tile_band(&served, &tile).await);
+    assert!(without_time > 10_000, "{without_time}");
+    let day = "2026-09-13T00:00:00Z/2026-09-14T00:00:00Z";
+    let on_a_day = with_values(tile_band(&served, &format!("{tile}?t={day}")).await);
+    assert_eq!(on_a_day, without_time);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_topographic_correction_layer_takes_the_sun_from_its_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let dem = write_slopes(dir.path());
+    let image = write_rows(dir.path(), "image.tif", 256, brightness);
+    let image = std::fs::read(image).unwrap();
+    let hosted = std::sync::Arc::new(std::sync::RwLock::new(hosted_dem(image, "\"image\"")));
+    let scene = hosted_file::host(hosted).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let search = move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+        let next_day = query.unwrap().contains("2024-06-16");
+        let (day, elevation) = if next_day { (16, 39.0) } else { (15, 40.0) };
+        std::future::ready(
+            serde_json::json!({ "features": [{
+                "id": "scene",
+                "bbox": [7.0, 46.6, 7.6, 47.0],
+                "properties": {
+                    "datetime": format!("2024-06-{day}T10:00:00Z"),
+                    "proj:epsg": 4326,
+                    "view:sun_elevation": elevation,
+                    "view:sun_azimuth": 180.0,
+                },
+                "assets": { "data": { "href": format!("{scene}?day={day}") } }
+            }] })
+            .to_string(),
+        )
+    };
+    let search = Router::new().route("/search", axum::routing::get(search));
+    tokio::spawn(async move { axum::serve(listener, search).await.unwrap() });
+    let text = TOPOGRAPHIC_CORRECTION
+        .replace("DEM_PATH", &dem)
+        .replace(
+            "{ kind = \"cog\", path = \"IMAGE_PATH\" }",
+            &format!(
+                "{{ kind = \"stac\", api = \"{api}\", collection = \"c\", assets = [\"data\"], \
+                 bbox = [7.0, 46.6, 7.6, 47.0], datetime = \"2024-06-15T10:00:00Z\" }}"
+            ),
+        )
+        .replace("sun_zenith = 50.0\nsun_azimuth = 180.0\n", "");
+    let served = tokio::task::spawn_blocking(move || app(&text))
+        .await
+        .unwrap();
+    let (x, y) = tile_of(10, 7.2, 46.8);
+    let tile = format!("/tiles/corrected/10/{x}/{y}.tif");
+    let values = tile_band(&served, &tile).await;
+    let finite: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
+    assert!(finite.len() > 10_000, "{}", finite.len());
+    for value in finite {
+        assert!((value - 178.6).abs() < 0.5, "{value}");
+    }
+
+    let next_day = "2024-06-16T00:00:00Z/2024-06-17T00:00:00Z";
+    let (status, body) = get(&served, &format!("{tile}?t={next_day}")).await;
+    let message = String::from_utf8(body).unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("sun's angles from its scene"), "{message}");
 }
 
 #[tokio::test]

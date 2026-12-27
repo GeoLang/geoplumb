@@ -27,6 +27,7 @@ pub mod pixel_info;
 pub mod raster_op;
 pub mod segment;
 pub mod tile_index;
+mod topographic_correction;
 mod training;
 pub mod translate;
 mod zonal;
@@ -56,25 +57,26 @@ use geoplumb::elements::sensor_ortho::{
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
-    Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
-    FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
-    LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
-    NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
-    PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SolarEnergy,
-    StacSrc, StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture,
-    TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema,
-    VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc,
-    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
-    read_esrijson, read_esrijson_url,
+    Aspect, BandMath, Cast, ClassBand, ClipRaster, CogSrc, Combine, Contours, CopcSrc,
+    CumulativeCost, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth,
+    FlowAccumulation, FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid,
+    LasSrc, LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic,
+    NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
+    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
+    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff,
+    Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc, StoredRaster, StreamOrder, SunIncidence,
+    SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
+    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
+    WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
+    read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
-use terrano_core::{ClearSky, DespeckleFilter, Storm};
+use terrano_core::{ClearSky, DespeckleFilter, Storm, SunPosition};
 use topoi_core::Coord;
 
 use config::{
@@ -82,6 +84,7 @@ use config::{
     LayerShape, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding, SourceConfig,
     WorkAreaConfig,
 };
+use topographic_correction::{TopographicTraining, train_topographic_correction};
 use training::{Trained, TrainingChain, TrainingGrid};
 
 pub use export::ExportQuery;
@@ -504,6 +507,50 @@ fn add_trained<Element: geoplumb::Transform + 'static>(
     graph.add_transform(node, Box::new(trained.element))
 }
 
+fn scene_sun_position(graph: &Graph, image: NodeId) -> Result<SunPosition, String> {
+    match graph.sun_positions(image)[..] {
+        [sun] => Ok(sun),
+        [] => Err("the layer's source has no sun angles, so set sun_zenith and sun_azimuth".into()),
+        [first, second, ..] => Err(format!(
+            "the layer's inputs have different sun angles, {first:?} and {second:?}, and one correction takes one scene"
+        )),
+    }
+}
+
+struct ShadedImage {
+    node: NodeId,
+    image_bands: u16,
+}
+
+fn add_sun_incidence(
+    graph: &mut Graph,
+    image: NodeId,
+    dem: &str,
+    classes: Option<&str>,
+    sun: SunPosition,
+    files: ChainFiles<'_>,
+) -> Result<ShadedImage, String> {
+    let dem_layer = config::dem_layer(files.layer_file, dem)?;
+    let heights =
+        add_layer_chain(graph, dem_layer, files).map_err(|e| format!("dem layer {dem}: {e}"))?;
+    let incidence = graph.add_transform(heights.node, Box::new(SunIncidence::new(sun)));
+    let image_bands = graph.raster_bands(image).map_err(|e| e.to_string())?;
+    let mut node = graph.add_fanin(
+        &[image, incidence],
+        Box::new(SunIncidenceBand::new(image_bands)),
+    );
+    if let Some(classes) = classes {
+        let class_layer = config::class_layer(files.layer_file, classes)?;
+        let codes = add_layer_chain(graph, class_layer, files)
+            .map_err(|e| format!("class layer {classes}: {e}"))?;
+        node = graph.add_fanin(
+            &[node, codes.node],
+            Box::new(ClassBand::new(image_bands + 1)),
+        );
+    }
+    Ok(ShadedImage { node, image_bands })
+}
+
 enum OpChain<'a> {
     Layer(&'a LayerConfig),
     Input(&'a InputConfig),
@@ -551,7 +598,7 @@ fn add_ops(
     let mut node = node;
     let mut crs = crs;
     for (index, op) in ops.iter().enumerate() {
-        let training_chain = |grid: TrainingGrid| {
+        let training_image = || {
             let OpChain::Layer(layer) = chain else {
                 return Err(config::TRAINED_OP_IN_INPUT.to_string());
             };
@@ -559,7 +606,13 @@ fn add_ops(
                 ops: ops[..index].to_vec(),
                 ..layer.clone()
             };
-            TrainingChain::new(graph_on_the_same_device(graph), &image_layer, grid, files)
+            let mut graph = graph_on_the_same_device(graph);
+            let image = add_layer_chain(&mut graph, &image_layer, files)?;
+            Ok((graph, image.node, layer.name.as_str()))
+        };
+        let training_chain = |grid: TrainingGrid| {
+            let (graph, image, layer_name) = training_image()?;
+            TrainingChain::new(graph, image, layer_name, grid, files)
         };
         node = match op {
             OpConfig::Classifier {
@@ -625,6 +678,39 @@ fn add_ops(
                 };
                 let trained = kmeans::train_kmeans_classifier(&chain, &training)?;
                 add_trained(graph, node, &chain, trained)
+            }
+            OpConfig::TopographicCorrection {
+                dem,
+                classes,
+                sun_zenith,
+                sun_azimuth,
+                crs: training_crs,
+                region,
+                resolution,
+            } => {
+                let sun = match (sun_zenith, sun_azimuth) {
+                    (Some(zenith), Some(azimuth)) => SunPosition {
+                        zenith_degrees: *zenith,
+                        azimuth_degrees: *azimuth,
+                    },
+                    _ => scene_sun_position(graph, node)?,
+                };
+                let classes = classes.as_deref();
+                let region = region_bbox(*region);
+                let (mut training_graph, image, layer_name) = training_image()?;
+                let shaded =
+                    add_sun_incidence(&mut training_graph, image, dem, classes, sun, files)?;
+                let grid = TrainingGrid::of_region(&training_crs.0, region, *resolution);
+                let chain =
+                    TrainingChain::new(training_graph, shaded.node, layer_name, grid, files)?;
+                let training = TopographicTraining {
+                    image_bands: shaded.image_bands,
+                    region,
+                    sun,
+                };
+                let trained = train_topographic_correction(&chain, &training)?;
+                let shaded = add_sun_incidence(graph, node, dem, classes, sun, files)?;
+                add_trained(graph, shaded.node, &chain, trained)
             }
             #[cfg(feature = "onnx")]
             OpConfig::Onnx(onnx) => add_onnx(graph, onnx, &[node])?,
@@ -2051,6 +2137,7 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::SearchTooLong { .. }
         | geoplumb::Error::SeveralDates { .. }
         | geoplumb::Error::RunoffTooLong { .. }
+        | geoplumb::Error::SunPosition(_)
         | geoplumb::Error::LeastCostInput(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

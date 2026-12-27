@@ -31,6 +31,7 @@ A served layer file can name these:
 - Raster clip: `clip_raster`, which turns every pixel whose centre lies outside the polygons of another layer of the file into nodata, as `gdalwarp -cutline` does without `-crop_to_cutline`. See below.
 - Point ops: `idw`, which grids LAS or COPC points into one raster band, `spline`, which lays a smooth surface through them, and `grid`, which grids them with one of `gdal_grid`'s algorithms. See below.
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
+- Image op: `topographic_correction`, which takes the shading of the terrain out of a satellite image with a DEM and the sun's angles. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
@@ -63,7 +64,7 @@ Source behaviour:
 
   In another CRS a tile or an export blends neighbouring cells, so a number of days above 0 there means a filled cell is part of the value. At a coarser resolution each scene is read from its overviews and masked before the fill, so there 0 days does not mean that every fine cell was clear: the overview has the cloud of a few cells averaged in, and the mask is read at one point of each coarse cell. Read the source's resolution where that matters.
 
-  `days_band = false` beside `longest_gap_days` leaves the days band out. `kmeans`, `pca`, `classifier`, `onnx`, `mean_shift` and a `pansharpen` fan-in use every band as a measurement, so a layer that would hand them the days fails at startup. A `bandmath` before them also drops the days, since it writes one band. Ops that take one band, such as `slope`, need one of the two as well, and `focal` and other ops that treat each band alone also change the days. `ramp` colours the asset of a layer with one asset. `chips`, `segment` and `export` take all bands, the days last, so set `days_band = false` for training chips and segments.
+  `days_band = false` beside `longest_gap_days` leaves the days band out. `kmeans`, `pca`, `classifier`, `topographic_correction`, `onnx`, `mean_shift` and a `pansharpen` fan-in use every band as a measurement, so a layer that would hand them the days fails at startup. A `bandmath` before them also drops the days, since it writes one band. Ops that take one band, such as `slope`, need one of the two as well, and `focal` and other ops that treat each band alone also change the days. `ramp` colours the asset of a layer with one asset. `chips`, `segment` and `export` take all bands, the days last, so set `days_band = false` for training chips and segments.
 
   The layer covers its `bbox` and is nodata past it, where other `stac` layers go on. At startup, and once for each other date in `t`, it searches that box for `longest_gap_days - 1` days on each side of the date. Over 1000 scenes in that search fail the layer at startup, or the request that names the other date. Sentinel-2's two satellites pass every 5 days, so a site of a few kilometres, with one to four scenes each time, reaches that at a `longest_gap_days` of 600 or more, and a box of 2 by 2 degrees at 46 degrees north, with 12 to 18, at 140 to 200.
 - `sas_token` on a `stac` source reads files in Azure storage that need a shared access signature, such as Planetary Computer's: `sas_token = { url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc", storage_host = "sentinel1euwestrtc.blob.core.windows.net" }`, the last part of `url` being the collection. The url answers with JSON of a `token` and its `msft:expiry`. The token is appended to each asset request to `storage_host`, the host of the asset urls with its port if they have one. An asset on another host is requested without it. All of the source's readers have the same token, and it is replaced a minute before it expires. Without the key such a file fails with status 409. When the token url or the storage refuses, the error says that the collection may require an account. Planetary Computer's `sentinel-1-rtc` is marked as requiring one, but its token url answered without one in December 2026.
@@ -137,7 +138,7 @@ A `stac` source with `poll_seconds` serves scenes published while the server run
 
 `work_area = { crs = "EPSG:32632", region = [380000, 5170000, 400000, 5190000], resolution = 10 }` on a layer reprojects its source, or its fan-in, onto that grid before the layer's own ops, so `slope` or `focal` measure on it. `region` is `[min_x, min_y, max_x, max_y]` in units of `crs`, and its west and north edges are where the cells start. The layer keeps the ground outside the region. Cells are resampled by the value kind of each band, also when `crs` is the source's.
 
-Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `ls_factor` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
+Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `topographic_correction`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `ls_factor` or a hydrology op, since class numbers, burned values, corrected bands, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
 
@@ -445,7 +446,7 @@ resolution = 10.0
 
 `kmeans` groups the pixels of the chain before it into `clusters` clusters, from 2 to 255, as OTB's `KMeansClassification` does, and writes each pixel's cluster id, from 0, into one categorical band. When the layer starts, the chain is pulled over `crs`, `region` and `resolution` as for `pca`, and `max_samples` pixels (10000 when absent), chosen by `seed` (0), train the clusters. Distances are in standard deviations of each band. The ids have no order, so each cluster's centroid, in the layer's units, goes to stderr when the layer starts. A pixel with any band nodata is nodata, and so is every pixel of a request coarser than twice `resolution`. A region whose sample fills fewer than `clusters` clusters fails the layer, and so does a band with one value over the sample.
 
-Both follow `classifier` in the rest: the result is saved in `GEOPLUMB_DISK_CACHE` as `pca-<key>.json` or `kmeans-<key>.json`, the op goes in the layer's own chain after any fanin, and the layer names its own `gray` or `ramp`.
+`pca`, `kmeans` and `topographic_correction` below follow `classifier` in the rest: the result is saved in `GEOPLUMB_DISK_CACHE` as `<kind>-<key>.json`, the op goes in the layer's own chain after any fanin, and the layer names its own `gray` or `ramp`.
 
 ```toml
 [[layer.op]]
@@ -461,6 +462,59 @@ crs = "EPSG:32631"
 region = [640000.0, 4820000.0, 650000.0, 4830000.0]
 resolution = 6.0
 clusters = 8
+```
+
+`topographic_correction` takes the shading of the terrain out of a satellite image, so that a forest has the same values on the sunny and the shaded side of a mountain. `dem` names another layer of the file, one source with no op, with heights in metres in any CRS. A tile's `t` applies to the image, not to `dem` and `classes`.
+
+`sun_zenith` and `sun_azimuth` are the sun's angles in degrees when the scene was taken, from straight up and clockwise from true north. A `stac` layer of one scene needs neither: they come from the item's `view:sun_elevation` and `view:sun_azimuth`. Such a layer is refused at startup when the scenes in its `bbox` and `datetime` have different angles or none, and a tile or a `t` that reaches a scene with other angles answers 400. Neighbouring scenes of one pass differ too, and a zoomed out tile reaches them, so make `datetime` as narrow as the scene. For every other source set both. The zenith is 90 less the elevation, a Sentinel-2 `MTD_TL.xml` has them as `Mean_Sun_Angle`, and a Landsat `MTL.txt` as `SUN_ELEVATION` and `SUN_AZIMUTH`. Angles in the layer file are right for one scene only: they are used for every scene of the layer and every `t`, without a check.
+
+Each band is multiplied by `(cos z + c) / (cos i + c)`, where z is the sun's zenith and i the angle between the sun and the slope, as GRASS `i.topo.corr` does with method `c-factor`. The constant `c` comes from a line fitted to the band over `cos i` when the layer starts, over `crs`, `region` and `resolution` as for `pca`. Level ground and lakes are left out of the fit, since the correction does not change them. The constants and the correlation of each band with the sun's angle go to stderr. The bands have to be proportional to reflectance, so take off an offset with `unary` first. The output is float32.
+
+`classes` names another layer of the file with one band of class codes, such as ESA WorldCover from a `cog` or `stac` source with `value_kind = "categorical"`, or a chain that ends in `reclassify`, `classifier` or `kmeans`. Each band then gets a line per class. Each pixel takes the class of the nearest cell, of the most frequent class where the image has larger pixels. Name classes for a scene of mixed land covers. One line for all of them is good enough for a picture, and brings every band closer to right, but a ratio of two bands can come out worse than before: in a Landsat scene of the Alps in October the NDVI of forest was 0.04 lower on the shaded side than on the sunny one before, 0.12 lower after with one line and 0.02 lower with a line per class. A class of unlike plants has the same fault. WorldCover's grass is both meadow and alpine pasture, and in that scene its NDVI above 1700 m differed by less than 0.01 between shaded and sunny slopes before, and by 0.13 to 0.14 after. Split such a class, by height for example, before you use a ratio of bands. An image clipped to one cover with `clip_raster` needs no classes.
+
+These pixels are nodata:
+
+- slopes that face away from the sun, and shadows cast by other terrain. They have no direct light to correct. The DEM is read past the image toward the sun as far as a summit of 9000 m can shade, and past the DEM's edge nothing casts a shadow, so use a DEM that includes the mountains around the image. A low sun over a DEM with small cells, whose shadows reach over 4096 of them, answers 400.
+- slopes that the sun grazes, with `cos i` below 0.1, an angle of more than 84 degrees. Light from the sky and from slopes nearby is most of what they get, and the correction would make them too bright.
+- with `classes`, slopes where the class layer is nodata, and slopes of a class that has fewer than 500 pixels on lit slopes in `region` or none.
+- with `classes`, slopes in one band of one class whose line cannot be used, while the other bands are corrected. A picture has false colours there.
+
+A line cannot be used when the band is no brighter on slopes that face the sun, or when it falls to 0 at a `cos i` of 0.05 or more, where the least lit pixels would come out 1.4 times too bright or more, or when the sun is so low that the line is not above 0 on level ground. Stderr has the reason for each band and class. The layer fails when a band has no line in any class, and without `classes` when one band has none.
+
+Level ground without a line keeps its value, so lakes and most of a town stay in the image. That is ground the sun meets at the angle of a level surface, with `cos i` within 0.02 of `cos z`. A line would change it by at most 4% while the sun is within 56 degrees of overhead, and 7% at 70 degrees. In shadow it is nodata like other ground. To correct the slopes of small classes too, join them to a similar large one with a `reclassify` in the class layer.
+
+Use it on Landsat Collection 2 Level 2 and on Sentinel-2 L1C. Do not use it on Sentinel-2 L2A, whose reflectance ESA's processor has corrected for the terrain already. Mask clouds with `item_mask`.
+
+```toml
+[[layer]]
+name = "heights"
+source = { kind = "cog", path = "/data/dem.tif" }
+
+[[layer]]
+name = "land-cover"
+source = { kind = "cog", path = "/data/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif", value_kind = "categorical" }
+gray = { min = 0.0, max = 100.0 }
+
+[[layer]]
+name = "without-shading"
+source = { kind = "stac", api = "https://planetarycomputer.microsoft.com/api/stac/v1", collection = "landsat-c2-l2", assets = ["blue", "green", "red", "nir08", "swir16"], item_mask = { asset = "qa_pixel", valid_values = [21824, 21952] }, bbox = [7.75, 46.58, 7.88, 46.67], datetime = "2026-09-13T10:16:40Z/2026-09-13T10:17:05Z", sas_token = { url = "https://planetarycomputer.microsoft.com/api/sas/v1/token/landsat-c2-l2", storage_host = "landsateuwest.blob.core.windows.net" } }
+gray = { min = 0.0, max = 0.4 }
+
+[[layer.op]]
+kind = "unary"
+op = { multiply = 0.0000275 }
+
+[[layer.op]]
+kind = "unary"
+op = { add = -0.2 }
+
+[[layer.op]]
+kind = "topographic_correction"
+dem = "heights"
+classes = "land-cover"
+crs = "EPSG:32632"
+region = [401985.0, 5156985.0, 417015.0, 5172015.0]
+resolution = 30.0
 ```
 
 `clip_raster` takes `cutline`, the name of a layer in the same file whose chain ends in polygons, such as a `geojson` or `gpkg` layer or one ending in `polygonize`. The output keeps the raster's grid, bands, sample format and value kind. A pixel stays when its centre lies inside a polygon of the cutline layer and outside its holes, the rule `rasterize` burns by, and every other pixel of every band becomes nodata. The cutline layer is reprojected into the raster's CRS, and each tile reads only the features that reach it. At zoom levels coarser than the cutline's vertex spacing its polygons are simplified first, as they are for `rasterize`. Its features have to be polygons or multipolygons, and it cannot have a `clip_raster` of its own. Nodata is the band's own, NaN in a float band and the sentinel in an integer band that has one. An integer band without a sentinel needs `nodata`, which becomes its sentinel, and a kept pixel equal to it moves one step off it, as in `cast`. `nodata` on a band that already marks absent cells fails at startup. A clipped layer carries no colour table into exports.

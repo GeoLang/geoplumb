@@ -31,6 +31,7 @@ pub mod segmentation;
 pub mod solver;
 mod spill;
 pub mod tile;
+pub mod topographic_correction;
 pub mod training;
 pub mod window;
 pub mod zonal;

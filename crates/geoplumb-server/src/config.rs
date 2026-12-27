@@ -193,6 +193,8 @@ pub enum SourceConfig {
         item_mask: Option<ItemMaskConfig>,
         poll_seconds: Option<u64>,
         sas_token: Option<SasTokenConfig>,
+        #[serde(skip)]
+        needs_one_sun_position: bool,
     },
     Cog {
         path: Option<PathBuf>,
@@ -801,6 +803,16 @@ pub enum OpConfig {
         #[serde(default)]
         seed: u64,
     },
+    // i.topo.corr with method c-factor, the sun's angles in degrees, `dem` and `classes` other layers of the file
+    TopographicCorrection {
+        dem: String,
+        classes: Option<String>,
+        sun_zenith: Option<f64>,
+        sun_azimuth: Option<f64>,
+        crs: CrsConfig,
+        region: [f64; 4],
+        resolution: f64,
+    },
     Hillshade {
         azimuth: f64,
         altitude: f64,
@@ -1337,7 +1349,12 @@ impl Config {
     /// parse a layer file, or say what is wrong with it. the checks here
     /// are the ones a startup open would only reach after network work
     pub fn parse(text: &str) -> Result<Config, String> {
-        let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        for layer in &mut config.layers {
+            layer
+                .take_sun_from_scene()
+                .map_err(|e| format!("layer {}: {e}", layer.name))?;
+        }
         if config.layers.is_empty() {
             return Err("the layer file names no layers".into());
         }
@@ -1372,6 +1389,7 @@ impl Config {
                                 OpConfig::Classifier { .. }
                                     | OpConfig::PrincipalComponents { .. }
                                     | OpConfig::KMeans { .. }
+                                    | OpConfig::TopographicCorrection { .. }
                             )
                         })
                     });
@@ -1398,8 +1416,17 @@ impl Config {
             }
             layer.png_encoding().map_err(named)?;
             for op in layer.chain_ops() {
-                if let OpConfig::ClipRaster { cutline, .. } = op {
-                    cutline_layer(&config.layers, cutline).map_err(named)?;
+                match op {
+                    OpConfig::ClipRaster { cutline, .. } => {
+                        cutline_layer(&config.layers, cutline).map_err(named)?;
+                    }
+                    OpConfig::TopographicCorrection { dem, classes, .. } => {
+                        dem_layer(&config.layers, dem).map_err(named)?;
+                        if let Some(classes) = classes {
+                            class_layer(&config.layers, classes).map_err(named)?;
+                        }
+                    }
+                    _ => {}
                 }
             }
             let input_sources = layer.inputs.iter().map(|input| &input.source);
@@ -1459,6 +1486,7 @@ fn check_days_band(layer: &LayerConfig) -> Result<(), String> {
                 OpConfig::Classifier { .. } => "classifier",
                 OpConfig::PrincipalComponents { .. } => "pca",
                 OpConfig::KMeans { .. } => "kmeans",
+                OpConfig::TopographicCorrection { .. } => "topographic_correction",
                 OpConfig::MeanShift { .. } => "mean_shift",
                 _ => continue,
             };
@@ -1512,7 +1540,7 @@ pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
 pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
     "the netcdf source names exactly one of path and url";
 
-pub(crate) const TRAINED_OP_IN_INPUT: &str = "classifier, pca and kmeans train on the layer's chain, so they go in the layer's own ops, after the fanin";
+pub(crate) const TRAINED_OP_IN_INPUT: &str = "classifier, pca, kmeans and topographic_correction train on the layer's chain, so they go in the layer's own ops, after the fanin";
 
 pub(crate) const ONNX_NOT_BUILT: &str =
     "an onnx model needs a server built with the onnx feature, this one was built without it";
@@ -1718,10 +1746,11 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             OpConfig::Classifier { resolution, .. }
             | OpConfig::PrincipalComponents { resolution, .. }
             | OpConfig::KMeans { resolution, .. }
+            | OpConfig::TopographicCorrection { resolution, .. }
                 if !(resolution.is_finite() && *resolution > 0.0) =>
             {
                 return Err(format!(
-                    "classifier, pca and kmeans need a positive resolution, got {resolution}"
+                    "classifier, pca, kmeans and topographic_correction need a positive resolution, got {resolution}"
                 ));
             }
             OpConfig::Classifier {
@@ -1732,6 +1761,15 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             }
             OpConfig::Classifier { trees: 0, .. } => {
                 return Err("classifier needs at least one tree".into());
+            }
+            OpConfig::TopographicCorrection {
+                sun_zenith,
+                sun_azimuth,
+                ..
+            } if sun_zenith.is_some() != sun_azimuth.is_some() => {
+                return Err(
+                    "topographic_correction takes sun_zenith and sun_azimuth together".into(),
+                );
             }
             OpConfig::PrincipalComponents { components: 0, .. } => {
                 return Err("pca needs at least one component".into());
@@ -1930,14 +1968,14 @@ pub(crate) fn dem_layer<'a>(
         .iter()
         .find(|layer| layer.name == name)
         .ok_or_else(|| {
-            format!("a source names the dem layer {name}, which the file does not hold")
+            format!("a source or op names the dem layer {name}, which the file does not hold")
         })?;
     // SensorOrtho reads the DEM source at startup for its grid, and those cells must be the ones it pulls
     let source = match dem.shape()? {
         LayerShape::Single(source) if dem.ops.is_empty() => source,
         _ => {
             return Err(format!(
-                "the dem layer {name} must be one source with no op, as the grid of the layer over it reads that source"
+                "the dem layer {name} must be one source with no op, as the layer over it reads that source"
             ));
         }
     };
@@ -1968,6 +2006,31 @@ pub(crate) fn cutline_layer<'a>(
     Ok(cutline)
 }
 
+pub(crate) fn class_layer<'a>(
+    layer_file: &'a [LayerConfig],
+    name: &str,
+) -> Result<&'a LayerConfig, String> {
+    let classes = layer_file
+        .iter()
+        .find(|layer| layer.name == name)
+        .ok_or_else(|| {
+            format!(
+                "topographic_correction names the class layer {name}, which the file does not hold"
+            )
+        })?;
+    if classes.chain_ops().any(|op| {
+        matches!(
+            op,
+            OpConfig::ClipRaster { .. } | OpConfig::TopographicCorrection { .. }
+        )
+    }) {
+        return Err(format!(
+            "the class layer {name} has a clip_raster or a topographic_correction, and classes are read without either"
+        ));
+    }
+    Ok(classes)
+}
+
 fn geometry_kind(geometry: &Option<FeatureGeometry>) -> &'static str {
     match geometry {
         None => "a feature with no geometry",
@@ -1981,13 +2044,51 @@ fn geometry_kind(geometry: &Option<FeatureGeometry>) -> &'static str {
 }
 
 impl LayerConfig {
+    fn take_sun_from_scene(&mut self) -> Result<(), String> {
+        let has_no_angles = |op: &OpConfig| {
+            matches!(
+                op,
+                OpConfig::TopographicCorrection {
+                    sun_zenith: None,
+                    sun_azimuth: None,
+                    ..
+                }
+            )
+        };
+        if !self.ops.iter().any(has_no_angles) {
+            return Ok(());
+        }
+        let input_sources = self.inputs.iter_mut().map(|input| &mut input.source);
+        for source in self.source.iter_mut().chain(input_sources) {
+            let SourceConfig::Stac {
+                needs_one_sun_position,
+                ..
+            } = source
+            else {
+                return Err(
+                    "topographic_correction needs sun_zenith and sun_azimuth, only a stac source has the sun's angles"
+                        .into(),
+                );
+            };
+            *needs_one_sun_position = true;
+        }
+        Ok(())
+    }
+
     pub fn poll_seconds(&self, layer_file: &[LayerConfig]) -> Option<u64> {
-        let cutlines = self.chain_ops().filter_map(|op| match op {
-            OpConfig::ClipRaster { cutline, .. } => cutline_layer(layer_file, cutline).ok(),
-            _ => None,
+        let named_layers = self.chain_ops().flat_map(|op| match op {
+            OpConfig::ClipRaster { cutline, .. } => [cutline_layer(layer_file, cutline).ok(), None],
+            OpConfig::TopographicCorrection { dem, classes, .. } => {
+                let classes = classes.as_deref();
+                [
+                    dem_layer(layer_file, dem).ok(),
+                    classes.and_then(|classes| class_layer(layer_file, classes).ok()),
+                ]
+            }
+            _ => [None, None],
         });
         std::iter::once(self)
-            .chain(cutlines)
+            .chain(named_layers.flatten())
             .flat_map(|layer| {
                 let inputs = layer.inputs.iter().map(|input| &input.source);
                 layer.source.iter().chain(inputs)
@@ -2058,6 +2159,7 @@ impl LayerConfig {
                 | OpConfig::Classifier { .. }
                 | OpConfig::PrincipalComponents { .. }
                 | OpConfig::KMeans { .. }
+                | OpConfig::TopographicCorrection { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
                 | OpConfig::Spline { .. }
@@ -2319,12 +2421,14 @@ impl SourceConfig {
                 item_mask,
                 poll_seconds,
                 sas_token,
+                needs_one_sun_position,
             } => {
                 let mut search = StacSearch::new(api, collection, &assets[0], *bbox);
                 search.assets = assets.clone();
                 search.datetime = datetime.clone();
                 search.composite = composite.map(Composite::from).unwrap_or_default();
                 search.polled = poll_seconds.is_some();
+                search.needs_one_sun_position = *needs_one_sun_position;
                 search.sas_token = sas_token.clone().map(SasTokenService::from);
                 search.item_mask = item_mask.as_ref().map(|mask| ItemMask {
                     asset: mask.asset.clone(),

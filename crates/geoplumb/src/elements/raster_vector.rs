@@ -182,10 +182,10 @@ impl Transform for Contours {
 // f64 represents every integer up to this one and not all above it
 const LARGEST_EXACT_INTEGER: f64 = 9_007_199_254_740_992.0;
 
-fn class_code(value: f64) -> Result<i64> {
+pub(crate) fn class_code(value: f64) -> Result<i64> {
     if value.fract() != 0.0 || value.abs() > LARGEST_EXACT_INTEGER {
         return Err(Error::Source(format!(
-            "polygonize takes integer class codes, the raster holds {value}"
+            "a class raster has integer class codes, and this one has {value}"
         )));
     }
     Ok(value as i64)

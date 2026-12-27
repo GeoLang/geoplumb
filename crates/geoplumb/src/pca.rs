@@ -21,8 +21,8 @@ fn pca_error(message: impl std::fmt::Display) -> Error {
     Error::PrincipalComponents(message.to_string())
 }
 
-struct CovarianceSums {
-    pixels: u64,
+pub(crate) struct CovarianceSums {
+    pub(crate) pixels: u64,
     // sums of differences from the first pixel keep digits that sums of squared values lose
     first_pixel: Vec<f64>,
     differences: Vec<f64>,
@@ -30,7 +30,7 @@ struct CovarianceSums {
 }
 
 impl CovarianceSums {
-    fn new(first_pixel: &[f64]) -> CovarianceSums {
+    pub(crate) fn new(first_pixel: &[f64]) -> CovarianceSums {
         let bands = first_pixel.len();
         CovarianceSums {
             pixels: 0,
@@ -40,7 +40,7 @@ impl CovarianceSums {
         }
     }
 
-    fn add(&mut self, values: &[f64]) {
+    pub(crate) fn add(&mut self, values: &[f64]) {
         self.pixels += 1;
         let bands = values.len();
         for (row, value) in values.iter().enumerate() {
@@ -53,7 +53,7 @@ impl CovarianceSums {
         }
     }
 
-    fn means(&self) -> Vec<f64> {
+    pub(crate) fn means(&self) -> Vec<f64> {
         self.first_pixel
             .iter()
             .zip(&self.differences)
@@ -61,7 +61,7 @@ impl CovarianceSums {
             .collect()
     }
 
-    fn covariance(&self) -> Result<DenseMatrix<f64>> {
+    pub(crate) fn covariance(&self) -> Result<DenseMatrix<f64>> {
         let bands = self.first_pixel.len();
         let pixels = self.pixels as f64;
         let covariance = self

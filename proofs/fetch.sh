@@ -245,4 +245,5 @@ fetch_sentinel2 tiles/32/T/MT "$sentinel2_l1c" MTD_MSIL1C.xml 7ab97fc2142bc5caee
 fetch_sentinel2 tiles/32/T/MT "$sentinel2_l1c_before_offsets" MTD_MSIL1C.xml 8fb12042db3616efa45d1fab5cb5421ac1af2cbab02ce6e45f37a0149bf158d2
 # gdal gives its 20 and 60 m datasets no overviews without the cloud and snow masks
 fetch_sentinel2 L2/tiles/32/T/MT "$sentinel2_l2a" MTD_MSIL2A.xml beda0d5a5ddeaf44b022367c42b0539d69508c4d09261298d66b8863a7815e38 QI_DATA/MSK_{CLDPRB,SNWPRB}_{20,60}m.jp2
+"$(dirname "$0")/fetch_shading.sh"
 echo "inputs in $GEOPLUMB_PROOF_DATA"

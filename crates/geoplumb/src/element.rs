@@ -11,6 +11,7 @@ use crate::error::Result;
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use terrano_core::SunPosition;
 
 /// auto-plug candidate: a transform the solver may splice onto a link that
 /// fails negotiation. the template constraint leaves retargeted fields
@@ -84,6 +85,10 @@ pub trait Source: Send + Sync {
             window: side_px * side_px,
             decoded_block: 0.0,
         }
+    }
+
+    fn sun_position(&self) -> Option<SunPosition> {
+        None
     }
 
     /// req is chunk-aligned to `grid()` by the engine, the response must

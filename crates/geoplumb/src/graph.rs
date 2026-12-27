@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 #[cfg(feature = "wgpu")]
 use crate::gpu::GpuContext;
 use crate::solver;
+use terrano_core::SunPosition;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub(crate) usize);
@@ -122,6 +123,19 @@ impl Graph {
             Caps::Raster(caps) => Ok(caps.bands),
             _ => Err(Error::Kind("raster")),
         }
+    }
+
+    pub fn sun_positions(&self, node: NodeId) -> Vec<SunPosition> {
+        let mut positions: Vec<SunPosition> = match &self.nodes[node.0] {
+            Node::Source(source) => source.sun_position().into_iter().collect(),
+            Node::Transform { .. } | Node::Fanin { .. } => self
+                .parents(node)
+                .into_iter()
+                .flat_map(|parent| self.sun_positions(parent))
+                .collect(),
+        };
+        positions.dedup();
+        positions
     }
 
     pub fn stored_cells(&self, node: NodeId) -> Option<StoredCells> {

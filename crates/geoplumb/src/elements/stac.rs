@@ -39,7 +39,7 @@ use crate::resample::resampled_from_grid;
 use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 use futures::future::BoxFuture;
 use projicio_core::Coord3d;
-use terrano_core::{CogReader, GapFill, GeoTiffMetadata};
+use terrano_core::{CogReader, GapFill, GeoTiffMetadata, SunPosition};
 
 /// lon/lat side of one search block. two degrees keeps a glo-30 block
 /// (one item per degree square) far under the default page limit
@@ -331,6 +331,7 @@ pub struct StacSearch {
     pub value_kinds: BTreeMap<String, ValueKind>,
     pub item_mask: Option<ItemMask>,
     pub polled: bool,
+    pub needs_one_sun_position: bool,
     pub sas_token: Option<SasTokenService>,
 }
 
@@ -347,6 +348,7 @@ impl StacSearch {
             value_kinds: BTreeMap::new(),
             item_mask: None,
             polled: false,
+            needs_one_sun_position: false,
             sas_token: None,
         }
     }
@@ -449,12 +451,14 @@ struct Found {
     crs: Crs,
     /// band count each asset declares, `None` when it declares none
     bands: Vec<Option<u16>>,
+    sun: Option<SunPosition>,
 }
 
 struct Item {
     /// one href per search asset, in asset order
     hrefs: Vec<String>,
     datetime: String,
+    sun: Option<SunPosition>,
     /// footprint in the anchor crs, for skipping items a pull misses
     bboxes: Vec<Bbox>,
     /// set only when the item's own crs is not the anchor's, in which case
@@ -614,6 +618,31 @@ struct Inner {
     item_pool: ItemPool,
     /// completed block searches, keyed by block and pull time
     searches: Mutex<SearchCache>,
+    sun: Option<SunPosition>,
+}
+
+fn shared_sun_position(items: &[Arc<Item>]) -> Result<SunPosition> {
+    let mut shared: Option<(SunPosition, &str)> = None;
+    for item in items {
+        let href = item.hrefs[0].as_str();
+        let sun = item.sun.ok_or_else(|| {
+            Error::SunPosition(format!(
+                "the stac item of {href} has no view:sun_azimuth and view:sun_elevation, so set sun_zenith and sun_azimuth"
+            ))
+        })?;
+        match shared {
+            Some((first, first_href)) if first != sun => {
+                return Err(Error::SunPosition(format!(
+                    "the stac layer has scenes with different sun angles, {first:?} in {first_href} and {sun:?} in \
+                     {href}, and one correction takes one scene, so narrow its datetime and bbox"
+                )));
+            }
+            _ => shared = Some((sun, href)),
+        }
+    }
+    shared
+        .map(|(sun, _)| sun)
+        .ok_or_else(|| Error::SunPosition("the stac search has no scene".into()))
 }
 
 pub struct StacSrc {
@@ -795,7 +824,15 @@ fn parse_found(f: &serde_json::Value, assets: &[String]) -> Result<Option<Found>
                 .and_then(|arr| u16::try_from(arr.len()).ok())
         })
         .collect();
+    let degrees = |name: &str| f["properties"][name].as_f64();
+    let sun = degrees("view:sun_elevation")
+        .zip(degrees("view:sun_azimuth"))
+        .map(|(elevation, azimuth)| SunPosition {
+            zenith_degrees: 90.0 - elevation,
+            azimuth_degrees: azimuth,
+        });
     Ok(Some(Found {
+        sun,
         hrefs,
         datetime,
         bbox,
@@ -960,8 +997,12 @@ impl StacSrc {
             anchor_items: Vec::new(),
             item_pool,
             searches: Mutex::new(SearchCache::default()),
+            sun: None,
         };
         inner.anchor_items = inner.intern(found)?;
+        if search.needs_one_sun_position {
+            inner.sun = Some(shared_sun_position(&inner.anchor_items)?);
+        }
         let anchor = inner
             .anchor_items
             .iter()
@@ -1117,6 +1158,7 @@ impl Inner {
                 readers: f.hrefs.iter().map(|_| OnceLock::new()).collect(),
                 hrefs: f.hrefs,
                 datetime: f.datetime,
+                sun: f.sun,
                 reprojection,
             });
             candidates.push((key, candidate));
@@ -1329,6 +1371,15 @@ impl Inner {
             }
         }
         items.sort_by(|a, b| b.datetime.cmp(&a.datetime));
+        if let Some(sun) = self.sun
+            && let Some(other) = items.iter().find(|item| item.sun != Some(sun))
+        {
+            return Err(Error::SunPosition(format!(
+                "the layer takes the sun's angles from its scene, {sun:?}, and the window or time asked for has {} \
+                 with {:?}",
+                other.hrefs[0], other.sun
+            )));
+        }
         Ok(items)
     }
 }
@@ -2062,6 +2113,10 @@ impl Source for StacSrc {
         true
     }
 
+    fn sun_position(&self) -> Option<SunPosition> {
+        self.inner.sun
+    }
+
     fn refresh(&self) -> BoxFuture<'_, Result<Option<Bbox>>> {
         if !self.inner.search.polled {
             return Box::pin(async { Ok(None) });
@@ -2172,6 +2227,7 @@ mod strip_tests {
         Arc::new(Item {
             hrefs: vec![name.to_string()],
             datetime: String::new(),
+            sun: None,
             bboxes: vec![bbox],
             reprojection: None,
             readers: Vec::new(),
@@ -2367,6 +2423,7 @@ mod cache_tests {
         let item = Arc::new(Item {
             hrefs: vec![href.clone()],
             datetime: String::new(),
+            sun: None,
             bboxes: vec![Bbox::new(0.0, 0.0, 1.0, 1.0)],
             reprojection: None,
             readers: Vec::new(),

@@ -28,6 +28,10 @@ pub enum Error {
     Labels(String),
     #[error("pca: {0}")]
     PrincipalComponents(String),
+    #[error("topographic_correction: {0}")]
+    TopographicCorrection(String),
+    #[error("sun angles: {0}")]
+    SunPosition(String),
     #[error("kmeans: {0}")]
     KMeans(String),
     #[error("segmentation: {0}")]

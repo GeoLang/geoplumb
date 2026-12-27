@@ -587,6 +587,54 @@ async fn pull_time_picks_the_items_and_keys_the_block_cache() {
     assert_eq!(src.item_count(), 3);
 }
 
+async fn open_with_one_sun(
+    elevation_of: fn(&str) -> Option<f64>,
+    datetime: &str,
+) -> geoplumb::Result<StacSrc> {
+    let (base, _mock) = start_mock_declaring(|feature| {
+        let id = feature["id"].as_str().unwrap().to_string();
+        if let Some(elevation) = elevation_of(&id) {
+            feature["properties"]["view:sun_elevation"] = elevation.into();
+            feature["properties"]["view:sun_azimuth"] = 150.0.into();
+        }
+    })
+    .await;
+    let mut search = StacSearch::new(&base, "test-dem", "data", [7.0, 46.6, 7.6, 47.0]);
+    search.datetime = Some(datetime.into());
+    search.needs_one_sun_position = true;
+    tokio::task::spawn_blocking(move || StacSrc::open(&search))
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sun_position_is_the_one_every_scene_shares() {
+    const EVERY_YEAR: &str = "2019-06-01T00:00:00Z/2025-01-01T00:00:00Z";
+    const LAST_YEAR: &str = "2024-01-01T00:00:00Z/2025-01-01T00:00:00Z";
+    let by_year = |id: &str| Some(if id == "old" { 30.0 } else { 35.5 });
+
+    let src = open_with_one_sun(by_year, LAST_YEAR).await.unwrap();
+    let sun = src.sun_position().unwrap();
+    assert_eq!((sun.zenith_degrees, sun.azimuth_degrees), (54.5, 150.0));
+    src.read(&SEAM).await.unwrap();
+    let older = SEAM.with_time(Some(
+        TimeInterval::parse("2019-06-01T00:00:00Z/2020-06-01T00:00:00Z").unwrap(),
+    ));
+    let error = src.read(&older).await.expect_err("another sun was used");
+    assert!(error.to_string().contains("old.tif"), "{error}");
+
+    for (elevation_of, expected) in [
+        (by_year as fn(&str) -> Option<f64>, "different sun angles"),
+        (|_: &str| None, "view:sun_elevation"),
+    ] {
+        let error = open_with_one_sun(elevation_of, EVERY_YEAR)
+            .await
+            .err()
+            .expect(expected);
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
 /// the seam window with a per-pixel shift over the scene, `None` where the
 /// pixel should have no value at all
 fn assert_seam_at(chunk: &RasterChunk, shift: impl Fn(bool) -> f64) {
