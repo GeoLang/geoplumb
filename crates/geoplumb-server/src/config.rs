@@ -969,6 +969,14 @@ pub enum OpConfig {
         #[serde(default)]
         output: SolarOutput,
     },
+    Runoff {
+        crs: CrsConfig,
+        region: [f64; 4],
+        rainfall_mm_per_hour: f64,
+        infiltration_mm_per_hour: f64,
+        duration_minutes: f64,
+        roughness: f64,
+    },
     // gdal_fillnodata -md and -si, the distance in pixels
     FillNodata {
         #[serde(default = "default_fill_maximum_distance")]
@@ -2028,6 +2036,7 @@ impl LayerConfig {
                 | OpConfig::TangentialCurvature
                 | OpConfig::LsFactor { .. }
                 | OpConfig::SolarEnergy { .. }
+                | OpConfig::Runoff { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness

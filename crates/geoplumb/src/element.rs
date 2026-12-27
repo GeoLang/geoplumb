@@ -146,6 +146,11 @@ pub trait Transform: Send + Sync {
         DirtyArea::Bbox(*dirty)
     }
 
+    fn check_tile_run(&self, out: &WindowReq, input: &Chunk) -> Result<()> {
+        let _ = (out, input);
+        Ok(())
+    }
+
     /// produce exactly the `out` grid from an input chunk covering at
     /// least `plan(out)`
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk>;

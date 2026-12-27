@@ -64,7 +64,7 @@ pub async fn render_tile_at(
 ) -> Result<RasterChunk> {
     let bbox = tile.bbox();
     let pulled = engine
-        .pull(
+        .pull_for_tile(
             node,
             WindowReq {
                 bbox,

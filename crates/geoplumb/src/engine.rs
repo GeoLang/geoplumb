@@ -64,6 +64,12 @@ struct RtNode {
     advised_read: AtomicBool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PullPurpose {
+    Tile,
+    Export,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Invalidation {
     pub node: NodeId,
@@ -428,11 +434,15 @@ impl Engine {
                 });
             }
         }
-        self.pull_assembled(node.0, req).await
+        self.pull_assembled(node.0, req, PullPurpose::Export).await
+    }
+
+    pub async fn pull_for_tile(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
+        self.pull_assembled(node.0, req, PullPurpose::Tile).await
     }
 
     pub async fn pull_as_stored(&self, node: NodeId, req: WindowReq) -> Result<Chunk> {
-        self.pull_assembled(node.0, req).await
+        self.pull_assembled(node.0, req, PullPurpose::Export).await
     }
 
     fn coarsest_cached_level(&self, node: usize) -> i8 {
@@ -578,7 +588,12 @@ impl Engine {
         })
     }
 
-    fn pull_assembled<'a>(&'a self, node: usize, req: WindowReq) -> BoxFuture<'a, Result<Chunk>> {
+    fn pull_assembled<'a>(
+        &'a self,
+        node: usize,
+        req: WindowReq,
+        purpose: PullPurpose,
+    ) -> BoxFuture<'a, Result<Chunk>> {
         Box::pin(async move {
             let grid = self.nodes[node].area.grid;
             let level = match self.nodes[node].levels_below_base {
@@ -614,7 +629,7 @@ impl Engine {
                     iy: 0,
                     time,
                 };
-                let chunk = self.chunk(node, key).await?;
+                let chunk = self.chunk(node, key, purpose).await?;
                 return assemble_pulled(vec![region_window], vec![chunk], aligned, res, caps).await;
             }
             let data_bounds = match &self.nodes[node].elem {
@@ -639,7 +654,7 @@ impl Engine {
                 .collect();
             let (chunk_bboxes, chunks) = match self.batch_reader(NodeId(node)) {
                 Some(batch_reader) => {
-                    self.batch_chunks(node, batch_reader, &keys, &aligned)
+                    self.batch_chunks(node, batch_reader, &keys, &aligned, purpose)
                         .await?
                 }
                 None => {
@@ -650,7 +665,8 @@ impl Engine {
                             std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
                         }
                     };
-                    let chunks: Vec<_> = keys.iter().map(|k| self.chunk(node, *k)).collect();
+                    let chunks: Vec<_> =
+                        keys.iter().map(|k| self.chunk(node, *k, purpose)).collect();
                     let chunks = futures::stream::iter(chunks)
                         .buffered(in_flight)
                         .try_collect()
@@ -668,6 +684,7 @@ impl Engine {
         batch_reader: &dyn BatchSource,
         keys: &[ChunkKey],
         window: &Bbox,
+        purpose: PullPurpose,
     ) -> Result<(Vec<Bbox>, Vec<Arc<Chunk>>)> {
         let Some(first_key) = keys.first() else {
             return Ok((Vec::new(), Vec::new()));
@@ -734,7 +751,8 @@ impl Engine {
         let mut bboxes: Vec<Bbox> = batch.iter().map(|(bbox, _)| *bbox).collect();
         let mut cached: Vec<_> = batch.into_iter().map(|(_, cached)| Some(cached)).collect();
         let mut read = batch_reader.read_batch(reqs);
-        let loaded = futures::future::try_join_all(known.iter().map(|key| self.chunk(node, *key)));
+        let loaded =
+            futures::future::try_join_all(known.iter().map(|key| self.chunk(node, *key, purpose)));
         let reading = async {
             while let Some((index, chunk)) = read.next().await {
                 let cached = cached[index]
@@ -777,7 +795,7 @@ impl Engine {
             .store(advised, Ordering::Relaxed);
     }
 
-    async fn chunk(&self, node: usize, key: ChunkKey) -> Result<Arc<Chunk>> {
+    async fn chunk(&self, node: usize, key: ChunkKey, purpose: PullPurpose) -> Result<Arc<Chunk>> {
         enum Action {
             Wait(oneshot::Receiver<Arc<Chunk>>),
             Compute { pending_id: u64 },
@@ -838,12 +856,14 @@ impl Engine {
                         Ok(chunk) => self.cache.finish_chunk(guard, Ok(chunk), true),
                         Err(_) => {
                             let _ = std::fs::remove_file(&path);
-                            self.compute_and_cache(guard, node, key).await
+                            self.compute_and_cache(guard, node, key, purpose).await
                         }
                     };
                 }
                 Action::Compute { pending_id } => {
-                    return self.compute_and_cache(guard(pending_id), node, key).await;
+                    return self
+                        .compute_and_cache(guard(pending_id), node, key, purpose)
+                        .await;
                 }
             }
         }
@@ -862,6 +882,7 @@ impl Engine {
         guard: PendingGuard,
         node: usize,
         key: ChunkKey,
+        purpose: PullPurpose,
     ) -> Result<Arc<Chunk>> {
         let grid = self.nodes[node].area.grid;
         let bbox = match self.nodes[node].region {
@@ -881,11 +902,17 @@ impl Engine {
                 // upstream for the wrong instant
                 let planned = element.plan_windows(&out)?.into_iter();
                 let inputs = futures::future::try_join_all(
-                    planned.map(|req| self.pull_assembled(*parent, req.with_time(out.time))),
+                    planned
+                        .map(|req| self.pull_assembled(*parent, req.with_time(out.time), purpose)),
                 )
                 .await?;
                 let element = element.clone();
-                let compute = move || element.compute_windows(&out, &inputs);
+                let compute = move || {
+                    if purpose == PullPurpose::Tile {
+                        element.check_tile_run(&out, &inputs[0])?;
+                    }
+                    element.compute_windows(&out, &inputs)
+                };
                 if self.nodes[node].region.is_some() {
                     let cache = Arc::clone(&self.cache);
                     let task = async move {
@@ -912,7 +939,7 @@ impl Engine {
                         } else {
                             planned.with_time(out.time)
                         };
-                        self.pull_assembled(*p, request)
+                        self.pull_assembled(*p, request, purpose)
                     }))
                     .await?;
                 let element = element.clone();

@@ -96,6 +96,36 @@ impl Transform for CountingCopy {
     }
 }
 
+struct RefusesTiles {
+    region: Bbox,
+}
+
+impl Transform for RefusesTiles {
+    fn identity(&self) -> String {
+        format!("RefusesTiles {:?}", self.region)
+    }
+
+    fn constraint(&self) -> Constraint {
+        Constraint::Identity(CapsSet::any_raster())
+    }
+
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
+    }
+
+    fn region(&self) -> Option<Bbox> {
+        Some(self.region)
+    }
+
+    fn check_tile_run(&self, _out: &WindowReq, _input: &Chunk) -> geoplumb::Result<()> {
+        Err(Error::LeastCostInput("too long for a tile".into()))
+    }
+
+    fn compute(&self, out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
+        Ok(Chunk::Raster(input.raster()?.crop_to(&out.bbox)))
+    }
+}
+
 struct Fixture {
     engine: Arc<Engine>,
     source: NodeId,
@@ -321,4 +351,36 @@ async fn a_cancelled_first_pull_does_not_start_a_second_compute() {
         1,
         "the cancelled pull's region compute ran again"
     );
+}
+
+#[tokio::test]
+async fn a_run_refused_to_a_tile_is_made_for_an_export() {
+    let plane = Raster::from_vec(4, 4, vec![1.0; 16], CELL, f64::NAN).unwrap();
+    let bands = BandedRaster::new(vec![plane]).unwrap();
+    let crs = Crs::from_epsg(32618).unwrap();
+    let mut graph = Graph::new();
+    let source = RasterSrc::new(bands, 0.0, ORIGIN_Y, crs, ValueKind::Continuous);
+    let source = graph.add_source(Box::new(source));
+    let region = window(0, 0, 4, 4);
+    let refusing = graph.add_transform(source, Box::new(RefusesTiles { region }));
+    // the tile is pulled from an op further down the layer
+    let copy = CountingCopy {
+        region,
+        computes: Arc::default(),
+        started: Arc::default(),
+        gate: Mutex::new(open_gate()),
+    };
+    let node = graph.add_transform(refusing, Box::new(copy));
+    let engine = Engine::new(graph, BUDGET).unwrap();
+    let request = WindowReq {
+        bbox: region,
+        resolution: CELL,
+        time: None,
+    };
+    let refused = engine.pull_for_tile(node, request).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("too long for a tile"),
+        "{refused}"
+    );
+    engine.pull(node, request).await.unwrap();
 }

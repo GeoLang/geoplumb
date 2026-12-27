@@ -24,7 +24,7 @@ pub(crate) async fn tile_layer(
     let buffered = bbox.expand(bbox.width() * f64::from(TILE_BUFFER) / f64::from(DEFAULT_EXTENT));
     let pulled = layer
         .engine
-        .pull(
+        .pull_for_tile(
             layer.node,
             WindowReq {
                 bbox: buffered,

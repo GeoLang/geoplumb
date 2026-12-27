@@ -4336,6 +4336,7 @@ source = "git+https://github.com/GeoLang/terrano.git?branch=master#74ab315bf9318
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",
+ "rayon",
  "ruzstd",
  "thiserror 2.0.21",
  "weezl",

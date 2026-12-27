@@ -3,8 +3,8 @@ use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
     HeightAboveDrainage, Hillshade, LeastCostSearch, LsFactor, MeanShift, Mosaic, Observer,
-    Polygonize, Reproject, RuggednessAlgorithm, Slope, SolarEnergy, SolarOutput, StreamOrder,
-    TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
+    Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SolarEnergy, SolarOutput,
+    StreamOrder, TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -12,7 +12,7 @@ use geoplumb::zonal::{PixelStatistics, window_statistics, zonal_statistics};
 use geoplumb::{
     Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, VectorFeature, WindowReq,
 };
-use terrano_core::{BinaryOp, ClearSky, CogParams, Raster, SampleFormat, write_cog};
+use terrano_core::{BinaryOp, ClearSky, CogParams, Raster, SampleFormat, Storm, write_cog};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
 
@@ -288,7 +288,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 10] = [
+    let elements: [(&str, Build); 11] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -316,6 +316,15 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
                 starts: vec![Coord::new(observer.x, observer.y)],
                 travel_cost: TravelCost::PerCrsUnit,
             }))
+        }),
+        ("runoff", |region, _| {
+            let storm = Storm {
+                rainfall_metres_per_second: 1e-5,
+                infiltration_metres_per_second: 0.0,
+                duration_seconds: 300.0,
+                manning_roughness: 0.05,
+            };
+            Box::new(Runoff::new(utm_32n(), region, storm))
         }),
         ("viewshed", |_, observer| {
             Box::new(Viewshed::new(observer, 30.0 * CELL))

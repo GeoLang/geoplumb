@@ -89,6 +89,15 @@ pub enum Error {
         time.to_stac_datetime()
     )]
     SeveralDates { time: TimeInterval },
+    #[error(
+        "runoff duration_minutes = {duration_minutes} is too long for a map tile of this region at {cell_metres} m per cell, the longest storm that fits is {longest} minutes. geoplumb run has no such limit",
+        longest = (.longest_duration_minutes * 10.0).floor() / 10.0
+    )]
+    RunoffTooLong {
+        duration_minutes: f64,
+        cell_metres: f64,
+        longest_duration_minutes: f64,
+    },
     #[error("least cost search: {0}")]
     LeastCostInput(String),
     #[error(transparent)]

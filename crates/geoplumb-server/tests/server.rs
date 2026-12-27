@@ -4292,6 +4292,114 @@ async fn flood_layers_serve_depths_and_heights_and_name_a_dry_point() {
     }
 }
 
+const RUNOFF: &str = r#"
+[[layer]]
+name = "puddles"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 0.03 }
+
+[[layer.op]]
+kind = "runoff"
+crs = "EPSG:32632"
+region = REGION
+rainfall_mm_per_hour = 60.0
+infiltration_mm_per_hour = 12.0
+duration_minutes = 30.0
+roughness = 0.05
+"#;
+
+fn runoff_layer(dir: &Path, ground_at_column: impl Fn(usize) -> f64) -> String {
+    let path = dir.join("ground.tif");
+    let ground = (0..W * H)
+        .map(|index| ground_at_column(index % W))
+        .collect();
+    let ground = Raster::from_vec(W, H, ground, CELL, f64::NAN).unwrap();
+    let mut file = std::fs::File::create(&path).unwrap();
+    write_cog(&ground, &cog_params(), &mut file).unwrap();
+    RUNOFF
+        .replace("COG_PATH", &path.display().to_string().replace('\\', "/"))
+        .replace("REGION", &format!("{:?}", hydrology_region()))
+}
+
+async fn sorted_runoff_bands(app: &Router) -> [Vec<f64>; 2] {
+    let (x, y) = hydrology_tile();
+    let (status, body) = get(app, &format!("/tiles/puddles/12/{x}/{y}.tif")).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (bands, _) = read_tif(&body);
+    [0, 1].map(|band| {
+        let cells = bands.band(band).unwrap().data().iter().copied();
+        let mut finite: Vec<f64> = cells.filter(|v| v.is_finite()).collect();
+        finite.sort_by(f64::total_cmp);
+        finite
+    })
+}
+
+#[tokio::test]
+async fn half_the_roughness_doubles_the_discharge_of_a_runoff_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let smooth = runoff_layer(dir.path(), |column| 900.0 - 2.0 * column as f64);
+    let rough = smooth.replace("roughness = 0.05", "roughness = 0.1");
+    let mut medians = Vec::new();
+    for text in [smooth, rough] {
+        let [_, discharges] = sorted_runoff_bands(&app(&text)).await;
+        medians.push(discharges[discharges.len() / 2]);
+    }
+    // most cells still have the depth of the rain, which roughness does not change
+    assert!((medians[0] / medians[1] - 2.0).abs() < 0.01, "{medians:?}");
+}
+
+#[tokio::test]
+async fn a_runoff_tile_that_takes_too_long_answers_400_with_the_longest_storm_that_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let days = runoff_layer(dir.path(), |column| 900.0 - 2.0 * column as f64)
+        .replace("duration_minutes = 30.0", "duration_minutes = 1000000.0");
+    let depth_contours = days.replace("gray = { min = 0.0, max = 0.03 }\n", "")
+        + r#"
+[[layer.op]]
+kind = "bandmath"
+expr = "b0"
+min = 0.0
+max = 1.0
+
+[[layer.op]]
+kind = "contours"
+interval = 0.1
+"#;
+    let (x, y) = hydrology_tile();
+    for (text, format) in [(days, "png"), (depth_contours, "mvt")] {
+        let uri = format!("/tiles/puddles/12/{x}/{y}.{format}");
+        let (status, body) = get(&app(&text), &uri).await;
+        let message = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{format}: {message}");
+        assert!(
+            message.contains("duration_minutes = 1000000 ")
+                && message.contains("the longest storm that fits is"),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_runoff_layer_on_level_ground_serves_the_rain_that_did_not_infiltrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&runoff_layer(dir.path(), |_| 430.0));
+
+    let (x, y) = hydrology_tile();
+    let [depths, discharges] = sorted_runoff_bands(&app).await;
+    // 48 mm an hour for half an hour, and water drains only near the region's border
+    let expected = 0.024;
+    assert!((depths[depths.len() / 2] - expected).abs() < 1e-6);
+    assert!(depths.last().unwrap() - expected < 1e-6);
+    assert!(depths[0] < 0.9 * expected, "nothing drains at the border");
+    assert!(discharges[discharges.len() / 2] < 1e-3);
+
+    let (status, png) = get(&app, &format!("/tiles/puddles/12/{x}/{y}.png")).await;
+    assert_eq!(status, StatusCode::OK);
+    let brightest = opaque_grays(&png).into_iter().max().unwrap();
+    // the png shows the depth, 0.024 of 0.03
+    assert!((203..=205).contains(&brightest), "{brightest}");
+}
+
 const CAST_STRIPES: [f64; 6] = [-5.0, 2.5, 300.0, 100.0, f64::NAN, 7.4];
 
 fn write_cast_stripes(dir: &Path) -> String {

@@ -61,19 +61,19 @@ use geoplumb::elements::{
     LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
     NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
     PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc,
-    StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
-    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
-    WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
-    read_esrijson_url,
+    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SolarEnergy,
+    StacSrc, StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture,
+    TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema,
+    VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc,
+    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
+    read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
-use terrano_core::{ClearSky, DespeckleFilter};
+use terrano_core::{ClearSky, DespeckleFilter, Storm};
 use topoi_core::Coord;
 
 use config::{
@@ -921,6 +921,25 @@ fn add_ops(
                     sky,
                     *output,
                 );
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::Runoff {
+                crs: to,
+                region,
+                rainfall_mm_per_hour,
+                infiltration_mm_per_hour,
+                duration_minutes,
+                roughness,
+            } => {
+                crs = to.0.clone();
+                let metres_per_second = |mm_per_hour: f64| mm_per_hour / 1000.0 / 3600.0;
+                let storm = Storm {
+                    rainfall_metres_per_second: metres_per_second(*rainfall_mm_per_hour),
+                    infiltration_metres_per_second: metres_per_second(*infiltration_mm_per_hour),
+                    duration_seconds: duration_minutes * 60.0,
+                    manning_roughness: *roughness,
+                };
+                let element = Runoff::new(crs.clone(), region_bbox(*region), storm);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FillNodata {
@@ -2013,6 +2032,7 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::DryStartingPoint { .. }
         | geoplumb::Error::SearchTooLong { .. }
         | geoplumb::Error::SeveralDates { .. }
+        | geoplumb::Error::RunoffTooLong { .. }
         | geoplumb::Error::LeastCostInput(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

@@ -72,6 +72,32 @@ classes = [
     return path
 
 
+@pytest.fixture
+def runoff_layers(layers):
+    storm = """gray = { min = 0.0, max = 1.0 }
+
+[[layer.op]]
+kind = "bandmath"
+expr = "b0"
+min = 0.0
+max = 32.0
+
+[[layer.op]]
+kind = "runoff"
+crs = "EPSG:32632"
+region = [348000.0, 5201500.0, 351000.0, 5207500.0]
+rainfall_mm_per_hour = 50.0
+infiltration_mm_per_hour = 0.0
+duration_minutes = 30.0
+roughness = 0.05
+
+[[layer]]
+name = "halves"
+"""
+    layers.write_text(layers.read_text().replace('[[layer]]\nname = "halves"\n', storm))
+    return layers
+
+
 def chips(layers, **options):
     return geoplumb.Chips(
         layers,
@@ -137,7 +163,7 @@ def read_last(dataset):
 # python warns on any fork of a process with threads, and forking the engine's runtime is the case under test
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
 @pytest.mark.parametrize("start_method", ["fork", "spawn"])
-@pytest.mark.parametrize("layer_file", ["layers", "zarr_layers"])
+@pytest.mark.parametrize("layer_file", ["layers", "zarr_layers", "runoff_layers"])
 def test_worker_processes_read_the_same_chips(request, layer_file, start_method):
     train = chips(request.getfixturevalue(layer_file), validation=0.0).split("train")
     train[0]
