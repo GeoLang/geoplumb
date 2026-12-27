@@ -14,9 +14,9 @@ use geoplumb::elements::sentinel1::{
     Backscatter, Polarisation, ProductLocation, Sentinel1Bands, Sentinel1Scene,
 };
 use geoplumb::elements::{
-    Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
-    ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SasTokenService, SearchEllipse,
-    Sentinel2Band, StacSearch, TravelCost,
+    Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
+    FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm,
+    SasTokenService, SearchEllipse, Sentinel2Band, StacSearch, TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use projicio_core::registry::CrsCode;
@@ -874,18 +874,28 @@ pub enum OpConfig {
     FlowDirection {
         crs: CrsConfig,
         region: [f64; 4],
+        #[serde(default)]
+        depressions: DepressionRouting,
     },
     FlowAccumulation {
         crs: CrsConfig,
         region: [f64; 4],
+        #[serde(default)]
+        depressions: DepressionRouting,
+        #[serde(default)]
+        partition: FlowPartition,
     },
     Watershed {
         crs: CrsConfig,
         region: [f64; 4],
+        #[serde(default)]
+        depressions: DepressionRouting,
     },
     StreamOrder {
         crs: CrsConfig,
         region: [f64; 4],
+        #[serde(default)]
+        depressions: DepressionRouting,
         threshold: f64,
     },
     HeightAboveDrainage {

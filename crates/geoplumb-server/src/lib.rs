@@ -761,28 +761,47 @@ fn add_ops(
                 let viewshed = Viewshed::new(observer, *radius);
                 graph.add_transform(node, Box::new(viewshed))
             }
-            OpConfig::FlowDirection { crs: to, region } => {
+            OpConfig::FlowDirection {
+                crs: to,
+                region,
+                depressions,
+            } => {
                 crs = to.0.clone();
-                let element = FlowDirection::new(crs.clone(), region_bbox(*region));
+                let element = FlowDirection::new(crs.clone(), region_bbox(*region))
+                    .with_depressions(*depressions);
                 graph.add_transform(node, Box::new(element))
             }
-            OpConfig::FlowAccumulation { crs: to, region } => {
+            OpConfig::FlowAccumulation {
+                crs: to,
+                region,
+                depressions,
+                partition,
+            } => {
                 crs = to.0.clone();
-                let element = FlowAccumulation::new(crs.clone(), region_bbox(*region));
+                let element = FlowAccumulation::new(crs.clone(), region_bbox(*region))
+                    .with_depressions(*depressions)
+                    .with_partition(*partition);
                 graph.add_transform(node, Box::new(element))
             }
-            OpConfig::Watershed { crs: to, region } => {
+            OpConfig::Watershed {
+                crs: to,
+                region,
+                depressions,
+            } => {
                 crs = to.0.clone();
-                let element = Watershed::new(crs.clone(), region_bbox(*region));
+                let element = Watershed::new(crs.clone(), region_bbox(*region))
+                    .with_depressions(*depressions);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::StreamOrder {
                 crs: to,
                 region,
+                depressions,
                 threshold,
             } => {
                 crs = to.0.clone();
-                let element = StreamOrder::new(crs.clone(), region_bbox(*region), *threshold);
+                let element = StreamOrder::new(crs.clone(), region_bbox(*region), *threshold)
+                    .with_depressions(*depressions);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::HeightAboveDrainage {

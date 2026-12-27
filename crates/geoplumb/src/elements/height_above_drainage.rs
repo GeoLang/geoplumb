@@ -2,7 +2,8 @@ use crate::caps::{Caps, Constraint, Crs, ValueKind};
 use crate::chunk::Chunk;
 use crate::element::{InputArea, Transform};
 use crate::elements::hydrology::{
-    check_crs_and_region, check_stream_threshold, projected_dem, stream_orders, with_band,
+    DepressionRouting, check_crs_and_region, check_stream_threshold, projected_dem, stream_orders,
+    with_band,
 };
 use crate::error::Result;
 use crate::window::{Bbox, WindowReq};
@@ -53,7 +54,13 @@ impl Transform for HeightAboveDrainage {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let (directions, orders) = stream_orders(out, input, self.data_bounds, self.threshold)?;
+        let (directions, orders) = stream_orders(
+            out,
+            input,
+            self.data_bounds,
+            DepressionRouting::default(),
+            self.threshold,
+        )?;
         let dem = input.raster()?.crop_to(&out.bbox);
         let heights = height_above_drainage(
             &*dem.band_within(0, self.data_bounds)?,

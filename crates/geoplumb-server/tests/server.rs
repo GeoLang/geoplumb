@@ -3582,19 +3582,31 @@ fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
     let region = hydrology_region();
     let utm = geoplumb::Crs::from_epsg(32632).unwrap();
     match &config.layers[0].ops[..] {
-        [OpConfig::FlowDirection { crs, region: got }] => {
+        [
+            OpConfig::FlowDirection {
+                crs, region: got, ..
+            },
+        ] => {
             assert_eq!((&crs.0, *got), (&utm, region));
         }
         other => panic!("unexpected ops: {other:?}"),
     }
     match &config.layers[1].ops[..] {
-        [OpConfig::FlowAccumulation { crs, region: got }] => {
+        [
+            OpConfig::FlowAccumulation {
+                crs, region: got, ..
+            },
+        ] => {
             assert_eq!((&crs.0, *got), (&utm, region));
         }
         other => panic!("unexpected ops: {other:?}"),
     }
     match &config.layers[2].ops[..] {
-        [OpConfig::Watershed { crs, region: got }] => {
+        [
+            OpConfig::Watershed {
+                crs, region: got, ..
+            },
+        ] => {
             assert_eq!((&crs.0, *got), (&utm, region));
         }
         other => panic!("unexpected ops: {other:?}"),
@@ -3605,6 +3617,7 @@ fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
                 crs,
                 region: got,
                 threshold,
+                ..
             },
         ] => {
             assert_eq!((&crs.0, *got, *threshold), (&utm, region, 100000.0));
@@ -3696,6 +3709,147 @@ async fn every_hydrology_op_serves_a_tile_cut_from_its_region() {
     let (status, png) = get(&app, &format!("/tiles/directions/12/{x}/{y}.png")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(opaque_pixels(&png) > 0);
+}
+
+const WALLED_VALLEY_SIDE: usize = 21;
+const WALLED_VALLEY_CELL: f64 = 30.0;
+const WALLED_VALLEY_REGION: [f64; 4] = [380000.0, 5169370.0, 380630.0, 5170000.0];
+
+fn write_walled_valley(dir: &Path) -> String {
+    // valleys falling south along columns 10 and 20 have a wall across row 10, higher than the ridge between them
+    let elevations = (0..WALLED_VALLEY_SIDE * WALLED_VALLEY_SIDE)
+        .map(|index| {
+            let (row, column) = (index / WALLED_VALLEY_SIDE, index % WALLED_VALLEY_SIDE);
+            let ridge = column.abs_diff(10).min(column.abs_diff(20)) as f64;
+            let ground = 100.0 - row as f64 + ridge;
+            if row == 10 { ground.max(99.0) } else { ground }
+        })
+        .collect();
+    let dem = Raster::from_vec(
+        WALLED_VALLEY_SIDE,
+        WALLED_VALLEY_SIDE,
+        elevations,
+        WALLED_VALLEY_CELL,
+        f64::NAN,
+    )
+    .unwrap();
+    let params = CogParams {
+        overview_levels: 0,
+        geo_keys: GeoKeyDirectory::projected(32632),
+        origin_x: WALLED_VALLEY_REGION[0],
+        origin_y: WALLED_VALLEY_REGION[3],
+        pixel_width: WALLED_VALLEY_CELL,
+        pixel_height: WALLED_VALLEY_CELL,
+        ..cog_params()
+    };
+    let path = dir.join("walled-valley.tif");
+    write_cog(&dem, &params, &mut std::fs::File::create(&path).unwrap()).unwrap();
+    path.display().to_string().replace('\\', "/")
+}
+
+fn walled_valley_layer(dem: &str, name: &str, op: &str, settings: &str) -> String {
+    format!(
+        r#"
+[[layer]]
+name = "{name}"
+source = {{ kind = "cog", path = "{dem}" }}
+gray = {{ min = 0.0, max = 1000000.0 }}
+
+[[layer.op]]
+kind = "{op}"
+crs = "EPSG:32632"
+region = {WALLED_VALLEY_REGION:?}
+{settings}
+"#
+    )
+}
+
+fn walled_valley_app(text: &str, export_dir: &Path) -> Router {
+    let config = Config::parse(text).unwrap_or_else(|e| panic!("{e}"));
+    let layers = Layer::build_all(config, 64 << 20, None, None).expect("the layers must build");
+    router(layers, Some(export_dir.to_path_buf()))
+}
+
+async fn walled_valley_export(app: &Router, name: &str) -> Vec<f64> {
+    let [min_x, min_y, max_x, max_y] = WALLED_VALLEY_REGION;
+    let bbox = format!("{min_x},{min_y},{max_x},{max_y}");
+    let path = format!("/export/{name}?bbox={bbox}&crs=EPSG:32632&resolution=30");
+    let (status, body) = get(app, &path).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (bands, _) = read_tif(&body);
+    bands.band(0).unwrap().data().to_vec()
+}
+
+#[tokio::test]
+async fn a_layer_file_picks_filled_depressions_and_multiple_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let dem = write_walled_valley(dir.path());
+    let layer =
+        |name: &str, settings: &str| walled_valley_layer(&dem, name, "flow_accumulation", settings);
+    let text = [
+        layer("filled", "depressions = \"fill\""),
+        layer("breached", "depressions = \"breach\""),
+        layer("multiple", "partition = \"multiple\""),
+    ]
+    .concat();
+    let app = walled_valley_app(&text, dir.path());
+    let crossing = 10 * WALLED_VALLEY_SIDE + 10;
+    let cell_area = WALLED_VALLEY_CELL * WALLED_VALLEY_CELL;
+    let area_above_the_wall = (10 * WALLED_VALLEY_SIDE) as f64 * cell_area;
+
+    let filled = walled_valley_export(&app, "filled").await;
+    assert!(filled[crossing] < 0.1 * area_above_the_wall, "{filled:?}");
+    let breached = walled_valley_export(&app, "breached").await;
+    assert!(
+        breached[crossing] > 0.5 * area_above_the_wall,
+        "{breached:?}"
+    );
+    let multiple = walled_valley_export(&app, "multiple").await;
+    assert!(
+        multiple[crossing] > 0.5 * area_above_the_wall,
+        "{multiple:?}"
+    );
+    let is_whole_cells = |area: &f64| (area / cell_area).fract() == 0.0;
+    assert!(breached.iter().all(is_whole_cells));
+    assert!(!multiple.iter().all(is_whole_cells));
+
+    let error = Config::parse(&layer("carved", "depressions = \"carve\""))
+        .expect_err("an unknown depression setting parsed");
+    assert!(error.contains("breach"), "{error}");
+}
+
+#[tokio::test]
+async fn hydrology_ops_breach_depressions_unless_the_layer_file_names_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    let dem = write_walled_valley(dir.path());
+    let ops = [
+        ("flow_direction", ""),
+        ("flow_accumulation", ""),
+        ("watershed", ""),
+        ("stream_order", "threshold = 90000.0"),
+    ];
+    let mut text = String::new();
+    for (op, threshold) in ops {
+        for (name, depressions) in [
+            ("default", ""),
+            ("breach", "depressions = \"breach\""),
+            ("fill", "depressions = \"fill\""),
+        ] {
+            let settings = format!("{depressions}\n{threshold}");
+            text += &walled_valley_layer(&dem, &format!("{op}-{name}"), op, &settings);
+        }
+    }
+    let app = walled_valley_app(&text, dir.path());
+    for (op, _) in ops {
+        // nodata cells are NaN, which equals nothing
+        let export = async |name: &str| -> Vec<u64> {
+            let cells = walled_valley_export(&app, &format!("{op}-{name}")).await;
+            cells.iter().map(|value| value.to_bits()).collect()
+        };
+        let default = export("default").await;
+        assert_eq!(default, export("breach").await, "{op}");
+        assert_ne!(default, export("fill").await, "{op}");
+    }
 }
 
 #[tokio::test]

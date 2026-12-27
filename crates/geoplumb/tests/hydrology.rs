@@ -1,6 +1,9 @@
 use geoplumb::RasterBands;
 use geoplumb::caps::{BandKinds, ValueKind};
-use geoplumb::elements::{FlowAccumulation, FlowDirection, RasterSrc, StreamOrder, Watershed};
+use geoplumb::elements::{
+    DepressionRouting, FlowAccumulation, FlowDirection, FlowPartition, RasterSrc, StreamOrder,
+    Watershed,
+};
 use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, RasterChunk, Transform, WindowReq};
 use terrano_core::{BandedRaster, Raster};
 
@@ -96,12 +99,12 @@ fn bowl() -> Vec<f64> {
 }
 
 #[test]
-fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
+fn a_filled_bowl_drains_through_its_notch_carrying_its_whole_area() {
     let region = cells_bbox(0, 0, BOWL_SIDE, BOWL_SIDE);
     let notch = BOWL_NOTCH.0 * BOWL_SIDE + BOWL_NOTCH.1;
 
     let directions = computed(
-        &FlowDirection::new(utm_32n(), region),
+        &FlowDirection::new(utm_32n(), region).with_depressions(DepressionRouting::Fill),
         bowl(),
         BOWL_SIDE,
         BOWL_SIDE,
@@ -112,7 +115,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
     assert_eq!(pits, vec![notch], "{directions:?}");
 
     let area = computed(
-        &FlowAccumulation::new(utm_32n(), region),
+        &FlowAccumulation::new(utm_32n(), region).with_depressions(DepressionRouting::Fill),
         bowl(),
         BOWL_SIDE,
         BOWL_SIDE,
@@ -122,7 +125,7 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
     assert!(area.iter().all(|value| *value >= CELL_AREA), "{area:?}");
 
     let basins = computed(
-        &Watershed::new(utm_32n(), region),
+        &Watershed::new(utm_32n(), region).with_depressions(DepressionRouting::Fill),
         bowl(),
         BOWL_SIDE,
         BOWL_SIDE,
@@ -130,6 +133,25 @@ fn a_bowl_drains_through_its_notch_carrying_its_whole_area() {
     assert!(
         basins.iter().all(|label| *label == basins[notch]),
         "{basins:?}"
+    );
+}
+
+#[test]
+fn a_breached_bowl_carries_its_whole_area_out_on_multiple_flow() {
+    let region = cells_bbox(0, 0, BOWL_SIDE, BOWL_SIDE);
+    let element = FlowAccumulation::new(utm_32n(), region)
+        .with_depressions(DepressionRouting::Breach)
+        .with_partition(FlowPartition::Multiple);
+    let area = computed(&element, bowl(), BOWL_SIDE, BOWL_SIDE);
+    let notch = BOWL_NOTCH.0 * BOWL_SIDE + BOWL_NOTCH.1;
+    let whole = (BOWL_SIDE * BOWL_SIDE) as f64 * CELL_AREA;
+    assert!((area[notch] - whole).abs() < 1e-6, "{area:?}");
+    assert_ne!(
+        element.identity(),
+        FlowAccumulation::new(utm_32n(), region)
+            .with_depressions(DepressionRouting::Fill)
+            .with_partition(FlowPartition::Multiple)
+            .identity()
     );
 }
 

@@ -135,7 +135,9 @@ pub use gml::{GmlFile, read_gml};
 pub use gpkg::{GpkgSrc, feature_tables, read_geopackage, write_geopackage};
 pub use gpx::{GPX_LAYERS, read_gpx_layer};
 pub use height_above_drainage::HeightAboveDrainage;
-pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
+pub use hydrology::{
+    DepressionRouting, FlowAccumulation, FlowDirection, FlowPartition, StreamOrder, Watershed,
+};
 pub use kml::{KmlLayer, read_kml, write_kml};
 pub use least_cost::{CumulativeCost, LeastCostPath, LeastCostSearch, TravelCost};
 pub use live::{LiveSource, OpenedSource};

@@ -8,8 +8,17 @@ use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
 use terrano_core::{
-    Raster, fill_sinks, flow_accumulation, flow_direction, stream_order, watershed,
+    Raster, breach_depressions, fill_sinks, flow_accumulation, flow_direction,
+    multiple_flow_accumulation, stream_order, watershed,
 };
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepressionRouting {
+    Fill,
+    #[default]
+    Breach,
+}
 
 pub(crate) fn projected_dem(crs: &Crs, output: ValueKind) -> Constraint {
     Constraint::pinned_value_kind_and_dtype(
@@ -48,24 +57,42 @@ pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {
     Ok(())
 }
 
-fn filled_flow_directions(
+fn drained_dem(
     out: &WindowReq,
     input: &Chunk,
     data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
 ) -> Result<RasterChunk> {
     // fill_sinks seeds its flood at the raster edge
     let dem = input.raster()?.crop_to(&out.bbox);
-    let directions = flow_direction(&fill_sinks(&*dem.band_within(0, data_bounds)?));
+    let elevations = dem.band_within(0, data_bounds)?;
+    let drained = match depressions {
+        DepressionRouting::Fill => fill_sinks(&elevations),
+        DepressionRouting::Breach => fill_sinks(&breach_depressions(&elevations)),
+    };
     Ok(RasterChunk {
-        bands: RasterBands::from_rasters(vec![directions]).expect("one band"),
+        bands: RasterBands::from_rasters(vec![drained]).expect("one band"),
         ..dem
     })
 }
 
-fn contributing_area(directions: &Raster, resolution: f64) -> Raster {
+fn drained_flow_directions(
+    out: &WindowReq,
+    input: &Chunk,
+    data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
+) -> Result<RasterChunk> {
+    let drained = drained_dem(out, input, data_bounds, depressions)?;
+    let directions = flow_direction(&*drained.bands.band(0).expect("one band").to_raster()?);
+    Ok(RasterChunk {
+        bands: RasterBands::from_rasters(vec![directions]).expect("one band"),
+        ..drained
+    })
+}
+
+fn contributing_area(upstream_cells: &Raster, resolution: f64) -> Raster {
     let cell_area = resolution * resolution;
-    // terrano's flow_accumulation counts upstream cells without the cell itself
-    let upstream_cells = flow_accumulation(directions);
+    // terrano's accumulations count upstream cells without the cell itself
     let values = upstream_cells
         .data()
         .iter()
@@ -98,6 +125,7 @@ pub struct FlowDirection {
     crs: Crs,
     region: Bbox,
     data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
 }
 
 impl FlowDirection {
@@ -106,13 +134,22 @@ impl FlowDirection {
             crs,
             region,
             data_bounds: None,
+            depressions: DepressionRouting::default(),
         }
+    }
+
+    pub fn with_depressions(mut self, depressions: DepressionRouting) -> Self {
+        self.depressions = depressions;
+        self
     }
 }
 
 impl Transform for FlowDirection {
     fn identity(&self) -> String {
-        format!("FlowDirection crs={:?} region={:?}", self.crs, self.region)
+        format!(
+            "FlowDirection crs={:?} region={:?} depressions={:?}",
+            self.crs, self.region, self.depressions
+        )
     }
 
     fn constraint(&self) -> Constraint {
@@ -133,18 +170,29 @@ impl Transform for FlowDirection {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        Ok(Chunk::Raster(filled_flow_directions(
+        Ok(Chunk::Raster(drained_flow_directions(
             out,
             input,
             self.data_bounds,
+            self.depressions,
         )?))
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlowPartition {
+    #[default]
+    Single,
+    Multiple,
 }
 
 pub struct FlowAccumulation {
     crs: Crs,
     region: Bbox,
     data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
+    partition: FlowPartition,
 }
 
 impl FlowAccumulation {
@@ -153,15 +201,27 @@ impl FlowAccumulation {
             crs,
             region,
             data_bounds: None,
+            depressions: DepressionRouting::default(),
+            partition: FlowPartition::Single,
         }
+    }
+
+    pub fn with_depressions(mut self, depressions: DepressionRouting) -> Self {
+        self.depressions = depressions;
+        self
+    }
+
+    pub fn with_partition(mut self, partition: FlowPartition) -> Self {
+        self.partition = partition;
+        self
     }
 }
 
 impl Transform for FlowAccumulation {
     fn identity(&self) -> String {
         format!(
-            "FlowAccumulation crs={:?} region={:?}",
-            self.crs, self.region
+            "FlowAccumulation crs={:?} region={:?} depressions={:?} partition={:?}",
+            self.crs, self.region, self.depressions, self.partition
         )
     }
 
@@ -183,10 +243,25 @@ impl Transform for FlowAccumulation {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let directions = filled_flow_directions(out, input, self.data_bounds)?;
-        let codes = directions.bands.band(0).expect("one band").to_raster()?;
-        let area = contributing_area(&codes, directions.resolution);
-        Ok(with_band(directions, area))
+        let (grid, upstream_cells) = match self.partition {
+            FlowPartition::Single => {
+                let directions =
+                    drained_flow_directions(out, input, self.data_bounds, self.depressions)?;
+                let codes = directions.bands.band(0).expect("one band").to_raster()?;
+                let upstream_cells = flow_accumulation(&codes);
+                drop(codes);
+                (directions, upstream_cells)
+            }
+            FlowPartition::Multiple => {
+                let drained = drained_dem(out, input, self.data_bounds, self.depressions)?;
+                let elevations = drained.bands.band(0).expect("one band").to_raster()?;
+                let upstream_cells = multiple_flow_accumulation(&elevations);
+                drop(elevations);
+                (drained, upstream_cells)
+            }
+        };
+        let area = contributing_area(&upstream_cells, grid.resolution);
+        Ok(with_band(grid, area))
     }
 }
 
@@ -194,6 +269,7 @@ pub struct Watershed {
     crs: Crs,
     region: Bbox,
     data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
 }
 
 impl Watershed {
@@ -202,13 +278,22 @@ impl Watershed {
             crs,
             region,
             data_bounds: None,
+            depressions: DepressionRouting::default(),
         }
+    }
+
+    pub fn with_depressions(mut self, depressions: DepressionRouting) -> Self {
+        self.depressions = depressions;
+        self
     }
 }
 
 impl Transform for Watershed {
     fn identity(&self) -> String {
-        format!("Watershed crs={:?} region={:?}", self.crs, self.region)
+        format!(
+            "Watershed crs={:?} region={:?} depressions={:?}",
+            self.crs, self.region, self.depressions
+        )
     }
 
     fn constraint(&self) -> Constraint {
@@ -229,7 +314,7 @@ impl Transform for Watershed {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let directions = filled_flow_directions(out, input, self.data_bounds)?;
+        let directions = drained_flow_directions(out, input, self.data_bounds, self.depressions)?;
         let basins = watershed(&*directions.bands.band(0).expect("one band").to_raster()?);
         Ok(with_band(directions, basins))
     }
@@ -248,11 +333,12 @@ pub(crate) fn stream_orders(
     out: &WindowReq,
     input: &Chunk,
     data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
     threshold: f64,
 ) -> Result<(RasterChunk, Raster)> {
-    let directions = filled_flow_directions(out, input, data_bounds)?;
+    let directions = drained_flow_directions(out, input, data_bounds, depressions)?;
     let codes = directions.bands.band(0).expect("one band").to_raster()?;
-    let area = contributing_area(&codes, directions.resolution);
+    let area = contributing_area(&flow_accumulation(&codes), directions.resolution);
     let orders = stream_order(&area, &codes, threshold);
     Ok((directions, orders))
 }
@@ -262,6 +348,7 @@ pub struct StreamOrder {
     region: Bbox,
     threshold: f64,
     data_bounds: Option<Bbox>,
+    depressions: DepressionRouting,
 }
 
 impl StreamOrder {
@@ -271,15 +358,21 @@ impl StreamOrder {
             region,
             threshold,
             data_bounds: None,
+            depressions: DepressionRouting::default(),
         }
+    }
+
+    pub fn with_depressions(mut self, depressions: DepressionRouting) -> Self {
+        self.depressions = depressions;
+        self
     }
 }
 
 impl Transform for StreamOrder {
     fn identity(&self) -> String {
         format!(
-            "StreamOrder crs={:?} region={:?} threshold={:?}",
-            self.crs, self.region, self.threshold
+            "StreamOrder crs={:?} region={:?} depressions={:?} threshold={:?}",
+            self.crs, self.region, self.depressions, self.threshold
         )
     }
 
@@ -302,7 +395,13 @@ impl Transform for StreamOrder {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let (directions, orders) = stream_orders(out, input, self.data_bounds, self.threshold)?;
+        let (directions, orders) = stream_orders(
+            out,
+            input,
+            self.data_bounds,
+            self.depressions,
+            self.threshold,
+        )?;
         Ok(with_band(directions, orders))
     }
 }
