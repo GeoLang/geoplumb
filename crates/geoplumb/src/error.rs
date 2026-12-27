@@ -75,6 +75,8 @@ pub enum Error {
         ground: Option<f64>,
         water_level: f64,
     },
+    #[error("least cost search: {0}")]
+    LeastCostInput(String),
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

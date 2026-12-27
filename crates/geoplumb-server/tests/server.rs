@@ -4794,3 +4794,365 @@ source = {{ kind = "sentinel1", {location}, orbit = "{}", polarisations = ["VV"]
     assert!(opaque_pixels(&from_url) > 0, "the tile rendered nothing");
     assert_eq!(from_url, get(&path_app, &uri).await.1);
 }
+
+const LEAST_COST_START: [f64; 2] = [7.32, 46.76];
+const LEAST_COST_DESTINATION: [f64; 2] = [7.35, 46.78];
+
+const LEAST_COST: &str = r#"
+[[layer]]
+name = "building-cost"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 10000.0 }
+
+[[layer.op]]
+kind = "reclassify"
+classes = [{ min = 0.0, max = 10000.0, value = 2.0 }]
+
+[[layer.op]]
+kind = "cumulative_cost"
+crs = "EPSG:32632"
+region = REGION
+starts = [START]
+
+[[layer]]
+name = "pipeline"
+source = { kind = "cog", path = "COG_PATH" }
+
+[[layer.op]]
+kind = "reclassify"
+classes = [{ min = 0.0, max = 10000.0, value = 2.0 }]
+
+[[layer.op]]
+kind = "least_cost_path"
+crs = "EPSG:32632"
+region = REGION
+starts = [START]
+destination = DESTINATION
+
+[[layer]]
+name = "minutes-on-foot"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 60.0 }
+
+[[layer.op]]
+kind = "walking_time"
+crs = "EPSG:32632"
+region = REGION
+starts = [START]
+
+[[layer.op]]
+kind = "bandmath"
+expr = "b0 / 60"
+min = 0.0
+max = 60.0
+
+[[layer]]
+name = "trail"
+source = { kind = "cog", path = "COG_PATH" }
+
+[[layer.op]]
+kind = "least_cost_path"
+minimize = "walking_time"
+crs = "EPSG:32632"
+region = REGION
+starts = [START]
+destination = DESTINATION
+"#;
+
+fn least_cost_layer_file(cog_path: &str) -> String {
+    LEAST_COST
+        .replace("COG_PATH", cog_path)
+        .replace("REGION", &format!("{:?}", hydrology_region()))
+        .replace("START", &format!("{LEAST_COST_START:?}"))
+        .replace("DESTINATION", &format!("{LEAST_COST_DESTINATION:?}"))
+}
+
+#[tokio::test]
+async fn least_cost_layers_serve_costs_as_cells_and_the_path_as_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&least_cost_layer_file(&write_dem(dir.path())));
+    let to_utm = projicio_core::Transform::new("EPSG:4326", "EPSG:32632").unwrap();
+    let [start, destination] = [LEAST_COST_START, LEAST_COST_DESTINATION].map(|[lon, lat]| {
+        to_utm
+            .convert(projicio_core::Coord3d::new(lon, lat, 0.0))
+            .unwrap()
+    });
+    let distance = (destination.x - start.x).hypot(destination.y - start.y);
+
+    let (x, y) = hydrology_tile();
+    let mut path_totals = Vec::new();
+    for (layer, property) in [("pipeline", "cost"), ("trail", "walking_time")] {
+        let (status, body) = get(&app, &format!("/tiles/{layer}/12/{x}/{y}.mvt")).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let features = decoded_layer(&body, layer).features;
+        assert_eq!(features.len(), 1, "{features:?}");
+        assert!(matches!(features[0].geometry, TileGeometry::Lines(_)));
+        match features[0].attributes.get(property) {
+            Some(AttributeValue::Number(total)) => path_totals.push(*total),
+            other => panic!("{property} is {other:?}"),
+        }
+    }
+    // cells are about 100 m wide and the 16 moves add 2.8% at most
+    let within = |total: f64, per_metre: f64| {
+        let detour = total / per_metre / distance;
+        assert!((0.94..1.08).contains(&detour), "{total} over {distance} m");
+    };
+    within(path_totals[0], 2.0);
+    // the dem climbs at most 3 m in 100
+    assert!(
+        (0.66..0.90).contains(&(path_totals[1] / distance)),
+        "{} seconds over {distance} m",
+        path_totals[1]
+    );
+
+    let maximum = |values: Vec<f64>| values.into_iter().fold(0.0, f64::max);
+    let costs = tile_band(&app, &format!("/tiles/building-cost/12/{x}/{y}.tif")).await;
+    assert!(maximum(costs) > path_totals[0]);
+    let minutes = tile_band(&app, &format!("/tiles/minutes-on-foot/12/{x}/{y}.tif")).await;
+    assert!((path_totals[1] / 60.0..120.0).contains(&maximum(minutes)));
+}
+
+const NODATA_WALL_COLUMNS: std::ops::Range<usize> = 332..338;
+const LON_LAT_ON_THE_WALL: [f64; 2] = [7.335, 46.77];
+
+fn write_cost_with_a_wall(dir: &Path) -> String {
+    let data = (0..W * H)
+        .map(|index| match NODATA_WALL_COLUMNS.contains(&(index % W)) {
+            true => f64::NAN,
+            false => 1.0,
+        })
+        .collect();
+    let raster = Raster::from_vec(W, H, data, CELL, f64::NAN).unwrap();
+    let path = dir.join("wall.tif");
+    let mut file = std::fs::File::create(&path).unwrap();
+    write_cog(&raster, &cog_params(), &mut file).unwrap();
+    path.display().to_string().replace('\\', "/")
+}
+
+fn searched_layer_file(cog_path: &str, ops: &str) -> String {
+    format!(
+        r#"
+[[layer]]
+name = "searched"
+source = {{ kind = "cog", path = "{cog_path}" }}
+{ops}
+crs = "EPSG:32632"
+region = {:?}
+"#,
+        hydrology_region()
+    )
+}
+
+fn cumulative_cost_op(start: [f64; 2]) -> String {
+    format!(
+        r#"
+[[layer.op]]
+kind = "cumulative_cost"
+starts = [{start:?}]"#
+    )
+}
+
+fn path_op(destination: [f64; 2]) -> String {
+    format!(
+        r#"
+[[layer.op]]
+kind = "least_cost_path"
+starts = [{LEAST_COST_START:?}]
+destination = {destination:?}"#
+    )
+}
+
+const SEARCHED_GRAY: &str = "gray = { min = 0.0, max = 1.0 }";
+
+const BURNED_PATH: &str = r#"
+[[layer.op]]
+kind = "rasterize"
+burn = { property = "cost" }
+"#;
+
+async fn assert_tile_export_and_zonal_answer(
+    text: &str,
+    export_dir: &Path,
+    expected: StatusCode,
+    reason: &str,
+) {
+    let config = Config::parse(text).unwrap();
+    let layers = Layer::build_all(config, 64 << 20, None, None).unwrap();
+    let app = router(layers, Some(export_dir.to_path_buf()));
+    let (x, y) = hydrology_tile();
+    let tile = get(&app, &format!("/tiles/searched/12/{x}/{y}.png")).await;
+    let [min_x, min_y, max_x, max_y] = hydrology_region();
+    let export = get(
+        &app,
+        &format!(
+            "/export/searched?bbox={min_x},{min_y},{max_x},{max_y}&crs=EPSG:32632&resolution=100"
+        ),
+    )
+    .await;
+    let zonal = zonal_over_the_region(&app, "searched").await;
+    for (route, (status, body)) in [("tile", tile), ("export", export), ("zonal", zonal)] {
+        let message = String::from_utf8_lossy(&body);
+        assert_eq!(status, expected, "{route}: {message}");
+        assert!(message.contains(reason), "{route}: {message}");
+    }
+}
+
+async fn zonal_over_the_region(app: &Router, layer: &str) -> (StatusCode, Vec<u8>) {
+    let window = serde_json::json!({
+        "type": "FeatureCollection",
+        "features": [],
+        "bbox": [HYDROLOGY_LON.0, HYDROLOGY_LAT.0, HYDROLOGY_LON.1, HYDROLOGY_LAT.1],
+        "resolution": 100.0,
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/zonal/{layer}"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(window.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, body.to_vec())
+}
+
+#[tokio::test]
+async fn a_least_cost_start_on_nodata_answers_400() {
+    let dir = tempfile::tempdir().unwrap();
+    let cost = write_cost_with_a_wall(dir.path());
+    assert_tile_export_and_zonal_answer(
+        &searched_layer_file(
+            &cost,
+            &format!("{SEARCHED_GRAY}{}", cumulative_cost_op(LON_LAT_ON_THE_WALL)),
+        ),
+        dir.path(),
+        StatusCode::BAD_REQUEST,
+        "least cost search: the start at",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_least_cost_destination_on_nodata_answers_400() {
+    let dir = tempfile::tempdir().unwrap();
+    let cost = write_cost_with_a_wall(dir.path());
+    let ops = format!("{SEARCHED_GRAY}{}", path_op(LON_LAT_ON_THE_WALL));
+    assert_tile_export_and_zonal_answer(
+        &format!("{}{BURNED_PATH}", searched_layer_file(&cost, &ops)),
+        dir.path(),
+        StatusCode::BAD_REQUEST,
+        "least cost search: the destination at",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreachable_least_cost_destination_answers_400() {
+    let dir = tempfile::tempdir().unwrap();
+    let cost = write_cost_with_a_wall(dir.path());
+    let path = path_op(LEAST_COST_DESTINATION);
+    let app = app(&searched_layer_file(&cost, &path));
+    let reason = "nodata cells separate the destination";
+    let (x, y) = hydrology_tile();
+    let (status, body) = get(&app, &format!("/tiles/searched/12/{x}/{y}.mvt")).await;
+    let message = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains(reason), "{message}");
+
+    let burned = searched_layer_file(&cost, &format!("{SEARCHED_GRAY}{path}"));
+    assert_tile_export_and_zonal_answer(
+        &format!("{burned}{BURNED_PATH}"),
+        dir.path(),
+        StatusCode::BAD_REQUEST,
+        reason,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_negative_or_infinite_least_cost_input_answers_400() {
+    const UTM_CELL: f64 = 100.0;
+    let dir = tempfile::tempdir().unwrap();
+    let [min_x, _, _, max_y] = hydrology_region();
+    let raster = Raster::from_vec(W, H, vec![1.0; W * H], UTM_CELL, f64::NAN).unwrap();
+    // resampling turns infinite cells into nodata, so the source is on the grid of the search
+    let params = CogParams {
+        geo_keys: GeoKeyDirectory::projected(32632),
+        origin_x: min_x - 10.0 * UTM_CELL,
+        origin_y: max_y + 10.0 * UTM_CELL,
+        pixel_width: UTM_CELL,
+        pixel_height: UTM_CELL,
+        ..cog_params()
+    };
+    let cost = dir.path().join("utm.tif");
+    let mut file = std::fs::File::create(&cost).unwrap();
+    write_cog(&raster, &params, &mut file).unwrap();
+    let cost = cost.display().to_string().replace('\\', "/");
+    let search = cumulative_cost_op(LEAST_COST_START);
+    let walk = search.replace("cumulative_cost", "walking_time");
+    for (expression, op, reason) in [
+        ("0 - b0", &search, "a cost has to be finite and at least 0"),
+        ("b0 / 0", &search, "a cost has to be finite and at least 0"),
+        ("b0 / 0", &walk, "an elevation has to be finite"),
+    ] {
+        let ops = format!(
+            r#"{SEARCHED_GRAY}
+
+[[layer.op]]
+kind = "bandmath"
+expr = "{expression}"
+min = 0.0
+max = 1.0
+{op}"#
+        );
+        assert_tile_export_and_zonal_answer(
+            &searched_layer_file(&cost, &ops),
+            dir.path(),
+            StatusCode::BAD_REQUEST,
+            reason,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_failed_read_under_a_least_cost_search_answers_500() {
+    let dir = tempfile::tempdir().unwrap();
+    let cut_off = dir.path().join("cut-off.tif");
+    let cog = dem_cog();
+    std::fs::write(&cut_off, &cog[..cog.len() / 4]).unwrap();
+    let path = cut_off.display().to_string().replace('\\', "/");
+    let ops = format!("{SEARCHED_GRAY}{}", cumulative_cost_op(LEAST_COST_START));
+    assert_tile_export_and_zonal_answer(
+        &searched_layer_file(&path, &ops),
+        dir.path(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_table_dropped_after_startup_answers_500() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_parcels_gpkg(dir.path());
+    let app = app(&gpkg_layer_file(&path));
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("DROP TABLE {}", gpkg_fixture::TABLE))
+        .unwrap();
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let tile = get(&app, &format!("/tiles/parcels/12/{x}/{y}.png")).await;
+    let zonal = zonal_over_the_region(&app, "parcels").await;
+    for (route, (status, body)) in [("tile", tile), ("zonal", zonal)] {
+        let message = String::from_utf8_lossy(&body);
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{route}: {message}"
+        );
+        assert!(message.contains("source read failed"), "{route}: {message}");
+    }
+}

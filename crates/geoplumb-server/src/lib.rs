@@ -53,17 +53,17 @@ use geoplumb::elements::sensor_ortho::{
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Despeckle, Expression,
-    FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation, FlowDirection, Focal,
-    GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift,
-    Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
-    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
-    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Sentinel2Src,
-    Sieve, Slope, StacSrc, StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand,
-    Texture, TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema,
-    VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc,
-    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
-    read_esrijson, read_esrijson_url,
+    Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
+    Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
+    FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
+    LeastCostSearch, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
+    Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc,
+    Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc,
+    Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, StacSrc, StoredRaster,
+    StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster,
+    ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
+    VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer,
+    ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -463,13 +463,6 @@ fn source_crs(source: &dyn Source) -> Result<Crs, String> {
         .ok_or_else(|| "the source names no crs".to_string())
 }
 
-fn projected_point(name: &str, lon: f64, lat: f64, crs: &Crs) -> Result<Coord, String> {
-    projicio_core::Transform::new(&Crs::wgs84().transform_input(), &crs.transform_input())
-        .and_then(|transform| transform.convert(projicio_core::Coord3d::new(lon, lat, 0.0)))
-        .map(|point| Coord::new(point.x, point.y))
-        .map_err(|e| format!("{name} {lon}, {lat} into {crs}: {e}"))
-}
-
 fn region_bbox([min_x, min_y, max_x, max_y]: [f64; 4]) -> Bbox {
     Bbox::new(min_x, min_y, max_x, max_y)
 }
@@ -487,6 +480,30 @@ fn add_trained<Element: geoplumb::Transform + 'static>(
 enum OpChain<'a> {
     Layer(&'a LayerConfig),
     Input(&'a InputConfig),
+}
+
+fn projected_point(crs: &Crs, [lon, lat]: [f64; 2], role: &str) -> Result<Coord, String> {
+    projicio_core::Transform::new(&Crs::wgs84().transform_input(), &crs.transform_input())
+        .and_then(|transform| transform.convert(projicio_core::Coord3d::new(lon, lat, 0.0)))
+        .map(|point| Coord::new(point.x, point.y))
+        .map_err(|e| format!("{role} {lon}, {lat} into {crs}: {e}"))
+}
+
+fn least_cost_search(
+    crs: &Crs,
+    region: [f64; 4],
+    starts: &[[f64; 2]],
+    travel_cost: TravelCost,
+) -> Result<LeastCostSearch, String> {
+    Ok(LeastCostSearch {
+        crs: crs.clone(),
+        region: region_bbox(region),
+        starts: starts
+            .iter()
+            .map(|start| projected_point(crs, *start, "start"))
+            .collect::<Result<_, _>>()?,
+        travel_cost,
+    })
 }
 
 /// one op chain over `node`, the translation a layer's own ops and a
@@ -735,7 +752,7 @@ fn add_ops(
                 height,
                 radius,
             } => {
-                let observer = projected_point("viewshed observer", *lon, *lat, &crs)?;
+                let observer = projected_point(&crs, [*lon, *lat], "viewshed observer")?;
                 let observer = Observer {
                     x: observer.x,
                     y: observer.y,
@@ -786,11 +803,41 @@ fn add_ops(
                 let points = starting_points
                     .iter()
                     .map(|point| {
-                        projected_point("flood_depth starting point", point.lon, point.lat, &crs)
+                        projected_point(&crs, [point.lon, point.lat], "flood_depth starting point")
                     })
                     .collect::<Result<_, _>>()?;
                 let element = FloodDepth::new(*water_level, points, region.map(region_bbox));
                 graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::CumulativeCost {
+                crs: to,
+                region,
+                starts,
+            } => {
+                crs = to.0.clone();
+                let search = least_cost_search(&crs, *region, starts, TravelCost::PerCrsUnit)?;
+                graph.add_transform(node, Box::new(CumulativeCost::new(search)))
+            }
+            OpConfig::WalkingTime {
+                crs: to,
+                region,
+                starts,
+            } => {
+                crs = to.0.clone();
+                let search = least_cost_search(&crs, *region, starts, TravelCost::WalkingTime)?;
+                graph.add_transform(node, Box::new(CumulativeCost::new(search)))
+            }
+            OpConfig::LeastCostPath {
+                crs: to,
+                region,
+                starts,
+                destination,
+                minimize,
+            } => {
+                crs = to.0.clone();
+                let search = least_cost_search(&crs, *region, starts, (*minimize).into())?;
+                let destination = projected_point(&crs, *destination, "destination")?;
+                graph.add_transform(node, Box::new(LeastCostPath::new(search, destination)))
             }
             OpConfig::FillNodata {
                 maximum_distance,
@@ -1879,7 +1926,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
     let status = match error {
         geoplumb::Error::RegionTooLarge { .. }
         | geoplumb::Error::CopyOnlyBands { .. }
-        | geoplumb::Error::DryStartingPoint { .. } => StatusCode::BAD_REQUEST,
+        | geoplumb::Error::DryStartingPoint { .. }
+        | geoplumb::Error::LeastCostInput(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()

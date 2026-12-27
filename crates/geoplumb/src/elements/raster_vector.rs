@@ -21,9 +21,9 @@ pub(crate) fn one_band(value_kind: ValueKind) -> CapsSet {
     }))
 }
 
-fn raster_to_features(value_kind: ValueKind) -> Constraint {
+pub(crate) fn raster_to_features(input: CapsSet) -> Constraint {
     Constraint::Derived {
-        input: one_band(value_kind),
+        input,
         passthrough: FieldMask {
             crs: true,
             resolution: true,
@@ -106,7 +106,7 @@ impl Transform for Contours {
     }
 
     fn constraint(&self) -> Constraint {
-        raster_to_features(ValueKind::Continuous)
+        raster_to_features(one_band(ValueKind::Continuous))
     }
 
     fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
@@ -202,7 +202,7 @@ impl Transform for Polygonize {
     }
 
     fn constraint(&self) -> Constraint {
-        raster_to_features(ValueKind::Categorical)
+        raster_to_features(one_band(ValueKind::Categorical))
     }
 
     fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {

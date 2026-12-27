@@ -30,6 +30,7 @@ A served layer file can name these:
 - Point ops: `idw`, which grids LAS or COPC points into one raster band, and `grid`, which grids them with one of `gdal_grid`'s algorithms. See below.
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
+- Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine`, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
 
 Every `url` a source takes, and every STAC asset href, may name an object in cloud storage: `s3://bucket/key`, `gs://bucket/key` or `az://container/key`. Credentials come from the environment and the machine, never from the layer file. S3 takes `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a web identity token file, or the container's or instance's role, and `AWS_REGION`, `AWS_ENDPOINT` with `AWS_ALLOW_HTTP=true` for an S3-compatible server, and `AWS_REQUEST_PAYER=requester` for a requester-pays bucket. `~/.aws/credentials` and `AWS_PROFILE` are not read. A public bucket reads unsigned only with `AWS_NO_SIGN_REQUEST=YES`, as in GDAL, and an S3 read that fails for want of credentials names that variable. Google Cloud Storage takes `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_KEY`, and Azure `AZURE_STORAGE_ACCOUNT_NAME` with `AZURE_STORAGE_ACCOUNT_KEY` or a service principal's `AZURE_STORAGE_CLIENT_ID`, `AZURE_STORAGE_CLIENT_SECRET` and `AZURE_STORAGE_TENANT_ID`. These are the variables object_store 0.14 reads.
@@ -106,7 +107,7 @@ A `cog` source with `poll_seconds` serves a file that is replaced while the serv
 
 A `stac` source with `poll_seconds` serves scenes published while the server runs. Without it, a tile or zonal request that names no `t`, or repeats a `t`, gives the scenes of the first one until the server restarts. At that interval the server repeats every search it has made, one for each 2 by 2 degree block and `t` requested, at most 256, so pick an interval the API allows. Where a search lists other scenes than before, the cached tiles over its block are dropped. A scene whose files are replaced under the same asset urls is not noticed.
 
-Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours` or `polygonize`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity` or a hydrology op, since class numbers, burned values, interpolated heights, distances, direction codes, areas, basin labels and stream orders carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
+Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, direction codes, areas, basin labels and stream orders carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
 
@@ -121,6 +122,43 @@ range = { min = 0.0, max = 4800.0 }
 The colour file is the one `gdaldem color-relief` reads: one stop per line, a value then red, green and blue from 0 to 255 and an optional alpha, or a colour name and an optional alpha, split by spaces, tabs, commas or colons. Lines starting with `#` or `/` are comments. The colour names are gdaldem's sixteen, `white` to `indigo`. A value between two stops interpolates linearly, and values past the first or last stop take its colour. `selection = "exact"` colours only values equal to a stop and leaves the rest transparent, and `"nearest"` takes the closer stop. `nv` gives the colour of nodata cells, which are transparent without it, where gdaldem colours them by their value. `50%` stops sit at that fraction of `range`, which `color_relief` has to name when the file has one, as gdaldem would read the raster's statistics. A `ramp` takes no percent stops and always interpolates. The parser lives in jung-core (`ColorFile`, `ValueRamp`) and is stricter than gdaldem's: a colour channel must be a whole number from 0 to 255, a value must be a number, a line with a value and no colour is an error, and a GMT `.cpt` palette is refused. Equal stops are not moved apart, so a value exactly at a repeated stop takes the first one's colour. With `color_relief`, the warp to web mercator blends channels bilinearly, so pixels beside transparent ones fade toward transparent black, which `ramp` avoids by colouring after the warp.
 
 The hydrology ops except `flood_depth` take `crs = "EPSG:<code>"` or any other layer-file `crs`, a projected CRS the DEM is reprojected into, and `region = [min_x, min_y, max_x, max_y]` in that CRS. A CRS in longitude and latitude is refused at startup. The region is computed whole, once per zoom level, and every tile is cut out of that result, with nodata outside the region. The region border is the outlet, so flow from outside it is not counted and a basin crossing it is cut there. Depressions and flats are filled before flow is routed, so flow crosses them. `flow_direction` gives ESRI D8 codes, 1 east, 2 south-east, 4 south and so on to 128 north-east, and 0 where no neighbour is lower. `flow_accumulation` gives the contributing area in CRS units squared, the cell included. `watershed` gives one label per outlet. `stream_order` takes `threshold`, an area in CRS units squared, and gives the Strahler order of the cells whose contributing area is at least that, with nodata elsewhere. `height_above_drainage` takes the same `threshold` and gives each cell's height above the stream cell its flow reaches (HAND), with nodata where the flow leaves the region first. Heights are the DEM's, not the filled ones, so ground below its stream is negative. The cells under a value `d` are the ones a river `d` above its bed reaches. Ops after a hydrology op run in its CRS. A tile or export at a zoom level where the region is over the engine's pixel cap answers 400 naming the finest resolution that fits. The cap grows with `GEOPLUMB_CACHE_BYTES`.
+
+The least cost ops find the cheapest way from the nearest of one or more `starts`, `[lon, lat]` pairs, to every cell of `region`. `crs` and `region` are those of the hydrology ops, and each zoom level computes the region again on its own cells, so a cost or a path differs a little between zoom levels. Export at the resolution of the source for the numbers to plan with.
+
+- `cumulative_cost` takes any one-band layer as the cost of moving one CRS unit through a cell, such as a slope through `bandmath` or land cover through `reclassify`, and gives the accumulated cost. A step between two cells costs the mean of the cells it crosses times its length.
+- `walking_time` takes a DEM in metres and gives the seconds a walker needs from the start: 5 km an hour, 30 minutes for every 300 m climbed (Naismith), 10 minutes less for every 300 m descended and 10 minutes more on descents steeper than 12 degrees (Langmuir, with r.walk's reading that the saving starts at the first metre of descent and not at 5 degrees). It refuses web mercator, whose distances are not those on the ground.
+- `least_cost_path` also takes a `destination` and gives the cheapest path as one line from the start to the destination, through cell centers, with its total in the property `cost`. With `minimize = "walking_time"` the input is a DEM and the property is `walking_time` in seconds. A start and a destination in one cell give no line.
+
+A step goes to one of 16 cells, the 8 neighbours and the 8 a knight's move away, so over a uniform cost the result is at most 2.8% above the straight line. A cost of 0 is free. Nodata cells are barriers, also where two of them touch only at a corner, and cells no path reaches are nodata. A start or destination outside `region` fails at startup.
+
+A tile, export or zonal request answers 400 with the reason when a start or the destination is on a nodata cell, no path reaches the destination, a cost is negative or infinite, or an elevation is infinite. An input reprojected or resampled on the way has nodata in place of infinite cells.
+
+A barrier narrower than a cell can vanish at coarse zoom levels. Costs and paths then cross it, so the answer can differ by zoom: a destination behind a thin closed barrier can give a line at a coarse zoom and a 400 at a finer one, and so can a start on the barrier.
+
+```toml
+# a pipeline that avoids steep ground: each metre costs 1 on the flat and 4 on a slope of 30 degrees
+[[layer]]
+name = "pipeline"
+source = { kind = "cog", path = "dem-utm32.tif" }
+
+[[layer.op]]
+kind = "slope"
+
+[[layer.op]]
+kind = "bandmath"
+expr = "1 + b0 / 10"
+min = 1.0
+max = 10.0
+
+[[layer.op]]
+kind = "least_cost_path"
+crs = "EPSG:32632"
+region = [360000.0, 5140020.0, 390000.0, 5170020.0]
+starts = [[7.23, 46.61]]
+destination = [7.535, 46.646]
+```
+
+`geoplumb run layers.toml pipeline --bbox 360000,5140020,390000,5170020 --crs EPSG:32632 --resolution 30 -o pipeline.geojson` writes the line.
 
 ```toml
 [[layer.op]]

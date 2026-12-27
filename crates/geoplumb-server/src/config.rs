@@ -16,7 +16,7 @@ use geoplumb::elements::sentinel1::{
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DistanceUnits, FocalOp, GridAlgorithm, IdwGrid,
     ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm, SasTokenService, SearchEllipse,
-    Sentinel2Band, StacSearch,
+    Sentinel2Band, StacSearch, TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use projicio_core::registry::CrsCode;
@@ -898,6 +898,25 @@ pub enum OpConfig {
         starting_points: Vec<LonLatConfig>,
         region: Option<[f64; 4]>,
     },
+    // points are lon, lat pairs
+    CumulativeCost {
+        crs: CrsConfig,
+        region: [f64; 4],
+        starts: Vec<[f64; 2]>,
+    },
+    WalkingTime {
+        crs: CrsConfig,
+        region: [f64; 4],
+        starts: Vec<[f64; 2]>,
+    },
+    LeastCostPath {
+        crs: CrsConfig,
+        region: [f64; 4],
+        starts: Vec<[f64; 2]>,
+        destination: [f64; 2],
+        #[serde(default)]
+        minimize: TravelCostConfig,
+    },
     // gdal_fillnodata -md and -si, the distance in pixels
     FillNodata {
         #[serde(default = "default_fill_maximum_distance")]
@@ -948,6 +967,23 @@ pub enum OpConfig {
 pub struct LonLatConfig {
     pub lon: f64,
     pub lat: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TravelCostConfig {
+    #[default]
+    Cost,
+    WalkingTime,
+}
+
+impl From<TravelCostConfig> for TravelCost {
+    fn from(named: TravelCostConfig) -> TravelCost {
+        match named {
+            TravelCostConfig::Cost => TravelCost::PerCrsUnit,
+            TravelCostConfig::WalkingTime => TravelCost::WalkingTime,
+        }
+    }
 }
 
 pub(crate) fn cast_dtype(dtype: &str, nodata: Option<f64>) -> Result<Dtype, String> {
@@ -1809,7 +1845,9 @@ impl LayerConfig {
                 OpConfig::Slope => Some(SLOPE_GRAY),
                 OpConfig::Aspect => Some(ASPECT_GRAY),
                 OpConfig::Viewshed { .. } => Some(VIEWSHED_GRAY),
-                OpConfig::Contours { .. } | OpConfig::Polygonize => Some(DEFAULT_GRAY),
+                OpConfig::Contours { .. }
+                | OpConfig::Polygonize
+                | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
                 | OpConfig::Classifier { .. }
@@ -1824,6 +1862,8 @@ impl LayerConfig {
                 | OpConfig::StreamOrder { .. }
                 | OpConfig::HeightAboveDrainage { .. }
                 | OpConfig::FloodDepth { .. }
+                | OpConfig::CumulativeCost { .. }
+                | OpConfig::WalkingTime { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness

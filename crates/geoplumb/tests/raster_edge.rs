@@ -1,9 +1,9 @@
 use geoplumb::caps::{Constraint, ValueKind};
 use geoplumb::elements::{
-    Aspect, CogSrc, Combine, Contours, FloodDepth, FlowAccumulation, FlowDirection, Focal, FocalOp,
-    GridResampling, HeightAboveDrainage, Hillshade, MeanShift, Mosaic, Observer, Polygonize,
-    Reproject, RuggednessAlgorithm, Slope, StreamOrder, TerrainIndex, TerrainIndexBand, Texture,
-    Viewshed, Watershed,
+    Aspect, CogSrc, Combine, Contours, CumulativeCost, FloodDepth, FlowAccumulation, FlowDirection,
+    Focal, FocalOp, GridResampling, HeightAboveDrainage, Hillshade, LeastCostSearch, MeanShift,
+    Mosaic, Observer, Polygonize, Reproject, RuggednessAlgorithm, Slope, StreamOrder, TerrainIndex,
+    TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -281,7 +281,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 7] = [
+    let elements: [(&str, Build); 8] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -301,6 +301,14 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         ("flood_depth", |region, center| {
             let start = Coord::new(center.x, center.y);
             Box::new(FloodDepth::new(129.0, vec![start], Some(region)))
+        }),
+        ("cumulative_cost", |region, observer| {
+            Box::new(CumulativeCost::new(LeastCostSearch {
+                crs: utm_32n(),
+                region,
+                starts: vec![Coord::new(observer.x, observer.y)],
+                travel_cost: TravelCost::PerCrsUnit,
+            }))
         }),
         ("viewshed", |_, observer| {
             Box::new(Viewshed::new(observer, 30.0 * CELL))
