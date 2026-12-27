@@ -1522,7 +1522,7 @@ name = "gapless"
 source = {{ kind = "stac", api = "{api}", collection = "c", assets = ["data"], bbox = {bbox:?}, datetime = "2024-06-15T00:00:00Z", composite = {{ gapfill = {{ longest_gap_days = 30 }} }} }}
 ramp = "{}"
 "#,
-        colors.display()
+        colors.display().to_string().replace('\\', "/")
     );
     let app = tokio::task::spawn_blocking(move || app(&text))
         .await
