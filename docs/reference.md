@@ -908,7 +908,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-A run over the memory limit or over 16384 x 16384 values is refused with the finest cell size that fits. `RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
+`RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When no cell size fits, the refusal says whether converting the file or fewer bands helps. Only `focal` has a time estimate. `works_on_single_cells` is true for `bandmath` and `reclassify`, which give right values on a copy of the raster with repeated cells. `RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
 
 ## Build
 

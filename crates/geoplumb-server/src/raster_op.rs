@@ -1,8 +1,10 @@
 use std::fs::File;
 use std::sync::Arc;
+use std::time::Duration;
 
-use geoplumb::elements::{Reproject, RuggednessAlgorithm, projected_envelope};
-use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
+use geoplumb::element::CellsHeldByRead;
+use geoplumb::elements::{BandMath, Reproject, RuggednessAlgorithm, projected_envelope};
+use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, overview_levels, write_geotiff};
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source};
 use schemars::JsonSchema;
@@ -178,6 +180,10 @@ pub fn published_ops() -> Vec<Value> {
         .collect()
 }
 
+pub fn works_on_single_cells(op: &Value) -> bool {
+    matches!(op["kind"].as_str(), Some("bandmath" | "reclassify"))
+}
+
 fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String> {
     let (size, lowest, highest, unit) = match value {
         Value::Number(number) => (number.as_f64(), "minimum", "maximum", ""),
@@ -255,6 +261,14 @@ fn read_op(settings: &Value) -> Result<ReadOp, String> {
     check_limits(kind, settings, entry).map_err(|reason| format!("{kind}: {reason}"))?;
     let op: PublishedOp =
         serde_json::from_value(settings.clone()).map_err(|error| format!("{kind}: {error}"))?;
+    if let PublishedOp::Reclassify { classes } = &op
+        && let Some(empty) = classes.iter().find(|class| class.min >= class.max)
+    {
+        return Err(format!(
+            "reclassify: no value is in the class from {} to {}",
+            empty.min, empty.max
+        ));
+    }
     Ok(ReadOp {
         config: op.into(),
         reads_elevation: entry["x-input"] == "elevation",
@@ -300,6 +314,7 @@ struct WorkGrid {
     crs: Crs,
     grid: ExportGrid,
     is_the_rasters: bool,
+    raster_cell_size: f64,
 }
 
 // a transverse mercator stretches distances by 3.5 % 15 degrees from its middle
@@ -407,6 +422,7 @@ impl OpenedRaster {
                     None => own_cells_over(&area, &own),
                 },
                 is_the_rasters: chosen.is_none(),
+                raster_cell_size: own.base_resolution,
             });
         }
         let in_degrees = project(&self.crs, &degrees, &self.extent)?;
@@ -428,13 +444,13 @@ impl OpenedRaster {
                 .ok_or_else(outside)?,
             None => whole,
         };
-        let cell_size = request
-            .cell_size_metres
-            .unwrap_or(warped.grid(node).base_resolution);
+        let raster_cell_size = warped.grid(node).base_resolution;
+        let cell_size = request.cell_size_metres.unwrap_or(raster_cell_size);
         Ok(WorkGrid {
             crs: utm,
             grid: grid_over(&area, cell_size),
             is_the_rasters: false,
+            raster_cell_size,
         })
     }
 }
@@ -475,20 +491,143 @@ fn check_request(request: &RasterOpRequest) -> Result<(), String> {
     Ok(())
 }
 
-const CACHE_BYTES: usize = 64 << 20;
+fn bands_of_formula(expression: &str, raster_bands: u16) -> Result<u16, String> {
+    let formula = BandMath::new(expression).map_err(|e| e.to_string())?;
+    u16::try_from(formula.bands_read())
+        .ok()
+        .filter(|bands| *bands <= raster_bands)
+        .ok_or_else(|| {
+            format!(
+                "the formula reads b{}, and the last band of the raster is b{}",
+                formula.bands_read() - 1,
+                raster_bands - 1
+            )
+        })
+}
 
-// slope, focal and hillshade on 2000 to 16000 columns with 4 and 16 processors peaked at 60 to 95 % of this
-fn bytes_needed(grid: &ExportGrid, bands: u16) -> u64 {
-    const PROGRAM_BYTES: usize = 48 << 20;
-    const BYTES_PER_TILE_CELL: f64 = 24.0;
-    const BYTES_PER_STRIP_CELL: f64 = 40.0;
-    let processors = std::thread::available_parallelism().map_or(1, |count| count.get()) as f64;
-    let tile_side = COG_TILE_PX as f64;
-    let tile_cells = tile_side * tile_side * processors;
-    // the columns of a file with a huge extent overflow a u64 product
-    let strip_cells = tile_side * grid.cols as f64;
-    let bytes_per_band = tile_cells * BYTES_PER_TILE_CELL + strip_cells * BYTES_PER_STRIP_CELL;
-    ((CACHE_BYTES + PROGRAM_BYTES) as f64 + bytes_per_band * f64::from(bands)) as u64
+const FEWEST_CELLS: usize = 3;
+const CACHE_BYTES: usize = 64 << 20;
+const MEBIBYTE: f64 = 1048576.0;
+const CHUNK_PX: f64 = 256.0;
+
+#[derive(Clone, Copy)]
+struct FocalWindow {
+    op: FocalOpConfig,
+    radius: u32,
+}
+
+#[derive(Clone, Copy)]
+struct RunCost<'a> {
+    source: &'a dyn Source,
+    focal: Option<FocalWindow>,
+    reads_neighbours: bool,
+    // in the crs of the result
+    raster_cell_size: f64,
+    raster_bands: u16,
+    bands_computed: u16,
+    result_bands: u16,
+}
+
+fn processors() -> f64 {
+    std::thread::available_parallelism().map_or(1, |count| count.get()) as f64
+}
+
+impl RunCost<'_> {
+    fn bytes_of_large_reads(&self, reads: f64, cells: CellsHeldByRead) -> f64 {
+        // 8000 x 8000 cells without overviews took 10 bytes a cell
+        const BYTES_PER_WINDOW_CELL: f64 = 12.0;
+        // blocks of 2048 and 4096 cells a side took 11 bytes a cell for bandmath and 26 for focal
+        let bytes_per_block_cell = match self.reads_neighbours {
+            true => 28.0,
+            false => 16.0,
+        };
+        // memory_without_large_reads was measured on files with overviews and blocks up to 512 cells a side
+        let window_cells = (cells.window - CHUNK_PX * CHUNK_PX).max(0.0);
+        let block_cells = (cells.decoded_block - (COG_TILE_PX * COG_TILE_PX) as f64).max(0.0);
+        reads * (window_cells * BYTES_PER_WINDOW_CELL + block_cells * bytes_per_block_cell)
+    }
+
+    fn bytes_of_the_largest_reads(&self, grid: &ExportGrid) -> f64 {
+        let raster_resolution = self.source.grid().base_resolution;
+        (0..=overview_levels(grid.cols, grid.rows))
+            .map(|level| {
+                let level = grid.level(level as usize);
+                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
+                let chunks_across = (level.cols as f64 / CHUNK_PX).ceil();
+                let chunks_down = (level.rows as f64 / CHUNK_PX).ceil();
+                self.bytes_of_large_reads(
+                    (chunks_across * chunks_down).min(processors()),
+                    self.source.cells_held_by_read(resolution, CHUNK_PX),
+                )
+            })
+            .fold(0.0, f64::max)
+    }
+
+    fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
+        let large_reads = self.bytes_of_the_largest_reads(grid) * f64::from(self.raster_bands);
+        self.memory_without_large_reads(grid)
+            .saturating_add(large_reads as u64)
+    }
+
+    fn memory_without_large_reads(&self, grid: &ExportGrid) -> u64 {
+        // peaks of 1 band on 2000 to 16000 columns with 4 to 16 processors were 60 to 95 % of the sum
+        const BYTES_WITHOUT_BANDS: f64 = 112.0 * MEBIBYTE;
+        const BYTES_PER_BAND: f64 = 30.0 * MEBIBYTE;
+        let bytes_per_column = (11.0 + processors()) * 1024.0;
+        // 12 to 40 bands took up to 95 MiB a band where 1 band took 50, the chunk cache hides a part of the first
+        const COST_OF_ANOTHER_BAND: f64 = 2.0;
+        // bandmath over 12 to 40 bands with 5 processors took up to 23 MiB for each band it did not compute
+        let bytes_per_band_only_read = 5.0 * MEBIBYTE * processors();
+        let computed = f64::from(self.bands_computed);
+        let bytes_per_band_computed = BYTES_PER_BAND + bytes_per_column * grid.cols as f64;
+        (BYTES_WITHOUT_BANDS
+            + bytes_per_band_computed * (1.0 + (computed - 1.0) * COST_OF_ANOTHER_BAND)
+            + bytes_per_band_only_read * (f64::from(self.raster_bands) - computed)) as u64
+    }
+
+    fn seconds(&self, grid: &ExportGrid) -> f64 {
+        // an idle ARM server took 15 and 2.5 nanoseconds at radius 5 to 50, and a busy one 23 and 3.4
+        const SECONDS_PER_MEDIAN_VALUE: f64 = 25e-9;
+        const SECONDS_PER_VALUE: f64 = 5e-9;
+        const CELLS_WITH_OVERVIEWS: f64 = 4.0 / 3.0;
+        let Some(FocalWindow { op, radius }) = self.focal else {
+            return 0.0;
+        };
+        let seconds_per_value = match op {
+            FocalOpConfig::Median => SECONDS_PER_MEDIAN_VALUE,
+            FocalOpConfig::Mean | FocalOpConfig::Min | FocalOpConfig::Max => SECONDS_PER_VALUE,
+        };
+        let radius = f64::from(radius);
+        let window_cells = (2.0 * radius + 1.0).powi(2);
+        // focal computes the cells around each chunk too and crops them
+        let cells_per_cell_kept = ((CHUNK_PX + 2.0 * radius) / CHUNK_PX).powi(2);
+        let cells = grid.cols as f64 * grid.rows as f64 * CELLS_WITH_OVERVIEWS;
+        cells
+            * cells_per_cell_kept
+            * window_cells
+            * f64::from(self.result_bands)
+            * seconds_per_value
+            / processors()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RasterOpLimits {
+    pub memory_bytes: u64,
+    pub time: Duration,
+}
+
+impl RasterOpLimits {
+    pub const NONE: RasterOpLimits = RasterOpLimits {
+        memory_bytes: u64::MAX,
+        time: Duration::MAX,
+    };
+
+    fn fit(&self, cost: &RunCost<'_>, grid: &ExportGrid) -> bool {
+        stored_values(grid, cost.result_bands) <= MAX_EXPORT_VALUES
+            && cost.memory_bytes(grid) <= self.memory_bytes
+            && cost.seconds(grid) <= self.time.as_secs_f64()
+    }
 }
 
 pub struct RasterOpRun {
@@ -503,7 +642,7 @@ impl RasterOpRun {
     pub fn open(
         source: Arc<dyn Source>,
         request: &RasterOpRequest,
-        most_memory_bytes: u64,
+        limits: RasterOpLimits,
     ) -> Result<RasterOpRun, RasterOpRefusal> {
         check_request(request)?;
         let op = read_op(&request.op)?;
@@ -516,6 +655,21 @@ impl RasterOpRun {
         }
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
         let work = raster.work_grid(request, needs_metres)?;
+
+        if request.cell_size_metres.is_some() && work.grid.cols.min(work.grid.rows) < FEWEST_CELLS {
+            return Err(RasterOpRefusal::Invalid(format!(
+                "cell_size leaves {} x {} cells, the least is {FEWEST_CELLS} a side",
+                work.grid.cols, work.grid.rows
+            )));
+        }
+        let focal = match op.config {
+            OpConfig::Focal { op, radius } => Some(FocalWindow { op, radius }),
+            _ => None,
+        };
+        let bands_computed = match &op.config {
+            OpConfig::Bandmath { expr, .. } => bands_of_formula(expr, raster.bands)?,
+            _ => raster.bands,
+        };
 
         let mut ops = vec![op.config];
         if let Some(metres) = request.metres_per_height_unit
@@ -552,23 +706,21 @@ impl RasterOpRun {
         let Caps::Raster(caps) = engine.caps(node) else {
             unreachable!("the published ops end in a raster")
         };
-        let bands = raster.bands.max(caps.bands);
-        let fits = |grid: &ExportGrid| {
-            stored_values(grid, bands) <= MAX_EXPORT_VALUES
-                && bytes_needed(grid, bands) <= most_memory_bytes
+        let cost = RunCost {
+            source: raster.source.as_ref(),
+            focal,
+            reads_neighbours: !works_on_single_cells(&request.op),
+            raster_cell_size: work.raster_cell_size,
+            raster_bands: raster.bands,
+            bands_computed,
+            result_bands: caps.bands,
         };
-        if !fits(&work.grid) {
-            let in_metres = raster.work_grid(request, true)?.grid;
-            return Err(too_large(
-                &work.grid,
-                bands,
-                most_memory_bytes,
-                &in_metres,
-                fits,
-            ));
+        if !limits.fit(&cost, &work.grid) {
+            let in_metres = raster.work_grid(request, true)?;
+            return Err(too_large(&work.grid, &in_metres, cost, limits));
         }
         Ok(RasterOpRun {
-            memory_bytes: bytes_needed(&work.grid, bands),
+            memory_bytes: cost.memory_bytes(&work.grid),
             engine,
             node,
             crs,
@@ -612,34 +764,84 @@ fn three_digits_up(value: f64) -> f64 {
         .expect("a formatted number parses")
 }
 
-fn too_large(
-    grid: &ExportGrid,
-    bands: u16,
-    most_memory_bytes: u64,
-    in_metres: &ExportGrid,
-    fits: impl Fn(&ExportGrid) -> bool,
-) -> RasterOpRefusal {
+fn finest_cell_size(
+    in_metres: &WorkGrid,
+    cost: &RunCost<'_>,
+    limits: RasterOpLimits,
+) -> Option<f64> {
     const MOST_STEPS: usize = 400;
-    let area = in_metres.bbox();
+    let cost = RunCost {
+        raster_cell_size: in_metres.raster_cell_size,
+        ..*cost
+    };
+    let area = in_metres.grid.bbox();
     let finest_for_the_values = (area.width() * area.height() / MAX_EXPORT_VALUES).sqrt();
-    let first = in_metres.pixel_size.max(finest_for_the_values);
-    let finest = std::iter::successors(Some(first), |size| Some(size * 1.03))
+    let first = in_metres.grid.pixel_size.max(finest_for_the_values);
+    std::iter::successors(Some(first), |size| Some(size * 1.03))
         .take(MOST_STEPS)
         .map(three_digits_up)
-        .find(|cell_size| fits(&grid_over(&area, *cell_size)));
+        .map(|cell_size| (cell_size, grid_over(&area, cell_size)))
+        .take_while(|(_, grid)| grid.cols.min(grid.rows) >= FEWEST_CELLS)
+        .find(|(_, grid)| limits.fit(&cost, grid))
+        .map(|(cell_size, _)| cell_size)
+}
+
+fn largest_radius(grid: &ExportGrid, cost: &RunCost<'_>, limits: RasterOpLimits) -> Option<u32> {
+    let window = cost.focal?;
+    (1..window.radius).rev().find(|&radius| {
+        let focal = Some(FocalWindow { radius, ..window });
+        limits.fit(&RunCost { focal, ..*cost }, grid)
+    })
+}
+
+fn too_large(
+    grid: &ExportGrid,
+    in_metres: &WorkGrid,
+    cost: RunCost<'_>,
+    limits: RasterOpLimits,
+) -> RasterOpRefusal {
+    let (cols, rows) = (grid.cols, grid.rows);
     let mebibytes = |bytes: u64| bytes.div_ceil(1 << 20);
-    let advice = match finest {
-        Some(cell_size) => format!("The finest cell size that fits is {cell_size} m."),
-        None => "No cell size fits.".to_string(),
-    };
-    RasterOpRefusal::TooLarge {
-        reason: format!(
-            "{} x {} cells need {} MiB of memory, and an op here gets {} MiB and writes at most {MAX_EXPORT_VALUES} values. {advice} Or choose a smaller region.",
-            grid.cols,
-            grid.rows,
-            mebibytes(bytes_needed(grid, bands)),
-            mebibytes(most_memory_bytes),
+    let takes_too_long = cost.seconds(grid) > limits.time.as_secs_f64();
+    let mut sentences = vec![match takes_too_long {
+        true => format!(
+            "{cols} x {rows} cells take about {:.0} minutes, and an op here may take {:.0}.",
+            (cost.seconds(grid) / 60.0).ceil(),
+            limits.time.as_secs_f64() / 60.0
         ),
+        false => format!(
+            "{cols} x {rows} cells need {} MiB of memory, and an op here gets {} MiB and writes at most {MAX_EXPORT_VALUES} values.",
+            mebibytes(cost.memory_bytes(grid)),
+            mebibytes(limits.memory_bytes),
+        ),
+    }];
+    if let Some(radius) = largest_radius(grid, &cost, limits) {
+        sentences.push(format!("The largest radius that fits is {radius}."));
+    }
+    let finest = finest_cell_size(in_metres, &cost, limits);
+    if let Some(cell_size) = finest {
+        sentences.push(format!("The finest cell size that fits is {cell_size} m."));
+    }
+    let one_tile = ExportGrid {
+        cols: cols.min(COG_TILE_PX),
+        rows: rows.min(COG_TILE_PX),
+        ..*grid
+    };
+    if limits.fit(&cost, &one_tile) {
+        sentences.push("A smaller region can fit too.".to_string());
+    } else if finest.is_none() && cost.memory_without_large_reads(&one_tile) <= limits.memory_bytes
+    {
+        sentences.push(
+            "The blocks of its file are too large or it has no overviews: convert it with gdal_translate -of COG -co COMPRESS=DEFLATE and upload the result.".to_string(),
+        );
+    } else if finest.is_none() {
+        sentences.push(format!(
+            "Its {} bands do not fit at any cell size: upload the bands you need as a raster of their own.",
+            cost.raster_bands
+        ));
+    }
+    RasterOpRefusal::TooLarge {
+        reason: sentences.join(" "),
         finest_cell_size_metres: finest,
     }
 }

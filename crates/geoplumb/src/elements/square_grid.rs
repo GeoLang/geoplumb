@@ -8,7 +8,7 @@ use crate::caps::{
     BandKinds, Caps, CapsPattern, CapsSet, Constraint, Dtype, RasterPattern, ResRange, ValueKind,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::{Source, StoredCells};
+use crate::element::{CellsHeldByRead, Source, StoredCells};
 use crate::elements::cog::mask_band;
 use crate::elements::reproject::{ImagePixelTransform, suggested_warp_output};
 use crate::elements::rpc::{apply_geotransform, inverted_geotransform};
@@ -373,6 +373,11 @@ impl Source for SquareGridSrc {
 
     fn stored_cells(&self) -> Option<StoredCells> {
         Some(self.cells.clone())
+    }
+
+    fn cells_held_by_read(&self, resolution: f64, side_px: f64) -> CellsHeldByRead {
+        let cells_per_px = resolution / self.grid.base_resolution;
+        self.cells.source.cells_held_by_read(cells_per_px, side_px)
     }
 
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {

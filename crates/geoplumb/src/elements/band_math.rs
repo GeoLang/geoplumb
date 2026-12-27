@@ -408,6 +408,10 @@ impl BandMath {
             bands: parser.bands,
         })
     }
+
+    pub fn bands_read(&self) -> usize {
+        self.bands
+    }
 }
 
 impl Transform for BandMath {

@@ -10,7 +10,7 @@ use crate::caps::{
     SetField, ValueKind, gdal_type_name,
 };
 use crate::chunk::{Chunk, RasterChunk};
-use crate::element::Source;
+use crate::element::{CellsHeldByRead, Source};
 use crate::elements::file_stamp;
 use crate::elements::pam::{PamDataset, read_pam, sidecar_path};
 use crate::elements::remote::RemoteRange;
@@ -395,6 +395,24 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
 
     fn extent(&self) -> Option<Bbox> {
         Some(CogSrc::extent(self))
+    }
+
+    fn cells_held_by_read(&self, resolution: f64, side_px: f64) -> CellsHeldByRead {
+        let level = match self.reads_overviews {
+            true => self.reader.select_level(resolution * self.grid.unit_width),
+            false => 0,
+        };
+        let level = &self.reader.levels()[level];
+        let level_px = resolution * self.grid.unit_width / level.pixel_width;
+        let columns = (side_px * level_px).min(level.width as f64);
+        let cells_per_row = columns * level.samples as f64;
+        let rows = (side_px * level_px)
+            .min(level.height as f64)
+            .min((MOST_CELLS_PER_READ as f64 / cells_per_row).max(level.tile_height as f64));
+        CellsHeldByRead {
+            window: columns * rows,
+            decoded_block: (level.tile_width * level.tile_height) as f64,
+        }
     }
 
     fn palette(&self) -> Option<Vec<[u16; 3]>> {

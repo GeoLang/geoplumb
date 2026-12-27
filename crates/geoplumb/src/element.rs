@@ -32,6 +32,12 @@ pub struct StoredCells {
     pub geotransform: [f64; 6],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CellsHeldByRead {
+    pub window: f64,
+    pub decoded_block: f64,
+}
+
 pub trait Source: Send + Sync {
     /// must be `Constraint::Produces`
     fn constraint(&self) -> Constraint;
@@ -71,6 +77,13 @@ pub trait Source: Send + Sync {
 
     fn stored_cells(&self) -> Option<StoredCells> {
         None
+    }
+
+    fn cells_held_by_read(&self, _resolution: f64, side_px: f64) -> CellsHeldByRead {
+        CellsHeldByRead {
+            window: side_px * side_px,
+            decoded_block: 0.0,
+        }
     }
 
     /// req is chunk-aligned to `grid()` by the engine, the response must
