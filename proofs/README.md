@@ -56,6 +56,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `bandmath.sh` | `bandmath` against `gdal_calc --type Float64` |
 | `mosaic.sh` | a `mosaic` fan-in against `gdal_merge -n`, float and categorical |
 | `idw.sh` | `idw` over a `las` source against `gdal_grid -a invdist` |
+| `spline.sh` | `spline` over a `las` source against `v.surf.rst` of GRASS and against one unsegmented system of all points, on four even and three clustered draws of points, with the error of both, of `idw` and of kriging against the DEM |
 | `raster-cleanup.sh` | `fill_nodata`, `sieve` and `proximity` against `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity` |
 | `translate.sh` | `run --srcwin`, `--bbox` on the layer's grid, `--bands`, `--dtype`, `--scale`, `--outsize` and `--nodata` against `gdal_translate`, `pixel-info` against `gdallocationinfo` and `tile-index` against `gdaltindex` |
 | `vrt.sh` | the `vrt` source against GDAL's read of `gdalbuildvrt` VRTs and a hand-written one, `geoplumb build-vrt` against `gdalbuildvrt` with `-separate`, `-resolution`, `-te`, `-tr`, `-srcnodata` and `-vrtnodata`, both read by GDAL, and `geoplumb info` against `gdalinfo` |

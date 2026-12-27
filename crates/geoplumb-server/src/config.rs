@@ -16,9 +16,10 @@ use geoplumb::elements::sentinel1::{
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
     FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm,
-    SasTokenService, SearchEllipse, Sentinel2Band, SolarOutput, StacSearch, TravelCost,
+    SasTokenService, SearchEllipse, Sentinel2Band, SolarOutput, Spline, StacSearch, TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
+use nubis_core::SplineSettings;
 use projicio_core::registry::CrsCode;
 use serde::Deserialize;
 use serde_json::Value;
@@ -862,6 +863,12 @@ pub enum OpConfig {
         /// cells reached by fewer points than this stay nodata
         min_points: Option<usize>,
     },
+    // regularized spline with tension through all points of the source, with cells of `resolution` crs units
+    Spline {
+        tension: Option<f64>,
+        smoothing: Option<f64>,
+        resolution: Option<f64>,
+    },
     // gdal_grid -a, points in and one raster band out, with radii in output pixels
     Grid(GridConfig),
     // contour lines every `interval` elevation units counted from `base`
@@ -1432,7 +1439,10 @@ fn check_onnx(onnx: &OnnxConfig) -> Result<(), String> {
 }
 
 fn grids_points(op: &OpConfig) -> bool {
-    matches!(op, OpConfig::Idw { .. } | OpConfig::Grid(_))
+    matches!(
+        op,
+        OpConfig::Idw { .. } | OpConfig::Spline { .. } | OpConfig::Grid(_)
+    )
 }
 
 /// what one source and the chain over it have to satisfy before the layer
@@ -1512,7 +1522,7 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
             ortho.check("ortho", *value_kind)?
         }
         SourceConfig::Las { .. } if !ops.iter().any(grids_points) => {
-            return Err("the las source has no idw or grid op, so the chain hands \
+            return Err("the las source has no idw, spline or grid op and hands \
                         points to a png encoder that wants pixels"
                 .into());
         }
@@ -1520,7 +1530,7 @@ fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
             return Err(COPC_NEEDS_ONE_LOCATION.into());
         }
         SourceConfig::Copc { .. } if !ops.iter().any(grids_points) => {
-            return Err("the copc source has no idw or grid op, so the chain hands \
+            return Err("the copc source has no idw, spline or grid op and hands \
                         points to a png encoder that wants pixels"
                 .into());
         }
@@ -1620,6 +1630,13 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             } if !(radius.is_finite() && *radius > 0.0) => {
                 return Err(format!("idw needs a positive radius_px, got {radius}"));
             }
+            OpConfig::Spline {
+                tension,
+                smoothing,
+                resolution,
+            } => {
+                spline_element(*tension, *smoothing, *resolution)?;
+            }
             OpConfig::Grid(grid) => {
                 grid_element(*grid)?;
             }
@@ -1643,6 +1660,19 @@ fn read_color_file(path: &Path) -> Result<ColorFile, String> {
     let named = |e: String| format!("color file {}: {e}", path.display());
     let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
     ColorFile::parse(&text).map_err(|e| named(e.to_string()))
+}
+
+pub(crate) fn spline_element(
+    tension: Option<f64>,
+    smoothing: Option<f64>,
+    resolution: Option<f64>,
+) -> Result<Spline, String> {
+    let settings = SplineSettings::new(
+        tension.unwrap_or(SplineSettings::DEFAULT_TENSION),
+        smoothing.unwrap_or(SplineSettings::DEFAULT_SMOOTHING),
+    )
+    .map_err(|e| e.to_string())?;
+    Spline::new(settings, resolution).map_err(|e| e.to_string())
 }
 
 pub(crate) fn grid_element(grid: GridConfig) -> Result<Box<dyn Transform>, String> {
@@ -1894,6 +1924,7 @@ impl LayerConfig {
                 | OpConfig::KMeans { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }
+                | OpConfig::Spline { .. }
                 | OpConfig::Grid(_)
                 | OpConfig::FlowDirection { .. }
                 | OpConfig::FlowAccumulation { .. }

@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::spill::Fnv1a;
 use crate::window::{Bbox, DirtyArea, GridSpec, WindowReq};
 use futures::future::BoxFuture;
-use nubis_core::{GridWindow, Point3, PointCloud, idw_window, thin_voxel};
+use nubis_core::{GridWindow, InterpolatedGrid, Point3, PointCloud, idw_window, thin_voxel};
 use spade::handles::{FaceHandle, InnerTag};
 use spade::{DelaunayTriangulation, HasPosition, Point2, PositionInTriangulation, Triangulation};
 use terrano_core::Raster;
@@ -194,7 +194,7 @@ impl Source for LasSrc {
     }
 }
 
-fn gridded_points_constraint() -> Constraint {
+pub(super) fn gridded_points_constraint() -> Constraint {
     Constraint::Derived {
         input: CapsSet::one(CapsPattern::PointCloud(PointPattern::default())),
         passthrough: FieldMask {
@@ -229,6 +229,35 @@ fn cell_counts(out: &WindowReq) -> (usize, usize) {
         (out.bbox.width() / out.resolution).round() as usize,
         (out.bbox.height() / out.resolution).round() as usize,
     )
+}
+
+pub(super) fn node_window(out: &WindowReq) -> GridWindow {
+    let (width, height) = cell_counts(out);
+    // nubis puts its nodes at the origin, which is the center of the bottom left cell
+    GridWindow {
+        origin_x: out.bbox.min_x + 0.5 * out.resolution,
+        origin_y: out.bbox.min_y + 0.5 * out.resolution,
+        width,
+        height,
+        cell_size: out.resolution,
+    }
+}
+
+pub(super) fn node_grid_chunk(out: &WindowReq, grid: &InterpolatedGrid, crs: Crs) -> Chunk {
+    let (columns, rows) = (grid.width, grid.height);
+    let mut data = vec![f64::NAN; columns * rows];
+    for row in 0..rows {
+        // nubis grids have their bottom row first
+        let start = (rows - 1 - row) * columns;
+        for column in 0..columns {
+            let value = grid.data[start + column];
+            if value != grid.nodata {
+                data[row * columns + column] = value;
+            }
+        }
+    }
+    let band = Raster::from_vec(columns, rows, data, grid.cell_size, f64::NAN).expect("grid dims");
+    single_band_chunk(out, band, crs)
 }
 
 /// inverse distance weighted gridding, points in and a single-band raster
@@ -275,35 +304,15 @@ impl Transform for IdwGrid {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.points()?;
-        let res = out.resolution;
-        let (cols, rows) = cell_counts(out);
-        // nubis grids bottom-up at cell nodes, so anchor the window at the
-        // bottom-left cell center and flip rows into the raster order
-        let window = GridWindow {
-            origin_x: out.bbox.min_x + 0.5 * res,
-            origin_y: out.bbox.min_y + 0.5 * res,
-            width: cols,
-            height: rows,
-            cell_size: res,
-        };
         let grid = idw_window(
             &input.points,
-            &window,
+            &node_window(out),
             self.power,
-            self.radius_px * res,
+            self.radius_px * out.resolution,
             self.min_points,
         )
         .ok_or(Error::Source("idw window rejected its parameters".into()))?;
-        let mut data = vec![f64::NAN; cols * rows];
-        for row in 0..rows {
-            let src = (rows - 1 - row) * cols;
-            for col in 0..cols {
-                let v = grid.data[src + col];
-                data[row * cols + col] = if v == grid.nodata { f64::NAN } else { v };
-            }
-        }
-        let band = Raster::from_vec(cols, rows, data, res, f64::NAN).expect("idw dims");
-        Ok(single_band_chunk(out, band, input.crs.clone()))
+        Ok(node_grid_chunk(out, &grid, input.crs.clone()))
     }
 }
 

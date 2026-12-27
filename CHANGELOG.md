@@ -8,6 +8,7 @@
 - `geomorphon` layer op, the ten common landforms with the class codes of GRASS `r.geomorphon`, from `search_metres` and `flatness_degrees`. A search over 1000 cells answers 400 with the longest that fits, in the crate `Error::SearchTooLong`
 - `profile_curvature` and `tangential_curvature` layer ops, the `pcurvature` and `tcurvature` of GRASS `r.slope.aspect`
 - `solar_energy` layer op, the clear sky solar energy or the hours of direct sun of one day over a DEM, with terrain shadows. The energy is within 0.9% of GRASS `r.sun` on average over the Alps
+- `spline` layer op over the points of a `las` or `copc` source: a smooth surface by the method of GRASS `v.surf.rst`, with `tension`, `smoothing` and `resolution`. A source has at most 1000000 points
 
 ## 2026-12-24
 

@@ -13,6 +13,7 @@ geoplumb = { path = "../geoplumb", default-features = false }
 terrano-core.workspace = true
 topoi-core.workspace = true
 projicio-core.workspace = true
+nubis-core.workspace = true
 jung-mvt.workspace = true
 axum = "0.8"
 tokio = { version = "1", features = [
@@ -46,7 +47,6 @@ onnx = ["geoplumb/onnx"]
 cuda = ["onnx", "geoplumb/cuda"]
 
 [dev-dependencies]
-nubis-core.workspace = true
 tokio = { version = "1", features = ["test-util"] }
 png = "0.18"
 rusqlite = { version = "0.43", features = ["bundled"] }

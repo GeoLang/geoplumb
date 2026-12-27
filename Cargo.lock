@@ -2637,7 +2637,7 @@ dependencies = [
 [[package]]
 name = "nubis-core"
 version = "0.1.0"
-source = "git+https://github.com/GeoLang/nubis.git?branch=master#6ffe0cfe62aa9d3f298c2916484292735bd4bded"
+source = "git+https://github.com/GeoLang/nubis.git?branch=master#7d4bd822b927792e6550f0568bb7db9172693154"
 dependencies = [
  "las 0.11.3",
  "thiserror 2.0.21",

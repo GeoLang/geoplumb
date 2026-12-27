@@ -758,6 +758,14 @@ fn add_ops(
                 };
                 graph.add_transform(node, Box::new(idw))
             }
+            OpConfig::Spline {
+                tension,
+                smoothing,
+                resolution,
+            } => graph.add_transform(
+                node,
+                Box::new(config::spline_element(*tension, *smoothing, *resolution)?),
+            ),
             OpConfig::Grid(grid) => graph.add_transform(node, config::grid_element(*grid)?),
             OpConfig::Contours { interval, base } => {
                 graph.add_transform(node, Box::new(Contours::new(*interval, *base)))

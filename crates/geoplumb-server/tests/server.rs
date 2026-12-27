@@ -2079,6 +2079,55 @@ async fn a_las_layer_reads_laz_as_it_reads_las() {
 }
 
 #[tokio::test]
+async fn a_spline_layer_draws_the_slope_its_points_lie_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tile_x, tile_y) = tile_of(12, 7.3, 46.8);
+    let (min_x, min_y, max_x, _) = tile_bounds(12, tile_x, tile_y);
+    // 30 at the tile's west edge, 270 at its east edge
+    let height = |x: f64| 30.0 + 240.0 * (x - min_x) / (max_x - min_x);
+    // points 300 m apart, from 1500 m outside the tile
+    let along = |start: f64| (0..45).map(move |step| start - 1500.0 + 300.0 * f64::from(step));
+    let points = along(min_y)
+        .flat_map(|y| along(min_x).map(move |x| Point3::new(x, y, height(x))))
+        .collect();
+    let mut las = Vec::new();
+    write_las(&PointCloud::from_points(points), &mut las).unwrap();
+    let path = dir.path().join("slope.las");
+    std::fs::write(&path, las).unwrap();
+    let layer = format!(
+        r#"
+[[layer]]
+name = "slope"
+source = {{ kind = "las", path = "{}", crs = 3857 }}
+gray = {{ min = 0.0, max = 300.0 }}
+
+[[layer.op]]
+kind = "spline"
+resolution = 30.0
+"#,
+        path.display().to_string().replace('\\', "/")
+    );
+    let tile = format!("/tiles/slope/12/{tile_x}/{tile_y}.png");
+    let (status, png) = get(&app(&layer), &tile).await;
+    assert_eq!(status, StatusCode::OK);
+    let grays = opaque_grays(&png);
+    assert_eq!(grays.len(), 256 * 256);
+    for (index, gray) in grays.iter().enumerate() {
+        let share = ((index % 256) as f64 + 0.5) / 256.0;
+        let expected = 255.0 * (30.0 + 240.0 * share) / 300.0;
+        assert!(
+            (f64::from(*gray) - expected).abs() <= 1.0,
+            "pixel {index}: {gray} not {expected}"
+        );
+    }
+
+    for (field, value) in [("tension", "0.0"), ("smoothing", "-1.0")] {
+        let refused = Config::parse(&format!("{layer}{field} = {value}\n")).unwrap_err();
+        assert!(refused.contains(field), "{refused}");
+    }
+}
+
+#[tokio::test]
 async fn a_las_layer_grids_its_points_into_the_tile() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(&las_layer_file(dir.path()));
