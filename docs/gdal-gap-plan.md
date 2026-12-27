@@ -332,7 +332,8 @@ only after a proof script passes on real input, recorded in
       depend on a whole upstream basin, so no fixed halo works. A region
       transform computes once per ladder level and pull time over a
       declared region, under a pixel cap. The four hydrology ops are proven
-      against pysheds (`hydrology.sh`). tiletopia's
+      against pysheds with `depressions = "fill"` (`hydrology.sh`), which is
+      not the default. tiletopia's
       `/api/v1/analysis/terrain` and `/viewshed` run as geoplumb graphs
       (tiletopia 008c4c4), and Lake Thun's outlet drains 0.997 of terrano's
       area at 90 m through the route, with flow accumulation as the `peak`

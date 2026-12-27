@@ -5,12 +5,12 @@ use crate::elements::raster_vector::one_band;
 use crate::elements::terrain::{GroundMetres, HALO_CELLS, crop, plan_with_halo};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
-use terrano_core::{CellSpacing, TypedBand, plan_curvature, profile_curvature};
+use terrano_core::{CellSpacing, TypedBand, profile_curvature, tangential_curvature};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Curvature {
     Profile,
-    Plan,
+    Tangential,
 }
 
 pub struct CurvatureBand {
@@ -71,7 +71,7 @@ impl Transform for CurvatureBand {
         let dem = input.band_within(0, self.data_bounds)?;
         let curved = match self.curvature {
             Curvature::Profile => profile_curvature(&dem, spacing),
-            Curvature::Plan => plan_curvature(&dem, spacing),
+            Curvature::Tangential => tangential_curvature(&dem, spacing),
         };
         crop(TypedBand::F64(curved), input, out)
     }

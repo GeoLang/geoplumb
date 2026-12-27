@@ -649,8 +649,8 @@ fn add_ops(
             OpConfig::ProfileCurvature => {
                 graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Profile)))
             }
-            OpConfig::PlanCurvature => {
-                graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Plan)))
+            OpConfig::TangentialCurvature => {
+                graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Tangential)))
             }
             OpConfig::Geomorphon {
                 search_metres,

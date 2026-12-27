@@ -5379,7 +5379,7 @@ async fn a_rounded_ridge_bends_down_its_slope_and_not_along_its_contours() {
     let elevation = |col: usize| -1e-6 * ((col as f64 - 300.0) * metres_per_column).powi(2);
     std::fs::write(&path, cog_of_columns(elevation)).unwrap();
     let path = path.display().to_string().replace('\\', "/");
-    let layers = ["profile", "plan"].map(|curvature| {
+    let layers = ["profile", "tangential"].map(|curvature| {
         format!(
             r#"
 [[layer]]
@@ -5394,7 +5394,7 @@ kind = "{curvature}_curvature"
     });
     let app = app(&layers.concat());
     let (x, y) = tile_of(12, 7.4, 46.8);
-    for (layer, expected) in [("profile", 190..=192), ("plan", 127..=128)] {
+    for (layer, expected) in [("profile", 190..=192), ("tangential", 127..=128)] {
         let (status, png) = get(&app, &format!("/tiles/{layer}/12/{x}/{y}.png")).await;
         assert_eq!(status, StatusCode::OK, "{layer}");
         let grays = opaque_grays(&png);

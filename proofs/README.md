@@ -50,7 +50,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `reflectance.sh` | `toa_reflectance` on `dimap` and `til` layers against OTB 10.0.0's `OpticalCalibration -level toa` on cuts of Pleiades 1A, WorldView 2 and QuickBird products from OTB's test data and on ESA's Pleiades 1B and SPOT 6 products, with the metadata files written or edited by the script |
 | `terrain-indices.sh` | `tri` with `riley` and `wilson`, `tpi` and `roughness` against `gdaldem TRI`, `TRI -alg Wilson`, `TPI` and `roughness` |
 | `color-relief.sh` | `color_relief` against `gdaldem color-relief -alpha` |
-| `curvature.sh` | `profile_curvature` and `plan_curvature` against GRASS `r.slope.aspect` in double precision in UTM 32N, whole and with nodata holes. Needs GRASS 8.4 |
+| `curvature.sh` | `profile_curvature` and `tangential_curvature` against GRASS `r.slope.aspect` in double precision in UTM 32N, whole and with nodata holes. Needs GRASS 8.4 |
 | `geomorphon.sh` | `geomorphon` against GRASS `r.geomorphon -m` with four pairs of settings in UTM 32N and one in EPSG:4326, around nodata holes and on an exact plane, a window and a warp of the layer against the whole layer, and a zoomed out level against the finest one. Needs GRASS 8.4 |
 | `slope-aspect.sh` | `slope` and `aspect` against `gdaldem slope` and `gdaldem aspect` in EPSG:4326 and UTM 32N |
 | `bandmath.sh` | `bandmath` against `gdal_calc --type Float64` |

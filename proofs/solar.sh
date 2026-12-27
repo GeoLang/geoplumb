@@ -149,7 +149,6 @@ turn = numpy.radians((9 - 7.65) * numpy.sin(numpy.radians(46.645)))
 
 
 def light_r_sun_leaves_out(places, day):
-    """Wh/m2 a day, direct light reflected by level ground onto the cells while they face away from the sun"""
     row, column = places.T
     latitude = numpy.radians(46.645 + (499.5 - row) * 30 / 111170)
     day_angle = 2 * numpy.pi * day / 365.25

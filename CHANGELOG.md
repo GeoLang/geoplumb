@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-27
+
+- `flow_direction`, `flow_accumulation`, `watershed` and `stream_order` cut through depressions by default, so flow goes through dams and road embankments instead of over their lowest crest point. The output of existing layer files changes, and `depressions = "fill"` gives the earlier output. Cuts have no depth limit. `flow_accumulation` takes `partition = "multiple"`, which splits a cell's flow over all its lower neighbours
+- `flood_depth` layer op, the water depth at a level over the cells connected to starting points, equal to GRASS `r.lake`, and `height_above_drainage`, each cell's height above the stream cell its flow reaches (HAND)
+- `cumulative_cost`, `walking_time` and `least_cost_path` layer ops, with `crs`, `region` and `starts` as longitude and latitude pairs. `least_cost_path` also takes `destination` and `minimize = "walking_time"` and gives one line with its total. A start or destination on a nodata cell, a destination no path reaches and a negative or infinite cost answer 400 with the reason on the tile, export and zonal routes, in the crate as `Error::LeastCostInput`
+- `geomorphon` layer op, the ten common landforms with the class codes of GRASS `r.geomorphon`, from `search_metres` and `flatness_degrees`
+- `profile_curvature` and `tangential_curvature` layer ops, the `pcurvature` and `tcurvature` of GRASS `r.slope.aspect`
+- `solar_energy` layer op, the clear sky solar energy or the hours of direct sun of one day over a DEM, with terrain shadows. The energy is within 0.9% of GRASS `r.sun` on average over the Alps
+
 ## 2026-12-24
 
 - `geoplumb pyramid` has a memory cache of up to 2 GiB, where it had 256 MiB. A pyramid with three chained neighbourhood ops takes 3.6 s in place of 19.6 s on 4 cores, with a peak memory of 761 MB in place of 485

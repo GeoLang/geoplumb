@@ -15,7 +15,7 @@
 # a point above the water level fails the export and the message has its coordinates
 # height_above_drainage equals the traced heights in every cell, nodata included, both are float64 differences
 # the median difference to the heights along r.watershed's directions is at most 4 m, the vertical accuracy
-# copernicus states for glo-30, since r.watershed routes through depressions where geoplumb fills them
+# copernicus states for glo-30, since r.watershed leaves a depression at another cell than geoplumb's cut
 set -uo pipefail
 
 source "$(dirname "$0")/inputs.sh"

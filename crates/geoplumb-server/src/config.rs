@@ -785,9 +785,9 @@ pub enum OpConfig {
         radius: u32,
     },
     Despeckle(DespeckleConfig),
-    // r.slope.aspect pcurvature, and its tcurvature over the sine of the slope
+    // r.slope.aspect pcurvature and tcurvature
     ProfileCurvature,
-    PlanCurvature,
+    TangentialCurvature,
     // r.geomorphon -m with its search and flat
     Geomorphon {
         search_metres: f64,
@@ -1905,7 +1905,7 @@ impl LayerConfig {
                 | OpConfig::WalkingTime { .. }
                 | OpConfig::Geomorphon { .. }
                 | OpConfig::ProfileCurvature
-                | OpConfig::PlanCurvature
+                | OpConfig::TangentialCurvature
                 | OpConfig::SolarEnergy { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition

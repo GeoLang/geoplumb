@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # usage: GEOPLUMB_BIN=<geoplumb> GEOPLUMB_PROOF_DATA=<directory> proofs/curvature.sh
-# runs profile_curvature and plan_curvature layers against GRASS r.slope.aspect in double precision on copernicus
+# runs profile_curvature and tangential_curvature layers against GRASS r.slope.aspect in double precision on copernicus
 # glo-30 warped to utm 32n at 30 m, 1000 x 1000 cells, whole and with holes of nodata.
-# GRASS writes the tangential curvature, which is the plan curvature times the sine of the slope, so the plan curvature
-# is compared after that multiplication, with the sine taken from GRASS's dx and dy.
 # thresholds, fixed before the first run:
 # both of GRASS's curvatures have 1000 distinct values or more, so the terrain bends;
 # every cell steeper than a gradient of 0.001 agrees within 1e-12 per metre, the rounding of doubles over heights of
@@ -50,7 +48,7 @@ EOF
 for raster in utm holes; do
   grass --tmp-project "$work/$raster.tif" --exec bash "$work/grass.sh" "$work/$raster" >"$work/grass.log" 2>&1 \
     || { cat "$work/grass.log"; echo "FAIL: r.slope.aspect"; exit 1; }
-  for curvature in profile plan; do
+  for curvature in profile tangential; do
     cat >"$work/$raster.toml" <<TOML
 [[layer]]
 name = "curvature"
@@ -90,10 +88,9 @@ def read(name):
 
 for raster in ("utm", "holes"):
     gradient = numpy.hypot(read(f"{raster}.dx"), read(f"{raster}.dy"))
-    sine = gradient / numpy.sqrt(1 + gradient**2)
-    for name, grass_name, scale in (("profile", "profile", 1.0), ("plan", "tangential", sine)):
+    for name in ("profile", "tangential"):
         before = len(failures)
-        ours, theirs = read(f"{raster}.{name}.run"), read(f"{raster}.{grass_name}")
+        ours, theirs = read(f"{raster}.{name}.run"), read(f"{raster}.{name}")
         if len(numpy.unique(theirs[~numpy.isnan(theirs)])) < 1000:
             inconclusive.append(f"{raster} {name}: GRASS has under 1000 distinct values")
         expected_missing = numpy.isnan(theirs) | (gradient == 0)
@@ -101,7 +98,7 @@ for raster in ("utm", "holes"):
         if missing_differs:
             failures.append(f"{raster} {name}: {missing_differs} cells have a value in one output only")
         steep = gradient > 0.001
-        difference = numpy.abs(ours * scale - theirs)
+        difference = numpy.abs(ours - theirs)
         largest = float(numpy.nanmax(difference[steep]))
         if not largest <= 1e-12:
             failures.append(f"{raster} {name}: the largest difference is {largest}")
@@ -112,7 +109,7 @@ for raster in ("utm", "holes"):
             f"{'PASS' if len(failures) == before else 'FAIL'}"
         )
 
-whole, window = read("utm.plan.run")[331:830, 137:535], read("window")
+whole, window = read("utm.tangential.run")[331:830, 137:535], read("window")
 same = whole.shape == window.shape and numpy.array_equal(whole, window, equal_nan=True)
 if not same:
     failures.append("window: it differs from the whole layer")

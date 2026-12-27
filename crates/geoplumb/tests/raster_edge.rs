@@ -127,7 +127,7 @@ async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
         ("aspect", || Box::new(Aspect::default())),
         ("hillshade", || Box::new(Hillshade::new(315.0, 45.0))),
         ("curvature", || {
-            Box::new(CurvatureBand::new(Curvature::Plan))
+            Box::new(CurvatureBand::new(Curvature::Tangential))
         }),
         ("geomorphon", || {
             Box::new(Geomorphon::new(45.0, 1.0).unwrap())
