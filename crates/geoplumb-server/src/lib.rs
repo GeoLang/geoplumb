@@ -24,6 +24,7 @@ mod mvt;
 mod output;
 mod pca;
 pub mod pixel_info;
+pub mod raster_op;
 pub mod segment;
 pub mod tile_index;
 mod training;
@@ -79,6 +80,7 @@ use topoi_core::Coord;
 use config::{
     Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig, LayerConfig,
     LayerShape, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding, SourceConfig,
+    WorkAreaConfig,
 };
 use training::{Trained, TrainingChain, TrainingGrid};
 
@@ -413,6 +415,13 @@ pub(crate) struct ChainFiles<'a> {
     pub(crate) trained_dir: Option<&'a Path>,
 }
 
+fn add_work_area(graph: &mut Graph, node: NodeId, work_area: &WorkAreaConfig) -> NodeId {
+    let [min_x, _, _, max_y] = work_area.region;
+    let crs = work_area.crs.0.clone();
+    let onto_grid = Reproject::onto_grid(crs, min_x, max_y, work_area.resolution, None);
+    graph.add_transform(node, Box::new(onto_grid))
+}
+
 fn add_layer_chain(
     graph: &mut Graph,
     layer: &LayerConfig,
@@ -457,6 +466,13 @@ fn add_layer_chain(
             )
         }
     };
+    let (node, crs) = match &layer.work_area {
+        Some(work_area) => (
+            add_work_area(graph, node, work_area),
+            work_area.crs.0.clone(),
+        ),
+        None => (node, crs),
+    };
     let (node, chain_crs) = add_ops(graph, node, crs, OpChain::Layer(layer), files)?;
     Ok(LayerChain {
         node,
@@ -491,6 +507,7 @@ fn add_trained<Element: geoplumb::Transform + 'static>(
 enum OpChain<'a> {
     Layer(&'a LayerConfig),
     Input(&'a InputConfig),
+    Published(&'a [OpConfig]),
 }
 
 fn projected_point(crs: &Crs, [lon, lat]: [f64; 2], role: &str) -> Result<Coord, String> {
@@ -526,9 +543,10 @@ fn add_ops(
     chain: OpChain<'_>,
     files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs), String> {
-    let ops = match chain {
+    let ops: &[OpConfig] = match chain {
         OpChain::Layer(layer) => &layer.ops,
         OpChain::Input(input) => &input.ops,
+        OpChain::Published(ops) => ops,
     };
     let mut node = node;
     let mut crs = crs;

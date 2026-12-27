@@ -450,3 +450,16 @@ async fn log_and_exp_are_natural_and_invert_each_other() {
     })
     .await;
 }
+
+#[test]
+fn a_formula_nested_past_the_limit_is_refused() {
+    let nested = |depth: usize| format!("{}b0{}", "(".repeat(depth), ")".repeat(depth));
+    assert!(BandMath::new(&nested(90)).is_ok());
+    let signs = format!("{}b0", "-".repeat(100_000));
+    for formula in [nested(100_000), signs] {
+        let refused = BandMath::new(&formula).err().unwrap().to_string();
+        assert!(refused.contains("inside each other"), "{refused}");
+    }
+    let sum = vec!["b0"; 200].join(" + ");
+    assert!(BandMath::new(&sum).is_ok());
+}

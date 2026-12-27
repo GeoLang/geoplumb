@@ -230,11 +230,15 @@ fn lex(src: &str) -> Result<Vec<Tok>> {
     Ok(toks)
 }
 
+// 500 brackets inside each other overflow a 2 MiB thread stack in a debug build
+const MOST_NESTING: usize = 100;
+
 struct Parser<'a> {
     toks: &'a [Tok],
     pos: usize,
     /// highest band index referenced so far, plus one
     bands: usize,
+    nesting: usize,
 }
 
 impl Parser<'_> {
@@ -308,10 +312,19 @@ impl Parser<'_> {
     }
 
     fn unary(&mut self) -> Result<Expr> {
-        if self.eat_sym('-') {
-            return Ok(Expr::Neg(Box::new(self.unary()?)));
+        self.nesting += 1;
+        if self.nesting > MOST_NESTING {
+            return Err(parse_err(format!(
+                "more than {MOST_NESTING} brackets, functions and minus signs inside each other"
+            )));
         }
-        self.atom()
+        let value = if self.eat_sym('-') {
+            Expr::Neg(Box::new(self.unary()?))
+        } else {
+            self.atom()?
+        };
+        self.nesting -= 1;
+        Ok(value)
     }
 
     fn atom(&mut self) -> Result<Expr> {
@@ -383,6 +396,7 @@ impl BandMath {
             toks: &toks,
             pos: 0,
             bands: 0,
+            nesting: 0,
         };
         let root = parser.expr()?;
         if let Some(tok) = parser.toks.get(parser.pos) {

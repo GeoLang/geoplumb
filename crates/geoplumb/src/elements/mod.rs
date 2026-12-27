@@ -160,7 +160,7 @@ pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
 pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, Polygonize};
 pub use remote::{RemoteRange, SasTokenService};
-pub use reproject::{GridResampling, Reproject, project_geometry};
+pub use reproject::{GridResampling, Reproject, project_geometry, projected_envelope};
 pub use runoff::Runoff;
 pub use sentinel2::{Sentinel2Band, Sentinel2Product, Sentinel2Src, is_sentinel2_product};
 pub use shapefile_reader::read_shapefile;

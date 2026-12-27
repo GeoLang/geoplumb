@@ -135,6 +135,8 @@ A `cog` source with `poll_seconds` serves a file that is replaced while the serv
 
 A `stac` source with `poll_seconds` serves scenes published while the server runs. Without it, a tile or zonal request that names no `t`, or repeats a `t`, gives the scenes of the first one until the server restarts. At that interval the server repeats every search it has made, one for each 2 by 2 degree block and `t` requested, at most 256, so pick an interval the API allows. Where a search lists other scenes than before, the cached tiles over its block are dropped. A scene whose files are replaced under the same asset urls is not noticed.
 
+`work_area = { crs = "EPSG:32632", region = [380000, 5170000, 400000, 5190000], resolution = 10 }` on a layer reprojects its source, or its fan-in, onto that grid before the layer's own ops, so `slope` or `focal` measure on it. `region` is `[min_x, min_y, max_x, max_y]` in units of `crs`, and its west and north edges are where the cells start. The layer keeps the ground outside the region. Cells are resampled by the value kind of each band, also when `crs` is the source's.
+
 Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `ls_factor` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
@@ -884,6 +886,29 @@ let engine = Engine::new(g, 256 << 20)?;   // caps solve happens here
 // time is None unless the pull asks for an interval
 let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 ```
+
+### One op on one raster
+
+`geoplumb_server::raster_op` runs one op on a raster for a service that takes requests from its users. `published_ops()` lists the ops a request can have as JSON, one entry per op:
+
+```json
+{"kind": "focal", "title": "Neighbourhood statistics", "description": "…", "x-input": "raster", "x-metres": false,
+ "properties": {"op": {"title": "Statistic", "type": "string", "enum": ["mean", "median", "min", "max"], "default": "mean"},
+   "radius": {"title": "Radius", "type": "integer", "minimum": 1, "maximum": 50, "x-unit": "cells", "default": 1}},
+ "required": []}
+```
+
+`x-input` is `elevation` for an op that reads one band of heights and `raster` for any raster. `x-metres` is true for an op that measures distances on the ground. The list has `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `focal`, `bandmath` and `reclassify`. Every other op of a layer file is refused, and so is a setting the entry does not list or one past its limits.
+
+`RasterOpRun::open` takes an opened source, a `RasterOpRequest` and a memory limit in bytes, and chooses the grid:
+
+- The raster's own cells, when the op does not measure on the ground or the raster is in a projected CRS in metres other than web mercator
+- Otherwise the UTM zone at the middle of the area. An area past 84 north or 80 south, or more than 30 degrees of longitude wide, is refused
+- `region`, west, south, east and north in degrees, cuts the raster
+- `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
+- `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
+
+A run over the memory limit or over 16384 x 16384 values is refused with the finest cell size that fits. `RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
 
 ## Build
 

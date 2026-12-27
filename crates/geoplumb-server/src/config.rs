@@ -21,7 +21,8 @@ use geoplumb::elements::{
 use geoplumb::{Crs, TimeInterval, Transform};
 use nubis_core::SplineSettings;
 use projicio_core::registry::CrsCode;
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
 use topoi_core::MultiPolygon;
@@ -63,6 +64,37 @@ pub struct LayerConfig {
     /// the ops imply, `gray = { min = 0.0, max = 3.0 }`
     pub gray: Option<RangeConfig>,
     pub ramp: Option<PathBuf>,
+    pub work_area: Option<WorkAreaConfig>,
+}
+
+// the grid the layer's source is reprojected onto before its ops, `region` in units of `crs`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkAreaConfig {
+    pub crs: CrsConfig,
+    pub region: [f64; 4],
+    pub resolution: f64,
+}
+
+impl WorkAreaConfig {
+    fn check(&self) -> Result<(), String> {
+        let [min_x, min_y, max_x, max_y] = self.region;
+        let has_area =
+            self.region.iter().all(|edge| edge.is_finite()) && min_x < max_x && min_y < max_y;
+        if !has_area {
+            return Err(format!(
+                "the work_area region {:?} is not min_x, min_y, max_x, max_y with each min below its max",
+                self.region
+            ));
+        }
+        if !(self.resolution.is_finite() && self.resolution > 0.0) {
+            return Err(format!(
+                "work_area needs a positive resolution, got {}",
+                self.resolution
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// one input of a fan-in layer: a source and the chain over it, the pair
@@ -1085,11 +1117,15 @@ impl TryFrom<CrsText> for CrsConfig {
 /// one class a `reclassify` maps into: `min` inclusive, `max` exclusive,
 /// and the value every cell between them becomes. a cell in no class
 /// becomes nodata, which renders transparent
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "Class", description = "")]
 pub struct ClassRange {
+    #[schemars(title = "From")]
     pub min: f64,
+    #[schemars(title = "To, not included")]
     pub max: f64,
+    #[schemars(title = "New value")]
     pub value: f64,
 }
 
@@ -1150,7 +1186,7 @@ impl From<DistanceUnitsConfig> for DistanceUnits {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FocalOpConfig {
     Mean,
@@ -1318,6 +1354,9 @@ impl Config {
             }
             let named = |e: String| format!("layer {}: {e}", layer.name);
             check_days_band(layer).map_err(named)?;
+            if let Some(work_area) = &layer.work_area {
+                work_area.check().map_err(named)?;
+            }
             match layer.shape().map_err(named)? {
                 LayerShape::Single(source) => {
                     check_branch(source, &layer.ops).map_err(named)?;

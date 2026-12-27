@@ -25,7 +25,7 @@ pub(crate) const MAX_CONCURRENT_EXPORTS: usize = 2;
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(240);
 
 // 16384 squared f64 values is 2 GiB before deflate, and classic tiff offsets stop at 4 GiB
-const MAX_EXPORT_VALUES: f64 = 16384.0 * 16384.0;
+pub(crate) const MAX_EXPORT_VALUES: f64 = 16384.0 * 16384.0;
 
 const STREAM_CHUNK_BYTES: usize = 64 << 10;
 
@@ -227,6 +227,13 @@ pub(crate) async fn cog(
         .into_response()
 }
 
+pub(crate) fn stored_values(grid: &ExportGrid, bands: u16) -> f64 {
+    let tile = COG_TILE_PX as f64;
+    let padded = |side: usize| (side as f64 / tile).ceil() * tile;
+    // two 32 bit sides and a band count overflow a usize product
+    padded(grid.cols) * padded(grid.rows) * f64::from(bands)
+}
+
 fn plan(layer: &Layer, query: &ExportQuery) -> Result<Plan, String> {
     let Caps::Raster(caps) = layer.engine.caps(layer.node) else {
         return Err(format!(
@@ -246,11 +253,8 @@ fn plan(layer: &Layer, query: &ExportQuery) -> Result<Plan, String> {
             plan.crs
         ));
     }
-    let (cols, rows) = (plan.grid.cols as f64, plan.grid.rows as f64);
-    let tile = COG_TILE_PX as f64;
-    // two 32 bit sides and a band count overflow a usize product
-    let values = (cols / tile).ceil() * tile * (rows / tile).ceil() * tile * f64::from(caps.bands);
-    if values > MAX_EXPORT_VALUES {
+    if stored_values(&plan.grid, caps.bands) > MAX_EXPORT_VALUES {
+        let (cols, rows) = (plan.grid.cols, plan.grid.rows);
         return Err(format!(
             "{cols} x {rows} pixels in {} bands, padded to whole {COG_TILE_PX} px tiles, is past \
              the {} value export cap, coarsen the resolution or shrink the bbox",

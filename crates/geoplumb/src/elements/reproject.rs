@@ -78,6 +78,19 @@ impl PointTransform for CrsTransform {
     }
 }
 
+fn crs_transform(from: &Crs, to: &Crs) -> Result<CrsTransform> {
+    if from == to {
+        return Ok(CrsTransform::SameCrs);
+    }
+    projicio_core::Transform::new(&from.transform_input(), &to.transform_input())
+        .map(|transform| CrsTransform::Projected(Box::new(transform)))
+        .map_err(|e| Error::Projection(e.to_string()))
+}
+
+pub fn projected_envelope(from: &Crs, to: &Crs, bbox: &Bbox) -> Result<Bbox> {
+    envelope(&crs_transform(from, to)?, bbox, 0.0)
+}
+
 enum ReprojectedKind {
     Raster { value_kinds: BandKinds },
     Vector { latitude_band: Option<LatitudeBand> },
@@ -537,22 +550,14 @@ impl Transform for Reproject {
                 unreachable!("negotiation hands a reproject raster or vector caps, got {other:?}")
             }
         };
-        let mk = |a: &Crs, b: &Crs| {
-            if a == b {
-                return Ok(CrsTransform::SameCrs);
-            }
-            projicio_core::Transform::new(&a.transform_input(), &b.transform_input())
-                .map(|transform| CrsTransform::Projected(Box::new(transform)))
-                .map_err(|e| Error::Projection(e.to_string()))
-        };
-        let forward = mk(from, to)?;
+        let forward = crs_transform(from, to)?;
         let poles = projected_poles(from, &forward)?;
         self.configured = Some(ConfiguredReprojection {
             from: from.clone(),
             data_bounds: area.data_bounds,
             kind,
             forward,
-            inverse: mk(to, from)?,
+            inverse: crs_transform(to, from)?,
             poles,
         });
         Ok(())

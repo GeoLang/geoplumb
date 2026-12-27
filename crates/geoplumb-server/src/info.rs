@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[cfg(feature = "geoparquet")]
 use geoplumb::caps::format_label;
+#[cfg(feature = "geoparquet")]
 use geoplumb::elements::GeoparquetSrc;
 use geoplumb::elements::Jp2Dataset;
 use geoplumb::elements::filegdb::GeometryDefinition;

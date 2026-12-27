@@ -1,0 +1,399 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use geoplumb::Source;
+use geoplumb::caps::ValueKind;
+use geoplumb::elements::CogSrc;
+use geoplumb_server::raster_op::{RasterOpRefusal, RasterOpRequest, RasterOpRun, published_ops};
+use serde_json::{Value, json};
+use terrano_core::{
+    CogParams, CogReader, Compression, GeoKeyDirectory, Raster, SampleFormat, write_cog,
+};
+
+const SIDE: usize = 300;
+const PLENTY_OF_MEMORY: u64 = 8 << 30;
+
+struct Placement {
+    epsg: u16,
+    origin: (f64, f64),
+    cell_size: f64,
+}
+
+const UTM_32: Placement = Placement {
+    epsg: 32632,
+    origin: (400_000.0, 5_200_000.0),
+    cell_size: 10.0,
+};
+const LONGITUDE_LATITUDE: Placement = Placement {
+    epsg: 4326,
+    origin: (7.0, 47.0),
+    cell_size: 0.001,
+};
+const WEB_MERCATOR: Placement = Placement {
+    epsg: 3857,
+    origin: (780_000.0, 5_900_000.0),
+    cell_size: 30.0,
+};
+
+fn write_dem(path: &Path, placement: &Placement) {
+    let heights = (0..SIDE * SIDE)
+        .map(|index| {
+            let (column, row) = ((index % SIDE) as f64, (index / SIDE) as f64);
+            500.0 + 200.0 * (column / 20.0).sin() * (row / 30.0).cos()
+        })
+        .collect();
+    let raster = Raster::from_vec(SIDE, SIDE, heights, placement.cell_size, f64::NAN).unwrap();
+    let params = CogParams {
+        tile_width: 256,
+        tile_height: 256,
+        overview_levels: 1,
+        geo_keys: match placement.epsg {
+            4326 => GeoKeyDirectory::geographic(4326),
+            code => GeoKeyDirectory::projected(code),
+        },
+        origin_x: placement.origin.0,
+        origin_y: placement.origin.1,
+        pixel_width: placement.cell_size,
+        pixel_height: placement.cell_size,
+        compression: Compression::Deflate,
+        format: SampleFormat::F32,
+        ..CogParams::default()
+    };
+    write_cog(&raster, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
+}
+
+fn opened(path: &Path) -> Arc<dyn Source> {
+    Arc::new(CogSrc::open_file(path, ValueKind::Continuous, None).unwrap())
+}
+
+fn dem(directory: &Path, placement: &Placement) -> Arc<dyn Source> {
+    let path = directory.join("dem.tif");
+    write_dem(&path, placement);
+    opened(&path)
+}
+
+fn request(op: Value) -> RasterOpRequest {
+    RasterOpRequest {
+        op,
+        region: None,
+        cell_size_metres: None,
+        metres_per_height_unit: None,
+    }
+}
+
+fn refusal(source: &Arc<dyn Source>, request: &RasterOpRequest) -> String {
+    match RasterOpRun::open(Arc::clone(source), request, PLENTY_OF_MEMORY) {
+        Ok(_) => panic!("{} was not refused", request.op),
+        Err(refusal) => refusal.to_string(),
+    }
+}
+
+async fn written(source: &Arc<dyn Source>, request: &RasterOpRequest, path: &Path) -> Raster {
+    let run = RasterOpRun::open(Arc::clone(source), request, PLENTY_OF_MEMORY)
+        .map_err(|refusal| refusal.to_string())
+        .unwrap();
+    run.write(std::fs::File::create(path).unwrap())
+        .await
+        .unwrap();
+    first_band(path)
+}
+
+fn first_band(path: &Path) -> Raster {
+    let reader = CogReader::open(std::fs::File::open(path).unwrap()).unwrap();
+    let (width, height) = (reader.levels()[0].width, reader.levels()[0].height);
+    let window = reader.read_window_bands(0, 0, 0, width, height).unwrap();
+    window.bands()[0].clone()
+}
+
+fn example_settings(entry: &Value) -> Value {
+    let mut settings = json!({ "kind": entry["kind"] });
+    for name in entry["required"].as_array().unwrap() {
+        settings[name.as_str().unwrap()] = match name.as_str().unwrap() {
+            "expr" => json!("b0 * 2"),
+            "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
+            other => panic!("{} needs an example of {other}", entry["kind"]),
+        };
+    }
+    settings
+}
+
+#[tokio::test]
+async fn every_published_op_writes_a_raster_from_its_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &UTM_32);
+    let published = published_ops();
+    assert_eq!(published.len(), 9);
+    for entry in &published {
+        let output = directory.path().join("result.tif");
+        let result = written(&source, &request(example_settings(entry)), &output).await;
+        assert_eq!((result.width(), result.height()), (SIDE, SIDE), "{entry}");
+        let valid = result.data().iter().filter(|v| v.is_finite()).count();
+        assert!(
+            valid > SIDE * SIDE / 4,
+            "{} has {valid} cells",
+            entry["kind"]
+        );
+    }
+}
+
+fn check_setting(op: &str, name: &str, setting: &Value) {
+    if setting["enum"].is_array() {
+        return;
+    }
+    match setting["type"].as_str() {
+        Some("number" | "integer") => {}
+        // the one text a request can have, parsed as a formula
+        Some("string") => assert_eq!((op, name), ("bandmath", "expr"), "{setting}"),
+        Some("array") => {
+            assert!(setting["maxItems"].is_number(), "{op} {name}");
+            let fields = setting["items"]["properties"].as_object().unwrap();
+            for (field, setting) in fields {
+                check_setting(op, field, setting);
+            }
+        }
+        _ => panic!("{op} has a setting {name} of an unknown shape: {setting}"),
+    }
+}
+
+#[test]
+fn published_settings_are_numbers_choices_classes_and_one_formula() {
+    for entry in published_ops() {
+        let op = entry["kind"].as_str().unwrap();
+        assert!(entry["title"].is_string() && entry["description"].is_string());
+        for (name, setting) in entry["properties"].as_object().unwrap() {
+            assert!(setting["title"].is_string(), "{op} {name}");
+            check_setting(op, name, setting);
+        }
+    }
+}
+
+#[test]
+fn the_list_has_the_limits_units_and_defaults_of_a_setting() {
+    let published = published_ops();
+    let focal = published.iter().find(|op| op["kind"] == "focal").unwrap();
+    assert_eq!(focal["x-input"], "raster");
+    assert_eq!(focal["x-metres"], false);
+    let radius = &focal["properties"]["radius"];
+    assert_eq!(radius["default"], 1);
+    assert_eq!(radius["maximum"], 50);
+    assert_eq!(radius["x-unit"], "cells");
+    assert_eq!(focal["properties"]["op"]["default"], "mean");
+}
+
+#[test]
+fn private_ops_and_bad_settings_are_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &UTM_32);
+    let refused = |op: Value| refusal(&source, &request(op));
+    for private in [
+        json!({ "kind": "clip_raster", "cutline": "secrets" }),
+        json!({ "kind": "color_relief", "color_file": "/etc/passwd" }),
+        json!({ "kind": "vec_clip", "boundary": "/etc/passwd" }),
+        json!({ "kind": "geomorphon", "search_metres": 100.0, "flatness_degrees": 1.0 }),
+    ] {
+        assert!(refused(private).starts_with("no op is named"));
+    }
+    for (op, reason) in [
+        (
+            json!({ "kind": "slope", "path": "/etc/passwd" }),
+            "no setting path",
+        ),
+        (json!({ "kind": "focal", "radius": 51 }), "the most is 50"),
+        (json!({ "kind": "focal", "radius": 0 }), "the least is 1"),
+        (
+            json!({ "kind": "hillshade", "altitude": 91.0 }),
+            "the most is 90",
+        ),
+        (
+            json!({ "kind": "bandmath", "expr": "(".repeat(501) }),
+            "the most is 500",
+        ),
+        (
+            json!({ "kind": "bandmath", "expr": "(".repeat(500) }),
+            "inside each other",
+        ),
+        (json!({ "kind": "bandmath", "expr": "b0 + b7" }), "band"),
+        (
+            json!({ "kind": "reclassify", "classes": [] }),
+            "the least is 1",
+        ),
+        (json!({ "kind": "bandmath" }), "missing field"),
+        (json!("slope"), "no kind"),
+    ] {
+        let message = refused(op.clone());
+        assert!(message.contains(reason), "{op}: {message}");
+    }
+    for (cell_size, reason) in [(0.0, "above 0"), (1e-300, "the least is 0.001")] {
+        let too_fine = RasterOpRequest {
+            cell_size_metres: Some(cell_size),
+            ..request(json!({ "kind": "slope" }))
+        };
+        assert!(refusal(&source, &too_fine).contains(reason));
+    }
+}
+
+#[test]
+fn a_raster_in_metres_keeps_its_cells_and_one_in_degrees_goes_to_utm() {
+    let directory = tempfile::tempdir().unwrap();
+    let grid_of = |placement: &Placement, request: &RasterOpRequest| {
+        let run = RasterOpRun::open(dem(directory.path(), placement), request, PLENTY_OF_MEMORY)
+            .map_err(|refusal| refusal.to_string())
+            .unwrap();
+        (run.crs().epsg(), *run.grid())
+    };
+    let slope = request(json!({ "kind": "slope" }));
+    let focal = request(json!({ "kind": "focal" }));
+
+    let (epsg, grid) = grid_of(&UTM_32, &slope);
+    assert_eq!(epsg, Some(32632));
+    assert_eq!((grid.origin_x, grid.origin_y), UTM_32.origin);
+    assert_eq!((grid.cols, grid.rows, grid.pixel_size), (SIDE, SIDE, 10.0));
+
+    for placement in [&LONGITUDE_LATITUDE, &WEB_MERCATOR] {
+        assert_eq!(grid_of(placement, &slope).0, Some(32632));
+        let (epsg, grid) = grid_of(placement, &focal);
+        assert_eq!(epsg, Some(u32::from(placement.epsg)));
+        assert_eq!(grid.pixel_size, placement.cell_size);
+    }
+    let coarser = RasterOpRequest {
+        cell_size_metres: Some(250.0),
+        ..focal
+    };
+    let (epsg, grid) = grid_of(&LONGITUDE_LATITUDE, &coarser);
+    assert_eq!((epsg, grid.pixel_size), (Some(32632), 250.0));
+}
+
+#[tokio::test]
+async fn a_region_cuts_the_raster_on_its_own_cells() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &LONGITUDE_LATITUDE);
+    let whole = request(json!({ "kind": "bandmath", "expr": "b0" }));
+    let part = RasterOpRequest {
+        region: Some([7.1004, 46.8, 7.15, 46.8496]),
+        ..whole.clone()
+    };
+    let whole = written(&source, &whole, &directory.path().join("whole.tif")).await;
+    let part = written(&source, &part, &directory.path().join("part.tif")).await;
+    assert_eq!((part.width(), part.height()), (50, 50));
+    for row in 0..50 {
+        for column in 0..50 {
+            assert_eq!(part.get(row, column), whole.get(row + 150, column + 100));
+        }
+    }
+
+    let elsewhere = RasterOpRequest {
+        region: Some([10.0, 50.0, 11.0, 51.0]),
+        ..request(json!({ "kind": "slope" }))
+    };
+    assert!(refusal(&source, &elsewhere).contains("does not touch"));
+}
+
+#[tokio::test]
+async fn an_elevation_in_feet_gives_the_slope_in_metres() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &UTM_32);
+    let slope = request(json!({ "kind": "slope" }));
+    let in_feet = RasterOpRequest {
+        metres_per_height_unit: Some(0.3048),
+        ..slope.clone()
+    };
+    let metres = written(&source, &slope, &directory.path().join("metres.tif")).await;
+    let feet = written(&source, &in_feet, &directory.path().join("feet.tif")).await;
+    let tangent = |raster: &Raster| raster.get(150, 150).unwrap().to_radians().tan();
+    assert!((tangent(&feet) / tangent(&metres) - 0.3048).abs() < 1e-5);
+}
+
+#[test]
+fn an_op_over_its_memory_is_refused_with_a_cell_size_that_fits() {
+    let directory = tempfile::tempdir().unwrap();
+    let continent = Placement {
+        cell_size: 10_000.0,
+        ..UTM_32
+    };
+    for placement in [&UTM_32, &LONGITUDE_LATITUDE, &continent] {
+        let source = dem(directory.path(), placement);
+        let fine = RasterOpRequest {
+            cell_size_metres: Some(0.001),
+            ..request(json!({ "kind": "slope" }))
+        };
+        let Err(RasterOpRefusal::TooLarge {
+            reason,
+            finest_cell_size_metres: Some(finest),
+        }) = RasterOpRun::open(Arc::clone(&source), &fine, PLENTY_OF_MEMORY)
+        else {
+            panic!("the op was not refused with a cell size");
+        };
+        assert!(reason.contains(&format!("{finest} m")), "{reason}");
+        let at = |cell_size: f64| RasterOpRequest {
+            cell_size_metres: Some(cell_size),
+            ..fine.clone()
+        };
+        assert!(RasterOpRun::open(Arc::clone(&source), &at(finest), PLENTY_OF_MEMORY).is_ok());
+        let finer = at(finest * 0.9);
+        assert!(RasterOpRun::open(source, &finer, PLENTY_OF_MEMORY).is_err());
+    }
+    let wider_than_the_earth = Placement {
+        cell_size: 1e20,
+        ..UTM_32
+    };
+    let fine = RasterOpRequest {
+        cell_size_metres: Some(1.0),
+        ..request(json!({ "kind": "slope" }))
+    };
+    let refused = refusal(&dem(directory.path(), &wider_than_the_earth), &fine);
+    assert!(refused.contains("cells need"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_layer_with_a_work_area_computes_the_same_cells() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &LONGITUDE_LATITUDE);
+    let slope = RasterOpRequest {
+        cell_size_metres: Some(100.0),
+        ..request(json!({ "kind": "slope" }))
+    };
+    let run = RasterOpRun::open(Arc::clone(&source), &slope, PLENTY_OF_MEMORY)
+        .map_err(|refusal| refusal.to_string())
+        .unwrap();
+    let area = run.grid().bbox();
+    let edges = [area.min_x, area.min_y, area.max_x, area.max_y];
+    let expected = written(&source, &slope, &directory.path().join("op.tif")).await;
+
+    let dem_path = directory.path().join("dem.tif");
+    let layers = directory.path().join("layers.toml");
+    let text = format!(
+        "[[layer]]\nname = \"slope\"\nsource = {{ kind = \"cog\", path = {:?} }}\n\
+         work_area = {{ crs = \"EPSG:32632\", region = {edges:?}, resolution = 100.0 }}\n\
+         [[layer.op]]\nkind = \"slope\"\n",
+        dem_path.display().to_string()
+    );
+    std::fs::write(&layers, &text).unwrap();
+    let output = directory.path().join("layer.tif");
+    let bbox = edges.map(|edge| edge.to_string()).join(",");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_geoplumb"))
+        .args(["run", layers.to_str().unwrap(), "slope"])
+        .args([
+            "--bbox",
+            &bbox,
+            "--crs",
+            "EPSG:32632",
+            "--resolution",
+            "100",
+        ])
+        .args(["-o", output.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let layer = first_band(&output);
+    assert_eq!(
+        (layer.width(), layer.height()),
+        (expected.width(), expected.height())
+    );
+    let same = |(a, b): (&f64, &f64)| a == b || (a.is_nan() && b.is_nan());
+    assert!(layer.data().iter().zip(expected.data()).all(same));
+    assert!(layer.data().iter().any(|slope| *slope > 5.0));
+
+    let without_area = text.replace("resolution = 100.0", "resolution = 0.0");
+    let refused = geoplumb_server::config::Config::parse(&without_area).unwrap_err();
+    assert!(refused.contains("positive resolution"), "{refused}");
+}
