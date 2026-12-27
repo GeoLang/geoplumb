@@ -16,7 +16,7 @@ use geoplumb::elements::sentinel1::{
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
     FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm,
-    SasTokenService, SearchEllipse, Sentinel2Band, StacSearch, TravelCost,
+    SasTokenService, SearchEllipse, Sentinel2Band, SolarOutput, StacSearch, TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use projicio_core::registry::CrsCode;
@@ -935,6 +935,18 @@ pub enum OpConfig {
         #[serde(default)]
         minimize: TravelCostConfig,
     },
+    // watt hours per square metre over one clear day, or its hours of direct sun
+    SolarEnergy {
+        crs: CrsConfig,
+        region: [f64; 4],
+        date: String,
+        #[serde(default = "default_linke_turbidity")]
+        linke_turbidity: f64,
+        #[serde(default = "default_albedo")]
+        albedo: f64,
+        #[serde(default)]
+        output: SolarOutput,
+    },
     // gdal_fillnodata -md and -si, the distance in pixels
     FillNodata {
         #[serde(default = "default_fill_maximum_distance")]
@@ -1141,6 +1153,15 @@ pub(crate) fn default_trees() -> u16 {
 
 fn default_max_samples() -> usize {
     10_000
+}
+
+fn default_linke_turbidity() -> f64 {
+    // r.sun documents a turbidity of 3 and an albedo of 0.2
+    3.0
+}
+
+fn default_albedo() -> f64 {
+    0.2
 }
 
 fn default_fill_maximum_distance() -> f64 {
@@ -1885,6 +1906,7 @@ impl LayerConfig {
                 | OpConfig::Geomorphon { .. }
                 | OpConfig::ProfileCurvature
                 | OpConfig::PlanCurvature
+                | OpConfig::SolarEnergy { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness

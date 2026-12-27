@@ -71,6 +71,7 @@ pub mod sentinel2;
 mod shapefile_reader;
 mod shapefile_writer;
 pub mod sieve;
+pub mod solar;
 pub mod source;
 mod sqlite;
 mod square_grid;
@@ -162,6 +163,7 @@ pub use sentinel2::{Sentinel2Band, Sentinel2Product, Sentinel2Src, is_sentinel2_
 pub use shapefile_reader::read_shapefile;
 pub use shapefile_writer::{RenamedField, write_shapefile};
 pub use sieve::{Connectedness, Sieve};
+pub use solar::{SolarEnergy, SolarOutput};
 pub use source::RasterSrc;
 pub use sqlite::{SqliteDatabase, is_sqlite};
 pub use square_grid::{SquareGridSrc, StoredRaster};

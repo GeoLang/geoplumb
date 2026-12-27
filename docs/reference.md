@@ -33,6 +33,7 @@ A served layer file can name these:
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
+- Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
 - Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a two-input `combine`, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
 
 Every `url` a source takes, and every STAC asset href, may name an object in cloud storage: `s3://bucket/key`, `gs://bucket/key` or `az://container/key`. Credentials come from the environment and the machine, never from the layer file. S3 takes `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a web identity token file, or the container's or instance's role, and `AWS_REGION`, `AWS_ENDPOINT` with `AWS_ALLOW_HTTP=true` for an S3-compatible server, and `AWS_REQUEST_PAYER=requester` for a requester-pays bucket. `~/.aws/credentials` and `AWS_PROFILE` are not read. A public bucket reads unsigned only with `AWS_NO_SIGN_REQUEST=YES`, as in GDAL, and an S3 read that fails for want of credentials names that variable. Google Cloud Storage takes `GOOGLE_SERVICE_ACCOUNT` or `GOOGLE_SERVICE_ACCOUNT_KEY`, and Azure `AZURE_STORAGE_ACCOUNT_NAME` with `AZURE_STORAGE_ACCOUNT_KEY` or a service principal's `AZURE_STORAGE_CLIENT_ID`, `AZURE_STORAGE_CLIENT_SECRET` and `AZURE_STORAGE_TENANT_ID`. These are the variables object_store 0.14 reads.
@@ -109,7 +110,7 @@ A `cog` source with `poll_seconds` serves a file that is replaced while the serv
 
 A `stac` source with `poll_seconds` serves scenes published while the server runs. Without it, a tile or zonal request that names no `t`, or repeats a `t`, gives the scenes of the first one until the server restarts. At that interval the server repeats every search it has made, one for each 2 by 2 degree block and `t` requested, at most 256, so pick an interval the API allows. Where a search lists other scenes than before, the cached tiles over its block are dropped. A scene whose files are replaced under the same asset urls is not noticed.
 
-Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, direction codes, areas, basin labels and stream orders carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
+Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `cumulative_cost`, `walking_time`, `solar_energy` or a hydrology op, since class numbers, burned values, interpolated heights, distances, costs, seconds, direction codes, areas, basin labels and stream orders carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
 
@@ -208,6 +209,16 @@ threshold = 1000350.0
 kind = "flood_depth"
 water_level = 562.5
 starting_points = [{ lon = 7.65, lat = 46.72 }]
+```
+
+`solar_energy` takes `crs` and `region` as the hydrology ops do and `date = "YYYY-MM-DD"`, and gives the solar energy that falls on each cell over that day under a clear sky, in Wh/m2 of the sloped surface: direct, diffuse and reflected from the ground, with shadows cast by the terrain. `output = "sun_hours"` gives the hours of direct sun instead. `linke_turbidity`, from 1 to 10, is 3 when absent and `albedo` is 0.2, the defaults of GRASS `r.sun`. Heights are in metres. The sun's path comes from the date, its year included, and the longitude and latitude of each cell. The date is from 1800 to 2200. A cell the crs has no place on earth for is an error. Slopes and directions are measured on the ground, so web mercator and polar crs work too. The region is computed whole, and terrain outside it casts no shadow: make the region reach past the area of interest to the mountains around it. The outermost cells of the region and cells next to nodata have no value. The layer names its own `gray`.
+
+```toml
+[[layer.op]]
+kind = "solar_energy"
+crs = "EPSG:32632"
+region = [381810.0, 5152080.0, 411810.0, 5182080.0]
+date = "2026-12-21"
 ```
 
 `fill_nodata`, `sieve` and `proximity` give what `gdal_fillnodata`, `gdal_sieve` and `gdal_proximity` give on the same raster, cell for cell.

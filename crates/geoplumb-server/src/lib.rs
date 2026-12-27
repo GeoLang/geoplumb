@@ -61,18 +61,19 @@ use geoplumb::elements::{
     LeastCostSearch, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc,
     Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc,
     Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc, RasterSrc,
-    Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, StacSrc, StoredRaster,
-    StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster,
-    ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
-    VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer,
-    ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
+    Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc,
+    StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
+    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
+    WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
+    read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
-use terrano_core::DespeckleFilter;
+use terrano_core::{ClearSky, DespeckleFilter};
 use topoi_core::Coord;
 
 use config::{
@@ -873,6 +874,28 @@ fn add_ops(
                 let search = least_cost_search(&crs, *region, starts, (*minimize).into())?;
                 let destination = projected_point(&crs, *destination, "destination")?;
                 graph.add_transform(node, Box::new(LeastCostPath::new(search, destination)))
+            }
+            OpConfig::SolarEnergy {
+                crs: to,
+                region,
+                date,
+                linke_turbidity,
+                albedo,
+                output,
+            } => {
+                crs = to.0.clone();
+                let sky = ClearSky {
+                    linke_turbidity: *linke_turbidity,
+                    albedo: *albedo,
+                };
+                let element = SolarEnergy::new(
+                    crs.clone(),
+                    region_bbox(*region),
+                    date.clone(),
+                    sky,
+                    *output,
+                );
+                graph.add_transform(node, Box::new(element))
             }
             OpConfig::FillNodata {
                 maximum_distance,

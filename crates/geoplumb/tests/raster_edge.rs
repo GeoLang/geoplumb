@@ -3,8 +3,8 @@ use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
     HeightAboveDrainage, Hillshade, LeastCostSearch, MeanShift, Mosaic, Observer, Polygonize,
-    Reproject, RuggednessAlgorithm, Slope, StreamOrder, TerrainIndex, TerrainIndexBand, Texture,
-    TravelCost, Viewshed, Watershed,
+    Reproject, RuggednessAlgorithm, Slope, SolarEnergy, SolarOutput, StreamOrder, TerrainIndex,
+    TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -12,7 +12,7 @@ use geoplumb::zonal::{PixelStatistics, window_statistics, zonal_statistics};
 use geoplumb::{
     Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, VectorFeature, WindowReq,
 };
-use terrano_core::{BinaryOp, CogParams, Raster, SampleFormat, write_cog};
+use terrano_core::{BinaryOp, ClearSky, CogParams, Raster, SampleFormat, write_cog};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
 
@@ -288,7 +288,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 8] = [
+    let elements: [(&str, Build); 9] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -319,6 +319,20 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         }),
         ("viewshed", |_, observer| {
             Box::new(Viewshed::new(observer, 30.0 * CELL))
+        }),
+        ("solar_energy", |region, _| {
+            let sky = ClearSky {
+                linke_turbidity: 3.0,
+                albedo: 0.2,
+            };
+            let output = SolarOutput::Energy;
+            Box::new(SolarEnergy::new(
+                utm_32n(),
+                region,
+                "2026-06-21".into(),
+                sky,
+                output,
+            ))
         }),
     ];
     for (name, build) in elements {

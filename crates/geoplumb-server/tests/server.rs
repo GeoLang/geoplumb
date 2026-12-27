@@ -3641,6 +3641,57 @@ fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
     assert!(error.contains("EPSG:<code>"), "{error}");
 }
 
+const SOLAR: &str = r#"
+[[layer]]
+name = "energy"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 10000.0 }
+
+[[layer.op]]
+kind = "solar_energy"
+crs = "EPSG:32632"
+region = REGION
+date = "2026-12-21"
+
+[[layer]]
+name = "hours"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 24.0 }
+
+[[layer.op]]
+kind = "solar_energy"
+crs = "EPSG:32632"
+region = REGION
+date = "2026-12-21"
+output = "sun_hours"
+"#;
+
+#[tokio::test]
+async fn a_solar_layer_serves_the_energy_and_the_sun_hours_of_its_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let [min_x, min_y, max_x, max_y] = hydrology_region();
+    let text = SOLAR.replace("COG_PATH", &write_dem(dir.path())).replace(
+        "REGION",
+        &format!("[{min_x:?}, {min_y:?}, {max_x:?}, {max_y:?}]"),
+    );
+    let served = app(&text);
+    let (x, y) = hydrology_tile();
+    // at 46.8 north on 21 december the day lasts 8.33 hours, and no slope gets more than 5000 watt hours
+    for (layer, highest) in [("energy", 5000.0), ("hours", 8.5)] {
+        let values = tile_band(&served, &format!("/tiles/{layer}/12/{x}/{y}.tif")).await;
+        let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        assert!(!finite.is_empty() && finite.len() < values.len(), "{layer}");
+        let most = finite.iter().copied().fold(0.0, f64::max);
+        assert!(most > 0.25 * highest && most < highest, "{layer}: {most}");
+    }
+
+    let wrong_date = Config::parse(&text.replace("2026-12-21", "21/12/2026")).unwrap();
+    let error = Layer::build_all(wrong_date, 64 << 20, None, None)
+        .err()
+        .expect("a date with slashes was accepted");
+    assert!(error.to_string().contains("YYYY-MM-DD"), "{error}");
+}
+
 #[tokio::test]
 async fn every_hydrology_op_serves_a_tile_cut_from_its_region() {
     let dir = tempfile::tempdir().unwrap();

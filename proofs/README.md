@@ -40,6 +40,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
 | `least-cost.sh` | `cumulative_cost`, `walking_time` and `least_cost_path` against GRASS's `r.cost -k`, `r.walk -k` and `r.path` on 1000 by 1000 cells of the Alps, and rivers of nodata one and two cells thick. Needs GRASS 8.4 |
 | `drainage.sh` | `flow_direction` and `flow_accumulation` with `depressions = "breach"` and `partition = "multiple"` against GRASS 8.4's `r.watershed`, and `breach` against `fill` on the Alps with walls of at most 15 m across the valleys at five sets of sites and on a noisy plain with a known channel |
+| `solar.sh` | `solar_energy` energy and sun hours on 21 June and 21 December against GRASS `r.sun` with terrain shadows, and with the reflected light `r.sun` leaves out added to it. Needs GRASS 8.4 |
 | `grid.sh` | the `grid` op's `nearest`, `average`, `invdistnn` and `linear` against `gdal_grid -a` on 250000 points at random spots in UTM 32N with Copernicus heights, read from a LAS file and from GeoJSON |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |
