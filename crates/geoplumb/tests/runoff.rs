@@ -46,7 +46,7 @@ fn engine_over_a_plane_falling_east(
     Ok((Engine::new(graph, 64 << 20)?, node))
 }
 
-async fn depth_and_discharge(engine: &Engine, node: NodeId, cell: f64, bbox: Bbox) -> [Raster; 2] {
+async fn runoff_bands(engine: &Engine, node: NodeId, cell: f64, bbox: Bbox) -> [Raster; 3] {
     let request = WindowReq {
         bbox,
         resolution: cell,
@@ -54,19 +54,20 @@ async fn depth_and_discharge(engine: &Engine, node: NodeId, cell: f64, bbox: Bbo
     };
     let chunk = engine.pull(node, request).await.unwrap();
     let bands = &chunk.raster().unwrap().bands;
-    assert_eq!(bands.band_count(), 2);
-    [0, 1].map(|band| bands.band(band).unwrap().to_raster().unwrap().into_owned())
+    assert_eq!(bands.band_count(), 3);
+    [0, 1, 2].map(|band| bands.band(band).unwrap().to_raster().unwrap().into_owned())
 }
 
 #[tokio::test]
-async fn depth_and_discharge_match_the_kinematic_wave_in_metres_and_in_feet() {
+async fn the_bands_match_the_kinematic_wave_in_metres_and_in_feet() {
     let feet = 1200.0 / 3937.0;
     // epsg 2263 is new york long island in us survey feet
     for (code, cell, cell_metres) in [(32618, 10.0, 10.0), (2263, 30.0, 30.0 * feet)] {
         let crs = Crs::from_epsg(code).unwrap();
         let (engine, node) =
             engine_over_a_plane_falling_east(crs, cell, cell_metres, storm()).unwrap();
-        let [depth, discharge] = depth_and_discharge(&engine, node, cell, region(cell)).await;
+        let [depth, discharge, discharge_per_metre] =
+            runoff_bands(&engine, node, cell, region(cell)).await;
         for column in [10, 30, 50] {
             let to_centre = (column as f64 + 0.5) * cell_metres;
             let expected_depth = (1e-5 * to_centre * 0.05 / SLOPE.sqrt()).powf(0.6);
@@ -74,6 +75,8 @@ async fn depth_and_discharge_match_the_kinematic_wave_in_metres_and_in_feet() {
             let expected_discharge = 1e-5 * to_east_side * cell_metres;
             let got_depth = depth.get(SIDE / 2, column).unwrap();
             let got_discharge = discharge.get(SIDE / 2, column).unwrap();
+            let expected_per_metre = 1e-5 * to_centre;
+            let got_per_metre = discharge_per_metre.get(SIDE / 2, column).unwrap();
             assert!(
                 (got_depth / expected_depth - 1.0).abs() < 0.02,
                 "epsg {code} column {column}: depth {got_depth} is not {expected_depth}"
@@ -81,6 +84,10 @@ async fn depth_and_discharge_match_the_kinematic_wave_in_metres_and_in_feet() {
             assert!(
                 (got_discharge / expected_discharge - 1.0).abs() < 0.02,
                 "epsg {code} column {column}: discharge {got_discharge} is not {expected_discharge}"
+            );
+            assert!(
+                (got_per_metre / expected_per_metre - 1.0).abs() < 0.02,
+                "epsg {code} column {column}: discharge per metre {got_per_metre} is not {expected_per_metre}"
             );
         }
     }
@@ -91,10 +98,10 @@ async fn a_window_of_the_region_equals_the_same_cells_of_the_whole() {
     let crs = Crs::from_epsg(32618).unwrap();
     let build = || engine_over_a_plane_falling_east(crs.clone(), 10.0, 10.0, storm()).unwrap();
     let (engine, node) = build();
-    let whole = depth_and_discharge(&engine, node, 10.0, region(10.0)).await;
+    let whole = runoff_bands(&engine, node, 10.0, region(10.0)).await;
     let (engine, node) = build();
     let window = Bbox::new(WEST + 200.0, NORTH - 350.0, WEST + 450.0, NORTH - 100.0);
-    let cut = depth_and_discharge(&engine, node, 10.0, window).await;
+    let cut = runoff_bands(&engine, node, 10.0, window).await;
     for (whole, cut) in whole.iter().zip(&cut) {
         for row in 0..25 {
             for column in 0..25 {

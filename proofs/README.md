@@ -42,7 +42,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `drainage.sh` | `flow_direction` and `flow_accumulation` with `depressions = "breach"` and `partition = "multiple"` against GRASS 8.4's `r.watershed`, and `breach` against `fill` on the Alps with walls of at most 15 m across the valleys at five sets of sites and on a noisy plain with a known channel |
 | `solar.sh` | `solar_energy` energy and sun hours on 21 June and 21 December against GRASS `r.sun` with terrain shadows, and with the reflected light `r.sun` leaves out added to it. Needs GRASS 8.4 |
 | `soil-loss.sh` | `ls_factor` on the Alps, on farmland and on a plane against the equations of Desmet and Govers on GRASS's `r.slope.aspect` and `r.watershed` output and against `r.watershed`'s `length_slope`, on straight slopes facing every 15 degrees, a cone and a funnel against the factor of their known length, and a soil loss layer against the product of its factors. Needs GRASS 8.4 |
-| `runoff.sh` | `runoff` against the kinematic wave on a plane, on cones and in a valley, and beside GRASS GIS's `r.sim.water` on five squares of the Alps. Needs GRASS 8.4 |
+| `runoff.sh` | `runoff` against the kinematic wave on a plane, on cones and in a valley, the flow of a channel oblique to the grid against the rain above it, and beside GRASS GIS's `r.sim.water` on five squares of the Alps. Needs GRASS 8.4 |
 | `grid.sh` | the `grid` op's `nearest`, `average`, `invdistnn` and `linear` against `gdal_grid -a` on 250000 points at random spots in UTM 32N with Copernicus heights, read from a LAS file and from GeoJSON |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |
 | `cutline.sh` | `clip_raster` against `gdalwarp -cutline` |

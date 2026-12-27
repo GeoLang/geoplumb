@@ -11,7 +11,7 @@
 - `profile_curvature` and `tangential_curvature` layer ops, the `pcurvature` and `tcurvature` of GRASS `r.slope.aspect`
 - `solar_energy` layer op, the clear sky solar energy or the hours of direct sun of one day over a DEM, with terrain shadows. The energy is within 0.9% of GRASS `r.sun` on average over the Alps
 - `spline` layer op over the points of a `las` or `copc` source: a smooth surface by the method of GRASS `v.surf.rst`, with `tension`, `smoothing` and `resolution`. A source has at most 1000000 points
-- `runoff` layer op, the water depth and the water leaving each cell at the end of a storm over a DEM. A map tile whose run would take too long answers 400 with the longest storm that fits, `geoplumb run` has no limit
+- `runoff` layer op, the water depth, the water leaving each cell and the flow per metre of width at the end of a storm over a DEM. The last, added up over a channel, gives the channel's flow. A map tile whose run would take too long answers 400 with the longest storm that fits, `geoplumb run` has no limit
 - `composite = { gapfill = { longest_gap_days = 30 } }` on a `stac` source fills the cloud holes of one date from the dates around it. The last band has the days to the nearest clear date, and `days_band = false` leaves it out
 - `ls_factor` layer op, the slope length and steepness factor of the soil loss equation RUSLE. Cells steeper than 60 percent are nodata, and slopes count up to 121.92 m unless the layer file sets another length. `combine` joins two or more inputs, so a layer file gives yearly soil loss in t/ha as the product of its factors
 

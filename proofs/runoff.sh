@@ -18,6 +18,9 @@ require_inputs "$dem"
 # water on a cone hill and a cone bowl within 0.5%: the grid rounds the ground at the tip and at the edge
 # mean depth of a channel between two hillsides within 5% at each row: the reference has a level water surface across the valley
 # and leaves out that the water from the hillsides pushes it up at the edges
+# flow per metre of width on the diagonal plane within 2% of the rain on the flow line above each cell
+# flow of a channel turned by 0, 27 and 45 degrees, the band added over ten rows of its cells, within 10% of the rain above:
+# the hillsides' flow in the cell beside each bank adds up to 5%
 # steady: at most 0.5% of the cells change their discharge by over 1%, those are cells of ponds whose water still moves
 # cell size: from 15 to 10 m the water changes less than half as much as from 30 to 10 m, an error that shrinks in step
 # with the cell gives a quarter
@@ -63,6 +66,12 @@ rows, columns = numpy.mgrid[0:100, 0:100]
 write("diagonal", 2000 - 0.3 * 10 * (rows + columns) / 2**0.5, 10)
 from_channel = numpy.maximum(numpy.abs(numpy.arange(162) + 0.5 - 81) * 10 - 10, 0)
 write("valley", 100 + 0.05 * from_channel - 0.02 * 10 * (numpy.arange(100)[:, None] + 0.5), 10)
+for degrees in (0, 27, 45):
+    south, east = (numpy.mgrid[0:140, 0:140] + 0.5) * 10 - 700
+    turn = numpy.radians(degrees)
+    along, across = east * numpy.sin(turn) + south * numpy.cos(turn) + 500, numpy.abs(east * numpy.cos(turn) - south * numpy.sin(turn))
+    ground = 100 + 0.05 * numpy.maximum(across - 10, 0) - 0.02 * along
+    write(f"channel-{degrees}", numpy.where((along >= 0) & (along <= 1000) & (across <= 410), ground, -9999), 10)
 radius = numpy.hypot(rows + 0.5 - 50, columns + 0.5 - 50) * 30
 write("hill", numpy.where(radius < 1400, 2000 - 0.3 * radius, -9999), 30)
 write("bowl", numpy.where((radius < 1400) & (radius >= 60), 1000 + 0.3 * radius, -9999), 30)
@@ -108,10 +117,12 @@ plane_box=400000.0,5100000.0,400400.0,5100120.0
 diagonal_box=400000.0,5100000.0,401000.0,5101000.0
 cone_box=400000.0,5100000.0,403000.0,5103000.0
 valley_box=400000.0,5100000.0,401620.0,5101000.0
+channel_box=400000.0,5100000.0,401400.0,5101400.0
 {
   layer plane plane "$plane_box" 15.0 0.05
   layer diagonal diagonal "$diagonal_box" 120.0 $roughness
   layer valley valley "$valley_box" 180.0 $roughness
+  for degrees in 0 27 45; do layer "channel-$degrees" "channel-$degrees" "$channel_box" 180.0 $roughness; done
   layer hill hill "$cone_box" 180.0 $roughness
   layer bowl bowl "$cone_box" 180.0 $roughness
   for square in $squares; do
@@ -124,6 +135,7 @@ valley_box=400000.0,5100000.0,401620.0,5101000.0
 } >"$work/layers.toml"
 (
   run_layer plane "$plane_box" 1 && run_layer diagonal "$diagonal_box" 10 && run_layer valley "$valley_box" 10 && run_layer hill "$cone_box" 30 && run_layer bowl "$cone_box" 30 || exit 1
+  for degrees in 0 27 45; do run_layer "channel-$degrees" "$channel_box" 10 || exit 1; done
   for square in $squares; do
     box=$(box_of "$square")
     run_layer "$square-30" "$box" 30 && run_layer "$square-later" "$box" 30 && run_layer "$square-15" "$box" 15 && run_layer "$square-10" "$box" 10 || exit 1
@@ -236,6 +248,9 @@ steady = (rain * (numpy.minimum(rows, columns) + 0.5) * 10 * 2**0.5 * 0.1 / 0.3*
 judged = (numpy.abs(rows - columns) > 7) & (numpy.minimum(rows, columns) > 7) & (numpy.maximum(rows, columns) < 92)
 error = numpy.abs(read("diagonal-water") / steady - 1)[judged]
 result("plane falling along the diagonal at 30%", error.max() < 0.01, f"largest depth error {100 * error.max():.2f}%")
+flow = rain * (numpy.minimum(rows, columns) + 0.5) * 10 * 2**0.5
+error, of_outflow = (numpy.abs(values / flow - 1)[judged] for values in (read("diagonal-water", 3), read("diagonal-water", 2) / 10))
+result("flow per metre of width on the diagonal", error.max() < 0.02, f"largest error {100 * error.max():.2f}%, water leaving a cell over the cell size {100 * of_outflow.max():.0f}%,")
 
 radius = numpy.hypot(rows + 0.5 - 50, columns + 0.5 - 50) * 30
 judged = (radius > 150) & (radius < 1300)
@@ -255,6 +270,24 @@ for _ in range(60):
     low, high = numpy.where(carried < flow, middle, low), numpy.where(carried < flow, high, middle)
 ours, theirs = (100 * (values[:, 80:82].mean(axis=1) / low - 1)[40:95] for values in (read("valley-water"), read("valley-grass-depth")))
 result("channel in a valley", numpy.abs(ours).max() < 5, f"depth {ours.min():+.1f} to {ours.max():+.1f}% of the depth of a level surface, r.sim.water {theirs.min():+.1f} to {theirs.max():+.1f}%,")
+
+for degrees in (0, 27, 45):
+    south, east = (numpy.mgrid[0:140, 0:140] + 0.5) * 10 - 700
+    turn = numpy.radians(degrees)
+    channel = numpy.abs(east * numpy.cos(turn) - south * numpy.sin(turn)) < 20
+    per_metre, leaving = read(f"channel-{degrees}-water", 3), read(f"channel-{degrees}-water", 2)
+    errors, of_outflow, of_largest = [], [], []
+    for first in range(140 - 10):
+        middle = (south[first, 0] + south[first + 9, 0]) / 2 / numpy.cos(turn) + 500
+        if not 400 <= middle <= 900:
+            continue
+        flow = rain * (2 * 400 * (middle - 80) + 20 * middle)
+        cells, length = channel[first:first + 10], 100 / numpy.cos(turn)
+        errors.append(100 * (per_metre[first:first + 10][cells].sum() * 100 / length / flow - 1))
+        of_outflow.append(100 * (leaving[first:first + 10][cells].sum() * 10 / length / flow - 1))
+        of_largest.append(100 * (leaving[first:first + 10][cells].max() / flow - 1))
+    result(f"flow of a channel turned {degrees} degrees", len(errors) > 30 and numpy.abs(errors).max() < 10,
+           f"{min(errors):+.1f} to {max(errors):+.1f}% of the rain above, the same sum of the water leaving the cells {min(of_outflow):+.0f} to {max(of_outflow):+.0f}%, its largest cell {min(of_largest):+.0f} to {max(of_largest):+.0f}%,")
 
 missed = lambda passed: "" if passed else " (missed)"
 for square in squares:

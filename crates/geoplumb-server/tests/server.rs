@@ -4321,7 +4321,7 @@ fn runoff_layer(dir: &Path, ground_at_column: impl Fn(usize) -> f64) -> String {
         .replace("REGION", &format!("{:?}", hydrology_region()))
 }
 
-async fn sorted_runoff_bands(app: &Router) -> [Vec<f64>; 2] {
+async fn sorted_depths_and_discharges(app: &Router) -> [Vec<f64>; 2] {
     let (x, y) = hydrology_tile();
     let (status, body) = get(app, &format!("/tiles/puddles/12/{x}/{y}.tif")).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -4341,11 +4341,45 @@ async fn half_the_roughness_doubles_the_discharge_of_a_runoff_layer() {
     let rough = smooth.replace("roughness = 0.05", "roughness = 0.1");
     let mut medians = Vec::new();
     for text in [smooth, rough] {
-        let [_, discharges] = sorted_runoff_bands(&app(&text)).await;
+        let [_, discharges] = sorted_depths_and_discharges(&app(&text)).await;
         medians.push(discharges[discharges.len() / 2]);
     }
     // most cells still have the depth of the rain, which roughness does not change
     assert!((medians[0] / medians[1] - 2.0).abs() < 0.01, "{medians:?}");
+}
+
+#[tokio::test]
+async fn a_runoff_layer_gives_the_flow_per_metre_of_width_on_a_slope_to_the_southeast() {
+    let dir = tempfile::tempdir().unwrap();
+    let slope = (0..WALLED_VALLEY_SIDE * WALLED_VALLEY_SIDE)
+        .map(|index| 500.0 - 2.0 * (index / WALLED_VALLEY_SIDE + index % WALLED_VALLEY_SIDE) as f64)
+        .collect();
+    let dem = write_walled_valley_grid(&dir.path().join("slope.tif"), slope);
+    let settings = r#"
+rainfall_mm_per_hour = 60.0
+infiltration_mm_per_hour = 24.0
+duration_minutes = 120.0
+roughness = 0.05
+
+[[layer.op]]
+kind = "bandmath"
+expr = "b2"
+min = 0.0
+max = 1.0
+"#;
+    let layer = walled_valley_layer(&dem, "flow", "runoff", settings);
+    let app = walled_valley_app(&layer, dir.path());
+    let per_metre = walled_valley_export(&app, "flow").await;
+    for (row, column) in [(10, 4), (6, 12), (18, 12)] {
+        // the flow line comes from the nearer of the north and the west side
+        let distance = (row.min(column) as f64 + 0.5) * WALLED_VALLEY_CELL * 2_f64.sqrt();
+        let expected = 36.0 / 1000.0 / 3600.0 * distance;
+        let got = per_metre[row * WALLED_VALLEY_SIDE + column];
+        assert!(
+            (got / expected - 1.0).abs() < 0.03,
+            "row {row}, column {column}: {got} is not {expected}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4385,7 +4419,7 @@ async fn a_runoff_layer_on_level_ground_serves_the_rain_that_did_not_infiltrate(
     let app = app(&runoff_layer(dir.path(), |_| 430.0));
 
     let (x, y) = hydrology_tile();
-    let [depths, discharges] = sorted_runoff_bands(&app).await;
+    let [depths, discharges] = sorted_depths_and_discharges(&app).await;
     // 48 mm an hour for half an hour, and water drains only near the region's border
     let expected = 0.024;
     assert!((depths[depths.len() / 2] - expected).abs() < 1e-6);

@@ -61,7 +61,7 @@ impl Transform for Runoff {
                 ..FieldMask::ALL
             },
             output: CapsPattern::Raster(RasterPattern {
-                bands: SetField::one(2),
+                bands: SetField::one(3),
                 // a bilinear sample spreads water through a wall one cell wide
                 value_kinds: SetField::one(BandKinds::from(ValueKind::Peak)),
                 dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
@@ -108,7 +108,7 @@ impl Transform for Runoff {
             .build()
             .expect("rayon starts the runoff threads");
         let water = pool.install(|| runoff(&dem, &self.storm))?;
-        let bands = [water.depth, water.discharge].map(|mut band| {
+        let bands = [water.depth, water.discharge, water.discharge_per_metre].map(|mut band| {
             band.cell_size = input.resolution;
             band
         });
