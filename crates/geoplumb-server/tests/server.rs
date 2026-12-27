@@ -3725,6 +3725,69 @@ async fn a_region_over_the_pixel_cap_answers_400_on_tiles_and_exports() {
     assert!(message.contains("pixel cap"), "{message}");
 }
 
+const FLOOD: &str = r#"
+[[layer]]
+name = "flood"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 40.0 }
+
+[[layer.op]]
+kind = "flood_depth"
+water_level = 340.0
+starting_points = [{ lon = 7.3, lat = 46.8 }]
+
+[[layer]]
+name = "above-drainage"
+source = { kind = "cog", path = "COG_PATH" }
+gray = { min = 0.0, max = 100.0 }
+
+[[layer.op]]
+kind = "height_above_drainage"
+crs = "EPSG:32632"
+region = REGION
+threshold = 100000.0
+"#;
+
+#[tokio::test]
+async fn flood_layers_serve_depths_and_heights_and_name_a_dry_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = FLOOD
+        .replace("COG_PATH", &write_dem(dir.path()))
+        .replace("REGION", &format!("{:?}", hydrology_region()));
+    let served = app(&text);
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let depths = tile_band(&served, &format!("/tiles/flood/12/{x}/{y}.tif")).await;
+    let wet: Vec<f64> = depths.iter().copied().filter(|d| d.is_finite()).collect();
+    assert!(!wet.is_empty() && wet.len() < depths.len());
+    // the lowest ground of the dem is at 300
+    assert!(wet.iter().all(|d| *d > 0.0 && *d <= 40.0), "{wet:?}");
+    assert!(wet.iter().any(|d| *d > 5.0), "{wet:?}");
+
+    let (x, y) = hydrology_tile();
+    let heights = tile_band(&served, &format!("/tiles/above-drainage/12/{x}/{y}.tif")).await;
+    let heights: Vec<f64> = heights.into_iter().filter(|h| h.is_finite()).collect();
+    assert!(heights.iter().any(|h| h.abs() < 0.5), "{heights:?}");
+    assert!(heights.iter().any(|h| *h > 5.0), "{heights:?}");
+
+    let (x, y) = tile_of(12, 7.3, 46.8);
+    let dry = app(&text.replace("340.0", "330.0"));
+    let (status, body) = get(&dry, &format!("/tiles/flood/12/{x}/{y}.tif")).await;
+    let message = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(
+        message.contains("starting point 7.3") && message.contains("is on ground at 33"),
+        "{message}"
+    );
+
+    for gray in [
+        "gray = { min = 0.0, max = 40.0 }\n",
+        "gray = { min = 0.0, max = 100.0 }\n",
+    ] {
+        let error = Config::parse(&text.replace(gray, "")).expect_err(gray);
+        assert!(error.contains("gray"), "{error}");
+    }
+}
+
 const CAST_STRIPES: [f64; 6] = [-5.0, 2.5, 300.0, 100.0, f64::NAN, 7.4];
 
 fn write_cast_stripes(dir: &Path) -> String {

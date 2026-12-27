@@ -888,6 +888,16 @@ pub enum OpConfig {
         region: [f64; 4],
         threshold: f64,
     },
+    HeightAboveDrainage {
+        crs: CrsConfig,
+        region: [f64; 4],
+        threshold: f64,
+    },
+    FloodDepth {
+        water_level: f64,
+        starting_points: Vec<LonLatConfig>,
+        region: Option<[f64; 4]>,
+    },
     // gdal_fillnodata -md and -si, the distance in pixels
     FillNodata {
         #[serde(default = "default_fill_maximum_distance")]
@@ -931,6 +941,13 @@ pub enum OpConfig {
         selection: ColorSelectionConfig,
         range: Option<RangeConfig>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LonLatConfig {
+    pub lon: f64,
+    pub lat: f64,
 }
 
 pub(crate) fn cast_dtype(dtype: &str, nodata: Option<f64>) -> Result<Dtype, String> {
@@ -1805,6 +1822,8 @@ impl LayerConfig {
                 | OpConfig::FlowAccumulation { .. }
                 | OpConfig::Watershed { .. }
                 | OpConfig::StreamOrder { .. }
+                | OpConfig::HeightAboveDrainage { .. }
+                | OpConfig::FloodDepth { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness

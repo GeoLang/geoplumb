@@ -36,6 +36,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `export-cog.sh` | a categorical COG in UTM 32N against `gdalwarp -r near` and GDAL's COG validator |
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |
+| `flood-depth.sh` | `flood_depth` against `r.lake`, and `height_above_drainage` against heights traced along geoplumb's flow directions and along `r.watershed`'s. Needs GRASS 8.4 |
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
 | `grid.sh` | the `grid` op's `nearest`, `average`, `invdistnn` and `linear` against `gdal_grid -a` on 250000 points at random spots in UTM 32N with Copernicus heights, read from a LAS file and from GeoJSON |
 | `native-dtype.sh` | byte and float32 exports against `gdal_translate` and `gdalwarp -r near` |

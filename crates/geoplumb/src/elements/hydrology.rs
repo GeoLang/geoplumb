@@ -11,7 +11,7 @@ use terrano_core::{
     Raster, fill_sinks, flow_accumulation, flow_direction, stream_order, watershed,
 };
 
-fn projected_dem(crs: &Crs, output: ValueKind) -> Constraint {
+pub(crate) fn projected_dem(crs: &Crs, output: ValueKind) -> Constraint {
     Constraint::pinned_value_kind_and_dtype(
         CapsSet::one(CapsPattern::Raster(RasterPattern {
             bands: SetField::one(1),
@@ -24,7 +24,7 @@ fn projected_dem(crs: &Crs, output: ValueKind) -> Constraint {
     )
 }
 
-fn check_crs_and_region(element: &str, crs: &Crs, region: &Bbox) -> Result<()> {
+pub(crate) fn check_crs_and_region(element: &str, crs: &Crs, region: &Bbox) -> Result<()> {
     let geographic = crs
         .is_geographic()
         .map_err(|e| Error::InvalidGraph(format!("{element}: {e}")))?;
@@ -87,7 +87,7 @@ fn contributing_area(directions: &Raster, resolution: f64) -> Raster {
     .expect("same dimensions as the accumulation")
 }
 
-fn with_band(grid: RasterChunk, band: Raster) -> Chunk {
+pub(crate) fn with_band(grid: RasterChunk, band: Raster) -> Chunk {
     Chunk::Raster(RasterChunk {
         bands: RasterBands::from_rasters(vec![band]).expect("one band"),
         ..grid
@@ -235,6 +235,28 @@ impl Transform for Watershed {
     }
 }
 
+pub(crate) fn check_stream_threshold(element: &str, threshold: f64) -> Result<()> {
+    if !(threshold.is_finite() && threshold > 0.0) {
+        return Err(Error::InvalidGraph(format!(
+            "{element} needs a positive threshold area, got {threshold}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn stream_orders(
+    out: &WindowReq,
+    input: &Chunk,
+    data_bounds: Option<Bbox>,
+    threshold: f64,
+) -> Result<(RasterChunk, Raster)> {
+    let directions = filled_flow_directions(out, input, data_bounds)?;
+    let codes = directions.bands.band(0).expect("one band").to_raster()?;
+    let area = contributing_area(&codes, directions.resolution);
+    let orders = stream_order(&area, &codes, threshold);
+    Ok((directions, orders))
+}
+
 pub struct StreamOrder {
     crs: Crs,
     region: Bbox,
@@ -267,12 +289,7 @@ impl Transform for StreamOrder {
 
     fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         self.data_bounds = area.data_bounds;
-        if !(self.threshold.is_finite() && self.threshold > 0.0) {
-            return Err(Error::InvalidGraph(format!(
-                "stream order needs a positive threshold area, got {}",
-                self.threshold
-            )));
-        }
+        check_stream_threshold("stream order", self.threshold)?;
         check_crs_and_region("stream order", &self.crs, &self.region)
     }
 
@@ -285,10 +302,7 @@ impl Transform for StreamOrder {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        let directions = filled_flow_directions(out, input, self.data_bounds)?;
-        let codes = directions.bands.band(0).expect("one band").to_raster()?;
-        let area = contributing_area(&codes, directions.resolution);
-        let orders = stream_order(&area, &codes, self.threshold);
+        let (directions, orders) = stream_orders(out, input, self.data_bounds, self.threshold)?;
         Ok(with_band(directions, orders))
     }
 }

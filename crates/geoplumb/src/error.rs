@@ -65,6 +65,16 @@ pub enum Error {
         resolution: f64,
         finest_resolution: f64,
     },
+    #[error(
+        "flood depth starting point {x}, {y} is {}, not below the water level {water_level}",
+        ground.map_or("on nodata".into(), |ground| format!("on ground at {ground}"))
+    )]
+    DryStartingPoint {
+        x: f64,
+        y: f64,
+        ground: Option<f64>,
+        water_level: f64,
+    },
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

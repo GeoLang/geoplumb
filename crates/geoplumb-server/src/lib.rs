@@ -54,15 +54,16 @@ use geoplumb::elements::sensor_ortho::{
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
     Aspect, BandMath, Cast, ClipRaster, CogSrc, Combine, Contours, CopcSrc, Despeckle, Expression,
-    FeatureQuery, FillNodata, FlatgeobufSrc, FlowAccumulation, FlowDirection, Focal, GpkgSrc,
-    Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
-    NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
-    PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, RemoteRange, Reproject, Sentinel2Src, Sieve, Slope, StacSrc,
-    StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
-    ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
-    VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer,
-    ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
+    FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation, FlowDirection, Focal,
+    GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LiveSource, MapAlgebra, MeanShift,
+    Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
+    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
+    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Sentinel2Src,
+    Sieve, Slope, StacSrc, StoredRaster, StreamOrder, TensorConv, TerrainIndex, TerrainIndexBand,
+    Texture, TileServiceSrc, ToRaster, ToTensor, VecClip, VecExpression, VecFilter, VecSchema,
+    VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc,
+    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
+    read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -70,6 +71,7 @@ use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 use terrano_core::DespeckleFilter;
+use topoi_core::Coord;
 
 use config::{
     Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig, LayerConfig,
@@ -461,6 +463,13 @@ fn source_crs(source: &dyn Source) -> Result<Crs, String> {
         .ok_or_else(|| "the source names no crs".to_string())
 }
 
+fn projected_point(name: &str, lon: f64, lat: f64, crs: &Crs) -> Result<Coord, String> {
+    projicio_core::Transform::new(&Crs::wgs84().transform_input(), &crs.transform_input())
+        .and_then(|transform| transform.convert(projicio_core::Coord3d::new(lon, lat, 0.0)))
+        .map(|point| Coord::new(point.x, point.y))
+        .map_err(|e| format!("{name} {lon}, {lat} into {crs}: {e}"))
+}
+
 fn region_bbox([min_x, min_y, max_x, max_y]: [f64; 4]) -> Bbox {
     Bbox::new(min_x, min_y, max_x, max_y)
 }
@@ -726,14 +735,7 @@ fn add_ops(
                 height,
                 radius,
             } => {
-                let observer = projicio_core::Transform::new(
-                    &Crs::wgs84().transform_input(),
-                    &crs.transform_input(),
-                )
-                .and_then(|transform| {
-                    transform.convert(projicio_core::Coord3d::new(*lon, *lat, 0.0))
-                })
-                .map_err(|e| format!("viewshed observer {lon}, {lat} into {crs}: {e}"))?;
+                let observer = projected_point("viewshed observer", *lon, *lat, &crs)?;
                 let observer = Observer {
                     x: observer.x,
                     y: observer.y,
@@ -764,6 +766,30 @@ fn add_ops(
             } => {
                 crs = to.0.clone();
                 let element = StreamOrder::new(crs.clone(), region_bbox(*region), *threshold);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::HeightAboveDrainage {
+                crs: to,
+                region,
+                threshold,
+            } => {
+                crs = to.0.clone();
+                let element =
+                    HeightAboveDrainage::new(crs.clone(), region_bbox(*region), *threshold);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::FloodDepth {
+                water_level,
+                starting_points,
+                region,
+            } => {
+                let points = starting_points
+                    .iter()
+                    .map(|point| {
+                        projected_point("flood_depth starting point", point.lon, point.lat, &crs)
+                    })
+                    .collect::<Result<_, _>>()?;
+                let element = FloodDepth::new(*water_level, points, region.map(region_bbox));
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FillNodata {
@@ -1851,9 +1877,9 @@ fn bad_request(message: String) -> Response {
 
 fn engine_failure(error: &geoplumb::Error) -> Response {
     let status = match error {
-        geoplumb::Error::RegionTooLarge { .. } | geoplumb::Error::CopyOnlyBands { .. } => {
-            StatusCode::BAD_REQUEST
-        }
+        geoplumb::Error::RegionTooLarge { .. }
+        | geoplumb::Error::CopyOnlyBands { .. }
+        | geoplumb::Error::DryStartingPoint { .. } => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()

@@ -27,6 +27,7 @@ mod gml_geometry;
 pub mod gpkg;
 pub mod gpx;
 mod grib;
+pub mod height_above_drainage;
 pub mod hydrology;
 pub mod jp2;
 mod jp2_writer;
@@ -125,12 +126,14 @@ pub use filegdb::{
     read_filegdb_layer, write_filegdb_geopackage,
 };
 pub use fill_nodata::FillNodata;
+pub use flood_depth::FloodDepth;
 pub use geojson::{geojson_crs, write_geojson_layer, write_rfc7946_layer};
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
 pub use gml::{GmlFile, read_gml};
 pub use gpkg::{GpkgSrc, feature_tables, read_geopackage, write_geopackage};
 pub use gpx::{GPX_LAYERS, read_gpx_layer};
+pub use height_above_drainage::HeightAboveDrainage;
 pub use hydrology::{FlowAccumulation, FlowDirection, StreamOrder, Watershed};
 pub use kml::{KmlLayer, read_kml, write_kml};
 pub use live::{LiveSource, OpenedSource};
@@ -186,6 +189,7 @@ pub use terrain::{
 };
 pub mod mask;
 pub use mask::QualityMask;
+pub mod flood_depth;
 pub mod focal;
 pub use focal::{Focal, FocalOp};
 pub mod despeckle;
