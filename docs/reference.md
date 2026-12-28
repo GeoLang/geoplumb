@@ -992,12 +992,12 @@ The border of the area is the edge of the ground for an op that computes its are
 `RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. `write` returns a `RasterOpSummary`, which serializes as one of:
 
 ```json
-{"kind": "classes", "areas": [{"value": 1.0, "square_metres": 12000.0}], "other_square_metres": 0.0}
+{"kind": "classes", "areas": [{"value": 1.0, "name": "visible", "square_metres": 12000.0}], "other_square_metres": 0.0}
 {"kind": "values", "bands": [{"lowest": 0.0, "highest": 61.2, "mean": 14.8}]}
 {"kind": "features", "count": 1, "length_metres": 2031.4, "cost": 4100.2, "walking_seconds": null}
 ```
 
-`areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ## Build
 

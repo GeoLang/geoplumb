@@ -614,11 +614,12 @@ impl RasterOpRun {
         };
         if !limits.fit(&cost, &work.grid) {
             // utm covers neither the poles nor a wide raster, which then have no cell size in metres
-            let finest = raster
-                .work_grid(request, true)
-                .ok()
-                .and_then(|in_metres| finest_cell_size(&in_metres, &raster, &cost, limits));
-            return Err(too_large(&work.grid, finest, cost, limits));
+            let in_metres = raster.work_grid(request, true).ok();
+            let finest = in_metres
+                .as_ref()
+                .and_then(|in_metres| finest_cell_size(in_metres, &raster, &cost, limits));
+            let cell_metres = in_metres.map(|in_metres| in_metres.grid.pixel_size);
+            return Err(too_large(&work.grid, cell_metres, finest, cost, limits));
         }
         Ok(RasterOpRun {
             memory_bytes: cost.memory_bytes(&work.grid),
@@ -644,6 +645,10 @@ impl RasterOpRun {
 
     pub fn result(&self) -> RasterOpResult {
         self.result
+    }
+
+    pub fn transparent_class(&self) -> Option<f64> {
+        self.op.transparent_class()
     }
 
     pub fn memory_bytes(&self) -> u64 {
@@ -683,7 +688,7 @@ impl RasterOpRun {
         .map_err(|e| e.to_string())?;
         let written = File::open(output).map_err(not_written)?;
         match is_categorical {
-            true => summary::summary_of_classes(written, &self.crs, &self.grid),
+            true => summary::summary_of_classes(written, &self.op, &self.crs, &self.grid),
             false => summary::summary_of_values(written, bands),
         }
     }
@@ -703,13 +708,17 @@ impl RasterOpRun {
     }
 }
 
+fn three_digits(value: f64) -> f64 {
+    format!("{value:.2e}")
+        .parse()
+        .expect("a formatted number parses")
+}
+
 fn three_digits_up(value: f64) -> f64 {
     let step = 10f64.powi(value.log10().floor() as i32 - 2);
     let digits = (value / step - PART_OF_A_CELL).ceil();
     // digits * step can end in 0000000002
-    format!("{:.2e}", digits * step)
-        .parse()
-        .expect("a formatted number parses")
+    three_digits(digits * step)
 }
 
 fn finest_cell_size(
@@ -759,39 +768,44 @@ const CONVERSION: &str = "gdal_translate -of COG -co COMPRESS=DEFLATE";
 
 fn too_large(
     grid: &ExportGrid,
+    cell_metres: Option<f64>,
     finest: Option<f64>,
     cost: RunCost<'_>,
     limits: RasterOpLimits,
 ) -> RasterOpRefusal {
     let (cols, rows) = (grid.cols, grid.rows);
-    let mebibytes = |bytes: u64| bytes.div_ceil(1 << 20);
-    let only_takes_too_long = limits.fit_size(&cost, grid);
-    let mut sentences = vec![match only_takes_too_long {
-        true => format!(
-            "{cols} x {rows} cells take about {}, and an op here may take {}.",
-            seconds_or_minutes(cost.seconds(grid)),
-            seconds_or_minutes(limits.time.as_secs_f64()),
-        ),
-        false => format!(
-            "{cols} x {rows} cells need {} MiB of memory, and an op here gets {} MiB and writes at most {MAX_EXPORT_VALUES} values.",
-            mebibytes(cost.memory_bytes(grid)),
-            mebibytes(limits.memory_bytes),
-        ),
-    }];
-    if let Some(radius) = largest_radius(grid, &cost, limits) {
-        sentences.push(format!("The largest radius that fits is {radius}."));
-    }
-    if let Some(cell_size) = finest {
-        sentences.push(format!("The finest cell size that fits is {cell_size} m."));
-    }
     let one_tile = ExportGrid {
         cols: cols.min(COG_TILE_PX),
         rows: rows.min(COG_TILE_PX),
         ..*grid
     };
     let part_fits = limits.fit(&cost, &one_tile);
+    let mut sentences = vec![match (finest.is_some() || part_fits, cell_metres) {
+        (true, Some(metres)) => {
+            format!(
+                "The area is too large for cells of {} m.",
+                three_digits(metres)
+            )
+        }
+        (true, None) => format!("The area is too large: {cols} x {rows} cells."),
+        (false, _) => "The raster is too large for this tool.".to_string(),
+    }];
+    let only_takes_too_long = limits.fit_size(&cost, grid);
+    if only_takes_too_long {
+        sentences.push(format!(
+            "It takes about {}, and {} is the most.",
+            seconds_or_minutes(cost.seconds(grid)),
+            seconds_or_minutes(limits.time.as_secs_f64()),
+        ));
+    }
+    if let Some(radius) = largest_radius(grid, &cost, limits) {
+        sentences.push(format!("The largest radius that fits is {radius}."));
+    }
+    if let Some(cell_size) = finest {
+        sentences.push(format!("The finest cell size that fits is {cell_size} m."));
+    }
     if part_fits {
-        sentences.push("A smaller region can fit too.".to_string());
+        sentences.push("A smaller area can fit too.".to_string());
     }
     let converted = RunCost {
         layout: FileLayout::Converted,

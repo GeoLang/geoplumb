@@ -203,7 +203,7 @@ pub(super) enum PublishedOp {
     },
     #[schemars(
         title = "Flow direction",
-        description = "The direction water leaves each cell in: 1 east, 2 south-east, 4 south, 8 south-west, 16 west, 32 north-west, 64 north, 128 north-east.",
+        description = "The direction water leaves each cell in: 1 east, 2 south-east, 4 south, 8 south-west, 16 west, 32 north-west, 64 north, 128 north-east. It is 0 where water leaves the area.",
         extend("x-input" = "elevation", "x-metres" = true)
     )]
     FlowDirection {
@@ -930,6 +930,42 @@ impl PublishedOp {
             PublishedOp::Mask { .. } if !stored.marks_absent_cells() => Some(NumberFormat::F64),
             _ => None,
         }
+    }
+
+    pub(super) fn class_name(&self, value: f64) -> Option<&'static str> {
+        let names: &[(f64, &'static str)] = match self {
+            PublishedOp::Viewshed { .. } => &[(0.0, "hidden"), (1.0, "visible")],
+            PublishedOp::Geomorphon { .. } => &[
+                (1.0, "flat"),
+                (2.0, "peak"),
+                (3.0, "ridge"),
+                (4.0, "shoulder"),
+                (5.0, "spur"),
+                (6.0, "slope"),
+                (7.0, "hollow"),
+                (8.0, "footslope"),
+                (9.0, "valley"),
+                (10.0, "pit"),
+            ],
+            PublishedOp::FlowDirection { .. } => &[
+                (0.0, "out of the area"),
+                (1.0, "east"),
+                (2.0, "south-east"),
+                (4.0, "south"),
+                (8.0, "south-west"),
+                (16.0, "west"),
+                (32.0, "north-west"),
+                (64.0, "north"),
+                (128.0, "north-east"),
+            ],
+            _ => &[],
+        };
+        let (_, name) = names.iter().find(|(class, _)| *class == value)?;
+        Some(name)
+    }
+
+    pub(super) fn transparent_class(&self) -> Option<f64> {
+        matches!(self, PublishedOp::Viewshed { .. }).then_some(0.0)
     }
 
     // for an op that computes its whole area at once

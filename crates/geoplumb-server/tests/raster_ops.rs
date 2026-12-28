@@ -564,7 +564,7 @@ fn an_op_over_its_memory_is_refused_with_a_cell_size_that_fits() {
         ..request(json!({ "kind": "slope" }))
     };
     let refused = refusal(&dem(directory.path(), &wider_than_the_earth), &fine);
-    assert!(refused.contains("cells need"), "{refused}");
+    assert!(refused.contains("too large"), "{refused}");
 }
 
 #[tokio::test]
@@ -791,7 +791,8 @@ fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
         else {
             panic!("{} was not refused with a cell size", entry["kind"]);
         };
-        assert!(reason.contains("cells take about"), "{reason}");
+        let start = "The area is too large for cells of 1 m. It takes about ";
+        assert!(reason.starts_with(start), "{reason}");
         assert!(reason.contains(&format!("{finest} m")), "{reason}");
         let coarser = RasterOpRequest {
             cell_size_metres: Some(finest),
@@ -815,10 +816,7 @@ fn a_raster_too_wide_for_utm_is_refused_for_its_time_and_not_for_its_width() {
     let Err(refused) = opened_within(&source, &doubled, limit) else {
         panic!("the op was not refused");
     };
-    assert!(
-        refused.to_string().contains("cells take about"),
-        "{refused}"
-    );
+    assert!(refused.to_string().contains("It takes about"), "{refused}");
 }
 
 #[test]
@@ -1199,6 +1197,39 @@ async fn an_area_of_a_million_cells_is_computed_as_a_whole() {
     };
     let more_cells = 1100 * 1100 - 550 * 550;
     assert!(memory(&flood) - memory(&coarse) > 40 * more_cells);
+}
+
+#[tokio::test]
+async fn classes_have_names_and_only_hidden_ground_is_transparent() {
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = Inputs::new(directory.path());
+    let names_of = async |kind: &str| -> Vec<(f64, Option<&'static str>)> {
+        let entry = published_ops()
+            .into_iter()
+            .find(|entry| entry["kind"] == kind)
+            .unwrap();
+        let output = directory.path().join("classes.tif");
+        let request = request(example_settings(&entry));
+        let run = RasterOpRun::open(Arc::clone(inputs.of(&entry)), &request, PLENTY)
+            .map_err(|refusal| refusal.to_string())
+            .unwrap();
+        let transparent = (kind == "viewshed").then_some(0.0);
+        assert_eq!(run.transparent_class(), transparent, "{kind}");
+        let RasterOpSummary::Classes { areas, .. } = run.write(&output).await.unwrap() else {
+            panic!("{kind} has no classes");
+        };
+        areas.iter().map(|area| (area.value, area.name)).collect()
+    };
+    assert_eq!(
+        names_of("viewshed").await,
+        [(0.0, Some("hidden")), (1.0, Some("visible"))]
+    );
+    for kind in ["geomorphon", "flow_direction"] {
+        let names = names_of(kind).await;
+        assert!(names.iter().all(|(_, name)| name.is_some()), "{names:?}");
+    }
+    let basins = names_of("watershed").await;
+    assert!(basins.iter().all(|(_, name)| name.is_none()), "{basins:?}");
 }
 
 #[test]

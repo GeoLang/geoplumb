@@ -10,6 +10,7 @@ use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, LineString};
 
 use super::measures_metres;
+use super::published::PublishedOp;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -33,6 +34,8 @@ pub enum RasterOpSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ClassArea {
     pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'static str>,
     pub square_metres: f64,
 }
 
@@ -166,14 +169,18 @@ impl ClassAreas {
         }
     }
 
-    fn summary(self) -> RasterOpSummary {
+    fn summary(self, op: &PublishedOp) -> RasterOpSummary {
         const MOST_VALUES_LISTED: usize = 256;
         let mut areas: Vec<ClassArea> = self
             .square_metres
             .into_iter()
-            .map(|(bits, square_metres)| ClassArea {
-                value: f64::from_bits(bits),
-                square_metres,
+            .map(|(bits, square_metres)| {
+                let value = f64::from_bits(bits);
+                ClassArea {
+                    value,
+                    name: op.class_name(value),
+                    square_metres,
+                }
             })
             .collect();
         areas.sort_by(|a, b| {
@@ -233,6 +240,7 @@ fn for_each_value(
 
 pub(super) fn summary_of_classes(
     file: File,
+    op: &PublishedOp,
     crs: &Crs,
     grid: &ExportGrid,
 ) -> Result<RasterOpSummary, String> {
@@ -250,7 +258,7 @@ pub(super) fn summary_of_classes(
         areas.add(value, cell_square_metres[row]);
     })
     .map_err(|e| e.to_string())?;
-    Ok(areas.summary())
+    Ok(areas.summary(op))
 }
 
 pub(super) fn summary_of_values(file: File, bands: u16) -> Result<RasterOpSummary, String> {
