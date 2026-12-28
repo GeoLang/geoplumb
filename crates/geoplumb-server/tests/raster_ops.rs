@@ -90,7 +90,17 @@ fn write_dem(path: &Path, placement: &Placement, layout: &Layout) {
         format: SampleFormat::F32,
         ..CogParams::default()
     };
-    let bands = BandedRaster::new(vec![raster; layout.bands]).unwrap();
+    // each band is 1 m above the one before
+    let bands = (0..layout.bands)
+        .map(|band| {
+            let mut raised = raster.clone();
+            for height in raised.data_mut() {
+                *height += band as f64;
+            }
+            raised
+        })
+        .collect();
+    let bands = BandedRaster::new(bands).unwrap();
     write_cog_bands(&bands, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
 }
 
@@ -183,6 +193,7 @@ fn example_settings(entry: &Value) -> Value {
         settings[name] = match name {
             "expr" => json!("b0 * 2"),
             "classes" if entry["kind"] == "class_statistics" => json!("classes"),
+            "dates" => json!("2020, 2021, 2022, 2023, 2024"),
             "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
             "search_metres" => json!(100),
             "observer" => json!(cell_of_utm_32(150.0, 150.0)),
@@ -264,13 +275,25 @@ fn classes(directory: &Path, format: SampleFormat) -> Arc<dyn Source> {
 
 struct Inputs {
     dem: Arc<dyn Source>,
+    five_dates: Arc<dyn Source>,
     classes: Arc<dyn Source>,
+}
+
+fn five_dates(directory: &Path) -> Arc<dyn Source> {
+    let path = directory.join("dates.tif");
+    let layout = Layout {
+        bands: 5,
+        ..ONE_BAND
+    };
+    write_dem(&path, &UTM_32, &layout);
+    opened(&path)
 }
 
 impl Inputs {
     fn new(directory: &Path) -> Inputs {
         Inputs {
             dem: dem(directory, &UTM_32),
+            five_dates: five_dates(directory),
             classes: classes(directory, SampleFormat::U8),
         }
     }
@@ -299,6 +322,7 @@ impl Inputs {
         );
         match kind {
             ValueKind::Categorical => &self.classes,
+            _ if entry["kind"] == "trend" => &self.five_dates,
             _ => &self.dem,
         }
     }
@@ -356,7 +380,7 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
                 let sum: f64 = areas.iter().map(|area| area.square_metres).sum();
                 assert!((sum / square_metres - 1.0).abs() < 1e-9, "{kind}: {sum}");
             }
-            (false, RasterOpSummary::Values { bands }) => {
+            (false, RasterOpSummary::Values { bands, .. }) => {
                 let band = bands[0].unwrap();
                 let lowest = raster.data().iter().filter(has_value);
                 let lowest = lowest.copied().fold(f64::INFINITY, f64::min);
@@ -398,8 +422,11 @@ fn check_setting(op: &str, name: &str, setting: &Value) {
     }
     match setting["type"].as_str() {
         Some("number" | "integer") => {}
-        // the one text a request can have, parsed as a formula
-        Some("string") => assert_eq!((op, name), ("bandmath", "expr"), "{setting}"),
+        // the only texts a request can have, parsed as a formula and as dates
+        Some("string") => assert!(
+            [("bandmath", "expr"), ("trend", "dates")].contains(&(op, name)),
+            "{setting}"
+        ),
         Some("array") => {
             assert!(setting["maxItems"].is_number(), "{op} {name}");
             if is_point(&setting["items"]) {
@@ -494,6 +521,18 @@ fn private_ops_and_bad_settings_are_refused() {
             "the least is 1",
         ),
         (json!({ "kind": "bandmath" }), "missing field"),
+        (
+            json!({ "kind": "trend", "dates": "2020, 2021, 2022, 2023, 2024" }),
+            "the raster has 1 bands and there are 5 dates",
+        ),
+        (
+            json!({ "kind": "trend", "dates": "2020-02-30" }),
+            "trend: \"2020-02-30\" is neither a year",
+        ),
+        (
+            json!({ "kind": "trend", "dates": "2020, 2021" }),
+            "trend: at least 5 dates",
+        ),
         (json!("slope"), "no kind"),
         (
             json!({ "kind": "viewshed", "observer": [400.0, 46.0], "radius": 10 }),
@@ -1285,7 +1324,7 @@ async fn an_area_of_a_million_cells_is_computed_as_a_whole() {
     let source = opened(&path);
     let output = directory.path().join("depth.tif");
     let summary = summarised(&source, &flood, &output).await;
-    let RasterOpSummary::Values { bands } = summary else {
+    let RasterOpSummary::Values { bands, .. } = summary else {
         panic!("{summary:?}");
     };
     let depths = bands[0].unwrap();
@@ -1603,4 +1642,54 @@ async fn roughness_from_land_cover_has_chows_values() {
     assert_eq!(raster.get(5, 5), Some(0.035));
     assert_eq!(raster.get(5, 200), Some(0.03));
     assert!(raster.get(5, 299).unwrap().is_nan());
+}
+
+#[tokio::test]
+async fn a_trend_takes_the_bands_by_date_and_is_shown_where_it_is_significant() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = five_dates(directory.path());
+    let path = directory.path().join("trend.tif");
+    // the bands rise by 1 m each, and their dates by 2 years
+    let rising = request(json!({ "kind": "trend", "dates": "2010, 2012, 2014, 2016, 2018" }));
+    let summary = summarised(&source, &rising, &path).await;
+    let RasterOpSummary::Values {
+        bands,
+        shown: Some(shown),
+    } = summary
+    else {
+        panic!("{summary:?}");
+    };
+    // 2 of the 120 orders of five values rise or fall throughout
+    for (band, expected) in bands.iter().zip([0.5, 0.5, 2.0 / 120.0]) {
+        let band = band.unwrap();
+        assert!((band.lowest - expected).abs() < 1e-4, "{band:?}");
+        assert!((band.highest - expected).abs() < 1e-4, "{band:?}");
+    }
+    assert_eq!(shown.band_names.len(), 3);
+
+    // in the order of these dates the heights are 4, 1, 2, 3 and 0, which has no significant trend
+    let mixed = request(json!({ "kind": "trend", "dates": "2018, 2012, 2014, 2016, 2010" }));
+    let summary = summarised(&source, &mixed, &path).await;
+    let RasterOpSummary::Values { bands, .. } = summary else {
+        panic!("{summary:?}");
+    };
+    assert_eq!(bands[0], None);
+    assert!(bands[2].unwrap().lowest > 0.05);
+}
+
+#[test]
+fn the_memory_of_a_trend_grows_with_the_dates_and_not_more_than_with_bands_that_are_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let with_dates = |bands: usize| {
+        let layout = Layout { bands, ..ONE_BAND };
+        let source = laid_out_dem(directory.path(), &UTM_32, &layout);
+        let dates: Vec<String> = (0..bands).map(|year| (2001 + year).to_string()).collect();
+        let trend = json!({ "kind": "trend", "dates": dates.join(",") });
+        let focal = json!({ "kind": "focal" });
+        (memory_of(&source, trend), memory_of(&source, focal))
+    };
+    let (of_ten, _) = with_dates(10);
+    let (of_twenty, of_twenty_kept) = with_dates(20);
+    assert!(of_twenty as f64 > 1.5 * of_ten as f64);
+    assert!(of_twenty <= of_twenty_kept);
 }

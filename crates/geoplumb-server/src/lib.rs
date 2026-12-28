@@ -58,9 +58,9 @@ use geoplumb::elements::sensor_ortho::{
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, BasinReport, BasinReportSettings, Cast, ClassBand, ClassValues, ClipRaster,
-    CogSrc, Combine, Contours, CopcSrc, CumulativeCost, CurveNumberRunoff, DesignStorm, Despeckle,
-    Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
+    Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, Cast, ClassBand, ClassValues,
+    ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost, CurveNumberRunoff, DesignStorm,
+    Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
     FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
     LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
     NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
@@ -750,6 +750,10 @@ fn add_ops(
             OpConfig::Bandmath { expr, .. } => {
                 let math = BandMath::new(expr).map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(math))
+            }
+            OpConfig::Trend { dates } => {
+                let trend = BandTrend::new(dates).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(trend))
             }
             OpConfig::Slope => graph.add_transform(node, Box::new(Slope::default())),
             OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect::default())),

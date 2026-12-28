@@ -15,6 +15,7 @@ use super::graph_ops::{GraphOp, WindowShape, WindowStatistic};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::{Outline, ValuedShapes};
+use super::summary::ShownBands;
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
@@ -553,6 +554,18 @@ pub(super) enum PublishedOp {
     Bandmath {
         #[schemars(title = "Formula", length(min = 1, max = 500))]
         expr: String,
+    },
+    #[schemars(
+        title = "Trend over time",
+        description = "How much each cell changes per year, from a raster with one band for each date, in three bands: the change where it is significant, the change of every cell, and the chance of such a trend in values without one. Significant is a chance of 0.05 or less. A cell needs a value on 5 dates.",
+        extend("x-input" = "raster")
+    )]
+    Trend {
+        #[schemars(
+            title = "Date of each band, separated by commas, such as 2019, 2020 or 2019-06-30",
+            length(min = 1, max = 2000)
+        )]
+        dates: String,
     },
     #[schemars(
         title = "Add or multiply",
@@ -1162,6 +1175,7 @@ impl PublishedOp {
                 min: 0.0,
                 max: 1.0,
             },
+            PublishedOp::Trend { dates } => OpConfig::Trend { dates },
             PublishedOp::ApplyConstant { op, constant } => OpConfig::Unary {
                 op: match op {
                     ConstantOp::Add => UnaryOpConfig::Add(constant),
@@ -1326,6 +1340,10 @@ impl PublishedOp {
         Some(name)
     }
 
+    pub(super) fn shown_bands(&self) -> Option<ShownBands> {
+        matches!(self, PublishedOp::Trend { .. }).then(ShownBands::of_a_trend)
+    }
+
     pub(super) fn transparent_class(&self) -> Option<f64> {
         matches!(self, PublishedOp::Viewshed { .. }).then_some(0.0)
     }
@@ -1411,7 +1429,7 @@ pub fn published_ops() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 18] = [
+    const KINDS: [&str; 19] = [
         "apply_constant",
         "apply_function",
         "bandmath",
@@ -1430,6 +1448,7 @@ pub fn works_on_single_cells(op: &Value) -> bool {
         "reclassify",
         "stack_bands",
         "topographic_correction",
+        "trend",
     ];
     op["kind"]
         .as_str()

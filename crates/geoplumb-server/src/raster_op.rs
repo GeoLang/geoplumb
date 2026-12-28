@@ -22,7 +22,7 @@ use futures::future::BoxFuture;
 use geoplumb::caps::{BandDtypes, BandKinds, Constraint, ValueKind};
 use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::{
-    BandMath, GridResampling, Reproject, projected_envelope, write_rfc7946_layer,
+    BandMath, BandTrend, GridResampling, Reproject, projected_envelope, write_rfc7946_layer,
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::Resampling;
@@ -50,7 +50,7 @@ use other_rasters::{OtherRasters, PreparedOthers};
 use published::{ChainOp, OpAfterReading, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
-pub use summary::{BandValues, ClassArea, RasterOpSummary};
+pub use summary::{BandValues, ClassArea, FirstBandDrawnAs, RasterOpSummary, ShownBands};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RasterOpRequest {
@@ -293,6 +293,16 @@ impl OpenedRaster {
             PublishedOp::Mask { band, .. } if *band > usize::from(last_band) => Err(format!(
                 "the quality band is b{band}, and the last band of the raster is b{last_band}"
             )),
+            PublishedOp::Trend { dates } => {
+                let dates = BandTrend::new(dates).map_err(|e| e.to_string())?.dates();
+                match dates == usize::from(self.bands) {
+                    true => Ok(()),
+                    false => Err(format!(
+                        "a trend needs one date for each band: the raster has {} bands and there are {dates} dates",
+                        self.bands
+                    )),
+                }
+            }
             PublishedOp::Pca { components } if *components > self.bands => Err(format!(
                 "{components} bands of the result need as many in the raster, which has {}",
                 self.bands
@@ -937,7 +947,7 @@ impl RasterOpRun {
             _ if is_categorical => {
                 summary::summary_of_classes(written, &self.op, &self.crs, &self.grid)
             }
-            _ => summary::summary_of_values(written, bands),
+            _ => summary::summary_of_values(written, bands, self.op.shown_bands()),
         }
     }
 

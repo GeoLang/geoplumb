@@ -137,6 +137,9 @@ fn least_cost(nanoseconds: f64) -> RegionKernel {
     }
 }
 
+pub(crate) const TREND_NANOSECONDS_PER_CELL: f64 = 400.0;
+pub(crate) const TREND_NANOSECONDS_PER_PAIR: f64 = 12.0;
+
 // measured on 5 cores of an ARM server with terrain, noise and photos of 1000 to 16000 cells a side, which took a tenth to nine tenths of these
 fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
     match op {
@@ -164,6 +167,13 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         }
         PublishedOp::Convolve { .. } => level.per_value(60.0, 260.0),
         PublishedOp::Bandmath { expr } => level.per_value(30.0 + 3.0 * expr.len() as f64, 170.0),
+        PublishedOp::Trend { .. } => {
+            let pairs = level.raster_bands.powi(2) / 2.0;
+            level.by_chunks(
+                level.cells * (TREND_NANOSECONDS_PER_CELL + pairs * TREND_NANOSECONDS_PER_PAIR),
+                260.0,
+            )
+        }
         PublishedOp::Reclassify { classes } => {
             level.per_value(15.0 + 0.5 * classes.len() as f64, 25.0)
         }
@@ -696,6 +706,13 @@ impl RunCost<'_> {
         // the 8 bands of texture over one band took 13 MiB each on 1000 columns and 38 on 5000
         let bytes_per_band_added = 12.0 * MEBIBYTE + 9.0 * 1024.0 * columns;
         let added = (f64::from(self.result_bands) - computed).max(0.0);
+        if let PublishedOp::Trend { .. } = self.op {
+            // 10 to 24 dates on 1000 to 3300 columns with 5 and 10 processors took up to 95 % of this
+            let bytes_per_date =
+                (18.0 + 2.0 * processors()) * MEBIBYTE + (5.0 + processors()) * 1024.0 * columns;
+            return BYTES_OF_THE_PROGRAM
+                + f64::from(self.raster_bands) * bytes_per_date.min(1.3 * bytes_per_band_computed);
+        }
         // 3 to 40 bands took 1.2 of this for each band, and the first hides behind the chunk cache
         let of_computed_bands = match self.bands_computed {
             1 => BYTES_WITHOUT_BANDS + bytes_per_band_computed,

@@ -1,5 +1,6 @@
 mod collections;
 mod compute;
+mod results;
 mod search;
 
 use std::time::Duration;
@@ -8,6 +9,7 @@ use geoplumb::caps::ValueKind;
 use geoplumb::elements::{PlacedImage, projected_envelope, ranges_of_blocks};
 use geoplumb::export::ExportGrid;
 use geoplumb::{Bbox, Crs};
+use results::ResultShape;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terrano_core::CogReader;
@@ -18,8 +20,9 @@ pub use collections::{
     DownloadToken, ImageBand, ImageCollection, ImageCollections, ImageMeasure, image_measures,
 };
 pub use compute::{ImagesOfPeriod, PeriodSummary, write_result};
+pub use results::{Findings, ImageResult};
 pub use search::{FoundImage, ImageFile, Period, SearchPage};
-use search::{FoundOverpasses, Overpass, overpasses, read_search_page, search_url};
+use search::{FoundOverpasses, Overpass, overpasses, read_search_page, search_urls};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,9 +66,15 @@ pub struct ImagePeriodRequest {
     #[serde(default = "median")]
     pub statistic: PeriodStatistic,
     pub percent: Option<f64>,
+    #[serde(default)]
+    pub result: ImageResult,
     pub period: Period,
     // the result is then the statistic of period minus the one of compare_with
     pub compare_with: Option<Period>,
+    // trend and unusual: the same days of each year from this one on
+    pub first_year: Option<i32>,
+    // filled: the day to fill from the others of the period
+    pub day: Option<String>,
     // the least fall and rise that count into the areas of a comparison
     pub least_change: Option<f64>,
     // west, south, east and north in degrees
@@ -128,6 +137,7 @@ impl ImageSearch {
         {
             return Err("least_change has to be above 0".into());
         }
+        results::check(&request, &measure)?;
         let finest = collection.cell_size_metres;
         if request
             .cell_size
@@ -152,9 +162,25 @@ impl ImageSearch {
         let days = |Period([first, last]): &Period| format!("{first} to {last}");
         let period = days(&self.request.period);
         let title = &self.measure.title;
-        match &self.request.compare_with {
-            Some(earlier) => format!("{title}, {period} minus {}", days(earlier)),
-            None => format!("{title}, {period}"),
+        let ImagePeriodRequest {
+            compare_with,
+            first_year,
+            day,
+            ..
+        } = &self.request;
+        match (self.request.result, compare_with, first_year, day) {
+            (ImageResult::Period, Some(earlier), _, _) => {
+                format!("{title}, {period} minus {}", days(earlier))
+            }
+            (ImageResult::Trend, _, Some(year), _) => {
+                format!("Trend of {title} since {year}, {period} of each year")
+            }
+            (ImageResult::Unusual, _, Some(year), _) => {
+                format!("{title}, {period} against the years since {year}")
+            }
+            (ImageResult::Filled, _, _, Some(day)) => format!("{title}, {day}, gaps filled"),
+            (ImageResult::Season, ..) => format!("Season of {title}, {period}"),
+            _ => format!("{title}, {period}"),
         }
     }
 
@@ -162,30 +188,49 @@ impl ImageSearch {
         let ImagePeriodRequest {
             period,
             compare_with,
+            first_year,
             ..
         } = &self.request;
-        [period].into_iter().chain(compare_with).cloned().collect()
+        let earlier_years = first_year.map_or(0, |first| period.first_year() - first);
+        [period]
+            .into_iter()
+            .chain(compare_with)
+            .cloned()
+            .chain((1..=earlier_years).map(|years| period.years_earlier(years)))
+            .collect()
     }
 
-    pub fn first_url(&self, period: &Period) -> String {
-        search_url(&self.collection, self.request.region, period)
+    // the first page of each search
+    pub fn urls(&self) -> Vec<String> {
+        search_urls(&self.collection, self.request.region, &self.periods())
     }
 
     pub fn read_page(&self, answer: &Value) -> Result<SearchPage, String> {
         read_search_page(&self.collection, &self.measure, answer)
     }
 
-    // the images of each period, in the order of periods()
-    pub fn found(self, images: Vec<Vec<FoundImage>>) -> Result<FoundPeriods, String> {
-        const MOST_IMAGES: usize = 60;
+    pub fn found(self, mut images: Vec<FoundImage>) -> Result<FoundPeriods, String> {
+        const MOST_IMAGES_OF_A_RUN: usize = 600;
+        let most_images = self.request.result.most_images_of_a_period();
         let most_cloud = self.request.most_cloud_percent;
+        // a search also gives images that only touch the region
+        images.retain(|image| image.share_of(self.request.region) > 0.0);
+        // two periods can have days in common, and each has a search
+        images.sort_by(|a, b| a.id.cmp(&b.id));
+        images.dedup_by(|a, b| a.id == b.id);
         let mut periods = Vec::new();
-        for (period, mut images) in self.periods().into_iter().zip(images) {
-            // a search also gives images that only touch the region
-            images.retain(|image| image.share_of(self.request.region) > 0.0);
+        for (index, period) in self.periods().into_iter().enumerate() {
+            let (start, end) = period.milliseconds()?;
+            let of_period = images
+                .iter()
+                .filter(|image| (start..end).contains(&image.taken_ms))
+                .cloned()
+                .collect();
             let Period([first, last]) = &period;
-            let found = overpasses(images, most_cloud);
-            if found.used.is_empty() {
+            let found = overpasses(of_period, most_cloud);
+            let can_be_empty = self.request.result == ImageResult::Trend
+                || self.request.result == ImageResult::Unusual && index > 0;
+            if found.used.is_empty() && !can_be_empty {
                 return Err(match found.found {
                     0 => format!("there is no image of this place from {first} to {last}"),
                     1 => format!(
@@ -196,13 +241,21 @@ impl ImageSearch {
                     ),
                 });
             }
-            if found.used.len() > MOST_IMAGES {
+            if found.used.len() > most_images {
                 return Err(format!(
-                    "there are {} images from {first} to {last} with at most {most_cloud} % cloud, and one period takes {MOST_IMAGES}: choose a shorter period or allow less cloud",
+                    "there are {} images from {first} to {last} with at most {most_cloud} % cloud, and one period takes {most_images}: choose a shorter period or allow less cloud",
                     found.used.len()
                 ));
             }
             periods.push((period, found));
+        }
+        results::check_years_with_images(self.request.result, &periods)?;
+        let all_images: usize = periods.iter().map(|(_, found)| found.used.len()).sum();
+        if all_images > MOST_IMAGES_OF_A_RUN {
+            return Err(format!(
+                "there are {all_images} images in {} years, and one run takes {MOST_IMAGES_OF_A_RUN}: choose fewer days of the year or a later first year",
+                periods.len()
+            ));
         }
         Ok(FoundPeriods {
             search: self,
@@ -299,17 +352,14 @@ impl FoundPeriods {
             grid_over(&from_the_corner, cell_size)
         };
 
+        let band_count = self.search.measure.bands.len();
         let sample_share = self.sample().share_of(region);
         let all_shares: f64 = self.images().map(|image| image.share_of(region)).sum();
         let download_bytes = |grid: &ExportGrid| -> Result<f64, String> {
             let mut bytes = 0;
             for (index, start) in starts_of_files.iter().enumerate() {
-                let blocks = blocks_of_file(
-                    start,
-                    &crs,
-                    grid,
-                    value_kind_of(index, starts_of_files.len()),
-                )?;
+                let blocks = blocks_of_file(start, &crs, grid, value_kind_of(index, band_count))?;
+                bytes += start.len() as u64;
                 bytes += blocks.iter().map(|(_, length)| length).sum::<u64>();
             }
             Ok(bytes as f64 * all_shares / sample_share)
@@ -320,11 +370,15 @@ impl FoundPeriods {
             .map(|(_, found)| found.used.len())
             .max()
             .expect("there is a period");
-        let memory_bytes =
-            |grid: &ExportGrid| compute::memory_bytes(grid, self.periods.len(), most_images);
+        let shape = ResultShape {
+            result: self.search.request.result,
+            periods: self.periods.len(),
+            most_images,
+        };
+        let memory_bytes = |grid: &ExportGrid| compute::memory_bytes(grid, shape);
         let seconds = |grid: &ExportGrid| {
             let files_read = all_shares * starts_of_files.len() as f64;
-            compute::seconds(grid, files_read, corner_on_the_grid.is_none())
+            compute::seconds(grid, shape, files_read, corner_on_the_grid.is_none())
         };
         // the blocks of a very large area are not listed, so its size is checked first
         let problem = |grid: &ExportGrid| -> Result<Option<String>, String> {
@@ -414,10 +468,11 @@ pub fn has_whole_header(start_of_file: &[u8]) -> bool {
     CogReader::open(start_of_file).is_ok()
 }
 
-fn value_kind_of(file_of_the_image: usize, files_of_the_image: usize) -> ValueKind {
-    match file_of_the_image + 1 == files_of_the_image {
-        true => ValueKind::Categorical,
-        false => ValueKind::Continuous,
+// the file with the clouds comes after the bands
+fn value_kind_of(file_of_the_image: usize, bands_of_the_image: usize) -> ValueKind {
+    match file_of_the_image < bands_of_the_image {
+        true => ValueKind::Continuous,
+        false => ValueKind::Categorical,
     }
 }
 
@@ -462,12 +517,11 @@ impl PeriodPlan {
         for (period, (_, found)) in self.periods.iter().enumerate() {
             for (overpass, Overpass { images, .. }) in found.used.iter().enumerate() {
                 for (image, found) in images.iter().enumerate() {
-                    let count = found.bands.len() + 1;
                     for (file, ImageFile { url, .. }) in found.files().enumerate() {
                         files.push(PlannedFile {
                             name: file_name(period, overpass, image, file),
                             url: url.clone(),
-                            value_kind: value_kind_of(file, count),
+                            value_kind: value_kind_of(file, found.bands.len()),
                         });
                     }
                 }

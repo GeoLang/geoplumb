@@ -14,6 +14,8 @@ pub enum ImageBand {
     Swir1,
     Swir2,
     Thermal,
+    Vv,
+    Vh,
 }
 
 impl ImageBand {
@@ -26,6 +28,8 @@ impl ImageBand {
             ImageBand::Swir1 => "swir1",
             ImageBand::Swir2 => "swir2",
             ImageBand::Thermal => "thermal",
+            ImageBand::Vv => "vv",
+            ImageBand::Vh => "vh",
         }
     }
 }
@@ -118,9 +122,17 @@ pub struct ImageCollection {
     pub collection: String,
     pub cell_size_metres: f64,
     pub bands: BTreeMap<ImageBand, String>,
-    pub clear_cells: ClearCells,
+    // radar images have no clouds
+    pub clear_cells: Option<ClearCells>,
     pub offset_already_applied: Option<String>,
+    // the files have reflectance or power itself, and the items no scale and offset
+    #[serde(default)]
+    pub cells_are_values: bool,
+    // the archive takes a CQL2 filter, so one search finds the images of several periods
+    #[serde(default)]
+    pub filters_by_cql2: bool,
     pub token: Option<DownloadToken>,
+    pub note_for_trends: Option<String>,
 }
 
 impl ImageCollection {
@@ -156,7 +168,7 @@ impl ImageCollections {
             if !(collection.cell_size_metres.is_finite() && collection.cell_size_metres > 0.0) {
                 return Err(format!("the cell_size_metres of {id} is not above 0"));
             }
-            if let ClearCells::Bits { bits_not_set, .. } = &collection.clear_cells
+            if let Some(ClearCells::Bits { bits_not_set, .. }) = &collection.clear_cells
                 && bits_not_set.iter().any(|bit| *bit > 31)
             {
                 return Err(format!("the bits of {id} go from 0 to 31"));
@@ -199,8 +211,8 @@ mod tests {
 
     #[test]
     fn every_measure_gives_the_value_worked_out_by_hand() {
-        // blue, green, red, nir, swir1, swir2 and thermal of one cell
-        let cell = [0.03, 0.06, 0.05, 0.45, 0.25, 0.15, 300.0];
+        // blue, green, red, nir, swir1, swir2, thermal, vv and vh of one cell
+        let cell = [0.03, 0.06, 0.05, 0.45, 0.25, 0.15, 300.0, 0.01, 0.001];
         for (kind, expected) in [
             ("ndvi", 0.8),
             // 2.5 * 0.4 / (0.45 + 0.3 - 0.225 + 1)
@@ -211,6 +223,9 @@ mod tests {
             ("ndbi", -0.2 / 0.7),
             ("ground_temperature", 26.85),
             ("swir2", 0.15),
+            // decibels
+            ("vv", -20.0),
+            ("vh", -30.0),
         ] {
             let measure = measure_of(kind).unwrap();
             let bands: Vec<f64> = measure
@@ -244,7 +259,15 @@ mod tests {
     #[test]
     fn clouds_and_their_shadows_are_not_clear() {
         let collections = ImageCollections::built_in();
-        let sentinel = &collections.with_id("sentinel-2").unwrap().clear_cells;
+        let clear_cells = |id| {
+            collections
+                .with_id(id)
+                .unwrap()
+                .clear_cells
+                .as_ref()
+                .unwrap()
+        };
+        let sentinel = clear_cells("sentinel-2");
         let codes = |clear: bool| -> Vec<u32> {
             let codes = 0..12;
             codes
@@ -254,7 +277,7 @@ mod tests {
         assert_eq!(codes(true), [2, 4, 5, 6, 7, 11]);
         assert_eq!(codes(false), [0, 1, 3, 8, 9, 10]);
 
-        let landsat = &collections.with_id("landsat").unwrap().clear_cells;
+        let landsat = clear_cells("landsat");
         // USGS's values for clear land, water and snow, then fill, cloud, cloud shadow, dilated cloud and cirrus
         for clear in [21824.0, 21952.0, 30048.0] {
             assert!(landsat.is_clear(clear), "{clear}");

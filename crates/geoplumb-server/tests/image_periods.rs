@@ -118,24 +118,9 @@ impl Archive {
     fn found(&self, request: Value) -> Result<FoundPeriods, String> {
         let request: ImagePeriodRequest = serde_json::from_value(request).unwrap();
         let search = ImageSearch::new(request, &collections())?;
-        let images = search
-            .periods()
-            .iter()
-            .map(|period| {
-                let [first, last] = &period.0;
-                let items: Vec<&Value> = self
-                    .items
-                    .iter()
-                    .filter(|item| {
-                        let day = &item["properties"]["datetime"].as_str().unwrap()[..10];
-                        (first.as_str()..=last.as_str()).contains(&day)
-                    })
-                    .collect();
-                search
-                    .read_page(&json!({"features": items}))
-                    .map(|page| page.images)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        // an image can be in the answers of two searches
+        let mut images = search.read_page(&json!({"features": self.items}))?.images;
+        images.extend(images.clone());
         search.found(images)
     }
 
@@ -189,9 +174,15 @@ impl Archive {
             (reader.levels()[0].width, reader.levels()[0].height),
             (cols, rows)
         );
-        let cells = reader.read_window(0, 0, 0, cols, rows).unwrap();
+        let cells = reader.read_window_bands(0, 0, 0, cols, rows).unwrap();
+        let bands: Vec<Vec<f64>> = cells
+            .bands()
+            .iter()
+            .map(|band| band.data().to_vec())
+            .collect();
         Ok(Computed {
-            values: cells.data().to_vec(),
+            values: bands[0].clone(),
+            bands,
             grid: plan.grid,
             summary,
         })
@@ -199,7 +190,9 @@ impl Archive {
 }
 
 struct Computed {
+    // the first band
     values: Vec<f64>,
+    bands: Vec<Vec<f64>>,
     grid: ExportGrid,
     summary: PeriodSummary,
 }
@@ -217,6 +210,9 @@ fn collections() -> ImageCollections {
         "id": "test", "title": "Test", "credit": "Test images", "api": API, "collection": "scenes",
         "cell_size_metres": 10, "bands": {"red": "red", "nir": "nir", "swir2": "swir"},
         "clear_cells": {"asset": "scl", "values": [4, 5]}, "offset_already_applied": "applied"
+    }, {
+        "id": "radar", "title": "Radar", "credit": "Test images", "api": API, "collection": "radar",
+        "cell_size_metres": 10, "bands": {"vv": "vv", "vh": "vh"}, "cells_are_values": true, "filters_by_cql2": true
     }]);
     ImageCollections::parse(&collections.to_string()).unwrap()
 }
@@ -439,6 +435,9 @@ fn tiles_and_reprocessed_copies_of_one_overpass_are_one_image() {
     ] {
         archive.add(id, "2026-06-10", properties, scene(32632, red, 5000.0, 4.0));
     }
+    let plan = archive.planned(request("red", "highest"), LIMITS).unwrap();
+    // red and clouds of the newer copy and of the next tile
+    assert_eq!(plan.files().len(), 4);
     let result = archive.result(request("red", "highest")).unwrap();
     result.assert_all(0.1);
     let images = &result.summary.images[0];
@@ -661,10 +660,8 @@ fn an_answer_cannot_send_the_server_to_other_addresses() {
         let item = json!({"id": "a", "bbox": [8, 0, 10, 2],
             "properties": {"datetime": "2026-06-10T10:00:00Z", "eo:cloud_cover": 1},
             "assets": {"red": {"href": href, "raster:bands": [{"scale": 1, "offset": 0}]}, "scl": {"href": href}}});
-        assert!(
-            search.read_page(&json!({"features": [item]})).is_err(),
-            "{href}"
-        );
+        let page = search.read_page(&json!({"features": [item]})).unwrap();
+        assert!(page.images.is_empty(), "{href}");
     }
 }
 
@@ -681,4 +678,350 @@ fn a_band_without_a_scale_is_refused() {
         .err()
         .unwrap();
     assert!(reason.contains("no scale and offset"), "{reason}");
+}
+
+// reflectance in the west and east half, stored with the offset of -0.1
+fn red_in_halves(west: f64, east: f64) -> Vec<(&'static str, f64, Vec<u8>)> {
+    classed_red_in_halves([west, east], [4.0, 4.0])
+}
+
+fn middle() -> f64 {
+    Image::around_the_region(32632, 10.0).left + 3000.0
+}
+
+fn classed_red_in_halves(red: [f64; 2], class: [f64; 2]) -> Vec<(&'static str, f64, Vec<u8>)> {
+    let middle = middle();
+    let halves =
+        move |[west, east]: [f64; 2]| move |x: f64, _| if x < middle { west } else { east };
+    let bands = Image::around_the_region(32632, 10.0);
+    let classes = Image::around_the_region(32632, 20.0);
+    let stored = red.map(|reflectance| (reflectance + 0.1) * 10_000.0);
+    vec![
+        ("red", -0.1, bands.file(FileKind::Band, halves(stored))),
+        ("scl", 0.0, classes.file(FileKind::Classes, halves(class))),
+    ]
+}
+
+impl Computed {
+    // the first and the last cell of a row, of every band
+    fn halves(&self) -> [Vec<f64>; 2] {
+        [0, self.grid.cols - 1].map(|cell| self.bands.iter().map(|band| band[cell]).collect())
+    }
+
+    fn west_area(&self) -> f64 {
+        let columns = ((middle() - self.grid.origin_x) / 10.0) as usize;
+        (columns * self.grid.rows) as f64 * 100.0
+    }
+
+    fn east_area(&self) -> f64 {
+        (self.grid.cols * self.grid.rows) as f64 * 100.0 - self.west_area()
+    }
+}
+
+fn assert_values(got: &[f64], expected: &[f64]) {
+    assert_eq!(got.len(), expected.len());
+    for (got, expected) in got.iter().zip(expected) {
+        let is_same = match expected.is_nan() {
+            true => got.is_nan(),
+            false => (got - expected).abs() < 1e-5,
+        };
+        assert!(is_same, "{got}, not {expected}");
+    }
+}
+
+fn yearly_request(result: &str, first_year: i32) -> Value {
+    let mut asked = request("red", "median");
+    asked["result"] = json!(result);
+    asked["first_year"] = json!(first_year);
+    asked
+}
+
+fn yearly_archive(values: &[(i32, f64, f64)]) -> Archive {
+    let mut archive = Archive::default();
+    for (year, west, east) in values {
+        let day = format!("{year}-06-10");
+        archive.add(&day, &day, json!({}), red_in_halves(*west, *east));
+        // outside of the days of every year
+        let day = format!("{year}-08-10");
+        archive.add(&day, &day, json!({}), red_in_halves(0.9, 0.9));
+    }
+    archive
+}
+
+#[test]
+fn a_trend_is_of_the_same_days_of_each_year_and_significant_only_where_it_is_steady() {
+    // the west rises by 0.02 a year, the east goes up and down, and 2023 has no image
+    let archive = yearly_archive(&[
+        (2020, 0.10, 0.30),
+        (2021, 0.12, 0.10),
+        (2022, 0.14, 0.32),
+        (2024, 0.18, 0.12),
+        (2025, 0.20, 0.31),
+        (2026, 0.22, 0.11),
+    ]);
+    let result = archive.result(yearly_request("trend", 2020)).unwrap();
+    let [west, east] = result.halves();
+    // 2 of the 720 orders of six values rise or fall throughout
+    assert_values(&west, &[0.02, 0.02, 2.0 / 720.0]);
+    assert!(east[0].is_nan() && !east[1].is_nan() && east[2] > 0.05);
+    let summary = serde_json::to_value(&result.summary).unwrap();
+    assert_eq!(
+        summary["trend"],
+        json!({
+            "first_year": 2020, "last_year": 2026, "fell_square_metres": 0.0,
+            "rose_square_metres": result.west_area(),
+            "not_significant_square_metres": result.east_area(),
+            "too_few_years_square_metres": 0.0
+        })
+    );
+    assert_eq!(summary["first_band_drawn_as"], "fall_and_rise");
+    assert_eq!(summary["band_names"].as_array().unwrap().len(), 3);
+    let used: Vec<u64> = summary["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|year| year["used"].as_u64().unwrap())
+        .collect();
+    assert_eq!(used, [1, 1, 1, 0, 1, 1, 1]);
+}
+
+#[test]
+fn a_cell_with_a_clear_image_in_four_years_has_no_trend() {
+    let mut archive = yearly_archive(&[
+        (2022, 0.10, 0.10),
+        (2023, 0.12, 0.12),
+        (2024, 0.14, 0.14),
+        (2025, 0.16, 0.16),
+    ]);
+    let cloud_in_the_east = classed_red_in_halves([0.18, 0.9], [4.0, 9.0]);
+    archive.add("cloudy", "2026-06-10", json!({}), cloud_in_the_east);
+    let result = archive.result(yearly_request("trend", 2022)).unwrap();
+    let [west, east] = result.halves();
+    assert_values(&west, &[0.02, 0.02, 2.0 / 120.0]);
+    assert_values(&east, &[f64::NAN; 3]);
+    let summary = serde_json::to_value(&result.summary).unwrap();
+    assert_eq!(
+        summary["trend"]["too_few_years_square_metres"],
+        result.east_area()
+    );
+
+    archive.items.pop();
+    let refused = archive.found(yearly_request("trend", 2022)).err().unwrap();
+    assert!(refused.contains("4 of 5 years have an image"), "{refused}");
+}
+
+#[test]
+fn an_unusual_year_is_measured_against_the_spread_of_the_years_before() {
+    let archive = yearly_archive(&[
+        (2021, 0.10, 0.10),
+        (2022, 0.12, 0.12),
+        (2023, 0.14, 0.14),
+        (2024, 0.16, 0.16),
+        (2025, 0.18, 0.18),
+        (2026, 0.24, 0.10),
+    ]);
+    let result = archive.result(yearly_request("unusual", 2021)).unwrap();
+    // the mean is 0.14, and a sum of squares of 0.004 over 4 is 0.001
+    let deviation = 0.001f64.sqrt();
+    let [west, east] = result.halves();
+    assert_values(&west, &[0.1 / deviation, 0.1]);
+    assert_values(&east, &[-0.04 / deviation, -0.04]);
+    let summary = serde_json::to_value(&result.summary).unwrap();
+    assert_eq!(
+        summary["unusual"],
+        json!({
+            "first_year": 2021, "deviations": 2.0, "below_square_metres": 0.0,
+            "above_square_metres": result.west_area()
+        })
+    );
+}
+
+#[test]
+fn a_cloud_on_a_day_is_filled_from_the_days_before_and_after() {
+    let mut archive = Archive::default();
+    let cloud = classed_red_in_halves([0.9, 0.3], [9.0, 4.0]);
+    archive.add("before", "2026-06-05", json!({}), red_in_halves(0.1, 0.1));
+    archive.add("on the day", "2026-06-15", json!({}), cloud);
+    archive.add("after", "2026-06-20", json!({}), red_in_halves(0.4, 0.4));
+    let mut asked = request("red", "median");
+    asked["result"] = json!("filled");
+    asked["day"] = json!("2026-06-15");
+    let result = archive.result(asked.clone()).unwrap();
+    let [west, east] = result.halves();
+    // 10 of the 15 days from 0.1 to 0.4 have passed
+    assert_values(&west, &[0.3, 5.0]);
+    assert_values(&east, &[0.3, 0.0]);
+    let summary = serde_json::to_value(&result.summary).unwrap();
+    assert_eq!(
+        summary["filled"],
+        json!({
+            "day": "2026-06-15", "filled_square_metres": result.west_area(), "empty_square_metres": 0.0
+        })
+    );
+
+    archive.items.pop();
+    let result = archive.result(asked).unwrap();
+    assert_values(&result.halves()[0], &[f64::NAN; 2]);
+    assert!(result.halves()[1][0] > 0.29);
+}
+
+#[test]
+fn a_season_has_days_of_the_year_that_go_on_after_new_year() {
+    // ndvi of 0.2 and 0.8, as in three_scenes
+    let (brown, green) = ((1400.0, 1600.0), (1200.0, 2800.0));
+    let mut archive = Archive::default();
+    for (day, (red, nir)) in [
+        ("2025-10-02", brown),
+        ("2025-11-01", brown),
+        ("2025-12-01", green),
+        ("2025-12-31", green),
+        ("2026-01-30", brown),
+        ("2026-03-01", brown),
+    ] {
+        archive.add(day, day, json!({}), scene(32632, red, nir, 4.0));
+    }
+    let mut asked = request("ndvi", "median");
+    asked["result"] = json!("season");
+    asked["period"] = json!(["2025-09-15", "2026-03-15"]);
+    let result = archive.result(asked.clone()).unwrap();
+    // 1 November is day 305 and 1 December 335, 31 December 365 and 30 January 395
+    let [cell, _] = result.halves();
+    assert_values(&[cell[0], cell[2]], &[320.0, 380.0]);
+    assert!([335.0, 365.0].contains(&cell[1]), "{}", cell[1]);
+    let summary = serde_json::to_value(&result.summary).unwrap();
+    assert_eq!(summary["season"]["without_season_square_metres"], 0.0);
+
+    for (measure, period, reason) in [
+        ("red", ["2025-09-15", "2026-03-15"], "needs an index"),
+        ("ndvi", ["2025-09-15", "2025-10-15"], "in 90 to 400 days"),
+        ("ndvi", ["2025-09-15", "2027-03-15"], "in 90 to 400 days"),
+    ] {
+        asked["measure"] = json!(measure);
+        asked["period"] = json!(period);
+        let refused = archive.found(asked.clone()).err().unwrap();
+        assert!(refused.contains(reason), "{refused}");
+    }
+}
+
+#[test]
+fn a_radar_image_is_in_decibels_and_needs_no_clouds_and_no_scale() {
+    let mut archive = Archive::default();
+    let bands = Image::around_the_region(32632, 10.0);
+    // power is stored as it is, 100 and 1000 are 20 and 30 dB
+    for (day, power) in [("2026-06-10", 100.0), ("2026-06-20", 1000.0)] {
+        let file = bands.file(FileKind::Band, same_everywhere(power));
+        archive.add(day, day, json!({}), vec![("vv", 0.0, file)]);
+    }
+    for item in &mut archive.items {
+        item["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("eo:cloud_cover");
+        item["assets"]["vv"]
+            .as_object_mut()
+            .unwrap()
+            .remove("raster:bands");
+    }
+    let mut asked = request("vv", "mean");
+    asked["collection"] = json!("radar");
+    let result = archive.result(asked).unwrap();
+    result.assert_all(25.0);
+    assert_eq!(result.summary.images[0].most_per_cell, 2);
+}
+
+#[test]
+fn an_archive_with_a_filter_gets_one_search_for_all_years() {
+    let urls = |collection: &str, measure: &str| {
+        let mut asked = yearly_request("trend", 2020);
+        asked["collection"] = json!(collection);
+        asked["measure"] = json!(measure);
+        asked["period"] = json!(["2024-02-29", "2024-03-10"]);
+        let asked: ImagePeriodRequest = serde_json::from_value(asked).unwrap();
+        ImageSearch::new(asked, &collections()).unwrap().urls()
+    };
+    let with_filter = urls("radar", "vv");
+    assert_eq!(with_filter.len(), 1);
+    assert_eq!(with_filter[0].matches("T_INTERSECTS").count(), 5);
+    // 2023 has no 29 February
+    assert!(with_filter[0].contains("%272023-02-28T00:00:00Z%27,%272023-03-10T23:59:59Z%27"));
+    assert!(!with_filter[0].contains('\'') && !with_filter[0].contains(' '));
+    let without = urls("test", "red");
+    assert_eq!(without.len(), 5);
+    assert!(without[4].contains("datetime=2020-02-29T00:00:00Z/2020-03-10T23:59:59Z"));
+}
+
+#[test]
+fn a_result_takes_its_own_settings_and_no_others() {
+    let archive = three_scenes();
+    let refused = |fields: Value| {
+        let mut asked = request("ndvi", "median");
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        archive.found(asked).err().unwrap_or_default()
+    };
+    for (fields, reason) in [
+        (json!({"result": "trend"}), "first_year goes with"),
+        (json!({"first_year": 2020}), "first_year goes with"),
+        (
+            json!({"result": "trend", "first_year": 2023}),
+            "are 4 years",
+        ),
+        (
+            json!({"result": "unusual", "first_year": 2022}),
+            "are 5 years",
+        ),
+        (json!({"result": "trend", "first_year": 1900}), "5 to 60"),
+        (
+            json!({"result": "trend", "first_year": -2147483648}),
+            "5 to 60",
+        ),
+        (
+            json!({"result": "trend", "first_year": 2020, "period": ["2025-01-01", "2026-06-30"]}),
+            "at most a year",
+        ),
+        (
+            json!({"result": "trend", "first_year": 2020, "compare_with": ["2025-06-01", "2025-06-30"]}),
+            "compare_with goes with",
+        ),
+        (json!({"result": "filled"}), "day goes with"),
+        (json!({"day": "2026-06-10"}), "day goes with"),
+        (
+            json!({"result": "filled", "day": "2026-07-01"}),
+            "has to be in period",
+        ),
+        (json!({"result": "filled", "day": "soon"}), "is not a day"),
+        (
+            json!({"result": "filled", "day": "2026-06-10", "statistic": "mean"}),
+            "take no statistic",
+        ),
+    ] {
+        let got = refused(fields.clone());
+        assert!(got.contains(reason), "{fields}: {got}");
+    }
+}
+
+#[test]
+fn a_run_takes_600_images_over_all_years_and_no_more() {
+    let mut archive = Archive::default();
+    for number in 0..601 {
+        let year = 2016 + number / 60;
+        let taken = format!(
+            "{year}-06-{:02}T{:02}:00:00Z",
+            1 + number % 30,
+            8 + number / 30 % 2
+        );
+        let files = vec![("red", 0.0, Vec::new()), ("scl", 0.0, Vec::new())];
+        let properties = json!({"datetime": taken});
+        archive.add(&format!("{number}"), "2026-06-01", properties, files);
+    }
+    let refused = archive.found(yearly_request("trend", 2016)).err().unwrap();
+    assert!(
+        refused.contains("there are 601 images in 11 years"),
+        "{refused}"
+    );
+    archive.items.pop();
+    let refused = archive.found(yearly_request("trend", 2016)).err();
+    assert_eq!(refused, None);
 }

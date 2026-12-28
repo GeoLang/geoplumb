@@ -46,6 +46,8 @@ pub enum Error {
     Crs(String),
     #[error("expression: {0}")]
     Expression(String),
+    #[error("trend: {0}")]
+    Trend(String),
     #[error("chunk kind mismatch: expected {0}")]
     Kind(&'static str),
     #[error("gpu: {0}")]

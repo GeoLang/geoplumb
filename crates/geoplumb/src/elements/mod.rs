@@ -1,6 +1,7 @@
 pub mod algebra;
 mod antimeridian;
 pub mod band_math;
+mod band_trend;
 mod basin_report;
 pub mod cast;
 mod cf_calendar;
@@ -120,6 +121,7 @@ pub use self::onnx::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider
 pub use self::wgpu::{Download, Upload, WgpuConvolve};
 pub use algebra::{Combine, MapAlgebra};
 pub use band_math::BandMath;
+pub use band_trend::{BandTrend, SIGNIFICANT_CHANCE, TREND_BAND_NAMES, TREND_BANDS, trend_bands};
 pub use basin_report::{BasinReport, BasinReportSettings, DesignStorm};
 pub use cast::Cast;
 pub use class_band::ClassBand;

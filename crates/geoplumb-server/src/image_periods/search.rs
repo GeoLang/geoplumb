@@ -15,7 +15,7 @@ const DAY_MS: i64 = 86_400_000;
 pub struct Period(pub [String; 2]);
 
 impl Period {
-    fn midnight(day: &str) -> Result<i64, String> {
+    pub(super) fn midnight(day: &str) -> Result<i64, String> {
         parse_rfc3339(&format!("{day}T00:00:00Z"))
             .map_err(|_| format!("{day:?} is not a day in the form 2026-06-30"))
     }
@@ -30,20 +30,58 @@ impl Period {
             )),
         }
     }
+
+    // milliseconds() has checked the day
+    pub(super) fn first_year(&self) -> i32 {
+        self.0[0][..4].parse().expect("a day starts with its year")
+    }
+
+    pub(super) fn years_earlier(&self, years: i32) -> Period {
+        Period(self.0.clone().map(|day| {
+            let year: i32 = day[..4].parse().expect("a day starts with its year");
+            let same_day = format!("{:04}{}", year - years, &day[4..]);
+            match Period::midnight(&same_day) {
+                Ok(_) => same_day,
+                Err(_) => format!("{:04}-02-28", year - years),
+            }
+        }))
+    }
+}
+
+pub(super) fn day_number(milliseconds: i64) -> i64 {
+    milliseconds.div_euclid(DAY_MS)
 }
 
 const ITEMS_PER_PAGE: usize = 100;
 
-pub(super) fn search_url(
+pub(super) fn search_urls(
     collection: &ImageCollection,
     [west, south, east, north]: [f64; 4],
-    Period([first, last]): &Period,
-) -> String {
-    format!(
-        "{}/search?collections={}&bbox={west},{south},{east},{north}&datetime={first}T00:00:00Z/{last}T23:59:59Z&limit={ITEMS_PER_PAGE}",
+    periods: &[Period],
+) -> Vec<String> {
+    let search = format!(
+        "{}/search?collections={}&bbox={west},{south},{east},{north}&limit={ITEMS_PER_PAGE}",
         collection.api.trim_end_matches('/'),
         collection.collection
-    )
+    );
+    if periods.len() > 1 && collection.filters_by_cql2 {
+        let in_periods: Vec<String> = periods
+            .iter()
+            .map(|Period([first, last])| {
+                format!(
+                    "T_INTERSECTS(datetime,INTERVAL(%27{first}T00:00:00Z%27,%27{last}T23:59:59Z%27))"
+                )
+            })
+            .collect();
+        let filter = in_periods.join("%20OR%20");
+        return vec![format!("{search}&filter-lang=cql2-text&filter={filter}")];
+    }
+    periods
+        .iter()
+        .map(|Period([first, last])| {
+            format!("{search}&datetime={first}T00:00:00Z/{last}T23:59:59Z")
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,7 +93,7 @@ pub struct ImageFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FoundImage {
-    id: String,
+    pub(super) id: String,
     platform: String,
     pub(super) taken_ms: i64,
     tile: Option<String>,
@@ -64,12 +102,12 @@ pub struct FoundImage {
     bounds: [f64; 4],
     // the bands of the measure in its order
     pub(super) bands: Vec<ImageFile>,
-    pub(super) clear_cells: ImageFile,
+    pub(super) clear_cells: Option<ImageFile>,
 }
 
 impl FoundImage {
     pub fn files(&self) -> impl Iterator<Item = &ImageFile> {
-        self.bands.iter().chain([&self.clear_cells])
+        self.bands.iter().chain(&self.clear_cells)
     }
 
     pub(super) fn share_of(&self, region: [f64; 4]) -> f64 {
@@ -100,8 +138,9 @@ fn image_file(
     let refuse = |reason: &str| Err(format!("asset {asset} of image {}: {reason}", item["id"]));
     let is_as_safe_as_the_api = url.starts_with("https://")
         || url.starts_with("http://") && collection.api.starts_with("http://");
+    // earth-search lists a few images of 2020 with files in a bucket that charges the reader
     if !is_as_safe_as_the_api {
-        return refuse("its address is not an https url");
+        return Ok(None);
     }
     if !is_band {
         return Ok(Some(ImageFile {
@@ -111,8 +150,10 @@ fn image_file(
         }));
     }
     let number = |name: &str| described["raster:bands"][0][name].as_f64();
-    let (Some(scale), Some(offset)) = (number("scale"), number("offset")) else {
-        return refuse("it has no scale and offset");
+    let (scale, offset) = match (number("scale"), number("offset")) {
+        (Some(scale), Some(offset)) => (scale, offset),
+        _ if collection.cells_are_values => (1.0, 0.0),
+        _ => return refuse("it has no scale and offset"),
     };
     // earth-search subtracts the offset from sentinel-2-l2a cells and still lists it in raster:bands
     let is_applied = collection
@@ -136,7 +177,10 @@ fn found_image(
     let (Some(id), Some(datetime), Some(cloud_percent)) = (
         item["id"].as_str(),
         text("datetime"),
-        properties["eo:cloud_cover"].as_f64(),
+        match collection.clear_cells {
+            Some(_) => properties["eo:cloud_cover"].as_f64(),
+            None => Some(0.0),
+        },
     ) else {
         return Ok(None);
     };
@@ -152,8 +196,13 @@ fn found_image(
         .iter()
         .map(|band| image_file(item, collection, &collection.bands[band], true))
         .collect::<Result<Option<Vec<_>>, _>>()?;
-    let clear_cells = image_file(item, collection, collection.clear_cells.asset(), false)?;
-    let (Some(bands), Some(clear_cells)) = (bands, clear_cells) else {
+    let clear_cells = collection
+        .clear_cells
+        .as_ref()
+        .map(|cells| image_file(item, collection, cells.asset(), false))
+        .transpose()?;
+    // the second level is empty when the item lacks the file
+    let (Some(bands), None | Some(Some(_))) = (bands, &clear_cells) else {
         return Ok(None);
     };
     Ok(Some(FoundImage {
@@ -165,7 +214,7 @@ fn found_image(
         cloud_percent,
         bounds,
         bands,
-        clear_cells,
+        clear_cells: clear_cells.flatten(),
     }))
 }
 

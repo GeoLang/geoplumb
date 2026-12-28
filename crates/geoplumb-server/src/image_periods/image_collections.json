@@ -33,10 +33,27 @@
       "swir2": "swir22",
       "thermal": "lwir11"
     },
+    "filters_by_cql2": true,
     "clear_cells": { "asset": "qa_pixel", "bits_not_set": [0, 1, 2, 3, 4] },
     "token": {
       "url": "https://planetarycomputer.microsoft.com/api/sas/v1/token/landsat-c2-l2",
       "storage_host": "landsateuwest.blob.core.windows.net"
+    },
+    "note_for_trends": "Landsat 4 to 7 and Landsat 8 and 9 record slightly different colours, so a small trend across 2013 can come from the change of satellite."
+  },
+  {
+    "id": "sentinel-1",
+    "title": "Sentinel-1 radar, 10 m, since 2014",
+    "credit": "Contains modified Copernicus Sentinel data, processed by Catalyst for Microsoft Planetary Computer, CC BY 4.0",
+    "api": "https://planetarycomputer.microsoft.com/api/stac/v1",
+    "collection": "sentinel-1-rtc",
+    "cell_size_metres": 10,
+    "bands": { "vv": "vv", "vh": "vh" },
+    "cells_are_values": true,
+    "filters_by_cql2": true,
+    "token": {
+      "url": "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-rtc",
+      "storage_host": "sentinel1euwestrtc.blob.core.windows.net"
     }
   }
 ]

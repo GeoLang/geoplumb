@@ -823,6 +823,10 @@ pub enum OpConfig {
         min: f64,
         max: f64,
     },
+    /// one date for each band, separated by commas
+    Trend {
+        dates: String,
+    },
     Slope,
     Aspect,
     #[serde(rename = "tri")]
@@ -2203,6 +2207,7 @@ impl LayerConfig {
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness
+                | OpConfig::Trend { .. }
                 | OpConfig::Texture { .. }
                 | OpConfig::Proximity { .. }
                 | OpConfig::ColorRelief { .. } => None,

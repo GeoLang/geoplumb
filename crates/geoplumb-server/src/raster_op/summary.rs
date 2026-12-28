@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 
+use geoplumb::elements::TREND_BAND_NAMES;
 use geoplumb::export::{COG_TILE_PX, ExportGrid};
 use geoplumb::{Crs, VectorFeature};
 use projicio_core::{Coord3d, Transform};
@@ -24,6 +25,8 @@ pub enum RasterOpSummary {
     // a band without any value is null
     Values {
         bands: Vec<Option<BandValues>>,
+        #[serde(flatten)]
+        shown: Option<ShownBands>,
     },
     // rises are positive, net is fill minus cut
     HeightChange {
@@ -49,6 +52,28 @@ pub enum RasterOpSummary {
         values: Vec<ReportValue>,
         notes: Vec<&'static str>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShownBands {
+    pub band_names: Vec<&'static str>,
+    pub first_band_drawn_as: FirstBandDrawnAs,
+}
+
+impl ShownBands {
+    pub(crate) fn of_a_trend() -> ShownBands {
+        ShownBands {
+            band_names: TREND_BAND_NAMES.to_vec(),
+            first_band_drawn_as: FirstBandDrawnAs::FallAndRise,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstBandDrawnAs {
+    FallAndRise,
+    Values,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -332,7 +357,11 @@ pub(super) fn summary_of_classes(
     Ok(areas.summary(op))
 }
 
-pub(crate) fn summary_of_values(file: File, bands: u16) -> Result<RasterOpSummary, String> {
+pub(crate) fn summary_of_values(
+    file: File,
+    bands: u16,
+    shown: Option<ShownBands>,
+) -> Result<RasterOpSummary, String> {
     let mut running: Vec<RunningValues> = (0..bands)
         .map(|_| RunningValues {
             lowest: f64::INFINITY,
@@ -355,5 +384,6 @@ pub(crate) fn summary_of_values(file: File, bands: u16) -> Result<RasterOpSummar
     .map_err(|e| e.to_string())?;
     Ok(RasterOpSummary::Values {
         bands: running.iter().map(RunningValues::summary).collect(),
+        shown,
     })
 }

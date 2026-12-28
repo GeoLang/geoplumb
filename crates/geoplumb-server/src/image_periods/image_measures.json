@@ -64,6 +64,24 @@
     "source": "USGS, Landsat Collection 2 Level-2 Science Products, surface temperature"
   },
   {
+    "kind": "vv",
+    "title": "Radar echo VV",
+    "description": "In decibels, through clouds and at night. Low on calm water, so floods fall by several decibels. High on buildings.",
+    "formula": "10 * log(vv) / log(10)",
+    "bands": ["vv"],
+    "unit": "dB",
+    "source": "Small 2011, Flattening gamma, IEEE Transactions on Geoscience and Remote Sensing 49, 3081-3093"
+  },
+  {
+    "kind": "vh",
+    "title": "Radar echo VH",
+    "description": "In decibels, through clouds and at night. High in forest and tall crops, and it falls where trees were cut.",
+    "formula": "10 * log(vh) / log(10)",
+    "bands": ["vh"],
+    "unit": "dB",
+    "source": "Small 2011, Flattening gamma, IEEE Transactions on Geoscience and Remote Sensing 49, 3081-3093"
+  },
+  {
     "kind": "blue",
     "title": "Blue band",
     "description": "Reflectance, 0 to 1.",
