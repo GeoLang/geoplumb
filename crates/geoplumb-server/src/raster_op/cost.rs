@@ -5,6 +5,7 @@ use geoplumb::elements::{DepressionRouting, FlowPartition};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 
+use super::features::{MOST_CONTOUR_POINTS, MOST_LINKING_SECONDS, MOST_OUTLINE_POINTS};
 use super::published::PublishedOp;
 use crate::config::FocalOpConfig;
 
@@ -211,6 +212,8 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             level.cells * (60.0 + 3.0 * f64::from(*clusters) * level.raster_bands),
             90.0,
         ),
+        PublishedOp::Contours { .. } => level.per_value(200.0, 0.0),
+        PublishedOp::Polygonize => level.per_value(200.0, 0.0),
         PublishedOp::Viewshed { radius, .. } => {
             // each cell costs its distance to the observer, and least where near ground hides it
             let longest_ray = (radius / level.cell_size).min(level.longest_side * SQRT_2);
@@ -282,7 +285,9 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             })
         }
         PublishedOp::CumulativeCost { .. } => level.as_a_region(least_cost(380.0)),
+        PublishedOp::LeastCostPath { .. } => level.as_a_region(least_cost(380.0)),
         PublishedOp::WalkingTime { .. } => level.as_a_region(least_cost(480.0)),
+        PublishedOp::WalkingPath { .. } => level.as_a_region(least_cost(480.0)),
         PublishedOp::Sieve { .. } => level.as_a_region(RegionKernel {
             nanoseconds: 120.0,
             bytes: 86.0,
@@ -357,6 +362,35 @@ fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Opti
     }
 }
 
+// features are merged as a whole, and contours and outlines have a limit on their points
+struct FeatureCost {
+    bytes: f64,
+    seconds: f64,
+}
+
+fn cost_of_features(
+    op: &PublishedOp,
+    grid: &ExportGrid,
+    chunks_at_once: f64,
+) -> Option<FeatureCost> {
+    let cells = grid.cols as f64 * grid.rows as f64;
+    let of_points = |bytes: f64, nanoseconds: f64, points: f64| {
+        Some(FeatureCost {
+            bytes: points * bytes,
+            seconds: points * nanoseconds * 1e-9,
+        })
+    };
+    match op {
+        PublishedOp::Contours { .. } => Some(FeatureCost {
+            bytes: MOST_CONTOUR_POINTS * 370.0,
+            seconds: MOST_CONTOUR_POINTS * 4000.0 * 1e-9 + MOST_LINKING_SECONDS / chunks_at_once,
+        }),
+        // no more corners than cells
+        PublishedOp::Polygonize => of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells)),
+        _ => None,
+    }
+}
+
 // a pass over the raster before the op, one chunk at a time
 fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
     const NANOSECONDS_PER_VALUE: f64 = 60.0;
@@ -392,6 +426,7 @@ pub(super) struct RunCost<'a> {
     pub(super) raster_bands: u16,
     pub(super) bands_computed: u16,
     pub(super) result_bands: u16,
+    pub(super) makes_features: bool,
     // of an op that follows the sun
     pub(super) latitude: Option<f64>,
 }
@@ -490,8 +525,13 @@ impl RunCost<'_> {
 
     pub(super) fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
         let large_reads = self.bytes_of_the_largest_reads(grid) * f64::from(self.raster_bands);
-        (self.bytes_without_large_reads(grid) + large_reads + self.bytes_of_far_windows(grid))
-            as u64
+        let features = self
+            .cost_of_features(grid)
+            .map_or(0.0, |features| features.bytes);
+        (self.bytes_without_large_reads(grid)
+            + large_reads
+            + self.bytes_of_far_windows(grid)
+            + features) as u64
     }
 
     fn bytes_without_large_reads(&self, grid: &ExportGrid) -> f64 {
@@ -501,6 +541,9 @@ impl RunCost<'_> {
             return (74.0 + 2.0 * processors()) * MEBIBYTE + region_bytes;
         }
         let columns = grid.cols as f64;
+        if self.makes_features {
+            return 110.0 * MEBIBYTE + 4.5 * 1024.0 * columns;
+        }
         // peaks of 1 band on 2000 to 16000 columns with 4 to 16 processors were 60 to 95 % of the sum
         const BYTES_WITHOUT_BANDS: f64 = 112.0 * MEBIBYTE;
         const BYTES_OF_THE_PROGRAM: f64 = 60.0 * MEBIBYTE;
@@ -549,7 +592,11 @@ impl RunCost<'_> {
             true => 2.0,
             false => 1.0,
         };
-        (0..=overview_levels(grid.cols, grid.rows))
+        let coarsest = match self.makes_features {
+            true => 0,
+            false => overview_levels(grid.cols, grid.rows),
+        };
+        (0..=coarsest)
             .map(|level| {
                 let level = grid.level(level as usize);
                 let kernel = self.kernel(&level);
@@ -582,8 +629,20 @@ impl RunCost<'_> {
             + self.seconds_once(grid)
     }
 
+    fn cost_of_features(&self, grid: &ExportGrid) -> Option<FeatureCost> {
+        let chunks = |cells: usize| (cells as f64 / f64::from(self.chunk_px)).ceil();
+        let chunks_at_once = (chunks(grid.cols) * chunks(grid.rows).min(2.0)).min(processors());
+        cost_of_features(self.op, grid, chunks_at_once)
+    }
+
     fn seconds_once(&self, grid: &ExportGrid) -> f64 {
+        // the summary reads the values back on one processor
+        const NANOSECONDS_PER_VALUE_READ_BACK: f64 = 24.0;
         let cells = grid.cols as f64 * grid.rows as f64;
-        training_seconds(self.op, cells, f64::from(self.raster_bands))
+        let result = match self.cost_of_features(grid) {
+            Some(features) => features.seconds,
+            None => cells * f64::from(self.result_bands) * NANOSECONDS_PER_VALUE_READ_BACK * 1e-9,
+        };
+        result + training_seconds(self.op, cells, f64::from(self.raster_bands))
     }
 }

@@ -2,7 +2,7 @@
 //! than trusting the request, since snapping may widen or align the window
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
@@ -539,49 +539,128 @@ fn merge_lineal(parts: &[&FeatureGeometry]) -> Option<FeatureGeometry> {
 /// out identical, but re-clipping rebuilds a kept endpoint as start plus
 /// (end - start) and that can land an ulp away, hence the ulp-scale match
 fn stitch(pieces: Vec<Vec<Coord>>) -> Vec<Vec<Coord>> {
-    let meets = |a: Option<&Coord>, b: Option<&Coord>| match (a, b) {
-        (Some(a), Some(b)) => same_coord(a.x, b.x) && same_coord(a.y, b.y),
-        _ => false,
-    };
-    let mut pending = pieces;
+    let mut pieces = PiecesByEnd::new(pieces);
     let mut out: Vec<Vec<Coord>> = Vec::new();
-    while !pending.is_empty() {
-        let mut piece = pending.remove(0);
+    while let Some(piece) = pieces.take_first() {
+        let (Some(mut first), Some(mut last)) = (piece.first().copied(), piece.last().copied())
+        else {
+            continue;
+        };
+        let mut joined = VecDeque::from([piece]);
         loop {
-            if let Some(k) = pending.iter().position(|p| meets(p.first(), piece.last())) {
-                let next = pending.remove(k);
-                piece.extend_from_slice(&next[1..]);
-                continue;
-            }
-            if let Some(k) = pending.iter().position(|p| meets(p.last(), piece.first())) {
-                let mut prev = pending.remove(k);
-                prev.extend_from_slice(&piece[1..]);
-                piece = prev;
-                continue;
-            }
+            if let Some(next) = pieces.take_with_end(PieceEnd::First, last) {
+                last = next[next.len() - 1];
+                joined.push_back(next);
+            } else if let Some(previous) = pieces.take_with_end(PieceEnd::Last, first) {
+                first = previous[0];
+                joined.push_front(previous);
             // terrano can link a contour backwards through a cell whose value equals the level
-            if let Some(k) = pending.iter().position(|p| meets(p.last(), piece.last())) {
-                let mut next = pending.remove(k);
+            } else if let Some(mut next) = pieces.take_with_end(PieceEnd::Last, last) {
                 next.reverse();
-                piece.extend_from_slice(&next[1..]);
-                continue;
+                last = next[next.len() - 1];
+                joined.push_back(next);
+            } else if let Some(mut previous) = pieces.take_with_end(PieceEnd::First, first) {
+                previous.reverse();
+                first = previous[0];
+                joined.push_front(previous);
+            } else {
+                break;
             }
-            if let Some(k) = pending.iter().position(|p| meets(p.first(), piece.first())) {
-                let mut prev = pending.remove(k);
-                prev.reverse();
-                prev.extend_from_slice(&piece[1..]);
-                piece = prev;
-                continue;
-            }
-            break;
         }
-        out.push(piece);
+        let mut joined = joined.into_iter();
+        let mut line = joined.next().expect("the first piece");
+        for piece in joined {
+            line.extend_from_slice(&piece[1..]);
+        }
+        out.push(line);
     }
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PieceEnd {
+    First,
+    Last,
+}
+
+struct PiecesByEnd {
+    pieces: Vec<Option<Vec<Coord>>>,
+    next: usize,
+    by_square: HashMap<(PieceEnd, i64, i64), Vec<usize>>,
+    square_side: f64,
+}
+
+impl PiecesByEnd {
+    fn new(pieces: Vec<Vec<Coord>>) -> PiecesByEnd {
+        let ends = || {
+            pieces.iter().enumerate().flat_map(|(index, piece)| {
+                let first = piece.first().map(|end| (PieceEnd::First, index, *end));
+                let last = piece.last().map(|end| (PieceEnd::Last, index, *end));
+                first.into_iter().chain(last)
+            })
+        };
+        let largest = ends()
+            .map(|(_, _, end)| end.x.abs().max(end.y.abs()))
+            .fold(1.0, f64::max);
+        let square_side = 4.0 * SAME_COORD_TOLERANCE * largest;
+        let mut by_square: HashMap<(PieceEnd, i64, i64), Vec<usize>> = HashMap::new();
+        for (which, index, end) in ends() {
+            let square = (
+                which,
+                (end.x / square_side).floor() as i64,
+                (end.y / square_side).floor() as i64,
+            );
+            by_square.entry(square).or_default().push(index);
+        }
+        PiecesByEnd {
+            pieces: pieces.into_iter().map(Some).collect(),
+            next: 0,
+            by_square,
+            square_side,
+        }
+    }
+
+    fn take_first(&mut self) -> Option<Vec<Coord>> {
+        while self.next < self.pieces.len() {
+            self.next += 1;
+            if let Some(piece) = self.pieces[self.next - 1].take() {
+                return Some(piece);
+            }
+        }
+        None
+    }
+
+    fn take_with_end(&mut self, which: PieceEnd, at: Coord) -> Option<Vec<Coord>> {
+        let squares = |value: f64| {
+            let square = |value: f64| (value / self.square_side).floor() as i64;
+            // two ends that are the same can lie on both sides of a square's edge
+            let tolerance = self.square_side / 4.0;
+            square(value - tolerance)..=square(value + tolerance)
+        };
+        let meets = |index: usize| {
+            self.pieces[index].as_ref().is_some_and(|piece| {
+                let end = match which {
+                    PieceEnd::First => piece[0],
+                    PieceEnd::Last => piece[piece.len() - 1],
+                };
+                same_coord(end.x, at.x) && same_coord(end.y, at.y)
+            })
+        };
+        let earliest = squares(at.x)
+            .flat_map(|column| squares(at.y).map(move |row| (which, column, row)))
+            .filter_map(|square| self.by_square.get(&square))
+            .flatten()
+            .copied()
+            .filter(|index| meets(*index))
+            .min()?;
+        self.pieces[earliest].take()
+    }
+}
+
+const SAME_COORD_TOLERANCE: f64 = 8.0 * f64::EPSILON;
+
 fn same_coord(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)
+    (a - b).abs() <= SAME_COORD_TOLERANCE * a.abs().max(b.abs()).max(1.0)
 }
 
 /// tile membership gives each point to exactly one tile, so members concat

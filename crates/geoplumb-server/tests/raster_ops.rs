@@ -2,12 +2,18 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use geoplumb::Source;
-use geoplumb::caps::ValueKind;
+use futures::future::BoxFuture;
+use geoplumb::bands::RasterBands;
+use geoplumb::caps::{
+    BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Dtype, RasterPattern, SetField,
+    ValueKind,
+};
 use geoplumb::elements::CogSrc;
+use geoplumb::window::{GridSpec, WindowReq};
+use geoplumb::{Bbox, Chunk, Crs, RasterChunk, Source};
 use geoplumb_server::raster_op::{
-    RasterOpLimits, RasterOpRefusal, RasterOpRequest, RasterOpRun, published_ops,
-    value_kind_of_input,
+    RasterOpLimits, RasterOpRefusal, RasterOpRequest, RasterOpResult, RasterOpRun, RasterOpSummary,
+    published_ops, value_kind_of_input,
 };
 use serde_json::{Value, json};
 use terrano_core::{
@@ -117,12 +123,19 @@ fn refusal(source: &Arc<dyn Source>, request: &RasterOpRequest) -> String {
     }
 }
 
-async fn written(source: &Arc<dyn Source>, request: &RasterOpRequest, path: &Path) -> Raster {
+async fn summarised(
+    source: &Arc<dyn Source>,
+    request: &RasterOpRequest,
+    path: &Path,
+) -> RasterOpSummary {
     let run = RasterOpRun::open(Arc::clone(source), request, PLENTY)
         .unwrap_or_else(|refusal| panic!("{}: {refusal}", request.op));
-    let output = std::fs::File::create(path).unwrap();
-    let ended = run.write(output).await;
-    ended.unwrap_or_else(|error| panic!("{}: {error}", request.op));
+    let summary = run.write(path).await;
+    summary.unwrap_or_else(|error| panic!("{}: {error}", request.op))
+}
+
+async fn written(source: &Arc<dyn Source>, request: &RasterOpRequest, path: &Path) -> Raster {
+    summarised(source, request, path).await;
     first_band(path)
 }
 
@@ -244,7 +257,27 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
         let kind = &entry["kind"];
         let output = directory.path().join("result");
         let request = request(example_settings(entry));
-        let raster = written(inputs.of(entry), &request, &output).await;
+        let run = RasterOpRun::open(Arc::clone(inputs.of(entry)), &request, PLENTY)
+            .unwrap_or_else(|refusal| panic!("{kind}: {refusal}"));
+        let result = run.result();
+        assert!(run.memory_bytes() > 0 && run.estimated_time() > Duration::ZERO);
+        let summary = run
+            .write(&output)
+            .await
+            .unwrap_or_else(|error| panic!("{kind}: {error}"));
+        let RasterOpResult::Raster { is_categorical, .. } = result else {
+            assert_eq!(entry["x-output"], "features");
+            let text = std::fs::read_to_string(&output).unwrap();
+            let written: Value = serde_json::from_str(&text).unwrap();
+            let features = written["features"].as_array().unwrap();
+            let RasterOpSummary::Features { count, .. } = summary else {
+                panic!("{kind}: {summary:?}");
+            };
+            assert!(count > 0 && count == features.len(), "{kind}: {count}");
+            continue;
+        };
+        assert_eq!(entry["x-output"], "raster", "{kind}");
+        let raster = first_band(&output);
         assert_eq!((raster.width(), raster.height()), (SIDE, SIDE), "{kind}");
         let has_value = |value: &&f64| !value.is_nan() && !raster.is_nodata(**value);
         let valid = raster.data().iter().filter(has_value).count();
@@ -254,6 +287,21 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
             _ => SIDE * SIDE / 10,
         };
         assert!(valid >= fewest, "{kind} has {valid} cells");
+        let square_metres = valid as f64 * 100.0;
+        match (is_categorical, summary) {
+            (true, RasterOpSummary::Classes { areas, .. }) => {
+                let sum: f64 = areas.iter().map(|area| area.square_metres).sum();
+                assert!((sum / square_metres - 1.0).abs() < 1e-9, "{kind}: {sum}");
+            }
+            (false, RasterOpSummary::Values { bands }) => {
+                let band = bands[0].unwrap();
+                let lowest = raster.data().iter().filter(has_value);
+                let lowest = lowest.copied().fold(f64::INFINITY, f64::min);
+                assert_eq!(band.lowest, lowest, "{kind}");
+                assert!(band.lowest <= band.mean && band.mean <= band.highest);
+            }
+            (_, summary) => panic!("{kind}: {summary:?}"),
+        }
     }
 }
 
@@ -387,7 +435,7 @@ fn private_ops_and_bad_settings_are_refused() {
             "the last band of the raster is b0",
         ),
         (json!({ "kind": "cast", "dtype": "i16" }), "set nodata"),
-        (json!({ "kind": "sieve" }), "opened as Continuous"),
+        (json!({ "kind": "polygonize" }), "opened as Continuous"),
     ] {
         let message = refused(op.clone());
         assert!(message.contains(reason), "{op}: {message}");
@@ -845,6 +893,133 @@ fn write_utm_dem(path: &Path, side: usize, height: impl Fn(usize, usize) -> f64)
     write_cog_bands(&bands, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
 }
 
+fn utm_dem(directory: &Path, height: impl Fn(usize, usize) -> f64) -> Arc<dyn Source> {
+    let path = directory.join("plane.tif");
+    write_utm_dem(&path, SIDE, height);
+    opened(&path)
+}
+
+#[tokio::test]
+async fn contours_of_a_plane_are_straight_lines_in_longitude_and_latitude() {
+    let directory = tempfile::tempdir().unwrap();
+    // one metre up for each column, so a line every 50 columns
+    let plane = utm_dem(directory.path(), |column, _| column as f64 + 0.5);
+    let output = directory.path().join("lines.geojson");
+    let contours = request(json!({ "kind": "contours", "interval": 50 }));
+    let summary = summarised(&plane, &contours, &output).await;
+    let RasterOpSummary::Features {
+        count,
+        length_metres: Some(length),
+        ..
+    } = summary
+    else {
+        panic!("{summary:?}");
+    };
+    assert_eq!(count, 5);
+    assert!((length - 5.0 * 2990.0).abs() < 15.0, "{length}");
+
+    let text = std::fs::read_to_string(&output).unwrap();
+    let written: Value = serde_json::from_str(&text).unwrap();
+    assert!(written.get("crs").is_none());
+    let line = &written["features"][0];
+    assert_eq!(line["properties"]["elevation"], 50.0);
+    assert_eq!(line["geometry"]["type"], "MultiLineString");
+    let first = &line["geometry"]["coordinates"][0][0];
+    let [longitude, latitude] = [0, 1].map(|axis| first[axis].as_f64().unwrap());
+    let expected = [0.0, 299.0].map(|row| cell_of_utm_32(49.5, row));
+    let is_an_end = expected
+        .iter()
+        .any(|[expected_longitude, expected_latitude]| {
+            (longitude - expected_longitude).abs() < 1e-6
+                && (latitude - expected_latitude).abs() < 2e-5
+        });
+    assert!(is_an_end, "{longitude}, {latitude} is not in {expected:?}");
+}
+
+#[tokio::test]
+async fn too_many_contour_points_are_refused_before_the_lines_are_made() {
+    let directory = tempfile::tempdir().unwrap();
+    let rough = utm_dem(directory.path(), |column, row| {
+        let cell = (row * SIDE + column) as u64 + 1;
+        // the multiplier of splitmix64 leaves no pattern in the high bits
+        ((cell.wrapping_mul(cell).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) % 1000) as f64
+    });
+    let lines = |interval: f64| request(json!({ "kind": "contours", "interval": interval }));
+    let output = directory.path().join("lines.geojson");
+    let run = RasterOpRun::open(Arc::clone(&rough), &lines(1.0), PLENTY)
+        .map_err(|refusal| refusal.to_string())
+        .unwrap();
+    let error = run.write(&output).await.unwrap_err();
+    assert!(
+        error.contains("a larger height between two lines"),
+        "{error}"
+    );
+    assert!(!output.exists());
+    let smooth = json!({ "kind": "contours", "interval": 1200.0, "base": 500.0 });
+    summarised(&rough, &request(smooth), &output).await;
+
+    let run = RasterOpRun::open(Arc::clone(&rough), &lines(200.0), PLENTY)
+        .map_err(|refusal| refusal.to_string())
+        .unwrap();
+    let error = run.write(&output).await.unwrap_err();
+    assert!(error.contains("smooth it with focal"), "{error}");
+}
+
+#[tokio::test]
+async fn the_cheapest_path_has_its_length_and_cost() {
+    let directory = tempfile::tempdir().unwrap();
+    let uniform = utm_dem(directory.path(), |_, _| 2.0);
+    let path = request(json!({
+        "kind": "least_cost_path",
+        "starts": [cell_of_utm_32(20.0, 100.0)],
+        "destination": cell_of_utm_32(220.0, 100.0),
+    }));
+    let output = directory.path().join("path.geojson");
+    let summary = summarised(&uniform, &path, &output).await;
+    let RasterOpSummary::Features {
+        count: 1,
+        length_metres: Some(length),
+        cost: Some(cost),
+        walking_seconds: None,
+    } = summary
+    else {
+        panic!("{summary:?}");
+    };
+    assert!((length - 2000.0).abs() < 1e-6, "{length}");
+    assert!((cost - 4000.0).abs() < 1e-6, "{cost}");
+
+    let mut walk = path.op.clone();
+    walk["kind"] = json!("walking_path");
+    let summary = summarised(&uniform, &request(walk), &output).await;
+    let RasterOpSummary::Features {
+        cost: None,
+        walking_seconds: Some(seconds),
+        ..
+    } = summary
+    else {
+        panic!("{summary:?}");
+    };
+    // 2 km of level ground at 5 km an hour
+    assert!((seconds - 1440.0).abs() < 1e-6, "{seconds}");
+}
+
+#[tokio::test]
+async fn the_area_of_a_class_in_degrees_is_the_area_on_the_ground() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &LONGITUDE_LATITUDE);
+    let whole = json!({ "kind": "reclassify", "classes": [{ "min": 0, "max": 9000, "value": 7 }] });
+    let output = directory.path().join("class.tif");
+    let summary = summarised(&source, &request(whole), &output).await;
+    let RasterOpSummary::Classes { areas, .. } = summary else {
+        panic!("{summary:?}");
+    };
+    assert_eq!((areas.len(), areas[0].value), (1, 7.0));
+    // 0.3 by 0.3 degrees from 46.7 to 47 north: 111.32 km times cos(46.85) by 111.17 km for one degree
+    let expected = 0.3 * 0.3 * 76_250.0 * 111_170.0;
+    let area = areas[0].square_metres;
+    assert!((area / expected - 1.0).abs() < 0.002, "{area}");
+}
+
 #[tokio::test]
 async fn class_ops_read_whole_numbers_stored_as_floats() {
     let directory = tempfile::tempdir().unwrap();
@@ -872,7 +1047,7 @@ async fn groups_of_similar_cells_have_values_in_every_overview() {
     });
     let output = directory.path().join("groups.tif");
     let groups = request(json!({ "kind": "kmeans", "clusters": 3 }));
-    written(&opened(&path), &groups, &output).await;
+    summarised(&opened(&path), &groups, &output).await;
     let reader = CogReader::open(std::fs::File::open(&output).unwrap()).unwrap();
     assert_eq!(reader.levels().len(), 3);
     for (level, size) in reader.levels().iter().enumerate() {
@@ -882,6 +1057,91 @@ async fn groups_of_similar_cells_have_values_in_every_overview() {
         let empty = cells.data().iter().filter(|value| cells.is_nodata(**value));
         assert!(empty.count() < cells.data().len() / 20, "level {level}");
     }
+}
+
+// 1000 m up for each degree east of Greenwich
+struct Earth;
+
+impl Source for Earth {
+    fn constraint(&self) -> Constraint {
+        Constraint::Produces(CapsSet::one(CapsPattern::Raster(RasterPattern {
+            dtypes: SetField::one(BandDtypes::from(Dtype::F64)),
+            bands: SetField::one(1),
+            crs: SetField::one(Crs::wgs84()),
+            value_kinds: SetField::one(BandKinds::from(ValueKind::Continuous)),
+            ..RasterPattern::default()
+        })))
+    }
+
+    fn identity(&self) -> String {
+        "Earth".into()
+    }
+
+    fn grid(&self) -> GridSpec {
+        GridSpec {
+            origin_x: -180.0,
+            origin_y: 90.0,
+            base_resolution: 1.0 / 3600.0,
+            chunk_px: 256,
+            chunk_px_halving_levels: 0,
+        }
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(Bbox::new(-180.0, -90.0, 180.0, 90.0))
+    }
+
+    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, geoplumb::Result<Chunk>> {
+        let columns = (req.bbox.width() / req.resolution).round() as usize;
+        let rows = (req.bbox.height() / req.resolution).round() as usize;
+        let heights = (0..columns * rows)
+            .map(|index| {
+                let column = (index % columns) as f64 + 0.5;
+                1000.0 * (req.bbox.min_x + column * req.resolution)
+            })
+            .collect();
+        let band = Raster::from_vec(columns, rows, heights, req.resolution, f64::NAN).unwrap();
+        let chunk = RasterChunk {
+            bands: RasterBands::from_rasters(vec![band]).unwrap(),
+            bbox: req.bbox,
+            resolution: req.resolution,
+            crs: Crs::wgs84(),
+        };
+        Box::pin(async move { Ok(Chunk::Raster(chunk)) })
+    }
+}
+
+#[tokio::test]
+async fn a_source_over_the_whole_earth_runs_on_a_region() {
+    let directory = tempfile::tempdir().unwrap();
+    let earth: Arc<dyn Source> = Arc::new(Earth);
+    let output = directory.path().join("result.tif");
+    let slope = request(json!({ "kind": "slope" }));
+    let region = Some([7.6, 46.8, 7.7, 46.9]);
+    let here = |request: &RasterOpRequest| RasterOpRequest {
+        region,
+        ..request.clone()
+    };
+    let slopes = written(&earth, &here(&slope), &output).await;
+    // one degree of longitude is 76.2 km there
+    let expected = (1000.0f64 / 76_200.0).atan().to_degrees();
+    let valid: Vec<f64> = slopes
+        .data()
+        .iter()
+        .copied()
+        .filter(|s| s.is_finite())
+        .collect();
+    assert!(valid.len() > slopes.data().len() * 9 / 10);
+    for slope in valid {
+        assert!((slope / expected - 1.0).abs() < 0.01, "{slope}");
+    }
+    let heights = request(json!({ "kind": "bandmath", "expr": "b0" }));
+    let heights = written(&earth, &here(&heights), &output).await;
+    assert_eq!((heights.width(), heights.height()), (360, 360));
+    assert!(heights.data().iter().all(|h| (7600.0..7700.0).contains(h)));
+
+    let refused = refusal(&earth, &slope);
+    assert!(refused.contains("choose a region"), "{refused}");
 }
 
 #[tokio::test]
@@ -926,9 +1186,12 @@ async fn an_area_of_a_million_cells_is_computed_as_a_whole() {
     }));
     let source = opened(&path);
     let output = directory.path().join("depth.tif");
-    let depths = written(&source, &flood, &output).await;
-    let deepest = depths.data().iter().copied().fold(0.0, f64::max);
-    assert_eq!(deepest, 550.0);
+    let summary = summarised(&source, &flood, &output).await;
+    let RasterOpSummary::Values { bands } = summary else {
+        panic!("{summary:?}");
+    };
+    let depths = bands[0].unwrap();
+    assert_eq!((depths.lowest, depths.highest), (1.0, 550.0));
 
     let coarse = RasterOpRequest {
         cell_size_metres: Some(20.0),

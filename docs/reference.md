@@ -956,7 +956,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 ```json
 {"kind": "viewshed", "title": "Visible ground", "description": "…",
- "x-input": "elevation", "x-one-band": true, "x-metres": true,
+ "x-input": "elevation", "x-one-band": true, "x-metres": true, "x-output": "raster",
  "properties": {
    "observer": {"title": "Observer", "x-pick": "point", "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
    "height": {"title": "Eye height", "type": "number", "minimum": 0, "maximum": 1000, "x-unit": "m", "default": 2},
@@ -965,23 +965,23 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 ```
 
 - `x-input` is `elevation` for heights, `cost` for the cost of one metre in each cell, `classes` for class codes and `raster` for any raster. Open the source with the value kind that `value_kind_of_input(op)` gives, which is categorical for `classes`.
-- `x-one-band` is true for an op that takes a raster of one band. `x-metres` is true for an op that measures on the ground.
+- `x-one-band` is true for an op that takes a raster of one band. `x-metres` is true for an op that measures on the ground. `x-output` is `raster` for a GeoTIFF or `features` for GeoJSON.
 - A setting is a number, a choice from `enum`, a point (`x-pick`, longitude and latitude in degrees), an array of points, an array of objects whose fields are all numbers, or the formula of `bandmath`, the one text.
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `flood_depth`, `runoff`, `ls_factor`, `walking_time` |
-| `cost` | `cumulative_cost` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path` |
+| `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans` |
-| `classes` | `sieve`, `proximity` |
+| `classes` | `sieve`, `proximity`, `polygonize` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
+They compute what the ops of a layer file with the same name compute, with these differences. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
 
 `RasterOpRun::open` takes an opened source, a `RasterOpRequest` and `RasterOpLimits`, and chooses the grid:
 
 - The raster's own cells, when the op does not measure on the ground or the raster is in a projected CRS in metres other than web mercator
 - Otherwise the UTM zone at the middle of the area. An area past 84 north or 80 south, or more than 30 degrees of longitude wide, is refused
-- `region`, west, south, east and north in degrees, cuts the raster.
+- `region`, west, south, east and north in degrees, cuts the raster. A source over the whole earth needs one
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
@@ -989,7 +989,15 @@ The border of the area is the edge of the ground for an op that computes its are
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
-`RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
+`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. `write` returns a `RasterOpSummary`, which serializes as one of:
+
+```json
+{"kind": "classes", "areas": [{"value": 1.0, "square_metres": 12000.0}], "other_square_metres": 0.0}
+{"kind": "values", "bands": [{"lowest": 0.0, "highest": 61.2, "mean": 14.8}]}
+{"kind": "features", "count": 1, "length_metres": 2031.4, "cost": 4100.2, "walking_seconds": null}
+```
+
+`areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ## Build
 

@@ -1,15 +1,20 @@
 mod cost;
+mod features;
 mod published;
+mod summary;
 
 use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use geoplumb::caps::{BandDtypes, BandKinds};
-use geoplumb::elements::{BandMath, Reproject, projected_envelope};
+use futures::future::BoxFuture;
+use geoplumb::caps::{BandDtypes, BandKinds, Constraint, ValueKind};
+use geoplumb::elements::{BandMath, Reproject, projected_envelope, write_rfc7946_layer};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
-use geoplumb::window::GridSpec;
-use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source};
+use geoplumb::window::{GridSpec, WindowReq};
+use geoplumb::{Bbox, Caps, CapsSet, Chunk, Crs, Engine, Graph, NodeId, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,8 +25,10 @@ use crate::pca::train_pca;
 use crate::training::TrainingChain;
 use crate::{ChainFiles, OpChain, add_ops, add_work_area};
 use cost::{FileLayout, Regridding, RunCost};
+use features::{check_features, features_of, in_lonlat};
 use published::{ChainOp, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
+pub use summary::{BandValues, ClassArea, RasterOpSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RasterOpRequest {
@@ -58,6 +65,7 @@ impl std::fmt::Display for RasterOpRefusal {
 }
 
 struct WorkGrid {
+    source: Arc<dyn Source>,
     crs: Crs,
     grid: ExportGrid,
     is_the_rasters: bool,
@@ -127,6 +135,44 @@ fn own_cells_over(area: &Bbox, own: &GridSpec) -> ExportGrid {
         ..*area
     };
     grid_over(&snapped, cell_size)
+}
+
+// utm has no place for the other side of the earth, so a raster of the whole earth is cut before it is reprojected
+struct PartOfSource {
+    source: Arc<dyn Source>,
+    extent: Bbox,
+    data_bounds: Bbox,
+}
+
+impl Source for PartOfSource {
+    fn constraint(&self) -> Constraint {
+        self.source.constraint()
+    }
+
+    fn identity(&self) -> String {
+        format!(
+            "PartOfSource extent={:?} data_bounds={:?} of {}",
+            self.extent,
+            self.data_bounds,
+            self.source.identity()
+        )
+    }
+
+    fn grid(&self) -> GridSpec {
+        self.source.grid()
+    }
+
+    fn extent(&self) -> Option<Bbox> {
+        Some(self.extent)
+    }
+
+    fn data_bounds(&self) -> Option<Bbox> {
+        Some(self.data_bounds)
+    }
+
+    fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, geoplumb::Result<Chunk>> {
+        self.source.read(req)
+    }
 }
 
 struct OpenedRaster {
@@ -214,6 +260,7 @@ impl OpenedRaster {
                 .cell_size_metres
                 .filter(|cell_size| *cell_size != own.base_resolution);
             return Ok(WorkGrid {
+                source: Arc::clone(&self.source),
                 crs: self.crs.clone(),
                 grid: match chosen {
                     Some(cell_size) => grid_over(&area, cell_size),
@@ -229,8 +276,28 @@ impl OpenedRaster {
             None => whole_in_degrees,
         };
         let utm = utm_crs(&in_degrees)?;
+        let source: Arc<dyn Source> = match utm_crs(&whole_in_degrees) {
+            Ok(_) => Arc::clone(&self.source),
+            Err(_) => {
+                // ops read the ground around the area too
+                let with_margin = in_degrees
+                    .expand(1.0)
+                    .intersection(&whole_in_degrees)
+                    .expect("the area is a part of the raster");
+                let in_raster = |part: &Bbox| {
+                    project(&degrees, &self.crs, part)?
+                        .intersection(&self.extent)
+                        .ok_or_else(outside)
+                };
+                Arc::new(PartOfSource {
+                    source: Arc::clone(&self.source),
+                    extent: in_raster(&in_degrees)?,
+                    data_bounds: in_raster(&with_margin)?,
+                })
+            }
+        };
         let mut graph = Graph::new();
-        let node = graph.add_shared_source(Arc::clone(&self.source));
+        let node = graph.add_shared_source(Arc::clone(&source));
         let node = graph.add_transform(node, Box::new(Reproject::new(utm.clone())));
         let warped = Engine::new(graph, 0).map_err(|e| e.to_string())?;
         let whole = warped
@@ -245,6 +312,7 @@ impl OpenedRaster {
         let raster_cell_size = warped.grid(node).base_resolution;
         let cell_size = request.cell_size_metres.unwrap_or(raster_cell_size);
         Ok(WorkGrid {
+            source,
             crs: utm,
             grid: grid_over(&area, cell_size),
             is_the_rasters: false,
@@ -363,7 +431,7 @@ impl PreparedRaster {
             });
         }
         PreparedRaster {
-            source: Arc::clone(&raster.source),
+            source: Arc::clone(&work.source),
             work_area: WorkAreaConfig {
                 crs: CrsConfig(work.crs.clone()),
                 region: [min_x, min_y, max_x, max_y],
@@ -391,6 +459,13 @@ impl PreparedRaster {
             work_area: &self.work_area,
         };
         add_ops(graph, node, &self.work_area.crs.0, chain, Self::FILES)
+    }
+
+    fn solved(&self) -> Result<SolvedChain, String> {
+        let mut graph = Graph::new();
+        let node = self.add_to(&mut graph, None)?;
+        let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
+        Ok(SolvedChain { engine, node })
     }
 
     fn trained(&self, op: TrainedOp) -> Result<SolvedChain, String> {
@@ -429,11 +504,20 @@ struct SolvedChain {
     node: NodeId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RasterOpResult {
+    Raster { is_categorical: bool, bands: u16 },
+    Features,
+}
+
 pub struct RasterOpRun {
+    op: PublishedOp,
     prepared: PreparedRaster,
     chain: SolvedChain,
     // the chain ends before this op, which has not read the raster yet
     untrained: Option<TrainedOp>,
+    kind: String,
+    result: RasterOpResult,
     crs: Crs,
     grid: ExportGrid,
     memory_bytes: u64,
@@ -479,8 +563,31 @@ impl RasterOpRun {
             None => CACHE_BYTES,
         };
         let engine = Engine::new(graph, cache_bytes).map_err(|e| e.to_string())?;
-        let Caps::Raster(caps) = engine.caps(node) else {
-            unreachable!("the published ops end in a raster")
+        let (chunk_px, result) = match (engine.caps(node), untrained) {
+            (Caps::Raster(caps), Some(TrainedOp::PrincipalComponents { components })) => (
+                caps.chunk_px,
+                RasterOpResult::Raster {
+                    is_categorical: false,
+                    bands: components as u16,
+                },
+            ),
+            (Caps::Raster(caps), Some(TrainedOp::KMeans { .. })) => (
+                caps.chunk_px,
+                RasterOpResult::Raster {
+                    is_categorical: true,
+                    bands: 1,
+                },
+            ),
+            (Caps::Raster(caps), None) => (
+                caps.chunk_px,
+                RasterOpResult::Raster {
+                    is_categorical: (0..usize::from(caps.bands))
+                        .all(|band| caps.value_kinds.band(band) == ValueKind::Categorical),
+                    bands: caps.bands,
+                },
+            ),
+            (Caps::Vector(caps), None) => (caps.chunk_px, RasterOpResult::Features),
+            _ => unreachable!("the published ops end in a raster or in features"),
         };
         let cost = RunCost {
             source: raster.source.as_ref(),
@@ -490,16 +597,16 @@ impl RasterOpRun {
                 true => Regridding::None,
                 false => Regridding::onto(&work.crs, &raster.crs),
             },
-            chunk_px: caps.chunk_px,
+            chunk_px,
             reads_neighbours: !works_on_single_cells(&request.op),
             raster_cell_size: work.raster_cell_size,
             raster_bands: raster.bands,
             bands_computed,
-            result_bands: match untrained {
-                Some(TrainedOp::PrincipalComponents { components }) => components as u16,
-                Some(TrainedOp::KMeans { .. }) => 1,
-                None => caps.bands,
+            result_bands: match result {
+                RasterOpResult::Raster { bands, .. } => bands,
+                RasterOpResult::Features => 1,
             },
+            makes_features: result == RasterOpResult::Features,
             latitude: match op.op {
                 PublishedOp::SolarEnergy { .. } => Some(work.latitude()?),
                 _ => None,
@@ -516,9 +623,12 @@ impl RasterOpRun {
         Ok(RasterOpRun {
             memory_bytes: cost.memory_bytes(&work.grid),
             estimated_seconds: cost.seconds(&work.grid),
+            op: op.op,
             prepared,
             chain: SolvedChain { engine, node },
             untrained,
+            kind: request.op["kind"].as_str().unwrap_or_default().to_string(),
+            result,
             crs: work.crs,
             grid: work.grid,
         })
@@ -532,6 +642,10 @@ impl RasterOpRun {
         &self.grid
     }
 
+    pub fn result(&self) -> RasterOpResult {
+        self.result
+    }
+
     pub fn memory_bytes(&self) -> u64 {
         self.memory_bytes
     }
@@ -540,24 +654,52 @@ impl RasterOpRun {
         Duration::from_secs_f64(self.estimated_seconds)
     }
 
-    pub async fn write(self, output: File) -> Result<(), String> {
+    // a geotiff in the crs of the run, or geojson in longitude and latitude
+    pub async fn write(self, output: &Path) -> Result<RasterOpSummary, String> {
+        let RasterOpResult::Raster {
+            is_categorical,
+            bands,
+        } = self.result
+        else {
+            return self.write_features(output).await;
+        };
         let SolvedChain { engine, node } = match self.untrained {
             None => self.chain,
             Some(op) => tokio::task::spawn_blocking(move || self.prepared.trained(op))
                 .await
                 .map_err(|e| e.to_string())??,
         };
+        let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
+        let file = File::create(output).map_err(not_written)?;
         write_geotiff(
             Arc::new(engine),
             node,
             self.grid,
             None,
             TiffOptions::DEFLATE_COG,
-            output,
+            file,
         )
         .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        let written = File::open(output).map_err(not_written)?;
+        match is_categorical {
+            true => summary::summary_of_classes(written, &self.crs, &self.grid),
+            false => summary::summary_of_values(written, bands),
+        }
+    }
+
+    async fn write_features(self, output: &Path) -> Result<RasterOpSummary, String> {
+        let raster = self.prepared.solved()?;
+        check_features(&self.op, &raster.engine, raster.node, &self.grid).await?;
+        drop(raster);
+        let features = features_of(&self.chain.engine, self.chain.node, &self.grid).await?;
+        let summary = summary::summary_of_features(&features, &self.crs)?;
+        let features = in_lonlat(features, &self.crs)?;
+        let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
+        let mut file = BufWriter::new(File::create(output).map_err(not_written)?);
+        write_rfc7946_layer(&mut file, &self.kind, features).map_err(|e| e.to_string())?;
+        file.flush().map_err(not_written)?;
+        Ok(summary)
     }
 }
 

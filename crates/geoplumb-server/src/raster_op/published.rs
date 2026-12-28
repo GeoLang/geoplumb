@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{
     ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, FocalOpConfig, LonLat,
-    OpConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
+    OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
     default_linke_turbidity, default_longest_slope_metres,
 };
 
@@ -297,6 +297,18 @@ pub(super) enum PublishedOp {
         longest_slope_metres: f64,
     },
     #[schemars(
+        title = "Contour lines",
+        description = "Lines of equal height, each with its elevation.",
+        extend("x-input" = "elevation", "x-output" = "features")
+    )]
+    Contours {
+        #[schemars(title = "Height between two lines", range(min = 0.01, max = 5000.0), extend("x-unit" = "m"))]
+        interval: f64,
+        #[serde(default)]
+        #[schemars(title = "Height of one line", range(min = -12000.0, max = 9000.0), extend("x-unit" = "m"))]
+        base: f64,
+    },
+    #[schemars(
         title = "Walking time",
         description = "The time a walker needs from the nearest start, in seconds. Cells without a height are barriers.",
         extend("x-input" = "elevation", "x-metres" = true)
@@ -306,6 +318,17 @@ pub(super) enum PublishedOp {
         starts: Vec<LonLat>,
     },
     #[schemars(
+        title = "Fastest walk",
+        description = "The path a walker takes from the nearest start to a destination, with its time in seconds.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    WalkingPath {
+        #[schemars(title = "Starts", length(min = 1, max = 100))]
+        starts: Vec<LonLat>,
+        #[schemars(title = "Destination")]
+        destination: LonLat,
+    },
+    #[schemars(
         title = "Travel cost",
         description = "The cost of the cheapest way from the nearest start, for a raster with the cost of one metre in each cell. Cells without a value are barriers.",
         extend("x-input" = "cost", "x-metres" = true)
@@ -313,6 +336,17 @@ pub(super) enum PublishedOp {
     CumulativeCost {
         #[schemars(title = "Starts", length(min = 1, max = 100))]
         starts: Vec<LonLat>,
+    },
+    #[schemars(
+        title = "Cheapest path",
+        description = "The cheapest way from the nearest start to a destination, for a raster with the cost of one metre in each cell.",
+        extend("x-input" = "cost", "x-metres" = true, "x-output" = "features")
+    )]
+    LeastCostPath {
+        #[schemars(title = "Starts", length(min = 1, max = 100))]
+        starts: Vec<LonLat>,
+        #[schemars(title = "Destination")]
+        destination: LonLat,
     },
     #[schemars(
         title = "Neighbourhood statistics",
@@ -547,6 +581,12 @@ pub(super) enum PublishedOp {
         #[schemars(with = "f64", title = "Longest distance, all when empty", range(min = 0.001), extend("x-unit" = "m"))]
         maximum_distance: Option<f64>,
     },
+    #[schemars(
+        title = "Outlines of classes",
+        description = "One set of polygons for each class of the raster, with its value.",
+        extend("x-input" = "classes", "x-output" = "features")
+    )]
+    Polygonize,
 }
 
 fn default_azimuth() -> f64 {
@@ -740,8 +780,25 @@ impl PublishedOp {
             } => OpConfig::LsFactor {
                 longest_slope_metres,
             },
+            PublishedOp::Contours { interval, base } => OpConfig::Contours { interval, base },
             PublishedOp::WalkingTime { starts } => OpConfig::WalkingTime { starts },
+            PublishedOp::WalkingPath {
+                starts,
+                destination,
+            } => OpConfig::LeastCostPath {
+                starts,
+                destination,
+                minimize: TravelCostConfig::WalkingTime,
+            },
             PublishedOp::CumulativeCost { starts } => OpConfig::CumulativeCost { starts },
+            PublishedOp::LeastCostPath {
+                starts,
+                destination,
+            } => OpConfig::LeastCostPath {
+                starts,
+                destination,
+                minimize: TravelCostConfig::Cost,
+            },
             PublishedOp::Focal { op, radius } => OpConfig::Focal { op, radius },
             PublishedOp::Convolve {
                 north_west,
@@ -858,6 +915,7 @@ impl PublishedOp {
                 use_input_nodata: true,
                 fixed_buffer_value: None,
             },
+            PublishedOp::Polygonize => OpConfig::Polygonize,
         }))
     }
 
@@ -888,7 +946,9 @@ impl PublishedOp {
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }
             | PublishedOp::WalkingTime { .. }
+            | PublishedOp::WalkingPath { .. }
             | PublishedOp::CumulativeCost { .. }
+            | PublishedOp::LeastCostPath { .. }
             | PublishedOp::Sieve { .. }
             | PublishedOp::Proximity { .. } => Some(1),
             _ => None,
@@ -930,6 +990,10 @@ pub fn published_ops() -> Vec<Value> {
                 .iter()
                 .filter(|name| *name != "kind")
                 .collect();
+            let output = match &variant["x-output"] {
+                Value::Null => "raster",
+                _ => "features",
+            };
             json!({
                 "kind": kind,
                 "title": variant["title"],
@@ -937,6 +1001,7 @@ pub fn published_ops() -> Vec<Value> {
                 "x-input": variant["x-input"],
                 "x-one-band": variant["x-one-band"] == true || variant["x-input"] != "raster",
                 "x-metres": variant["x-metres"] == true,
+                "x-output": output,
                 "properties": settings,
                 "required": required,
             })
