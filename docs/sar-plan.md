@@ -303,7 +303,12 @@ the DEM along the image's edges.
       takes, and 99.85% after the error of OTB's azimuth time is removed,
       which is the comparison the 99% below applies to. Against sarsen it
       is 99.99%. See `gdal-parity.md`.
-- [ ] The second opinion of SNAP 14.
+- [x] The second opinion of SNAP 14, by hand on three whole products with
+      SRTM heights, `gamma0` with noise removed at the product's pixel size:
+      IW over the Alps and over the Dutch coast, EW over the south of
+      Iceland. Blocks of 512 cells are within 0.31 cells and their mean power
+      within 0.08 dB in VV and HH. The DEM file had to be moved by half a
+      cell, since SNAP reads an external GeoTIFF that far to the south east.
 
 ### Tests
 
