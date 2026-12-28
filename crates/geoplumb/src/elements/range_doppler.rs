@@ -242,6 +242,13 @@ pub(crate) struct RangeDopplerAnnotation {
     pub(crate) pixel_spacing: f64,
 }
 
+fn nearest_point(grid: &[GridPoint], line: f64, pixel: f64) -> &GridPoint {
+    let distance = |point: &GridPoint| (point.line - line).hypot(point.pixel - pixel);
+    grid.iter()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .expect("RangeDopplerGeometry::new refuses an empty grid")
+}
+
 pub(crate) struct RangeDopplerGeometry {
     annotation: RangeDopplerAnnotation,
     identity: String,
@@ -391,13 +398,7 @@ impl RangeDopplerGeometry {
         // annotated coordinates are at pixel centers
         let line = line - 0.5;
         let pixel = pixel - 0.5;
-        let distance = |point: &GridPoint| (point.line - line).hypot(point.pixel - pixel);
-        let nearest = self
-            .annotation
-            .grid
-            .iter()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-            .expect("RangeDopplerGeometry::new refuses an empty grid");
+        let nearest = nearest_point(&self.annotation.grid, line, pixel);
         let seconds = line * self.annotation.line_interval;
         let ground_range = pixel * self.annotation.pixel_spacing;
         let Some(slant_range) = self.slant_range(seconds, ground_range, nearest.slant_range) else {
@@ -451,16 +452,31 @@ impl SensorGeometry for Arc<RangeDopplerGeometry> {
 
     fn scene_point(&self) -> (f64, f64) {
         let grid = &self.annotation.grid;
-        let middle = &grid[grid.len() / 2];
+        let middle_of = |place: fn(&GridPoint) -> f64| {
+            grid.iter().map(place).fold(f64::NEG_INFINITY, f64::max) / 2.0
+        };
+        let (line, pixel) = (
+            middle_of(|point| point.line),
+            middle_of(|point| point.pixel),
+        );
+        let middle = nearest_point(grid, line, pixel);
         (middle.longitude, middle.latitude)
     }
 
     fn lowest_and_highest_ground(&self) -> (f64, f64) {
+        // esa lists a point every 20 km, and valleys and peaks are between them
+        const BEYOND_LISTED_METRES: f64 = 1000.0;
         let heights = || self.annotation.grid.iter().map(|point| point.height);
         (
-            heights().fold(f64::INFINITY, f64::min),
-            heights().fold(f64::NEG_INFINITY, f64::max),
+            heights().fold(f64::INFINITY, f64::min) - BEYOND_LISTED_METRES,
+            heights().fold(f64::NEG_INFINITY, f64::max) + BEYOND_LISTED_METRES,
         )
+    }
+
+    fn lowest_listed_height(&self) -> Option<f64> {
+        // esa annotates lake geneva at 370 m and the sea at 0, which are heights above sea level
+        let heights = self.annotation.grid.iter().map(|point| point.height);
+        heights.min_by(f64::total_cmp)
     }
 
     fn level_model(
@@ -551,6 +567,23 @@ mod tests {
         column: 1.0,
         row: 1.0,
     };
+
+    #[test]
+    fn the_scene_point_is_in_the_middle_of_an_image_with_an_even_number_of_grid_lines() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/sentinel1_fixture/annotation/iw-vv.xml");
+        let annotation = Annotation::read(&ProductText::read(&file).unwrap()).unwrap();
+        let mut annotation = annotation.geometry;
+        // the lines left are 0, 4004, 8008 and 12012, and the pixels go from 0 to 26269
+        annotation.grid.retain(|point| point.line < 16000.0);
+        let geometry = RangeDopplerGeometry::new(annotation, String::new()).unwrap();
+        let (longitude, latitude) = Arc::new(geometry).scene_point();
+        let heights = SensorHeights::Constant(0.0);
+        let found = model(FULL_SIZE).pixel_line(longitude, latitude, &heights);
+        let (pixel, line) = found.unwrap().unwrap();
+        assert!((pixel - 13135.0).abs() < 1000.0, "{pixel}");
+        assert!((line - 6006.0).abs() < 2100.0, "{line}");
+    }
 
     #[test]
     fn grid_points_have_the_annotated_range_and_time() {

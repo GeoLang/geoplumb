@@ -32,7 +32,7 @@ impl RawScene {
             }
             // airbus writes red, green and blue first, whatever the order of the bands in the DIM
             SceneProduct::Dimap(_) => (opened.image.bands() >= 3).then_some([0, 1, 2]),
-            SceneProduct::Sentinel1(_) => None,
+            SceneProduct::Sentinel1(_) => (opened.image.bands() == 2).then_some([0, 1, 0]),
         };
         Ok(RawScene {
             colour_bands: colour_bands
@@ -60,6 +60,10 @@ impl RawScene {
 
     pub fn middle_longitude_latitude(&self) -> (f64, f64) {
         self.opened.geometry.scene_point()
+    }
+
+    pub fn lowest_listed_height(&self) -> Option<f64> {
+        self.opened.geometry.lowest_listed_height()
     }
 
     // the ground that the scene shows, whatever the height of the terrain there

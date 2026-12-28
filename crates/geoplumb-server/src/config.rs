@@ -229,7 +229,7 @@ pub enum SourceConfig {
         item: Option<String>,
         sas_token: Option<SasTokenConfig>,
         orbit: Option<PathBuf>,
-        polarisations: Vec<PolarisationConfig>,
+        polarisations: Vec<Polarisation>,
         calibration: BackscatterConfig,
         #[serde(default = "removes_noise")]
         remove_noise: bool,
@@ -486,26 +486,6 @@ pub struct RasterFileConfig {
 
 fn removes_noise() -> bool {
     true
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum PolarisationConfig {
-    Vv,
-    Vh,
-    Hh,
-    Hv,
-}
-
-impl From<PolarisationConfig> for Polarisation {
-    fn from(polarisation: PolarisationConfig) -> Polarisation {
-        match polarisation {
-            PolarisationConfig::Vv => Polarisation::Vv,
-            PolarisationConfig::Vh => Polarisation::Vh,
-            PolarisationConfig::Hh => Polarisation::Hh,
-            PolarisationConfig::Hv => Polarisation::Hv,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -2375,7 +2355,7 @@ impl SourceConfig {
                         _ => return Err(SENTINEL1_NEEDS_ONE_LOCATION.into()),
                     },
                     bands: Sentinel1Bands {
-                        polarisations: polarisations.iter().map(|&p| p.into()).collect(),
+                        polarisations: polarisations.clone(),
                         backscatter: (*calibration).into(),
                         remove_noise: *remove_noise,
                     },

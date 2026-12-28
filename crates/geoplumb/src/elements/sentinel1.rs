@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use terrano_core::TypedBand;
 
 use crate::bands::narrowed;
@@ -22,7 +23,8 @@ use crate::error::{Error, Result};
 
 pub use crate::elements::sentinel1_files::ProductLocation;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Polarisation {
     Vv,
     Vh,
@@ -87,6 +89,7 @@ pub struct Sentinel1Product {
     pub pass: String,
     pub first_line_time: String,
     pub noise_removed: bool,
+    pub pixel_metres: f64,
 }
 
 fn software_version<'a>(element: &'a Element, software: &str) -> Option<&'a str> {
@@ -709,8 +712,24 @@ impl Radiometry for Sentinel1Radiometry {
 fn product_summary(directory: &ProductDirectory) -> Result<Sentinel1Product> {
     let manifest = &directory.manifest.location;
     let document = directory.manifest.root()?;
-    let processor_version = software_version(&document, "Sentinel-1 IPF")
-        .ok_or_else(|| in_file(manifest, "has no Sentinel-1 IPF version".to_string()))?;
+    let processor_version = software_version(&document, "Sentinel-1 IPF").ok_or_else(|| {
+        in_file(
+            manifest,
+            "is no Sentinel-1 product, it has no Sentinel-1 IPF version".to_string(),
+        )
+    })?;
+    // an slc product has one annotation file for each subswath
+    if let Some(product_type) = document.descendant_ignoring_case("productType")
+        && product_type.text.trim() != "GRD"
+    {
+        return Err(in_file(
+            manifest,
+            format!(
+                "is of type {}, and only GRD products are read",
+                product_type.text.trim()
+            ),
+        ));
+    }
     let version_parts: Option<(u32, u32)> = processor_version
         .split_once('.')
         .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
@@ -721,7 +740,7 @@ fn product_summary(directory: &ProductDirectory) -> Result<Sentinel1Product> {
             return Err(in_file(
                 manifest,
                 format!(
-                    "was made by IPF {processor_version}, whose image edges have nonzero noise, and sentinel1 reads products from IPF 2.90, of March 2018, or later"
+                    "was made by IPF {processor_version}, whose image edges have nonzero noise, and only products from IPF 2.90, of March 2018, or later are read"
                 ),
             ));
         }
@@ -751,6 +770,17 @@ fn product_summary(directory: &ProductDirectory) -> Result<Sentinel1Product> {
     let file = &annotation.location;
     let root = annotation.root_named("product")?;
     let text = |path: &str| text_at(&root, file, path).map(str::to_string);
+    let pixel_metres = finite(
+        &root,
+        file,
+        "imageAnnotation.imageInformation.rangePixelSpacing",
+    )?;
+    if pixel_metres <= 0.0 {
+        return Err(in_file(
+            file,
+            format!("has rangePixelSpacing {pixel_metres}"),
+        ));
+    }
     Ok(Sentinel1Product {
         processor_version: processor_version.to_string(),
         polarisations,
@@ -762,6 +792,7 @@ fn product_summary(directory: &ProductDirectory) -> Result<Sentinel1Product> {
             file,
             "imageAnnotation.processingInformation.thermalNoiseCorrectionPerformed",
         )?,
+        pixel_metres,
     })
 }
 
@@ -866,6 +897,7 @@ mod tests {
     use crate::chunk::RasterChunk;
     use crate::element::{Source, Transform};
     use crate::elements::RasterSrc;
+    use crate::elements::raw_scene::RawScene;
     use crate::elements::sensor_heights::{DemInterpolation, DemOptions, SensorHeights};
     use crate::elements::sensor_ortho::{
         SceneGrid, SceneProduct, SensorGeometry, SensorOrtho, SensorSceneOptions, SensorSource,
@@ -1137,11 +1169,41 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_scene_of_two_polarisations_has_colours_and_the_lowest_annotated_ground() {
+        let directory = tempfile::tempdir().unwrap();
+        small_product(directory.path(), |text| text);
+        let scene = |polarisations: &[Polarisation]| {
+            let options = scene_options(directory.path(), sigma0(polarisations));
+            RawScene::open(&options.product).unwrap()
+        };
+        assert_eq!(scene(&[Polarisation::Vv]).colour_bands(), None);
+        let both = scene(&[Polarisation::Vv, Polarisation::Vh]);
+        assert_eq!(both.colour_bands(), Some([0, 1, 0]));
+
+        let annotation = Annotation::read(&fixture_text("annotation/iw-vv.xml")).unwrap();
+        let heights = annotation.geometry.grid.iter().map(|point| point.height);
+        let expected = heights.fold(f64::INFINITY, f64::min);
+        assert_eq!(both.lowest_listed_height(), Some(expected));
+    }
+
+    #[test]
     fn products_that_cannot_be_calibrated_are_refused() {
         let vv = [Polarisation::Vv];
-        let edits: [(&str, &str, &[Polarisation], &str); 6] = [
+        let edits: [(&str, &str, &[Polarisation], &str); 9] = [
             ("version=\"004.00\"", "version=\"002.84\"", &vv, "002.84"),
             ("<productType>GRD<", "<productType>SLC<", &vv, "SLC"),
+            (
+                "<metadataSection>",
+                "<metadataSection><productType>SLC</productType>",
+                &vv,
+                "manifest.safe: is of type SLC, and only GRD",
+            ),
+            (
+                "\"Sentinel-1 IPF\"",
+                "\"Sentinel-2 processor\"",
+                &vv,
+                "manifest.safe: is no Sentinel-1 product",
+            ),
             ("<numberOfLines>48<", "<numberOfLines>49<", &vv, "64 by 48"),
             (
                 "<bistaticDelayCorrectionApplied>true<",
@@ -1150,6 +1212,12 @@ mod tests {
                 "bistaticDelayCorrectionApplied",
             ),
             ("", "", &[Polarisation::Hh], "no HH"),
+            (
+                "<rangePixelSpacing>1.000000e+01<",
+                "<rangePixelSpacing>0<",
+                &vv,
+                "has rangePixelSpacing 0",
+            ),
             ("<product>", "<rfi>", &vv, "iw-vv.xml: is a <rfi> file"),
         ];
         for (from, to, polarisations, expected) in edits {

@@ -77,6 +77,11 @@ pub(crate) trait SensorGeometry: Send + Sync {
 
     fn lowest_and_highest_ground(&self) -> (f64, f64);
 
+    // above sea level
+    fn lowest_listed_height(&self) -> Option<f64> {
+        None
+    }
+
     fn full_size_model(&self, heights: &SensorHeights) -> Result<Box<dyn SensorModel>> {
         let full_size = LevelRatio {
             column: 1.0,
