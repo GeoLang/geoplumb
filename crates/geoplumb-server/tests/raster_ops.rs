@@ -13,8 +13,8 @@ use geoplumb::elements::CogSrc;
 use geoplumb::window::{GridSpec, WindowReq};
 use geoplumb::{Bbox, Chunk, Crs, RasterChunk, Source};
 use geoplumb_server::raster_op::{
-    RasterOpLimits, RasterOpRefusal, RasterOpRequest, RasterOpResult, RasterOpRun, RasterOpSummary,
-    published_ops, value_kind_of_input,
+    OpRasters, OtherSource, RasterOpLimits, RasterOpRefusal, RasterOpRequest, RasterOpResult,
+    RasterOpRun, RasterOpSummary, other_rasters_of_op, published_ops, value_kind_of_input,
 };
 use serde_json::{Value, json};
 use terrano_core::{
@@ -200,6 +200,11 @@ fn example_settings(entry: &Value) -> Value {
             "max" => json!(700),
             "band" => json!(0),
             "op" => json!("add"),
+            "other" | "earlier" => json!("dem"),
+            "outline" => {
+                let corners = [(10.0, 10.0), (290.0, 10.0), (150.0, 290.0), (10.0, 10.0)];
+                json!([[corners.map(|(column, row)| cell_of_utm_32(column, row))]])
+            }
             "constant" => json!(1),
             "function" => json!("sqrt"),
             "dtype" => json!("f64"),
@@ -261,6 +266,22 @@ impl Inputs {
         }
     }
 
+    fn of_request(&self, entry: &Value, request: &RasterOpRequest) -> OpRasters {
+        let others = other_rasters_of_op(&request.op).unwrap();
+        let opened = others.into_iter().map(|needed| {
+            let source = match needed.value_kind {
+                ValueKind::Categorical => &self.classes,
+                _ => &self.dem,
+            };
+            let other = OtherSource {
+                source: Arc::clone(source),
+                metres_per_height_unit: None,
+            };
+            (needed.id, other)
+        });
+        OpRasters::new(Arc::clone(self.of(entry)), opened.collect())
+    }
+
     fn of(&self, entry: &Value) -> &Arc<dyn Source> {
         let kind = value_kind_of_input(entry).unwrap();
         assert_eq!(
@@ -282,7 +303,7 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
         let kind = &entry["kind"];
         let output = directory.path().join("result");
         let request = request(example_settings(entry));
-        let run = RasterOpRun::open(Arc::clone(inputs.of(entry)), &request, PLENTY)
+        let run = RasterOpRun::open(inputs.of_request(entry, &request), &request, PLENTY)
             .unwrap_or_else(|refusal| panic!("{kind}: {refusal}"));
         let result = run.result();
         assert!(run.memory_bytes() > 0 && run.estimated_time() > Duration::ZERO);
@@ -305,7 +326,9 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
         };
         assert_eq!(entry["x-output"], "raster", "{kind}");
         let raster = first_band(&output);
-        assert_eq!((raster.width(), raster.height()), (SIDE, SIDE), "{kind}");
+        if kind != "clip_to_outline" {
+            assert_eq!((raster.width(), raster.height()), (SIDE, SIDE), "{kind}");
+        }
         let has_value = |value: &&f64| !value.is_nan() && !raster.is_nodata(**value);
         let valid = raster.data().iter().filter(has_value).count();
         // a stream covers few cells, and a quality band has one value on few
@@ -333,6 +356,7 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
                     "{kind}"
                 );
             }
+            (false, RasterOpSummary::HeightChange { .. }) => assert_eq!(kind, "height_change"),
             (_, summary) => panic!("{kind}: {summary:?}"),
         }
     }
@@ -347,7 +371,12 @@ fn is_point(setting: &Value) -> bool {
 }
 
 fn check_setting(op: &str, name: &str, setting: &Value) {
-    if setting["enum"].is_array() || is_point(setting) {
+    if setting["enum"].is_array() || is_point(setting) || setting["x-pick"] == "polygons" {
+        return;
+    }
+    if setting["x-pick"] == "raster" {
+        let values = setting["x-values"].as_str().unwrap();
+        assert!(["elevation", "classes", "raster"].contains(&values));
         return;
     }
     match setting["type"].as_str() {
@@ -370,7 +399,7 @@ fn check_setting(op: &str, name: &str, setting: &Value) {
 }
 
 #[test]
-fn published_settings_are_numbers_choices_points_rows_of_numbers_and_one_formula() {
+fn published_settings_have_a_shape_that_a_form_can_draw() {
     for entry in published_ops() {
         let op = entry["kind"].as_str().unwrap();
         assert!(entry["title"].is_string() && entry["description"].is_string());
@@ -413,7 +442,6 @@ fn private_ops_and_bad_settings_are_refused() {
         json!({ "kind": "vec_clip", "boundary": "/etc/passwd" }),
         json!({ "kind": "onnx", "model": "/etc/passwd" }),
         json!({ "kind": "classifier", "labels": "/etc/passwd" }),
-        json!({ "kind": "topographic_correction", "dem": "secrets" }),
     ] {
         assert!(refused(private).starts_with("no op is named"));
     }
@@ -810,7 +838,15 @@ fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
     let directory = tempfile::tempdir().unwrap();
     let inputs = Inputs::new(directory.path());
     for entry in published_ops() {
-        let source = inputs.of(&entry);
+        let opened = |request: &RasterOpRequest, time: Duration| {
+            let limits = RasterOpLimits { time, ..PLENTY };
+            RasterOpRun::open(inputs.of_request(&entry, request), request, limits)
+        };
+        let estimated = |request: &RasterOpRequest| {
+            let run = opened(request, Duration::MAX);
+            run.unwrap_or_else(|refusal| panic!("{refusal}"))
+                .estimated_time()
+        };
         let fine = RasterOpRequest {
             cell_size_metres: Some(1.0),
             ..request(example_settings(&entry))
@@ -820,11 +856,11 @@ fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
             ..fine.clone()
         };
         // merging the lines of contours takes as long at every cell size
-        let limit = (estimated_time(source, &fine) + estimated_time(source, &coarse)) / 2;
+        let limit = (estimated(&fine) + estimated(&coarse)) / 2;
         let Err(RasterOpRefusal::TooLarge {
             reason,
             finest_cell_size_metres: Some(finest),
-        }) = opened_within(source, &fine, limit)
+        }) = opened(&fine, limit)
         else {
             panic!("{} was not refused with a cell size", entry["kind"]);
         };
@@ -835,7 +871,7 @@ fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
             cell_size_metres: Some(finest),
             ..fine
         };
-        assert!(opened_within(source, &coarser, limit).is_ok(), "{reason}");
+        assert!(opened(&coarser, limit).is_ok(), "{reason}");
     }
 }
 

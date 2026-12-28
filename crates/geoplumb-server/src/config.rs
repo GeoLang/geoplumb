@@ -130,7 +130,7 @@ pub enum FaninConfig {
 
 /// the per-cell operation a `combine` runs over its inputs, none of
 /// them taking a constant
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum BinaryOpConfig {
     Add,

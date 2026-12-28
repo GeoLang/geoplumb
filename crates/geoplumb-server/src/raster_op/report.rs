@@ -5,7 +5,7 @@ use geoplumb::{Crs, VectorFeature};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::summary::{RasterOpSummary, cell_square_metres_of_rows, for_each_value};
+use super::summary::{RasterOpSummary, for_each_value, square_metres_of_a_cell_by_row};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReportValue {
@@ -106,7 +106,7 @@ pub(super) fn report_of_runoff(
     crs: &Crs,
     grid: &ExportGrid,
 ) -> Result<RasterOpSummary, String> {
-    let row_square_metres = cell_square_metres_of_rows(crs, grid)?;
+    let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let (mut with_number, mut runoff_cubic_metres, mut curve_numbers) = (0.0, 0.0, 0.0);
     for_each_value(file, |band, row, value| {
         let square_metres = row_square_metres[row];

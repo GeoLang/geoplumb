@@ -1,4 +1,5 @@
 use std::f64::consts::{PI, SQRT_2, TAU};
+use std::sync::Arc;
 
 use geoplumb::caps::Dtype;
 use geoplumb::element::CellsHeldByRead;
@@ -7,6 +8,7 @@ use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 
 use super::features::{MOST_CONTOUR_POINTS, MOST_OUTLINE_POINTS};
+use super::graph_ops::kernel_of_graph_op;
 use super::published::PublishedOp;
 use crate::config::FocalOpConfig;
 
@@ -38,7 +40,7 @@ impl Regridding {
 }
 
 // what one level of the result takes
-struct Kernel {
+pub(super) struct Kernel {
     // of one processor
     nanoseconds: f64,
     most_processors: f64,
@@ -46,12 +48,12 @@ struct Kernel {
     encode_nanoseconds: f64,
 }
 
-struct LevelCells {
-    cells: f64,
+pub(super) struct LevelCells {
+    pub(super) cells: f64,
     longest_side: f64,
     cell_size: f64,
-    chunk_px: f64,
-    raster_bands: f64,
+    pub(super) chunk_px: f64,
+    pub(super) raster_bands: f64,
     result_bands: f64,
     latitude: Option<f64>,
 }
@@ -62,7 +64,7 @@ impl LevelCells {
         self.cells * ((self.chunk_px + 2.0 * margin) / self.chunk_px).powi(2)
     }
 
-    fn by_chunks(&self, nanoseconds: f64, encode_per_value: f64) -> Kernel {
+    pub(super) fn by_chunks(&self, nanoseconds: f64, encode_per_value: f64) -> Kernel {
         Kernel {
             nanoseconds,
             most_processors: f64::INFINITY,
@@ -71,7 +73,7 @@ impl LevelCells {
         }
     }
 
-    fn per_value(&self, nanoseconds: f64, encode_per_value: f64) -> Kernel {
+    pub(super) fn per_value(&self, nanoseconds: f64, encode_per_value: f64) -> Kernel {
         self.by_chunks(
             self.cells * self.result_bands * nanoseconds,
             encode_per_value,
@@ -304,6 +306,9 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             bytes: 40.0,
             encode: 200.0,
         }),
+        PublishedOp::Combine { .. }
+        | PublishedOp::HeightChange { .. }
+        | PublishedOp::ClipToOutline { .. } => kernel_of_graph_op(op, level),
     }
 }
 
@@ -409,6 +414,17 @@ fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
     nanoseconds * 1e-9
 }
 
+// a raster an op reads beside the first one
+pub(super) struct OtherRead {
+    pub(super) source: Arc<dyn Source>,
+    pub(super) bands: u16,
+    pub(super) regridding: Regridding,
+    // in the crs of the result
+    pub(super) raster_cell_size: f64,
+    // of the result's area
+    pub(super) share_of_grid: f64,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum FileLayout {
     AsStored,
@@ -433,6 +449,7 @@ pub(super) struct RunCost<'a> {
     pub(super) makes_features: bool,
     // of an op that follows the sun
     pub(super) latitude: Option<f64>,
+    pub(super) others: &'a [OtherRead],
 }
 
 pub(crate) fn processors() -> f64 {
@@ -447,7 +464,33 @@ fn overview_cells_per_pixel(cells_per_pixel: f64) -> f64 {
     }
 }
 
+fn bytes_per_band(grid: &ExportGrid) -> f64 {
+    const BYTES_WITHOUT_COLUMNS: f64 = 30.0 * MEBIBYTE;
+    let bytes_per_column = (11.0 + processors()) * 1024.0;
+    BYTES_WITHOUT_COLUMNS + bytes_per_column * grid.cols as f64
+}
+
 impl RunCost<'_> {
+    fn reads_of_others(&self) -> impl Iterator<Item = (&OtherRead, RunCost<'_>)> {
+        self.others.iter().map(|other| {
+            let of_other = RunCost {
+                source: other.source.as_ref(),
+                regridding: match (self.regridding, other.regridding) {
+                    // cells of another size are not those of the other raster either
+                    (Regridding::SameCrs | Regridding::OtherCrs, Regridding::None) => {
+                        Regridding::SameCrs
+                    }
+                    (_, regridding) => regridding,
+                },
+                raster_cell_size: other.raster_cell_size,
+                raster_bands: other.bands,
+                others: &[],
+                ..*self
+            };
+            (other, of_other)
+        })
+    }
+
     fn cells_held_by_read(&self, resolution: f64) -> CellsHeldByRead {
         match self.layout {
             FileLayout::AsStored => self.source.cells_held_by_read(resolution, CHUNK_PX),
@@ -527,12 +570,31 @@ impl RunCost<'_> {
                 + margin_cells * window.bytes_per_margin_cell)
     }
 
+    fn bytes_of_shapes(&self) -> f64 {
+        // 99000 corners over 10000 x 10000 cells took up to 40 MiB
+        const BYTES_PER_CORNER: f64 = 600.0;
+        let corners = match self.op {
+            PublishedOp::ClipToOutline { outline } => outline.0.corners(),
+            _ => 0,
+        };
+        corners as f64 * BYTES_PER_CORNER
+    }
+
     pub(super) fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
         let large_reads = self.bytes_of_the_largest_reads(grid) * f64::from(self.raster_bands);
+        let others: f64 = self
+            .reads_of_others()
+            .map(|(_, other)| {
+                let bands = f64::from(other.raster_bands);
+                bands * (other.bytes_of_the_largest_reads(grid) + bytes_per_band(grid))
+            })
+            .sum();
         let features = cost_of_features(self.op, grid).map_or(0.0, |features| features.bytes);
         (self.bytes_without_large_reads(grid)
             + large_reads
+            + others
             + self.bytes_of_far_windows(grid)
+            + self.bytes_of_shapes()
             + features) as u64
     }
 
@@ -555,12 +617,10 @@ impl RunCost<'_> {
         // peaks of 1 band on 2000 to 16000 columns with 4 to 16 processors were 60 to 95 % of the sum
         const BYTES_WITHOUT_BANDS: f64 = 112.0 * MEBIBYTE;
         const BYTES_OF_THE_PROGRAM: f64 = 60.0 * MEBIBYTE;
-        const BYTES_PER_BAND: f64 = 30.0 * MEBIBYTE;
-        let bytes_per_column = (11.0 + processors()) * 1024.0;
         // bandmath over 12 to 40 bands with 5 processors took up to 23 MiB for each band it did not compute
         let bytes_per_band_only_read = 5.0 * MEBIBYTE * processors();
         let computed = f64::from(self.bands_computed);
-        let bytes_per_band_computed = BYTES_PER_BAND + bytes_per_column * columns;
+        let bytes_per_band_computed = bytes_per_band(grid);
         // the 8 bands of texture over one band took 13 MiB each on 1000 columns and 38 on 5000
         let bytes_per_band_added = 12.0 * MEBIBYTE + 9.0 * 1024.0 * columns;
         let added = (f64::from(self.result_bands) - computed).max(0.0);
@@ -589,17 +649,31 @@ impl RunCost<'_> {
         )
     }
 
-    pub(super) fn seconds(&self, grid: &ExportGrid) -> f64 {
+    fn nanoseconds_of_pull(&self, level: &ExportGrid) -> f64 {
         // float32 cells of deflate blocks took 10 in blocks up to 512 cells a side and 40 in blocks of 4096
         const NANOSECONDS_PER_DECODED_CELL: f64 = 48.0;
         let chunk_px = f64::from(self.chunk_px);
-        let raster_resolution = self.source.grid().base_resolution;
         let rows_per_read = chunk_px.min(COG_TILE_PX as f64);
         // the chunk cache is too small for chunks of large blocks, and the rows around a strip decode them again
         let decodes_per_read = match self.reads_neighbours && chunk_px > COG_TILE_PX as f64 {
             true => 2.0,
             false => 1.0,
         };
+        let raster_resolution = self.source.grid().base_resolution;
+        let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
+        let reads =
+            (level.cols as f64 / chunk_px).ceil() * (level.rows as f64 / rows_per_read).ceil();
+        let decoded_cells = self.cells_decoded_by_read(resolution, chunk_px, rows_per_read)
+            * reads
+            * decodes_per_read;
+        let cells = level.cols as f64 * level.rows as f64;
+        f64::from(self.raster_bands)
+            * (decoded_cells * NANOSECONDS_PER_DECODED_CELL + cells * self.regridding.nanoseconds())
+    }
+
+    pub(super) fn seconds(&self, grid: &ExportGrid) -> f64 {
+        let chunk_px = f64::from(self.chunk_px);
+        let rows_per_read = chunk_px.min(COG_TILE_PX as f64);
         let coarsest = match self.makes_features {
             true => 0,
             false => overview_levels(grid.cols, grid.rows),
@@ -608,16 +682,13 @@ impl RunCost<'_> {
             .map(|level| {
                 let level = grid.level(level as usize);
                 let kernel = self.kernel(&level);
-                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
                 let chunks_across = (level.cols as f64 / chunk_px).ceil();
                 let reads = chunks_across * (level.rows as f64 / rows_per_read).ceil();
-                let decoded_cells = self.cells_decoded_by_read(resolution, chunk_px, rows_per_read)
-                    * reads
-                    * decodes_per_read
-                    * f64::from(self.raster_bands);
-                let cells = level.cols as f64 * level.rows as f64;
-                let pulled = decoded_cells * NANOSECONDS_PER_DECODED_CELL
-                    + cells * f64::from(self.raster_bands) * self.regridding.nanoseconds();
+                let others = self.reads_of_others();
+                let pulled = self.nanoseconds_of_pull(&level)
+                    + others
+                        .map(|(read, other)| read.share_of_grid * other.nanoseconds_of_pull(&level))
+                        .sum::<f64>();
                 let chunks_at_once = match kernel.region_bytes > 0.0 {
                     true => reads,
                     // write_geotiff pulls one strip of blocks at a time

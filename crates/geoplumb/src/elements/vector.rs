@@ -146,6 +146,16 @@ impl VecSrc {
         })
     }
 
+    // cells of this size and finer read the features with every vertex
+    pub fn on_grid(self, origin_x: f64, origin_y: f64, resolution: f64) -> VecSrc {
+        VecSrc {
+            origin_x,
+            origin_y,
+            base_resolution: resolution,
+            ..self
+        }
+    }
+
     pub fn from_geojson(json: &str, crs: Crs) -> Result<Self> {
         let mut collection = topoi_core::geojson::read_geojson(json)
             .map_err(|e| Error::Source(format!("geojson read: {e}")))?;

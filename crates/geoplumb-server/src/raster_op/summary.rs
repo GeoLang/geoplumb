@@ -24,6 +24,17 @@ pub enum RasterOpSummary {
     Values {
         bands: Vec<Option<BandValues>>,
     },
+    // rises are positive, net is fill minus cut
+    HeightChange {
+        cut_cubic_metres: f64,
+        fill_cubic_metres: f64,
+        net_cubic_metres: f64,
+        lowered_square_metres: f64,
+        raised_square_metres: f64,
+        unchanged_square_metres: f64,
+        lowest: f64,
+        highest: f64,
+    },
     Features {
         count: usize,
         length_metres: Option<f64>,
@@ -72,9 +83,13 @@ struct EarthTransforms {
 
 impl Ground {
     fn of(crs: &Crs) -> Result<Ground, String> {
-        if measures_metres(crs)? {
-            return Ok(Ground::Metres);
+        match measures_metres(crs)? {
+            true => Ok(Ground::Metres),
+            false => Ground::on_earth(crs),
         }
+    }
+
+    fn on_earth(crs: &Crs) -> Result<Ground, String> {
         let transform = |from: &str, to: &str| Transform::new(from, to).map_err(|e| e.to_string());
         Ok(Ground::OnEarth(Box::new(EarthTransforms {
             to_lonlat: transform(&crs.transform_input(), &Crs::wgs84().transform_input())?,
@@ -243,8 +258,14 @@ pub(super) fn for_each_value(
     Ok(())
 }
 
-pub(super) fn cell_square_metres_of_rows(crs: &Crs, grid: &ExportGrid) -> Result<Vec<f64>, String> {
-    let ground = Ground::of(crs)?;
+pub(super) fn square_metres_of_a_cell_by_row(
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<Vec<f64>, String> {
+    cell_areas_by_row(&Ground::of(crs)?, grid)
+}
+
+fn cell_areas_by_row(ground: &Ground, grid: &ExportGrid) -> Result<Vec<f64>, String> {
     let bbox = grid.bbox();
     let middle_column = (bbox.min_x + bbox.max_x) / 2.0;
     (0..grid.rows)
@@ -255,13 +276,50 @@ pub(super) fn cell_square_metres_of_rows(crs: &Crs, grid: &ExportGrid) -> Result
         .collect()
 }
 
+pub(super) fn summary_of_height_change(
+    file: File,
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<RasterOpSummary, String> {
+    // a square metre of utm is up to 0.08 % larger on the ground, which a volume of earth is paid by
+    let cell_square_metres = cell_areas_by_row(&Ground::on_earth(crs)?, grid)?;
+    let [mut cut, mut fill, mut lowered, mut raised, mut unchanged] = [0.0; 5];
+    let (mut lowest, mut highest) = (0f64, 0f64);
+    for_each_value(file, |_, row, metres| {
+        let square_metres = cell_square_metres[row];
+        let cubic_metres = metres * square_metres;
+        lowest = lowest.min(metres);
+        highest = highest.max(metres);
+        if metres < 0.0 {
+            cut -= cubic_metres;
+            lowered += square_metres;
+        } else if metres > 0.0 {
+            fill += cubic_metres;
+            raised += square_metres;
+        } else {
+            unchanged += square_metres;
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(RasterOpSummary::HeightChange {
+        cut_cubic_metres: cut,
+        fill_cubic_metres: fill,
+        net_cubic_metres: fill - cut,
+        lowered_square_metres: lowered,
+        raised_square_metres: raised,
+        unchanged_square_metres: unchanged,
+        lowest,
+        highest,
+    })
+}
+
 pub(super) fn summary_of_classes(
     file: File,
     op: &PublishedOp,
     crs: &Crs,
     grid: &ExportGrid,
 ) -> Result<RasterOpSummary, String> {
-    let cell_square_metres = cell_square_metres_of_rows(crs, grid)?;
+    let cell_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let mut areas = ClassAreas::default();
     for_each_value(file, |_, row, value| {
         areas.add(value, cell_square_metres[row]);

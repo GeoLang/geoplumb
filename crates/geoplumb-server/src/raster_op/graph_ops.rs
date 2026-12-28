@@ -1,0 +1,109 @@
+use geoplumb::elements::{BandMath, ClipRaster, Combine};
+use geoplumb::{Bbox, Graph, NodeId};
+use terrano_core::BinaryOp;
+
+use super::OpenedRaster;
+use super::cost::{Kernel, LevelCells};
+use super::other_rasters::{
+    HeightUnit, OtherRasters, PreparedOthers, RasterId, check_bands, shared_extent,
+};
+use super::published::PublishedOp;
+use super::shapes::Outline;
+use crate::config::{BinaryOpConfig, WorkAreaConfig};
+
+// ops that a layer file has in another form or not at all
+pub(super) enum GraphOp {
+    Combine {
+        other: RasterId,
+        op: BinaryOpConfig,
+    },
+    HeightChange {
+        earlier: RasterId,
+        earlier_unit: Option<HeightUnit>,
+        error_limit: f64,
+    },
+    ClipToOutline {
+        outline: Outline,
+    },
+}
+
+pub(super) struct GraphOpInputs<'a> {
+    pub(super) first: NodeId,
+    pub(super) others: &'a PreparedOthers,
+    pub(super) work_area: &'a WorkAreaConfig,
+}
+
+impl GraphOp {
+    // the part of the first raster that is computed, in its crs
+    pub(super) fn extent(
+        &self,
+        raster: &OpenedRaster,
+        others: &OtherRasters,
+    ) -> Result<Bbox, String> {
+        match self {
+            GraphOp::Combine { other: id, .. } | GraphOp::HeightChange { earlier: id, .. } => {
+                let other = others.get(id);
+                check_bands(raster, other)?;
+                shared_extent(raster, &other.raster)
+            }
+            GraphOp::ClipToOutline { outline } => outline
+                .0
+                .extent_in(&raster.crs)?
+                .intersection(&raster.extent)
+                .ok_or_else(|| "the outline does not touch the raster".to_string()),
+        }
+    }
+
+    pub(super) fn add_to(
+        &self,
+        graph: &mut Graph,
+        inputs: &GraphOpInputs<'_>,
+    ) -> Result<NodeId, String> {
+        let GraphOpInputs {
+            first,
+            others,
+            work_area,
+        } = *inputs;
+        Ok(match self {
+            GraphOp::Combine { other, op } => {
+                let other = others.get(other)?.add_to(graph, work_area);
+                graph.add_fanin(&[first, other], Box::new(Combine::new((*op).into())))
+            }
+            GraphOp::HeightChange {
+                earlier,
+                earlier_unit,
+                error_limit,
+            } => {
+                let earlier = others
+                    .get(earlier)?
+                    .add_heights_to(graph, work_area, *earlier_unit);
+                let subtracted = Combine::new(BinaryOp::Subtract);
+                let change = graph.add_fanin(&[first, earlier], Box::new(subtracted));
+                let above_the_limit = format!("where(abs(b0) < {error_limit}, 0, b0)");
+                let above_the_limit = BandMath::new(&above_the_limit).map_err(|e| e.to_string())?;
+                graph.add_transform(change, Box::new(above_the_limit))
+            }
+            GraphOp::ClipToOutline { outline } => {
+                let outline = graph.add_source(Box::new(outline.0.source(work_area)?));
+                graph.add_fanin(&[first, outline], Box::new(ClipRaster::new(None)))
+            }
+        })
+    }
+}
+
+pub(super) fn kernel_of_graph_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
+    // a chunk is computed with every corner of the shapes near it
+    let of_corners = |corners: usize| {
+        const NANOSECONDS_PER_CORNER: f64 = 150.0;
+        let chunks = (level.cells / level.chunk_px.powi(2)).ceil();
+        chunks * corners as f64 * NANOSECONDS_PER_CORNER
+    };
+    match op {
+        PublishedOp::HeightChange { .. } => level.per_value(140.0, 260.0),
+        PublishedOp::ClipToOutline { outline } => level.by_chunks(
+            level.cells * (30.0 + 30.0 * level.raster_bands) + of_corners(outline.0.corners()),
+            260.0,
+        ),
+        _ => level.per_value(80.0, 260.0),
+    }
+}

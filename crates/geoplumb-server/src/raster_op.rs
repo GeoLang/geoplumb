@@ -1,8 +1,12 @@
+mod base_cells;
 pub(crate) mod cost;
 mod features;
+mod graph_ops;
 mod land_cover;
+mod other_rasters;
 mod published;
 mod report;
+mod shapes;
 pub(crate) mod summary;
 
 use std::fs::File;
@@ -13,12 +17,14 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use geoplumb::caps::{BandDtypes, BandKinds, Constraint, ValueKind};
+use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::{BandMath, Reproject, projected_envelope, write_rfc7946_layer};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::window::{GridSpec, WindowReq};
 use geoplumb::{Bbox, Caps, CapsSet, Chunk, Crs, Engine, Graph, NodeId, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use terrano_core::SampleFormat;
 
 use crate::config::{CrsConfig, OpConfig, UnaryOpConfig, WorkAreaConfig, default_max_samples};
 use crate::export::{MAX_EXPORT_VALUES, stored_values};
@@ -26,8 +32,12 @@ use crate::kmeans::{KMeansTraining, train_kmeans_classifier};
 use crate::pca::train_pca;
 use crate::training::TrainingChain;
 use crate::{ChainFiles, OpChain, add_ops, add_work_area};
+use base_cells::without_overviews_at;
 use cost::{FileLayout, Regridding, RunCost};
 use features::{check_features, features_of, in_lonlat};
+use graph_ops::{GraphOp, GraphOpInputs};
+pub use other_rasters::{NeededRaster, OpRasters, OtherSource, other_rasters_of_op};
+use other_rasters::{OtherRasters, PreparedOthers};
 use published::{ChainOp, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
@@ -76,6 +86,25 @@ struct WorkGrid {
 }
 
 impl WorkGrid {
+    fn source_at(&self, cell_size: f64) -> Arc<dyn Source> {
+        let in_own_units = cell_size / self.raster_cell_size * self.source.grid().base_resolution;
+        without_overviews_at(Arc::clone(&self.source), in_own_units)
+    }
+
+    fn work_area(&self) -> WorkAreaConfig {
+        let Bbox {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        } = self.grid.bbox();
+        WorkAreaConfig {
+            crs: CrsConfig(self.crs.clone()),
+            region: [min_x, min_y, max_x, max_y],
+            resolution: self.grid.pixel_size,
+        }
+    }
+
     fn latitude(&self) -> Result<f64, String> {
         let area = projected_envelope(&self.crs, &Crs::wgs84(), &self.grid.bbox())
             .map_err(|e| e.to_string())?;
@@ -173,15 +202,28 @@ impl Source for PartOfSource {
         Some(self.data_bounds)
     }
 
+    fn cells_held_by_read(&self, resolution: f64, side_px: f64) -> CellsHeldByRead {
+        self.source.cells_held_by_read(resolution, side_px)
+    }
+
+    fn cells_decoded_by_read(&self, resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
+        self.source
+            .cells_decoded_by_read(resolution, columns_px, rows_px)
+    }
+
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, geoplumb::Result<Chunk>> {
         self.source.read(req)
     }
 }
 
+const OUTSIDE: &str = "the region does not touch the raster";
+
 struct OpenedRaster {
     source: Arc<dyn Source>,
     crs: Crs,
+    // of the part an op computes, all of the source at first
     extent: Bbox,
+    source_extent: Bbox,
     bands: u16,
     dtypes: BandDtypes,
     value_kinds: BandKinds,
@@ -197,10 +239,16 @@ impl OpenedRaster {
             source,
             crs: caps.crs,
             extent,
+            source_extent: extent,
             bands: caps.bands,
             dtypes: caps.dtypes,
             value_kinds: caps.value_kinds,
         })
+    }
+
+    fn formats(&self) -> Vec<SampleFormat> {
+        let bands = 0..usize::from(self.bands);
+        bands.map(|band| self.dtypes.band(band).format()).collect()
     }
 
     fn check_for(&self, op: &ReadOp) -> Result<(), String> {
@@ -249,7 +297,7 @@ impl OpenedRaster {
         let project = |from: &Crs, to: &Crs, bbox: &Bbox| {
             projected_envelope(from, to, bbox).map_err(|e| e.to_string())
         };
-        let outside = || "the region does not touch the raster".to_string();
+        let outside = || OUTSIDE.to_string();
         let degrees = Crs::wgs84();
         if !needs_metres || measures_metres(&self.crs)? {
             let area = match &region {
@@ -273,23 +321,46 @@ impl OpenedRaster {
                 raster_cell_size: own.base_resolution,
             });
         }
-        let whole_in_degrees = project(&self.crs, &degrees, &self.extent)?;
-        let in_degrees = match &region {
-            Some(region) => region.intersection(&whole_in_degrees).ok_or_else(outside)?,
-            None => whole_in_degrees,
+        let utm = utm_crs(&self.area_in_degrees(request)?)?;
+        self.grid_in(utm, request, request.cell_size_metres)
+    }
+
+    fn area_in_degrees(&self, request: &RasterOpRequest) -> Result<Bbox, String> {
+        let whole = projected_envelope(&self.crs, &Crs::wgs84(), &self.extent)
+            .map_err(|e| e.to_string())?;
+        match request.region {
+            Some([west, south, east, north]) => Bbox::new(west, south, east, north)
+                .intersection(&whole)
+                .ok_or_else(|| OUTSIDE.to_string()),
+            None => Ok(whole),
+        }
+    }
+
+    // the cell size is in the units of the crs
+    fn grid_in(
+        &self,
+        crs: Crs,
+        request: &RasterOpRequest,
+        cell_size: Option<f64>,
+    ) -> Result<WorkGrid, String> {
+        let project = |from: &Crs, to: &Crs, bbox: &Bbox| {
+            projected_envelope(from, to, bbox).map_err(|e| e.to_string())
         };
-        let utm = utm_crs(&in_degrees)?;
-        let source: Arc<dyn Source> = match utm_crs(&whole_in_degrees) {
+        let outside = || OUTSIDE.to_string();
+        let degrees = Crs::wgs84();
+        let in_degrees = self.area_in_degrees(request)?;
+        let source_in_degrees = project(&self.crs, &degrees, &self.source_extent)?;
+        let source: Arc<dyn Source> = match utm_crs(&source_in_degrees) {
             Ok(_) => Arc::clone(&self.source),
             Err(_) => {
                 // ops read the ground around the area too
                 let with_margin = in_degrees
                     .expand(1.0)
-                    .intersection(&whole_in_degrees)
+                    .intersection(&source_in_degrees)
                     .expect("the area is a part of the raster");
                 let in_raster = |part: &Bbox| {
                     project(&degrees, &self.crs, part)?
-                        .intersection(&self.extent)
+                        .intersection(&self.source_extent)
                         .ok_or_else(outside)
                 };
                 Arc::new(PartOfSource {
@@ -301,22 +372,27 @@ impl OpenedRaster {
         };
         let mut graph = Graph::new();
         let node = graph.add_shared_source(Arc::clone(&source));
-        let node = graph.add_transform(node, Box::new(Reproject::new(utm.clone())));
-        let warped = Engine::new(graph, 0).map_err(|e| e.to_string())?;
-        let whole = warped
-            .extent(node)
-            .expect("a reprojected raster has an extent");
-        let area = match &region {
-            Some(_) => project(&degrees, &utm, &in_degrees)?
+        let node = graph.add_transform(node, Box::new(Reproject::new(crs.clone())));
+        let warped = Engine::new(graph, 0).map_err(|e| {
+            format!("the raster cannot be put into {crs}, or only a region of it: {e}")
+        })?;
+        let whole = match self.extent == self.source_extent {
+            true => warped
+                .extent(node)
+                .expect("a reprojected raster has an extent"),
+            false => project(&self.crs, &crs, &self.extent)?,
+        };
+        let area = match request.region {
+            Some(_) => project(&degrees, &crs, &in_degrees)?
                 .intersection(&whole)
                 .ok_or_else(outside)?,
             None => whole,
         };
         let raster_cell_size = warped.grid(node).base_resolution;
-        let cell_size = request.cell_size_metres.unwrap_or(raster_cell_size);
+        let cell_size = cell_size.unwrap_or(raster_cell_size);
         Ok(WorkGrid {
             source,
-            crs: utm,
+            crs,
             grid: grid_over(&area, cell_size),
             is_the_rasters: false,
             raster_cell_size,
@@ -410,6 +486,7 @@ struct PreparedRaster {
     work_area: WorkAreaConfig,
     is_the_rasters: bool,
     ops: Vec<OpConfig>,
+    others: PreparedOthers,
 }
 
 impl PreparedRaster {
@@ -418,13 +495,8 @@ impl PreparedRaster {
         work: &WorkGrid,
         op: &ReadOp,
         metres_per_height_unit: Option<f64>,
+        others: PreparedOthers,
     ) -> PreparedRaster {
-        let Bbox {
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        } = work.grid.bbox();
         let mut ops = Vec::new();
         if let Some(metres) = metres_per_height_unit
             && op.reads_elevation
@@ -440,13 +512,10 @@ impl PreparedRaster {
         }
         PreparedRaster {
             source: Arc::clone(&work.source),
-            work_area: WorkAreaConfig {
-                crs: CrsConfig(work.crs.clone()),
-                region: [min_x, min_y, max_x, max_y],
-                resolution: work.grid.pixel_size,
-            },
+            work_area: work.work_area(),
             is_the_rasters: work.is_the_rasters,
             ops,
+            others,
         }
     }
 
@@ -467,6 +536,15 @@ impl PreparedRaster {
             work_area: &self.work_area,
         };
         add_ops(graph, node, &self.work_area.crs.0, chain, Self::FILES)
+    }
+
+    fn add_graph_op_to(&self, graph: &mut Graph, op: &GraphOp) -> Result<NodeId, String> {
+        let inputs = GraphOpInputs {
+            first: self.add_to(graph, None)?,
+            others: &self.others,
+            work_area: &self.work_area,
+        };
+        op.add_to(graph, &inputs)
     }
 
     fn solved(&self) -> Result<SolvedChain, String> {
@@ -534,16 +612,27 @@ pub struct RasterOpRun {
 
 impl RasterOpRun {
     pub fn open(
-        source: Arc<dyn Source>,
+        rasters: impl Into<OpRasters>,
         request: &RasterOpRequest,
         limits: RasterOpLimits,
     ) -> Result<RasterOpRun, RasterOpRefusal> {
         check_request(request)?;
         let op = read_op(&request.op)?;
-        let raster = OpenedRaster::new(source)?;
+        let rasters = rasters.into();
+        let mut raster = OpenedRaster::new(Arc::clone(&rasters.input))?;
         raster.check_for(&op)?;
+        let others = OtherRasters::open(&request.op, rasters)?;
+        let chain_op = op.op.clone().chain_op(raster.bands);
+        if let ChainOp::Graph(graph_op) = &chain_op {
+            raster.extent = graph_op.extent(&raster, &others)?;
+        }
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
-        let work = raster.work_grid(request, needs_metres)?;
+        let mut work = raster.work_grid(request, needs_metres)?;
+        // rasters are compared cell by cell, so none may lie off its place
+        let compares_places = matches!(chain_op, ChainOp::Graph(_));
+        if compares_places {
+            work.source = work.source_at(work.grid.pixel_size);
+        }
 
         if request.cell_size_metres.is_some() && work.grid.cols.min(work.grid.rows) < FEWEST_CELLS {
             return Err(RasterOpRefusal::Invalid(format!(
@@ -558,11 +647,18 @@ impl RasterOpRun {
             _ => raster.bands,
         };
 
-        let prepared = PreparedRaster::new(&raster, &work, &op, request.metres_per_height_unit);
+        let prepared = PreparedRaster::new(
+            &raster,
+            &work,
+            &op,
+            request.metres_per_height_unit,
+            PreparedOthers::new(&others, &work)?,
+        );
         let mut graph = Graph::new();
-        let (node, untrained) = match op.op.clone().chain_op(raster.bands) {
+        let (node, untrained) = match chain_op {
             ChainOp::Layer(layer_op) => (prepared.add_to(&mut graph, Some(*layer_op))?, None),
             ChainOp::Trained(trained) => (prepared.add_to(&mut graph, None)?, Some(trained)),
+            ChainOp::Graph(graph_op) => (prepared.add_graph_op_to(&mut graph, &graph_op)?, None),
         };
         let cache_bytes = match op.op.bands_of_region() {
             // the engine refuses a region over its cache
@@ -599,8 +695,9 @@ impl RasterOpRun {
             (Caps::Vector(caps), None) => (caps.chunk_px, RasterOpResult::Features),
             _ => unreachable!("the published ops end in a raster or in features"),
         };
+        let reads_of_others = prepared.others.reads_at(work.grid.pixel_size);
         let cost = RunCost {
-            source: raster.source.as_ref(),
+            source: work.source.as_ref(),
             layout: FileLayout::AsStored,
             op: &op.op,
             regridding: match work.is_the_rasters {
@@ -622,13 +719,31 @@ impl RasterOpRun {
                 PublishedOp::SolarEnergy { .. } => Some(work.latitude()?),
                 _ => None,
             },
+            others: &reads_of_others,
         };
         if !limits.fit(&cost, &work.grid) {
             // utm covers neither the poles nor a wide raster, which then have no cell size in metres
             let in_metres = raster.work_grid(request, true).ok();
-            let finest = in_metres
-                .as_ref()
-                .and_then(|in_metres| finest_cell_size(in_metres, &raster, &cost, limits));
+            let finest = in_metres.as_ref().and_then(|in_metres| {
+                let others = PreparedOthers::new(&others, in_metres).ok()?;
+                let source_at = |cell_size: f64| match compares_places {
+                    true => in_metres.source_at(cell_size),
+                    false => Arc::clone(&in_metres.source),
+                };
+                let regridding = Regridding::onto(&in_metres.crs, &raster.crs);
+                finest_cell_size(in_metres, |cell_size: f64, grid: &ExportGrid| {
+                    let source = source_at(cell_size);
+                    let reads_of_others = others.reads_at(cell_size);
+                    let cost = RunCost {
+                        source: source.as_ref(),
+                        regridding,
+                        raster_cell_size: in_metres.raster_cell_size,
+                        others: &reads_of_others,
+                        ..cost
+                    };
+                    limits.fit(&cost, grid)
+                })
+            });
             let cell_metres = in_metres.map(|in_metres| in_metres.grid.pixel_size);
             return Err(too_large(&work.grid, cell_metres, finest, cost, limits));
         }
@@ -698,9 +813,12 @@ impl RasterOpRun {
         .await
         .map_err(|e| e.to_string())?;
         let written = File::open(output).map_err(not_written)?;
-        match self.op {
+        match &self.op {
             PublishedOp::CurveNumberRunoff { storm_depth_mm, .. } => {
-                report::report_of_runoff(written, storm_depth_mm, &self.crs, &self.grid)
+                report::report_of_runoff(written, *storm_depth_mm, &self.crs, &self.grid)
+            }
+            PublishedOp::HeightChange { .. } => {
+                summary::summary_of_height_change(written, &self.crs, &self.grid)
             }
             _ if is_categorical => {
                 summary::summary_of_classes(written, &self.op, &self.crs, &self.grid)
@@ -740,18 +858,8 @@ fn three_digits_up(value: f64) -> f64 {
     three_digits(digits * step)
 }
 
-fn finest_cell_size(
-    in_metres: &WorkGrid,
-    raster: &OpenedRaster,
-    cost: &RunCost<'_>,
-    limits: RasterOpLimits,
-) -> Option<f64> {
+fn finest_cell_size(in_metres: &WorkGrid, fits: impl Fn(f64, &ExportGrid) -> bool) -> Option<f64> {
     const MOST_STEPS: usize = 400;
-    let cost = RunCost {
-        regridding: Regridding::onto(&in_metres.crs, &raster.crs),
-        raster_cell_size: in_metres.raster_cell_size,
-        ..*cost
-    };
     let area = in_metres.grid.bbox();
     let finest_for_the_values = (area.width() * area.height() / MAX_EXPORT_VALUES).sqrt();
     let first = in_metres.grid.pixel_size.max(finest_for_the_values);
@@ -760,7 +868,7 @@ fn finest_cell_size(
         .map(three_digits_up)
         .map(|cell_size| (cell_size, grid_over(&area, cell_size)))
         .take_while(|(_, grid)| grid.cols.min(grid.rows) >= FEWEST_CELLS)
-        .find(|(_, grid)| limits.fit(&cost, grid))
+        .find(|(cell_size, grid)| fits(*cell_size, grid))
         .map(|(cell_size, _)| cell_size)
 }
 

@@ -1005,16 +1005,28 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 - `x-input` is `elevation` for heights, `cost` for the cost of one metre in each cell, `classes` for class codes and `raster` for any raster. Open the source with the value kind that `value_kind_of_input(op)` gives, which is categorical for `classes`.
 - `x-one-band` is true for an op that takes a raster of one band. `x-metres` is true for an op that measures on the ground. `x-output` is `raster` for a GeoTIFF or `features` for GeoJSON.
-- A setting is a number, a choice from `enum`, a point (`x-pick`, longitude and latitude in degrees), an array of points, an array of objects whose fields are all numbers, or the formula of `bandmath`, the one text.
+- A setting is a number, a choice from `enum`, a point (`x-pick`, longitude and latitude in degrees), an array of points, an array of objects whose fields are all numbers, the formula of `bandmath`, another raster, or shapes.
+- `x-pick` `raster` is the id of another raster, and `x-values` says what it has, `elevation`, `classes` or `raster`. The id is any text the caller knows a raster by. `other_rasters_of_op(op)` lists the ids of a request with the value kind to open each with, and `OpRasters::new(input, others)` takes the opened sources by id.
+- `x-pick` `polygons` is the coordinates of a GeoJSON MultiPolygon, in longitude and latitude. The most is 100,000 corners.
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
-| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans` |
+| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `combine`, `clip_to_outline` |
 | `classes` | `sieve`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
+They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file:
+
+| Op | Result |
+|---|---|
+| `combine` | the first raster `add`, `subtract`, `multiply`, `divide`, `min` or `max` the `other`, where both have a value |
+| `height_change` | the heights less those of `earlier`, in metres, with the volumes in the summary. A change under `error_limit` is 0 |
+| `clip_to_outline` | the raster where the middle of a cell is inside the polygons, cut to their box |
+
+Another raster is put on the cells of the first by its value kind, and is read as it is when it has the same cells. The result of `combine` and `height_change` ends where one of the two rasters does. Rasters without common ground, or with other band counts where the bands are paired, are refused. The heights of two DEMs are taken as they are: no op shifts one vertical datum to another. The volumes and areas of `height_change` are on the ground, on the ellipsoid, also when the CRS is in metres: those of UTM cells are up to 0.08 % smaller. Where the result has cells of twice the size of a raster or more, these ops average the raster's own cells and not its overviews, which can lie up to half an overview cell off when a side is odd.
+
+The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
 
 The tables of the two land cover ops are used when the request has no table of its own. A row of an own table has a `class` and the curve numbers `a`, `b`, `c` and `d` of the four soil groups, or a `roughness`, and an own table replaces the whole one below. The curve numbers are rows of tables 9-1 and 9-5 of the NRCS National Engineering Handbook, part 630, chapter 9. The choice of the row for a class is ours. The roughnesses are the normal values of Manning's n in table 5-6 of Chow, Open-Channel Hydraulics (1959), as the HEC-RAS manual prints them.
 
@@ -1049,9 +1061,11 @@ The border of the area is the edge of the ground for an op that computes its are
 {"kind": "values", "bands": [{"lowest": 0.0, "highest": 61.2, "mean": 14.8}]}
 {"kind": "features", "count": 1, "length_metres": 2031.4, "cost": 4100.2, "walking_seconds": null}
 {"kind": "report", "values": [{"name": "Area", "value": 6030000.0, "unit": "m²"}], "notes": ["The basin reaches the edge of the heights and is not complete. …"]}
+{"kind": "height_change", "cut_cubic_metres": 1763.3, "fill_cubic_metres": 1822.6, "net_cubic_metres": 59.3,
+ "lowered_square_metres": 5100.0, "raised_square_metres": 4900.0, "unchanged_square_metres": 210.0, "lowest": -2.1, "highest": 3.4}
 ```
 
-`report` is the summary of `basin_report` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`report` is the summary of `basin_report` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ### Satellite images of a period
 

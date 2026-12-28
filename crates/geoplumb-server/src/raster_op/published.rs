@@ -5,11 +5,14 @@ use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::graph_ops::GraphOp;
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
+use super::other_rasters::{HeightUnit, RasterId};
+use super::shapes::Outline;
 use crate::config::{
-    ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, FocalOpConfig, LonLat,
-    OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
-    default_linke_turbidity, default_longest_slope_metres,
+    BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig,
+    FocalOpConfig, LonLat, OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo,
+    default_fill_maximum_distance, default_linke_turbidity, default_longest_slope_metres,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -636,6 +639,41 @@ pub(super) enum PublishedOp {
         extend("x-input" = "classes", "x-output" = "features")
     )]
     Polygonize,
+    #[schemars(
+        title = "Combine two rasters",
+        description = "Adds, subtracts, multiplies or divides two rasters cell by cell, or takes the lower or higher value. The result has the cells of the first raster where both have a value.",
+        extend("x-input" = "raster")
+    )]
+    Combine {
+        #[schemars(title = "Second raster", extend("x-values" = "raster"))]
+        other: RasterId,
+        #[schemars(title = "Operation")]
+        op: BinaryOpConfig,
+    },
+    #[schemars(
+        title = "Change between two surveys",
+        description = "Heights of the later survey minus those of the earlier one, in metres, with the volumes of cut, fill and both together. The heights of both have to be above the same level.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    HeightChange {
+        #[schemars(title = "Earlier heights", extend("x-values" = "elevation"))]
+        earlier: RasterId,
+        #[serde(default)]
+        #[schemars(title = "Error limit, a smaller change counts as none", range(min = 0.0, max = 1000.0), extend("x-unit" = "m"))]
+        error_limit: f64,
+        #[serde(default)]
+        #[schemars(with = "HeightUnit", title = "Unit of the earlier heights")]
+        earlier_unit: Option<HeightUnit>,
+    },
+    #[schemars(
+        title = "Cut to an outline",
+        description = "Keeps the cells whose middle is inside the polygons of a layer, such as a site or a parcel, and empties the others.",
+        extend("x-input" = "raster")
+    )]
+    ClipToOutline {
+        #[schemars(title = "Outline", length(min = 1, max = 1000))]
+        outline: Outline,
+    },
 }
 
 fn default_azimuth() -> f64 {
@@ -746,6 +784,7 @@ pub(super) enum TrainedOp {
 pub(super) enum ChainOp {
     Layer(Box<OpConfig>),
     Trained(TrainedOp),
+    Graph(GraphOp),
 }
 
 impl PublishedOp {
@@ -993,6 +1032,23 @@ impl PublishedOp {
                 fixed_buffer_value: None,
             },
             PublishedOp::Polygonize => OpConfig::Polygonize,
+            PublishedOp::Combine { other, op } => {
+                return ChainOp::Graph(GraphOp::Combine { other, op });
+            }
+            PublishedOp::HeightChange {
+                earlier,
+                error_limit,
+                earlier_unit,
+            } => {
+                return ChainOp::Graph(GraphOp::HeightChange {
+                    earlier,
+                    earlier_unit,
+                    error_limit,
+                });
+            }
+            PublishedOp::ClipToOutline { outline } => {
+                return ChainOp::Graph(GraphOp::ClipToOutline { outline });
+            }
         }))
     }
 
@@ -1004,7 +1060,11 @@ impl PublishedOp {
                 Some(NumberFormat::I32)
             }
             PublishedOp::FillNodata { .. } if !is_float => Some(NumberFormat::F32),
-            PublishedOp::Mask { .. } if !stored.marks_absent_cells() => Some(NumberFormat::F64),
+            PublishedOp::Mask { .. } | PublishedOp::ClipToOutline { .. }
+                if !stored.marks_absent_cells() =>
+            {
+                Some(NumberFormat::F64)
+            }
             _ => None,
         }
     }
@@ -1086,9 +1146,10 @@ pub fn published_ops() -> Vec<Value> {
             let mut settings: Map<String, Value> =
                 serde_json::from_value(variant["properties"].take())
                     .expect("schemars writes properties as an object");
-            let kind = settings["kind"]["const"].take();
-            // Map::remove puts the last setting in the place of the removed one
-            settings.retain(|name, _| name != "kind");
+            let kind = settings
+                .shift_remove("kind")
+                .expect("every variant has the kind tag")["const"]
+                .take();
             for setting in settings.values_mut() {
                 // schemars writes the default of an absent option as null
                 if let Value::Object(setting) = setting
@@ -1123,12 +1184,15 @@ pub fn published_ops() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 10] = [
+    const KINDS: [&str; 13] = [
         "apply_constant",
         "apply_function",
         "bandmath",
         "cast",
+        "clip_to_outline",
+        "combine",
         "curve_number_runoff",
+        "height_change",
         "kmeans",
         "manning_roughness",
         "mask",
@@ -1184,7 +1248,7 @@ fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String>
     Ok(())
 }
 
-fn published_op(settings: &Value) -> Result<Value, String> {
+pub(super) fn published_op(settings: &Value) -> Result<Value, String> {
     let kind = settings["kind"]
         .as_str()
         .ok_or("the op has no kind, such as {\"kind\": \"slope\"}")?;
@@ -1204,8 +1268,8 @@ fn published_op(settings: &Value) -> Result<Value, String> {
     }
 }
 
-fn value_kind(entry: &Value) -> ValueKind {
-    match entry["x-input"] == "classes" {
+pub(super) fn value_kind_of_values(values: &Value) -> ValueKind {
+    match values == "classes" {
         true => ValueKind::Categorical,
         false => ValueKind::Continuous,
     }
@@ -1213,7 +1277,7 @@ fn value_kind(entry: &Value) -> ValueKind {
 
 // the kind of values a source of the op's raster has to be opened with
 pub fn value_kind_of_input(op: &Value) -> Result<ValueKind, String> {
-    published_op(op).map(|entry| value_kind(&entry))
+    published_op(op).map(|entry| value_kind_of_values(&entry["x-input"]))
 }
 
 pub(super) struct ReadOp {
@@ -1250,7 +1314,7 @@ pub(super) fn read_op(settings: &Value) -> Result<ReadOp, String> {
     Ok(ReadOp {
         op,
         reads_elevation: entry["x-input"] == "elevation",
-        value_kind: value_kind(&entry),
+        value_kind: value_kind_of_values(&entry["x-input"]),
         reads_one_band: entry["x-one-band"] == true,
         measures_ground: entry["x-metres"] == true,
     })
