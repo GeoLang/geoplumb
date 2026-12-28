@@ -36,7 +36,7 @@ destination_lon_lat=$(lon_lat $destination)
 
 layer() {
   local name=$1 source=$2 ops=$3
-  printf '[[layer]]\nname = "%s"\nsource = { kind = "cog", path = "%s" }\n%s\n' "$name" "$source" "$ops"
+  printf '[[layer]]\nname = "%s"\nsource = { kind = "cog", path = "%s" }\n%s\n%s\n' "$name" "$source" "$work_area" "$ops"
 }
 gray='gray = { min = 0.0, max = 1.0 }'
 cost_from_slope='[[layer.op]]
@@ -46,9 +46,8 @@ kind = "bandmath"
 expr = "1 + b0 / 10"
 min = 1.0
 max = 10.0'
-search="crs = \"EPSG:32632\"
-region = $region
-starts = $starts"
+work_area="work_area = { crs = \"EPSG:32632\", region = $region, resolution = 30.0 }"
+search="starts = $starts"
 cumulative="[[layer.op]]
 kind = \"cumulative_cost\"
 $search"

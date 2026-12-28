@@ -81,7 +81,7 @@ use topoi_core::Coord;
 
 use config::{
     Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig, LayerConfig,
-    LayerShape, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding, SourceConfig,
+    LayerShape, LonLat, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding, SourceConfig,
     WorkAreaConfig,
 };
 use topographic_correction::{TopographicTraining, train_topographic_correction};
@@ -425,23 +425,36 @@ fn add_work_area(graph: &mut Graph, node: NodeId, work_area: &WorkAreaConfig) ->
     graph.add_transform(node, Box::new(onto_grid))
 }
 
+fn has_the_cells_of(work_area: &WorkAreaConfig, source: &dyn Source, crs: &Crs) -> bool {
+    let grid = source.grid();
+    let [min_x, _, _, max_y] = work_area.region;
+    let whole_cells = |distance: f64| {
+        let cells = distance / work_area.resolution;
+        (cells - cells.round()).abs() < 1e-6
+    };
+    *crs == work_area.crs.0
+        && grid.base_resolution == work_area.resolution
+        && whole_cells(min_x - grid.origin_x)
+        && whole_cells(max_y - grid.origin_y)
+}
+
 fn add_layer_chain(
     graph: &mut Graph,
     layer: &LayerConfig,
     files: ChainFiles<'_>,
 ) -> Result<LayerChain, String> {
     let (node, crs, info) = match layer.shape()? {
-        LayerShape::Single(source) => add_source_node(graph, &layer.name, source, files)?,
+        LayerShape::Single(source) => add_source_node(graph, layer, source, files)?,
         LayerShape::Fanin(fanin, inputs) => {
             let mut tips = Vec::with_capacity(inputs.len());
             let mut infos = Vec::with_capacity(inputs.len());
             let mut input_crs = Vec::with_capacity(inputs.len());
             for input in inputs {
-                let (head, crs, info) = add_source_node(graph, &layer.name, &input.source, files)?;
-                let (tip, tip_crs) = add_ops(graph, head, crs, OpChain::Input(input), files)?;
-                tips.push(tip);
+                let (head, crs, info) = add_source_node(graph, layer, &input.source, files)?;
+                let chain = OpChain::Input { input, layer };
+                tips.push(add_ops(graph, head, &crs, chain, files)?);
                 infos.push(info);
-                input_crs.push(tip_crs);
+                input_crs.push(crs);
             }
             let joined = match fanin {
                 FaninConfig::Mosaic => graph.add_fanin(&tips, Box::new(Mosaic::default())),
@@ -469,27 +482,18 @@ fn add_layer_chain(
             )
         }
     };
-    let (node, crs) = match &layer.work_area {
-        Some(work_area) => (
-            add_work_area(graph, node, work_area),
-            work_area.crs.0.clone(),
-        ),
-        None => (node, crs),
-    };
-    let (node, chain_crs) = add_ops(graph, node, crs, OpChain::Layer(layer), files)?;
     Ok(LayerChain {
-        node,
-        chain_crs,
+        node: add_ops(graph, node, &crs, OpChain::Layer(layer), files)?,
+        chain_crs: crs,
         info,
     })
 }
 
-fn source_crs(source: &dyn Source) -> Result<Crs, String> {
+fn source_caps(source: &dyn Source) -> Result<Caps, String> {
     source
         .constraint()
         .output_set(&CapsSet::any())
         .fixate()
-        .map(|caps| caps.crs().clone())
         .ok_or_else(|| "the source names no crs".to_string())
 }
 
@@ -553,26 +557,38 @@ fn add_sun_incidence(
 
 enum OpChain<'a> {
     Layer(&'a LayerConfig),
-    Input(&'a InputConfig),
-    Published(&'a [OpConfig]),
+    Input {
+        input: &'a InputConfig,
+        layer: &'a LayerConfig,
+    },
+    Published {
+        ops: &'a [OpConfig],
+        work_area: Option<&'a WorkAreaConfig>,
+    },
 }
 
-fn projected_point(crs: &Crs, [lon, lat]: [f64; 2], role: &str) -> Result<Coord, String> {
+fn projected_point(crs: &Crs, point: LonLat, role: &str) -> Result<Coord, String> {
+    let LonLat {
+        longitude,
+        latitude,
+    } = point;
     projicio_core::Transform::new(&Crs::wgs84().transform_input(), &crs.transform_input())
-        .and_then(|transform| transform.convert(projicio_core::Coord3d::new(lon, lat, 0.0)))
+        .and_then(|transform| {
+            transform.convert(projicio_core::Coord3d::new(longitude, latitude, 0.0))
+        })
         .map(|point| Coord::new(point.x, point.y))
-        .map_err(|e| format!("{role} {lon}, {lat} into {crs}: {e}"))
+        .map_err(|e| format!("{role} {longitude}, {latitude} into {crs}: {e}"))
 }
 
 fn least_cost_search(
     crs: &Crs,
-    region: [f64; 4],
-    starts: &[[f64; 2]],
+    region: Bbox,
+    starts: &[LonLat],
     travel_cost: TravelCost,
 ) -> Result<LeastCostSearch, String> {
     Ok(LeastCostSearch {
         crs: crs.clone(),
-        region: region_bbox(region),
+        region,
         starts: starts
             .iter()
             .map(|start| projected_point(crs, *start, "start"))
@@ -586,17 +602,24 @@ fn least_cost_search(
 fn add_ops(
     graph: &mut Graph,
     node: NodeId,
-    crs: Crs,
+    crs: &Crs,
     chain: OpChain<'_>,
     files: ChainFiles<'_>,
-) -> Result<(NodeId, Crs), String> {
-    let ops: &[OpConfig] = match chain {
-        OpChain::Layer(layer) => &layer.ops,
-        OpChain::Input(input) => &input.ops,
-        OpChain::Published(ops) => ops,
+) -> Result<NodeId, String> {
+    let (ops, work_area): (&[OpConfig], Option<&WorkAreaConfig>) = match chain {
+        OpChain::Layer(layer) => (&layer.ops, layer.work_area.as_ref()),
+        OpChain::Input { input, layer } => (&input.ops, layer.work_area.as_ref()),
+        OpChain::Published { ops, work_area } => (ops, work_area),
+    };
+    let region = work_area.map(|work_area| region_bbox(work_area.region));
+    let region_of = |op: &str| {
+        region.ok_or_else(|| {
+            format!(
+                "{op} computes one region as a whole, so the layer needs a work_area = {{ crs = .., region = [min_x, min_y, max_x, max_y], resolution = .. }}"
+            )
+        })
     };
     let mut node = node;
-    let mut crs = crs;
     for (index, op) in ops.iter().enumerate() {
         let training_image = || {
             let OpChain::Layer(layer) = chain else {
@@ -884,12 +907,11 @@ fn add_ops(
             }
             OpConfig::Polygonize => graph.add_transform(node, Box::new(Polygonize::default())),
             OpConfig::Viewshed {
-                lon,
-                lat,
+                observer,
                 height,
                 radius,
             } => {
-                let observer = projected_point(&crs, [*lon, *lat], "viewshed observer")?;
+                let observer = projected_point(crs, *observer, "viewshed observer")?;
                 let observer = Observer {
                     x: observer.x,
                     y: observer.y,
@@ -898,129 +920,92 @@ fn add_ops(
                 let viewshed = Viewshed::new(observer, *radius);
                 graph.add_transform(node, Box::new(viewshed))
             }
-            OpConfig::FlowDirection {
-                crs: to,
-                region,
-                depressions,
-            } => {
-                crs = to.0.clone();
-                let element = FlowDirection::new(crs.clone(), region_bbox(*region))
+            OpConfig::FlowDirection { depressions } => {
+                let element = FlowDirection::new(crs.clone(), region_of("flow_direction")?)
                     .with_depressions(*depressions);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FlowAccumulation {
-                crs: to,
-                region,
                 depressions,
                 partition,
             } => {
-                crs = to.0.clone();
-                let element = FlowAccumulation::new(crs.clone(), region_bbox(*region))
+                let element = FlowAccumulation::new(crs.clone(), region_of("flow_accumulation")?)
                     .with_depressions(*depressions)
                     .with_partition(*partition);
                 graph.add_transform(node, Box::new(element))
             }
-            OpConfig::Watershed {
-                crs: to,
-                region,
-                depressions,
-            } => {
-                crs = to.0.clone();
-                let element = Watershed::new(crs.clone(), region_bbox(*region))
+            OpConfig::Watershed { depressions } => {
+                let element = Watershed::new(crs.clone(), region_of("watershed")?)
                     .with_depressions(*depressions);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::StreamOrder {
-                crs: to,
-                region,
                 depressions,
                 threshold,
             } => {
-                crs = to.0.clone();
-                let element = StreamOrder::new(crs.clone(), region_bbox(*region), *threshold)
+                let element = StreamOrder::new(crs.clone(), region_of("stream_order")?, *threshold)
                     .with_depressions(*depressions);
                 graph.add_transform(node, Box::new(element))
             }
-            OpConfig::HeightAboveDrainage {
-                crs: to,
-                region,
-                threshold,
-            } => {
-                crs = to.0.clone();
-                let element =
-                    HeightAboveDrainage::new(crs.clone(), region_bbox(*region), *threshold);
+            OpConfig::HeightAboveDrainage { threshold } => {
+                let element = HeightAboveDrainage::new(
+                    crs.clone(),
+                    region_of("height_above_drainage")?,
+                    *threshold,
+                );
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FloodDepth {
                 water_level,
                 starting_points,
-                region,
             } => {
                 let points = starting_points
                     .iter()
-                    .map(|point| {
-                        projected_point(&crs, [point.lon, point.lat], "flood_depth starting point")
-                    })
+                    .map(|point| projected_point(crs, *point, "flood_depth starting point"))
                     .collect::<Result<_, _>>()?;
-                let element = FloodDepth::new(*water_level, points, region.map(region_bbox));
+                let element = FloodDepth::new(*water_level, points, region);
                 graph.add_transform(node, Box::new(element))
             }
-            OpConfig::CumulativeCost {
-                crs: to,
-                region,
-                starts,
-            } => {
-                crs = to.0.clone();
-                let search = least_cost_search(&crs, *region, starts, TravelCost::PerCrsUnit)?;
+            OpConfig::CumulativeCost { starts } => {
+                let region = region_of("cumulative_cost")?;
+                let search = least_cost_search(crs, region, starts, TravelCost::PerCrsUnit)?;
                 graph.add_transform(node, Box::new(CumulativeCost::new(search)))
             }
-            OpConfig::WalkingTime {
-                crs: to,
-                region,
-                starts,
-            } => {
-                crs = to.0.clone();
-                let search = least_cost_search(&crs, *region, starts, TravelCost::WalkingTime)?;
+            OpConfig::WalkingTime { starts } => {
+                let region = region_of("walking_time")?;
+                let search = least_cost_search(crs, region, starts, TravelCost::WalkingTime)?;
                 graph.add_transform(node, Box::new(CumulativeCost::new(search)))
             }
             OpConfig::LeastCostPath {
-                crs: to,
-                region,
                 starts,
                 destination,
                 minimize,
             } => {
-                crs = to.0.clone();
-                let search = least_cost_search(&crs, *region, starts, (*minimize).into())?;
-                let destination = projected_point(&crs, *destination, "destination")?;
+                let region = region_of("least_cost_path")?;
+                let search = least_cost_search(crs, region, starts, (*minimize).into())?;
+                let destination = projected_point(crs, *destination, "destination")?;
                 graph.add_transform(node, Box::new(LeastCostPath::new(search, destination)))
             }
             OpConfig::LsFactor {
-                crs: to,
-                region,
                 longest_slope_metres,
             } => {
-                crs = to.0.clone();
                 let element =
-                    LsFactor::new(crs.clone(), region_bbox(*region), *longest_slope_metres);
+                    LsFactor::new(crs.clone(), region_of("ls_factor")?, *longest_slope_metres);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::SolarEnergy {
-                crs: to,
-                region,
                 date,
                 linke_turbidity,
                 albedo,
                 output,
             } => {
-                crs = to.0.clone();
                 let sky = ClearSky {
                     linke_turbidity: *linke_turbidity,
                     albedo: *albedo,
                 };
                 let element = SolarEnergy::new(
                     crs.clone(),
-                    region_bbox(*region),
+                    region_of("solar_energy")?,
                     date.clone(),
                     sky,
                     *output,
@@ -1028,14 +1013,11 @@ fn add_ops(
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::Runoff {
-                crs: to,
-                region,
                 rainfall_mm_per_hour,
                 infiltration_mm_per_hour,
                 duration_minutes,
                 roughness,
             } => {
-                crs = to.0.clone();
                 let metres_per_second = |mm_per_hour: f64| mm_per_hour / 1000.0 / 3600.0;
                 let storm = Storm {
                     rainfall_metres_per_second: metres_per_second(*rainfall_mm_per_hour),
@@ -1043,7 +1025,7 @@ fn add_ops(
                     duration_seconds: duration_minutes * 60.0,
                     manning_roughness: *roughness,
                 };
-                let element = Runoff::new(crs.clone(), region_bbox(*region), storm);
+                let element = Runoff::new(crs.clone(), region_of("runoff")?, storm);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::FillNodata {
@@ -1056,14 +1038,9 @@ fn add_ops(
             OpConfig::Sieve {
                 threshold,
                 connectedness,
-                region,
             } => graph.add_transform(
                 node,
-                Box::new(Sieve::new(
-                    *threshold,
-                    (*connectedness).into(),
-                    region.map(region_bbox),
-                )),
+                Box::new(Sieve::new(*threshold, (*connectedness).into(), region)),
             ),
             OpConfig::Proximity {
                 values,
@@ -1072,7 +1049,6 @@ fn add_ops(
                 nodata,
                 use_input_nodata,
                 fixed_buffer_value,
-                region,
             } => {
                 let options = ProximityOptions {
                     target_values: values.clone(),
@@ -1082,10 +1058,7 @@ fn add_ops(
                     use_input_nodata: *use_input_nodata,
                     fixed_buffer_value: *fixed_buffer_value,
                 };
-                graph.add_transform(
-                    node,
-                    Box::new(Proximity::new(options, region.map(region_bbox))),
-                )
+                graph.add_transform(node, Box::new(Proximity::new(options, region)))
             }
             OpConfig::ColorRelief {
                 color_file,
@@ -1096,8 +1069,13 @@ fn add_ops(
                 graph.add_transform(node, Box::new(relief))
             }
         };
+        if let Some(work_area) = work_area
+            && config::grids_points(op)
+        {
+            node = add_work_area(graph, node, work_area);
+        }
     }
-    Ok((node, crs))
+    Ok(node)
 }
 
 /// what `/layers` publishes about a fan-in layer: no collection of its
@@ -1198,7 +1176,7 @@ fn open_raster_file(
 
 fn add_source_node(
     graph: &mut Graph,
-    layer: &str,
+    layer: &LayerConfig,
     source: &SourceConfig,
     files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs, LayerInfo), String> {
@@ -1230,17 +1208,32 @@ fn add_source_node(
         let node = add_sensor_scene(graph, options, ortho, files)
             .map_err(|e| format!("{location}: {e}"))?;
         let info = LayerInfo {
-            name: layer.to_string(),
+            name: layer.name.clone(),
             source,
             collection: None,
             default_datetime: None,
             temporal_extent: None,
         };
-        return Ok((node, crs, info));
+        return Ok(match &layer.work_area {
+            Some(area) => (add_work_area(graph, node, area), area.crs.0.clone(), info),
+            None => (node, crs, info),
+        });
     }
-    let (source, info) = open_source(layer, source)?;
-    let crs = source_crs(source.as_ref())?;
-    Ok((graph.add_source(source), crs, info))
+    let (source, info) = open_source(&layer.name, source)?;
+    let caps = source_caps(source.as_ref())?;
+    let Some(area) = &layer.work_area else {
+        return Ok((graph.add_source(source), caps.crs().clone(), info));
+    };
+    // resampling turns infinite cells into nodata, so a source on the grid keeps its cells
+    let keeps_cells = has_the_cells_of(area, source.as_ref(), caps.crs());
+    let node = graph.add_source(source);
+    let node = match caps {
+        // points get cells from the op that grids them
+        Caps::PointCloud(_) => node,
+        _ if keeps_cells => node,
+        _ => add_work_area(graph, node, area),
+    };
+    Ok((node, area.crs.0.clone(), info))
 }
 
 fn add_sensor_scene(

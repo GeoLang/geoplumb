@@ -31,9 +31,13 @@ on_grid farmland mode "$worldcover" "$work/cover.tif"
 python3 -I "$here/compare_soil_loss.py" write "$work" || { echo "FAIL: inputs"; exit 1; }
 on_grid farmland bilinear "$work/erodibility.tif" "$work/erodibility-on-grid.tif"
 
+work_area() {
+  # <west,south,east,north>
+  printf 'work_area = { crs = "EPSG:32632", region = [%s.0], resolution = 30.0 }\n' "${1//,/.0, }"
+}
 terrain_op() {
-  # <table> <op> <area> [settings]
-  printf '[[%s]]\nkind = "%s"\ncrs = "EPSG:32632"\nregion = [%s.0]\n%s\n' "$1" "$2" "${bounds[$3]//,/.0, }" "${4:-}"
+  # <table> <op> [settings]
+  printf '[[%s]]\nkind = "%s"\n%s\n' "$1" "$2" "${3:-}"
 }
 gray='gray = { min = 0.0, max = 1.0 }'
 for area in alps farmland plane; do
@@ -44,13 +48,15 @@ for area in alps farmland plane; do
 name = "ls"
 source = { kind = "cog", path = "$work/$area.tif" }
 $gray
-$(terrain_op layer.op ls_factor $area "$setting")
+$(work_area "${bounds[$area]}")
+$(terrain_op layer.op ls_factor "$setting")
 
 [[layer]]
 name = "area"
 source = { kind = "cog", path = "$work/$area.tif" }
 $gray
-$(terrain_op layer.op flow_accumulation $area 'partition = "multiple"')
+$(work_area "${bounds[$area]}")
+$(terrain_op layer.op flow_accumulation 'partition = "multiple"')
 LAYERS
 done
 cat >>"$work/farmland.toml" <<LAYERS
@@ -59,10 +65,11 @@ cat >>"$work/farmland.toml" <<LAYERS
 name = "loss"
 fanin = { kind = "combine", op = "multiply" }
 $gray
+$(work_area "${bounds[farmland]}")
 
 [[layer.input]]
 source = { kind = "cog", path = "$work/farmland.tif" }
-$(terrain_op layer.input.op ls_factor farmland)
+$(terrain_op layer.input.op ls_factor)
 
 [[layer.input]]
 source = { kind = "cog", path = "$work/erodibility.tif" }
@@ -81,7 +88,7 @@ classes = [
 
 [[layer.input]]
 source = { kind = "cog", path = "$work/farmland.tif" }
-$(terrain_op layer.input.op flow_accumulation farmland)
+$(terrain_op layer.input.op flow_accumulation)
 
 [[layer.input.op]]
 kind = "reclassify"
@@ -92,8 +99,7 @@ kind = "unary"
 op = { multiply = 1000.0 }
 LAYERS
 
-shape_region="crs = \"EPSG:32632\"
-region = [360000.0, 5140000.0, 363630.0, 5143630.0]"
+shape_bounds=360000,5140000,363630,5143630
 run_shapes() {
   local name layer
   for name in "$@"; do
@@ -102,22 +108,22 @@ run_shapes() {
 name = "ls"
 source = { kind = "cog", path = "$work/$name.tif" }
 $gray
+$(work_area $shape_bounds)
 [[layer.op]]
 kind = "ls_factor"
 longest_slope_metres = 1000000.0
-$shape_region
 
 [[layer]]
 name = "area"
 source = { kind = "cog", path = "$work/$name.tif" }
 $gray
+$(work_area $shape_bounds)
 [[layer.op]]
 kind = "flow_accumulation"
 partition = "multiple"
-$shape_region
 LAYERS
     for layer in ls area; do
-      "$geoplumb" run "$work/$name.toml" $layer --bbox 360000,5140000,363630,5143630 --crs EPSG:32632 --resolution 30 \
+      "$geoplumb" run "$work/$name.toml" $layer --bbox $shape_bounds --crs EPSG:32632 --resolution 30 \
         -o "$work/$name-$layer.tif" >/dev/null || { echo "FAIL: geoplumb on $name"; return 1; }
     done
   done

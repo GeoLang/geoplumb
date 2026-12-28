@@ -7,7 +7,7 @@ use geoplumb::labels::labels_from_features;
 use topoi_core::geojson::{FeatureCollection, FeatureGeometry, read_geojson};
 
 use crate::config::{LayerConfig, LayerShape, SourceConfig};
-use crate::source_crs;
+use crate::source_caps;
 use crate::training::{Trained, TrainingChain};
 
 pub(crate) struct ClassifierTraining<'a> {
@@ -36,7 +36,7 @@ fn read_labels(source: &SourceConfig) -> Result<(FeatureCollection, Crs), String
             )
             .map_err(|e| e.to_string())?;
             let collection = source.read_features().map_err(|e| e.to_string())?;
-            Ok((collection, source_crs(&source)?))
+            Ok((collection, source_caps(&source)?.crs().clone()))
         }
         SourceConfig::Shapefile { path, crs } => {
             read_shapefile(path, crs.as_ref().map(|crs| crs.0.clone())).map_err(|e| e.to_string())

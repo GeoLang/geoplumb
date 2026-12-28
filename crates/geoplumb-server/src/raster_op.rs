@@ -786,28 +786,30 @@ impl RasterOpRun {
         }
         let mut graph = Graph::new();
         let node = graph.add_shared_source(Arc::clone(&raster.source));
+        let Bbox {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        } = work.grid.bbox();
+        let work_area = WorkAreaConfig {
+            crs: CrsConfig(work.crs.clone()),
+            region: [min_x, min_y, max_x, max_y],
+            resolution: work.grid.pixel_size,
+        };
         let node = match work.is_the_rasters {
             true => node,
-            false => {
-                let Bbox {
-                    min_x,
-                    min_y,
-                    max_x,
-                    max_y,
-                } = work.grid.bbox();
-                let work_area = WorkAreaConfig {
-                    crs: CrsConfig(work.crs.clone()),
-                    region: [min_x, min_y, max_x, max_y],
-                    resolution: work.grid.pixel_size,
-                };
-                add_work_area(&mut graph, node, &work_area)
-            }
+            false => add_work_area(&mut graph, node, &work_area),
         };
         let files = ChainFiles {
             layer_file: &[],
             trained_dir: None,
         };
-        let (node, crs) = add_ops(&mut graph, node, work.crs, OpChain::Published(&ops), files)?;
+        let chain = OpChain::Published {
+            ops: &ops,
+            work_area: Some(&work_area),
+        };
+        let node = add_ops(&mut graph, node, &work.crs, chain, files)?;
         let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
         let Caps::Raster(caps) = engine.caps(node) else {
             unreachable!("the published ops end in a raster")
@@ -818,7 +820,7 @@ impl RasterOpRun {
             op: &op.op,
             regridding: match work.is_the_rasters {
                 true => Regridding::None,
-                false => Regridding::onto(&crs, &raster),
+                false => Regridding::onto(&work.crs, &raster),
             },
             chunk_px: caps.chunk_px,
             reads_neighbours: !works_on_single_cells(&request.op),
@@ -839,7 +841,7 @@ impl RasterOpRun {
             memory_bytes: cost.memory_bytes(&work.grid),
             engine,
             node,
-            crs,
+            crs: work.crs,
             grid: work.grid,
         })
     }

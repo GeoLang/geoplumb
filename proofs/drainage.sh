@@ -27,11 +27,10 @@ export_layers() {
 name = "$layer"
 source = { kind = "cog", path = "$work/$name.tif" }
 gray = { min = 0.0, max = 1.0 }
+work_area = { crs = "EPSG:32632", region = [${bounds//,/.0, }.0], resolution = 30.0 }
 
 [[layer.op]]
 kind = "flow_$op"
-crs = "EPSG:32632"
-region = [${bounds//,/.0, }.0]
 depressions = "$depressions"
 ${partition:+partition = \"$partition\"}
 

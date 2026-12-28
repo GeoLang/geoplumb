@@ -52,11 +52,10 @@ add_layer() {
 name = "$name"
 source = { kind = "cog", path = "$work/dem.tif" }
 gray = { min = 0.0, max = 10000.0 }
+work_area = { crs = "EPSG:32632", region = [$region], resolution = 30.0 }
 
 [[layer.op]]
 kind = "solar_energy"
-crs = "EPSG:32632"
-region = [$region]
 date = "$date"
 output = "$output"
 albedo = $albedo

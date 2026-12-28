@@ -75,6 +75,7 @@ classes = [
 @pytest.fixture
 def runoff_layers(layers):
     storm = """gray = { min = 0.0, max = 1.0 }
+work_area = { crs = "EPSG:32632", region = [348000.0, 5201500.0, 351000.0, 5207500.0], resolution = 100.0 }
 
 [[layer.op]]
 kind = "bandmath"
@@ -84,8 +85,6 @@ max = 32.0
 
 [[layer.op]]
 kind = "runoff"
-crs = "EPSG:32632"
-region = [348000.0, 5201500.0, 351000.0, 5207500.0]
 rainfall_mm_per_hour = 50.0
 infiltration_mm_per_hour = 0.0
 duration_minutes = 30.0

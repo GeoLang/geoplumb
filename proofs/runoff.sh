@@ -90,17 +90,16 @@ for square in $squares; do
 done
 
 layer() {
-  local name=$1 file=$2 box=$3 minutes=$4 manning=$5
+  local name=$1 file=$2 box=$3 cell=$4 minutes=$5 manning=$6
   cat <<EOF
 [[layer]]
 name = "$name"
 source = { kind = "cog", path = "$work/$file.tif" }
 gray = { min = 0.0, max = 1.0 }
+work_area = { crs = "EPSG:32632", region = [$box], resolution = $cell.0 }
 
 [[layer.op]]
 kind = "runoff"
-crs = "EPSG:32632"
-region = [$box]
 rainfall_mm_per_hour = $rain.0
 infiltration_mm_per_hour = 0.0
 duration_minutes = $minutes
@@ -119,18 +118,18 @@ cone_box=400000.0,5100000.0,403000.0,5103000.0
 valley_box=400000.0,5100000.0,401620.0,5101000.0
 channel_box=400000.0,5100000.0,401400.0,5101400.0
 {
-  layer plane plane "$plane_box" 15.0 0.05
-  layer diagonal diagonal "$diagonal_box" 120.0 $roughness
-  layer valley valley "$valley_box" 180.0 $roughness
-  for degrees in 0 27 45; do layer "channel-$degrees" "channel-$degrees" "$channel_box" 180.0 $roughness; done
-  layer hill hill "$cone_box" 180.0 $roughness
-  layer bowl bowl "$cone_box" 180.0 $roughness
+  layer plane plane "$plane_box" 1 15.0 0.05
+  layer diagonal diagonal "$diagonal_box" 10 120.0 $roughness
+  layer valley valley "$valley_box" 10 180.0 $roughness
+  for degrees in 0 27 45; do layer "channel-$degrees" "channel-$degrees" "$channel_box" 10 180.0 $roughness; done
+  layer hill hill "$cone_box" 30 180.0 $roughness
+  layer bowl bowl "$cone_box" 30 180.0 $roughness
   for square in $squares; do
     box=$(box_of "$square")
-    layer "$square-30" "$square-30" "$box" 240.0 $roughness
-    layer "$square-later" "$square-30" "$box" 240.0167 $roughness
-    layer "$square-15" "$square-15" "$box" 120.0 $roughness
-    layer "$square-10" "$square-10" "$box" 120.0 $roughness
+    layer "$square-30" "$square-30" "$box" 30 240.0 $roughness
+    layer "$square-later" "$square-30" "$box" 30 240.0167 $roughness
+    layer "$square-15" "$square-15" "$box" 15 120.0 $roughness
+    layer "$square-10" "$square-10" "$box" 10 120.0 $roughness
   done
 } >"$work/layers.toml"
 (

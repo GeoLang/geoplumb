@@ -67,7 +67,7 @@ pub struct LayerConfig {
     pub work_area: Option<WorkAreaConfig>,
 }
 
-// the grid the layer's source is reprojected onto before its ops, `region` in units of `crs`
+// the grid every source of the layer is reprojected onto before any op, and the region an op computes as a whole, in units of `crs`
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkAreaConfig {
@@ -932,79 +932,56 @@ pub enum OpConfig {
     },
     // one polygon set per class code of a categorical raster
     Polygonize,
-    // cells an observer standing at lon, lat sees, `radius` in the source crs units
+    // cells an observer sees, `radius` in the crs units of the chain before it
     Viewshed {
-        lon: f64,
-        lat: f64,
+        observer: LonLat,
         height: f64,
         radius: f64,
     },
     FlowDirection {
-        crs: CrsConfig,
-        region: [f64; 4],
         #[serde(default)]
         depressions: DepressionRouting,
     },
     FlowAccumulation {
-        crs: CrsConfig,
-        region: [f64; 4],
         #[serde(default)]
         depressions: DepressionRouting,
         #[serde(default)]
         partition: FlowPartition,
     },
     Watershed {
-        crs: CrsConfig,
-        region: [f64; 4],
         #[serde(default)]
         depressions: DepressionRouting,
     },
     StreamOrder {
-        crs: CrsConfig,
-        region: [f64; 4],
         #[serde(default)]
         depressions: DepressionRouting,
         threshold: f64,
     },
     HeightAboveDrainage {
-        crs: CrsConfig,
-        region: [f64; 4],
         threshold: f64,
     },
     FloodDepth {
         water_level: f64,
-        starting_points: Vec<LonLatConfig>,
-        region: Option<[f64; 4]>,
+        starting_points: Vec<LonLat>,
     },
-    // points are lon, lat pairs
     CumulativeCost {
-        crs: CrsConfig,
-        region: [f64; 4],
-        starts: Vec<[f64; 2]>,
+        starts: Vec<LonLat>,
     },
     WalkingTime {
-        crs: CrsConfig,
-        region: [f64; 4],
-        starts: Vec<[f64; 2]>,
+        starts: Vec<LonLat>,
     },
     LeastCostPath {
-        crs: CrsConfig,
-        region: [f64; 4],
-        starts: Vec<[f64; 2]>,
-        destination: [f64; 2],
+        starts: Vec<LonLat>,
+        destination: LonLat,
         #[serde(default)]
         minimize: TravelCostConfig,
     },
     LsFactor {
-        crs: CrsConfig,
-        region: [f64; 4],
         #[serde(default = "default_longest_slope_metres")]
         longest_slope_metres: f64,
     },
     // watt hours per square metre over one clear day, or its hours of direct sun
     SolarEnergy {
-        crs: CrsConfig,
-        region: [f64; 4],
         date: String,
         #[serde(default = "default_linke_turbidity")]
         linke_turbidity: f64,
@@ -1014,8 +991,6 @@ pub enum OpConfig {
         output: SolarOutput,
     },
     Runoff {
-        crs: CrsConfig,
-        region: [f64; 4],
         rainfall_mm_per_hour: f64,
         infiltration_mm_per_hour: f64,
         duration_minutes: f64,
@@ -1034,7 +1009,6 @@ pub enum OpConfig {
         threshold: u32,
         #[serde(default)]
         connectedness: ConnectednessConfig,
-        region: Option<[f64; 4]>,
     },
     // gdal_proximity -values, -distunits, -maxdist, -nodata, -use_input_nodata and -fixed-buf-val
     Proximity {
@@ -1048,7 +1022,6 @@ pub enum OpConfig {
         #[serde(default)]
         use_input_nodata: bool,
         fixed_buffer_value: Option<f64>,
-        region: Option<[f64; 4]>,
     },
     Cast {
         dtype: String,
@@ -1066,11 +1039,28 @@ pub enum OpConfig {
     },
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LonLatConfig {
-    pub lon: f64,
-    pub lat: f64,
+// `[7.3, 46.8]`, the order of geojson
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "[f64; 2]")]
+pub struct LonLat {
+    pub longitude: f64,
+    pub latitude: f64,
+}
+
+impl TryFrom<[f64; 2]> for LonLat {
+    type Error = String;
+
+    fn try_from([longitude, latitude]: [f64; 2]) -> Result<LonLat, String> {
+        if longitude.abs() <= 180.0 && latitude.abs() <= 90.0 {
+            return Ok(LonLat {
+                longitude,
+                latitude,
+            });
+        }
+        Err(format!(
+            "[{longitude}, {latitude}] is not a longitude from -180 to 180 and a latitude from -90 to 90"
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -1604,7 +1594,7 @@ fn check_onnx(onnx: &OnnxConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn grids_points(op: &OpConfig) -> bool {
+pub(crate) fn grids_points(op: &OpConfig) -> bool {
     matches!(
         op,
         OpConfig::Idw { .. } | OpConfig::Spline { .. } | OpConfig::Grid(_)

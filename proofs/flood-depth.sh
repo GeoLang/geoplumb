@@ -44,7 +44,7 @@ utm.ImportFromEPSG(32632)
 lon, lat, _ = osr.CoordinateTransformation(utm, wgs84).TransformPoint(*map(float, sys.argv[1:]))
 print(repr(lon), repr(lat))
 ' "${x[$side]}" "${y[$side]}")
-  point[$side]="{ lon = $lon, lat = $lat }"
+  point[$side]="[$lon, $lat]"
 done
 point[both]="${point[east]}, ${point[west]}"
 
@@ -68,11 +68,10 @@ drainage_layer() {
 name = "$1"
 source = { kind = "cog", path = "$work/dem.tif" }
 gray = { min = 0.0, max = 500.0 }
+work_area = { crs = "EPSG:32632", region = [$west.0, $south.0, $east.0, $north.0], resolution = 30.0 }
 
 [[layer.op]]
 kind = "$1"
-crs = "EPSG:32632"
-region = [$west.0, $south.0, $east.0, $north.0]
 $2
 
 EOF

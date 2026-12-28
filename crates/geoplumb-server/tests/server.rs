@@ -2264,6 +2264,26 @@ resolution = 30.0
         let refused = Config::parse(&format!("{layer}{field} = {value}\n")).unwrap_err();
         assert!(refused.contains(field), "{refused}");
     }
+
+    let region = [
+        min_x + 3000.0,
+        min_y + 3000.0,
+        min_x + 6000.0,
+        min_y + 6000.0,
+    ];
+    let area = format!("work_area = {{ crs = 3857, region = {region:?}, resolution = 30.0 }}");
+    let with_area = layer.replacen("\n\n[[layer.op]]", &format!("\n{area}\n\n[[layer.op]]"), 1);
+    let drained = format!("{with_area}\n[[layer.op]]\nkind = \"flow_direction\"\n");
+    let uri = format!("/tiles/slope/12/{tile_x}/{tile_y}.tif");
+    let codes = tile_band(&app(&drained), &uri).await;
+    let codes: Vec<f64> = codes.into_iter().filter(|code| code.is_finite()).collect();
+    // the ground falls to the west, code 16
+    let west = codes.iter().filter(|code| **code == 16.0).count();
+    assert!(
+        codes.len() > 1000 && west > codes.len() * 9 / 10,
+        "{west} of {}",
+        codes.len()
+    );
 }
 
 #[tokio::test]
@@ -2672,8 +2692,7 @@ source = { kind = "cog", path = "COG_PATH" }
 
 [[layer.op]]
 kind = "viewshed"
-lon = 7.3
-lat = 46.8
+observer = [7.3, 46.8]
 height = 2.0
 radius = 0.05
 "#;
@@ -2697,12 +2716,14 @@ async fn a_viewshed_layer_serves_only_hidden_and_visible() {
     match &config.layers[0].ops[..] {
         [
             OpConfig::Viewshed {
-                lon,
-                lat,
+                observer,
                 height,
                 radius,
             },
-        ] => assert_eq!((*lon, *lat, *height, *radius), (7.3, 46.8, 2.0, 0.05)),
+        ] => assert_eq!(
+            (observer.longitude, observer.latitude, *height, *radius),
+            (7.3, 46.8, 2.0, 0.05)
+        ),
         other => panic!("unexpected ops: {other:?}"),
     }
 }
@@ -3675,41 +3696,37 @@ const HYDROLOGY: &str = r#"
 name = "directions"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 255.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "flow_direction"
-crs = "EPSG:32632"
-region = REGION
 
 [[layer]]
 name = "accumulation"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 1000000.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "flow_accumulation"
-crs = "EPSG:32632"
-region = REGION
 
 [[layer]]
 name = "basins"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 100.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "watershed"
-crs = "EPSG:32632"
-region = REGION
 
 [[layer]]
 name = "streams"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 5.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "stream_order"
-crs = "EPSG:32632"
-region = REGION
 threshold = 100000.0
 "#;
 
@@ -3767,51 +3784,27 @@ async fn tile_band(app: &Router, uri: &str) -> Vec<f64> {
 fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
     let text = hydrology_layer_file("/data/dem.tif");
     let config = Config::parse(&text).unwrap_or_else(|e| panic!("{e}"));
-    let region = hydrology_region();
     let utm = geoplumb::Crs::from_epsg(32632).unwrap();
-    match &config.layers[0].ops[..] {
-        [
-            OpConfig::FlowDirection {
-                crs, region: got, ..
-            },
-        ] => {
-            assert_eq!((&crs.0, *got), (&utm, region));
-        }
-        other => panic!("unexpected ops: {other:?}"),
+    for layer in &config.layers {
+        let area = layer.work_area.as_ref().unwrap();
+        assert_eq!((&area.crs.0, area.region), (&utm, hydrology_region()));
     }
-    match &config.layers[1].ops[..] {
-        [
-            OpConfig::FlowAccumulation {
-                crs, region: got, ..
-            },
-        ] => {
-            assert_eq!((&crs.0, *got), (&utm, region));
-        }
-        other => panic!("unexpected ops: {other:?}"),
-    }
-    match &config.layers[2].ops[..] {
-        [
-            OpConfig::Watershed {
-                crs, region: got, ..
-            },
-        ] => {
-            assert_eq!((&crs.0, *got), (&utm, region));
-        }
-        other => panic!("unexpected ops: {other:?}"),
-    }
-    match &config.layers[3].ops[..] {
-        [
-            OpConfig::StreamOrder {
-                crs,
-                region: got,
-                threshold,
-                ..
-            },
-        ] => {
-            assert_eq!((&crs.0, *got, *threshold), (&utm, region, 100000.0));
-        }
-        other => panic!("unexpected ops: {other:?}"),
-    }
+    let ops: Vec<&OpConfig> = config.layers.iter().flat_map(|layer| &layer.ops).collect();
+    assert!(
+        matches!(
+            ops[..],
+            [
+                OpConfig::FlowDirection { .. },
+                OpConfig::FlowAccumulation { .. },
+                OpConfig::Watershed { .. },
+                OpConfig::StreamOrder {
+                    threshold: 100000.0,
+                    ..
+                },
+            ]
+        ),
+        "{ops:?}"
+    );
 
     for gray in [
         "gray = { min = 0.0, max = 255.0 }\n",
@@ -3829,27 +3822,62 @@ fn config_parses_the_hydrology_ops_and_each_needs_a_gray_range() {
     assert!(error.contains("EPSG:<code>"), "{error}");
 }
 
+#[test]
+fn an_op_over_a_region_without_a_work_area_does_not_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let storm = "rainfall_mm_per_hour = 60.0\ninfiltration_mm_per_hour = 12.0\nduration_minutes = 30.0\nroughness = 0.05";
+    let starts = format!("starts = [{LEAST_COST_START:?}]");
+    let path = format!("{starts}\ndestination = {LEAST_COST_DESTINATION:?}");
+    for (op, settings) in [
+        ("flow_direction", ""),
+        ("flow_accumulation", ""),
+        ("watershed", ""),
+        ("stream_order", "threshold = 100000.0"),
+        ("height_above_drainage", "threshold = 100000.0"),
+        ("ls_factor", ""),
+        ("solar_energy", "date = \"2026-12-21\""),
+        ("runoff", storm),
+        ("cumulative_cost", &starts),
+        ("walking_time", &starts),
+        ("least_cost_path", &path),
+    ] {
+        let gray = match op {
+            "least_cost_path" => "",
+            _ => "gray = { min = 0.0, max = 1.0 }",
+        };
+        let text = format!(
+            "[[layer]]\nname = \"whole\"\nsource = {{ kind = \"cog\", path = \"{}\" }}\n{gray}\n\
+             [[layer.op]]\nkind = \"{op}\"\n{settings}\n",
+            write_dem(dir.path())
+        );
+        let config = Config::parse(&text).unwrap_or_else(|e| panic!("{op}: {e}"));
+        let error = Layer::build_all(config, 64 << 20, None, None)
+            .err()
+            .unwrap_or_else(|| panic!("{op} was built without a work_area"));
+        assert!(error.contains(&format!("{op} computes")), "{error}");
+        assert!(error.contains("needs a work_area"), "{error}");
+    }
+}
+
 const SOLAR: &str = r#"
 [[layer]]
 name = "energy"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 10000.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "solar_energy"
-crs = "EPSG:32632"
-region = REGION
 date = "2026-12-21"
 
 [[layer]]
 name = "hours"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 24.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "solar_energy"
-crs = "EPSG:32632"
-region = REGION
 date = "2026-12-21"
 output = "sun_hours"
 "#;
@@ -4266,11 +4294,10 @@ fn walled_valley_layer(dem: &str, name: &str, op: &str, settings: &str) -> Strin
 name = "{name}"
 source = {{ kind = "cog", path = "{dem}" }}
 gray = {{ min = 0.0, max = 1000000.0 }}
+work_area = {{ crs = "EPSG:32632", region = {WALLED_VALLEY_REGION:?}, resolution = {WALLED_VALLEY_CELL:?} }}
 
 [[layer.op]]
 kind = "{op}"
-crs = "EPSG:32632"
-region = {WALLED_VALLEY_REGION:?}
 {settings}
 "#
     )
@@ -4369,25 +4396,23 @@ const SOIL_LOSS: &str = r#"
 name = "ls"
 source = { kind = "cog", path = "DEM_PATH" }
 gray = { min = 0.0, max = 20.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 30.0 }
 
 [[layer.op]]
 kind = "ls_factor"
-crs = "EPSG:32632"
-region = REGION
 longest_slope_metres = 304.8
 
 [[layer]]
 name = "soil-loss"
 fanin = { kind = "combine", op = "multiply" }
 gray = { min = 0.0, max = 50.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 30.0 }
 
 [[layer.input]]
 source = { kind = "cog", path = "DEM_PATH" }
 
 [[layer.input.op]]
 kind = "ls_factor"
-crs = "EPSG:32632"
-region = REGION
 longest_slope_metres = 304.8
 
 [[layer.input]]
@@ -4515,17 +4540,16 @@ gray = { min = 0.0, max = 40.0 }
 [[layer.op]]
 kind = "flood_depth"
 water_level = 340.0
-starting_points = [{ lon = 7.3, lat = 46.8 }]
+starting_points = [[7.3, 46.8]]
 
 [[layer]]
 name = "above-drainage"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 100.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "height_above_drainage"
-crs = "EPSG:32632"
-region = REGION
 threshold = 100000.0
 "#;
 
@@ -4574,11 +4598,10 @@ const RUNOFF: &str = r#"
 name = "puddles"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 0.03 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 50.0 }
 
 [[layer.op]]
 kind = "runoff"
-crs = "EPSG:32632"
-region = REGION
 rainfall_mm_per_hour = 60.0
 infiltration_mm_per_hour = 12.0
 duration_minutes = 30.0
@@ -5768,6 +5791,7 @@ const LEAST_COST: &str = r#"
 name = "building-cost"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 10000.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "reclassify"
@@ -5775,13 +5799,12 @@ classes = [{ min = 0.0, max = 10000.0, value = 2.0 }]
 
 [[layer.op]]
 kind = "cumulative_cost"
-crs = "EPSG:32632"
-region = REGION
 starts = [START]
 
 [[layer]]
 name = "pipeline"
 source = { kind = "cog", path = "COG_PATH" }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "reclassify"
@@ -5789,8 +5812,6 @@ classes = [{ min = 0.0, max = 10000.0, value = 2.0 }]
 
 [[layer.op]]
 kind = "least_cost_path"
-crs = "EPSG:32632"
-region = REGION
 starts = [START]
 destination = DESTINATION
 
@@ -5798,11 +5819,10 @@ destination = DESTINATION
 name = "minutes-on-foot"
 source = { kind = "cog", path = "COG_PATH" }
 gray = { min = 0.0, max = 60.0 }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "walking_time"
-crs = "EPSG:32632"
-region = REGION
 starts = [START]
 
 [[layer.op]]
@@ -5814,12 +5834,11 @@ max = 60.0
 [[layer]]
 name = "trail"
 source = { kind = "cog", path = "COG_PATH" }
+work_area = { crs = "EPSG:32632", region = REGION, resolution = 100.0 }
 
 [[layer.op]]
 kind = "least_cost_path"
 minimize = "walking_time"
-crs = "EPSG:32632"
-region = REGION
 starts = [START]
 destination = DESTINATION
 "#;
@@ -5900,9 +5919,8 @@ fn searched_layer_file(cog_path: &str, ops: &str) -> String {
 [[layer]]
 name = "searched"
 source = {{ kind = "cog", path = "{cog_path}" }}
+work_area = {{ crs = "EPSG:32632", region = {:?}, resolution = 100.0 }}
 {ops}
-crs = "EPSG:32632"
-region = {:?}
 "#,
         hydrology_region()
     )
@@ -6080,6 +6098,23 @@ max = 1.0
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn a_source_on_the_grid_of_its_work_area_keeps_infinite_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut heights = vec![100.0; WALLED_VALLEY_SIDE * WALLED_VALLEY_SIDE];
+    heights[5 * WALLED_VALLEY_SIDE + 5] = f64::INFINITY;
+    let dem = write_walled_valley_grid(&dir.path().join("spike.tif"), heights);
+    let formula = r#"
+min = 0.0
+max = 1.0
+expr = "b0"
+"#;
+    let layer = walled_valley_layer(&dem, "copy", "bandmath", formula);
+    let app = walled_valley_app(&layer, dir.path());
+    let copy = walled_valley_export(&app, "copy").await;
+    assert_eq!(copy[5 * WALLED_VALLEY_SIDE + 5], f64::INFINITY);
 }
 
 #[tokio::test]

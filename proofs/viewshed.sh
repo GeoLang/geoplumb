@@ -42,8 +42,7 @@ source = { kind = "cog", path = "$work/dem.tif" }
 
 [[layer.op]]
 kind = "viewshed"
-lon = $lon
-lat = $lat
+observer = [$lon, $lat]
 height = $height.0
 radius = $radius.0
 EOF
