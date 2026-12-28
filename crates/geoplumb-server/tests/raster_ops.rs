@@ -510,34 +510,124 @@ fn memory_grows_with_the_bands_an_op_computes_and_the_blocks_it_reads() {
     assert!(refused.to_string().contains("gdal_translate -of COG"));
 }
 
+fn opened_within(
+    source: &Arc<dyn Source>,
+    request: &RasterOpRequest,
+    time: Duration,
+) -> Result<RasterOpRun, RasterOpRefusal> {
+    RasterOpRun::open(
+        Arc::clone(source),
+        request,
+        RasterOpLimits { time, ..PLENTY },
+    )
+}
+
+fn estimated_time(source: &Arc<dyn Source>, request: &RasterOpRequest) -> Duration {
+    let (mut too_short, mut enough) = (Duration::ZERO, Duration::from_secs(3600));
+    while enough - too_short > enough / 1000 {
+        let time = (too_short + enough) / 2;
+        match opened_within(source, request, time) {
+            Ok(_) => enough = time,
+            Err(_) => too_short = time,
+        }
+    }
+    enough
+}
+
 #[test]
-fn a_focal_op_that_takes_too_long_is_refused_with_a_radius_and_a_cell_size() {
+fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
     let directory = tempfile::tempdir().unwrap();
     let source = dem(directory.path(), &UTM_32);
-    let limits = RasterOpLimits {
-        time: Duration::from_millis(200),
-        ..PLENTY
-    };
-    let median = |radius: u64, cell_size: Option<f64>| {
-        let request = RasterOpRequest {
-            cell_size_metres: cell_size,
-            ..request(json!({ "kind": "focal", "op": "median", "radius": radius }))
+    for entry in published_ops() {
+        let fine = RasterOpRequest {
+            cell_size_metres: Some(0.5),
+            ..request(example_settings(&entry))
         };
-        RasterOpRun::open(Arc::clone(&source), &request, limits)
-    };
-    let Err(RasterOpRefusal::TooLarge {
-        reason,
-        finest_cell_size_metres: Some(finest),
-    }) = median(50, None)
-    else {
-        panic!("the op was not refused with a cell size");
-    };
-    assert!(median(50, Some(finest)).is_ok());
-    let (_, radius) = reason.split_once("largest radius that fits is ").unwrap();
-    let radius = radius.split_once('.').unwrap().0.parse().unwrap();
-    assert!(median(radius, None).is_ok());
-    assert!(median(radius + 1, None).is_err());
+        let limit = estimated_time(&source, &fine) / 2;
+        let Err(RasterOpRefusal::TooLarge {
+            reason,
+            finest_cell_size_metres: Some(finest),
+        }) = opened_within(&source, &fine, limit)
+        else {
+            panic!("{} was not refused with a cell size", entry["kind"]);
+        };
+        assert!(reason.contains("cells take about"), "{reason}");
+        assert!(reason.contains(&format!("{finest} m")), "{reason}");
+        let coarser = RasterOpRequest {
+            cell_size_metres: Some(finest),
+            ..fine
+        };
+        assert!(opened_within(&source, &coarser, limit).is_ok(), "{reason}");
+    }
+}
 
-    let mean = request(json!({ "kind": "focal", "radius": radius + 1 }));
-    assert!(RasterOpRun::open(source, &mean, limits).is_ok());
+#[test]
+fn a_raster_too_wide_for_utm_is_refused_for_its_time_and_not_for_its_width() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = Placement {
+        epsg: 4326,
+        origin: (-180.0, 90.0),
+        cell_size: 0.6,
+    };
+    let source = dem(directory.path(), &world);
+    let doubled = request(json!({ "kind": "bandmath", "expr": "b0 * 2" }));
+    let limit = estimated_time(&source, &doubled) / 2;
+    let Err(refused) = opened_within(&source, &doubled, limit) else {
+        panic!("the op was not refused");
+    };
+    assert!(
+        refused.to_string().contains("cells take about"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_time_grows_with_blocks_formula_bands_and_a_change_of_crs() {
+    let directory = tempfile::tempdir().unwrap();
+    let with =
+        |placement: &Placement, layout: Layout| laid_out_dem(directory.path(), placement, &layout);
+    let slope = request(json!({ "kind": "slope" }));
+    let focal = request(json!({ "kind": "focal" }));
+    let formula = |expr: String| request(json!({ "kind": "bandmath", "expr": expr }));
+
+    let plain = with(&UTM_32, ONE_BAND);
+    let of_plain = estimated_time(&plain, &focal);
+    let large_blocks = with(
+        &UTM_32,
+        Layout {
+            tile_side: 2048,
+            ..ONE_BAND
+        },
+    );
+    assert!(estimated_time(&large_blocks, &focal) > 6 * of_plain);
+    let four_bands = with(
+        &UTM_32,
+        Layout {
+            bands: 4,
+            ..ONE_BAND
+        },
+    );
+    assert!(estimated_time(&four_bands, &focal) > 3 * of_plain);
+    let in_degrees = with(&LONGITUDE_LATITUDE, ONE_BAND);
+    assert!(estimated_time(&in_degrees, &slope) > 2 * estimated_time(&plain, &slope));
+    let long = estimated_time(&plain, &formula(vec!["b0"; 160].join("+")));
+    assert!(long > 2 * estimated_time(&plain, &formula("b0".into())));
+}
+
+#[test]
+fn a_focal_op_that_takes_too_long_is_refused_with_the_largest_radius_that_fits() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &UTM_32);
+    let focal =
+        |op: &str, radius: u64| request(json!({ "kind": "focal", "op": op, "radius": radius }));
+    let limit = estimated_time(&source, &focal("median", 50)) / 2;
+    let Err(refused) = opened_within(&source, &focal("median", 50), limit) else {
+        panic!("the op was not refused");
+    };
+    let refused = refused.to_string();
+    let (_, radius) = refused.split_once("largest radius that fits is ").unwrap();
+    let radius: u64 = radius.split_once('.').unwrap().0.parse().unwrap();
+    assert!(opened_within(&source, &focal("median", radius), limit).is_ok());
+    assert!(opened_within(&source, &focal("median", radius + 1), limit).is_err());
+    assert!(opened_within(&source, &focal("mean", radius + 1), limit).is_ok());
 }

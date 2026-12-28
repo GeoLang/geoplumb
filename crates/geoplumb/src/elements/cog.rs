@@ -22,8 +22,8 @@ use crate::spill::Fnv1a;
 use crate::window::{Bbox, GridSpec, WindowReq};
 use futures::future::BoxFuture;
 use terrano_core::{
-    CogReader, GeoTiffMetadata, Georeferencing, MaskedBands, Nodata, RangeRead, Raster, SampleGrid,
-    TypedBand,
+    CogLevel, CogReader, GeoTiffMetadata, Georeferencing, MaskedBands, Nodata, RangeRead, Raster,
+    SampleGrid, TypedBand,
 };
 
 #[derive(Clone, Copy)]
@@ -285,6 +285,14 @@ impl<R: RangeRead + Send + Sync + 'static> CogSrc<R> {
         self.bands
     }
 
+    fn level_read_at(&self, resolution: f64) -> &CogLevel {
+        let level = match self.reads_overviews {
+            true => self.reader.select_level(resolution * self.grid.unit_width),
+            false => 0,
+        };
+        &self.reader.levels()[level]
+    }
+
     pub fn extent(&self) -> Bbox {
         let base = &self.reader.levels()[0];
         let grid = &self.grid;
@@ -398,11 +406,7 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
     }
 
     fn cells_held_by_read(&self, resolution: f64, side_px: f64) -> CellsHeldByRead {
-        let level = match self.reads_overviews {
-            true => self.reader.select_level(resolution * self.grid.unit_width),
-            false => 0,
-        };
-        let level = &self.reader.levels()[level];
+        let level = self.level_read_at(resolution);
         let level_px = resolution * self.grid.unit_width / level.pixel_width;
         let columns = (side_px * level_px).min(level.width as f64);
         let cells_per_row = columns * level.samples as f64;
@@ -413,6 +417,17 @@ impl<R: RangeRead + Send + Sync + 'static> Source for CogSrc<R> {
             window: columns * rows,
             decoded_block: (level.tile_width * level.tile_height) as f64,
         }
+    }
+
+    fn cells_decoded_by_read(&self, resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
+        let level = self.level_read_at(resolution);
+        let level_px = resolution * self.grid.unit_width / level.pixel_width;
+        let decoded = |cells: f64, level_cells: usize, block_cells: usize| {
+            let block_cells = block_cells as f64;
+            (cells.min(level_cells as f64) / block_cells).ceil() * block_cells
+        };
+        decoded(columns_px * level_px, level.width, level.tile_width)
+            * decoded(rows_px * level_px, level.height, level.tile_height)
     }
 
     fn palette(&self) -> Option<Vec<[u16; 3]>> {

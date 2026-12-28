@@ -380,6 +380,13 @@ impl Source for SquareGridSrc {
         self.cells.source.cells_held_by_read(cells_per_px, side_px)
     }
 
+    fn cells_decoded_by_read(&self, resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
+        let cells_per_px = resolution / self.grid.base_resolution;
+        self.cells
+            .source
+            .cells_decoded_by_read(cells_per_px, columns_px, rows_px)
+    }
+
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>> {
         Box::pin(async move {
             let factor = (req.resolution / self.grid.base_resolution).round();

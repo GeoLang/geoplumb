@@ -91,6 +91,10 @@ pub trait Source: Send + Sync {
         None
     }
 
+    fn cells_decoded_by_read(&self, _resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
+        columns_px * rows_px
+    }
+
     /// req is chunk-aligned to `grid()` by the engine, the response must
     /// cover exactly that grid window
     fn read<'a>(&'a self, req: &'a WindowReq) -> BoxFuture<'a, Result<Chunk>>;

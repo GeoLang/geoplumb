@@ -19,7 +19,7 @@ use crate::export::{MAX_EXPORT_VALUES, stored_values};
 use crate::{ChainFiles, OpChain, add_ops, add_work_area};
 
 // a request can name only these ops, and none of them may take a path, a url or a layer name
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum PublishedOp {
     #[schemars(
@@ -229,7 +229,7 @@ fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String>
 }
 
 struct ReadOp {
-    config: OpConfig,
+    op: PublishedOp,
     reads_elevation: bool,
     measures_ground: bool,
 }
@@ -270,7 +270,7 @@ fn read_op(settings: &Value) -> Result<ReadOp, String> {
         ));
     }
     Ok(ReadOp {
-        config: op.into(),
+        op,
         reads_elevation: entry["x-input"] == "elevation",
         measures_ground: entry["x-metres"] == true,
     })
@@ -511,15 +511,66 @@ const MEBIBYTE: f64 = 1048576.0;
 const CHUNK_PX: f64 = 256.0;
 
 #[derive(Clone, Copy)]
-struct FocalWindow {
-    op: FocalOpConfig,
-    radius: u32,
+enum Regridding {
+    None,
+    SameCrs,
+    OtherCrs,
+}
+
+impl Regridding {
+    fn onto(crs: &Crs, raster: &OpenedRaster) -> Regridding {
+        match *crs == raster.crs {
+            true => Regridding::SameCrs,
+            false => Regridding::OtherCrs,
+        }
+    }
+
+    fn nanoseconds(self) -> f64 {
+        match self {
+            Regridding::None => 0.0,
+            Regridding::SameCrs => 200.0,
+            Regridding::OtherCrs => 1300.0,
+        }
+    }
+}
+
+struct NanosecondsPerCell {
+    compute: f64,
+    encode: f64,
+}
+
+fn nanoseconds_of_op(op: &PublishedOp, chunk_px: f64) -> NanosecondsPerCell {
+    // terrain and photos of 5000 to 16000 cells a side took a third to nine tenths of these on 5 cores of an ARM server
+    let (compute, encode) = match op {
+        PublishedOp::Slope => (120.0, 260.0),
+        PublishedOp::Aspect => (120.0, 220.0),
+        PublishedOp::Hillshade { .. } => (35.0, 50.0),
+        PublishedOp::Tri { .. } => (35.0, 150.0),
+        PublishedOp::Tpi => (35.0, 120.0),
+        PublishedOp::Roughness => (35.0, 130.0),
+        PublishedOp::Focal { op, radius } => {
+            let radius = f64::from(*radius);
+            let window_side = 2.0 * radius + 1.0;
+            let of_window = match op {
+                FocalOpConfig::Median => 60.0 + 5.0 * window_side,
+                FocalOpConfig::Mean | FocalOpConfig::Min | FocalOpConfig::Max => 10.0 + window_side,
+            };
+            // focal computes the cells around each chunk too and crops them
+            let cells_per_cell_kept = ((chunk_px + 2.0 * radius) / chunk_px).powi(2);
+            (40.0 + of_window * cells_per_cell_kept, 210.0)
+        }
+        PublishedOp::Bandmath { expr } => (30.0 + 3.0 * expr.len() as f64, 170.0),
+        PublishedOp::Reclassify { classes } => (15.0 + 0.5 * classes.len() as f64, 25.0),
+    };
+    NanosecondsPerCell { compute, encode }
 }
 
 #[derive(Clone, Copy)]
 struct RunCost<'a> {
     source: &'a dyn Source,
-    focal: Option<FocalWindow>,
+    op: &'a PublishedOp,
+    regridding: Regridding,
+    chunk_px: u32,
     reads_neighbours: bool,
     // in the crs of the result
     raster_cell_size: f64,
@@ -586,28 +637,41 @@ impl RunCost<'_> {
     }
 
     fn seconds(&self, grid: &ExportGrid) -> f64 {
-        // an idle ARM server took 15 and 2.5 nanoseconds at radius 5 to 50, and a busy one 23 and 3.4
-        const SECONDS_PER_MEDIAN_VALUE: f64 = 25e-9;
-        const SECONDS_PER_VALUE: f64 = 5e-9;
-        const CELLS_WITH_OVERVIEWS: f64 = 4.0 / 3.0;
-        let Some(FocalWindow { op, radius }) = self.focal else {
-            return 0.0;
+        // float32 cells of deflate blocks took 10 in blocks up to 512 cells a side and 40 in blocks of 4096
+        const NANOSECONDS_PER_DECODED_CELL: f64 = 48.0;
+        let chunk_px = f64::from(self.chunk_px);
+        let of_op = nanoseconds_of_op(self.op, chunk_px);
+        let raster_resolution = self.source.grid().base_resolution;
+        let rows_per_read = chunk_px.min(COG_TILE_PX as f64);
+        // the chunk cache is too small for chunks of large blocks, and the rows around a strip decode them again
+        let decodes_per_read = match self.reads_neighbours && chunk_px > COG_TILE_PX as f64 {
+            true => 2.0,
+            false => 1.0,
         };
-        let seconds_per_value = match op {
-            FocalOpConfig::Median => SECONDS_PER_MEDIAN_VALUE,
-            FocalOpConfig::Mean | FocalOpConfig::Min | FocalOpConfig::Max => SECONDS_PER_VALUE,
-        };
-        let radius = f64::from(radius);
-        let window_cells = (2.0 * radius + 1.0).powi(2);
-        // focal computes the cells around each chunk too and crops them
-        let cells_per_cell_kept = ((CHUNK_PX + 2.0 * radius) / CHUNK_PX).powi(2);
-        let cells = grid.cols as f64 * grid.rows as f64 * CELLS_WITH_OVERVIEWS;
-        cells
-            * cells_per_cell_kept
-            * window_cells
-            * f64::from(self.result_bands)
-            * seconds_per_value
-            / processors()
+        (0..=overview_levels(grid.cols, grid.rows))
+            .map(|level| {
+                let level = grid.level(level as usize);
+                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
+                let chunks_across = (level.cols as f64 / chunk_px).ceil();
+                let reads = chunks_across * (level.rows as f64 / rows_per_read).ceil();
+                let decoded_cells =
+                    self.source
+                        .cells_decoded_by_read(resolution, chunk_px, rows_per_read)
+                        * reads
+                        * decodes_per_read
+                        * f64::from(self.raster_bands);
+                let cells = level.cols as f64 * level.rows as f64;
+                let result_cells = cells * f64::from(self.result_bands);
+                let pulled = decoded_cells * NANOSECONDS_PER_DECODED_CELL
+                    + cells * f64::from(self.raster_bands) * self.regridding.nanoseconds()
+                    + result_cells * of_op.compute;
+                // write_geotiff pulls one strip of blocks at a time
+                let chunks_per_strip = chunks_across * COG_TILE_PX as f64 / rows_per_read;
+                pulled / chunks_per_strip.min(processors())
+                    + result_cells * of_op.encode / processors()
+            })
+            .sum::<f64>()
+            * 1e-9
     }
 }
 
@@ -623,10 +687,13 @@ impl RasterOpLimits {
         time: Duration::MAX,
     };
 
-    fn fit(&self, cost: &RunCost<'_>, grid: &ExportGrid) -> bool {
+    fn fit_size(&self, cost: &RunCost<'_>, grid: &ExportGrid) -> bool {
         stored_values(grid, cost.result_bands) <= MAX_EXPORT_VALUES
             && cost.memory_bytes(grid) <= self.memory_bytes
-            && cost.seconds(grid) <= self.time.as_secs_f64()
+    }
+
+    fn fit(&self, cost: &RunCost<'_>, grid: &ExportGrid) -> bool {
+        self.fit_size(cost, grid) && cost.seconds(grid) <= self.time.as_secs_f64()
     }
 }
 
@@ -662,16 +729,12 @@ impl RasterOpRun {
                 work.grid.cols, work.grid.rows
             )));
         }
-        let focal = match op.config {
-            OpConfig::Focal { op, radius } => Some(FocalWindow { op, radius }),
-            _ => None,
-        };
-        let bands_computed = match &op.config {
-            OpConfig::Bandmath { expr, .. } => bands_of_formula(expr, raster.bands)?,
+        let bands_computed = match &op.op {
+            PublishedOp::Bandmath { expr } => bands_of_formula(expr, raster.bands)?,
             _ => raster.bands,
         };
 
-        let mut ops = vec![op.config];
+        let mut ops = vec![op.op.clone().into()];
         if let Some(metres) = request.metres_per_height_unit
             && op.reads_elevation
         {
@@ -708,7 +771,12 @@ impl RasterOpRun {
         };
         let cost = RunCost {
             source: raster.source.as_ref(),
-            focal,
+            op: &op.op,
+            regridding: match work.is_the_rasters {
+                true => Regridding::None,
+                false => Regridding::onto(&crs, &raster),
+            },
+            chunk_px: caps.chunk_px,
             reads_neighbours: !works_on_single_cells(&request.op),
             raster_cell_size: work.raster_cell_size,
             raster_bands: raster.bands,
@@ -716,8 +784,12 @@ impl RasterOpRun {
             result_bands: caps.bands,
         };
         if !limits.fit(&cost, &work.grid) {
-            let in_metres = raster.work_grid(request, true)?;
-            return Err(too_large(&work.grid, &in_metres, cost, limits));
+            // utm covers neither the poles nor a wide raster, which then have no cell size in metres
+            let finest = raster
+                .work_grid(request, true)
+                .ok()
+                .and_then(|in_metres| finest_cell_size(&in_metres, &raster, &cost, limits));
+            return Err(too_large(&work.grid, finest, cost, limits));
         }
         Ok(RasterOpRun {
             memory_bytes: cost.memory_bytes(&work.grid),
@@ -766,11 +838,13 @@ fn three_digits_up(value: f64) -> f64 {
 
 fn finest_cell_size(
     in_metres: &WorkGrid,
+    raster: &OpenedRaster,
     cost: &RunCost<'_>,
     limits: RasterOpLimits,
 ) -> Option<f64> {
     const MOST_STEPS: usize = 400;
     let cost = RunCost {
+        regridding: Regridding::onto(&in_metres.crs, raster),
         raster_cell_size: in_metres.raster_cell_size,
         ..*cost
     };
@@ -787,27 +861,38 @@ fn finest_cell_size(
 }
 
 fn largest_radius(grid: &ExportGrid, cost: &RunCost<'_>, limits: RasterOpLimits) -> Option<u32> {
-    let window = cost.focal?;
-    (1..window.radius).rev().find(|&radius| {
-        let focal = Some(FocalWindow { radius, ..window });
-        limits.fit(&RunCost { focal, ..*cost }, grid)
+    let PublishedOp::Focal { op, radius } = *cost.op else {
+        return None;
+    };
+    (1..radius).rev().find(|&radius| {
+        let op = &PublishedOp::Focal { op, radius };
+        limits.fit(&RunCost { op, ..*cost }, grid)
     })
+}
+
+fn seconds_or_minutes(seconds: f64) -> String {
+    let (count, unit) = match seconds.ceil() {
+        seconds if seconds == 60.0 || seconds >= 120.0 => ((seconds / 60.0).ceil(), "minute"),
+        seconds => (seconds, "second"),
+    };
+    let plural = if count == 1.0 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
 }
 
 fn too_large(
     grid: &ExportGrid,
-    in_metres: &WorkGrid,
+    finest: Option<f64>,
     cost: RunCost<'_>,
     limits: RasterOpLimits,
 ) -> RasterOpRefusal {
     let (cols, rows) = (grid.cols, grid.rows);
     let mebibytes = |bytes: u64| bytes.div_ceil(1 << 20);
-    let takes_too_long = cost.seconds(grid) > limits.time.as_secs_f64();
-    let mut sentences = vec![match takes_too_long {
+    let only_takes_too_long = limits.fit_size(&cost, grid);
+    let mut sentences = vec![match only_takes_too_long {
         true => format!(
-            "{cols} x {rows} cells take about {:.0} minutes, and an op here may take {:.0}.",
-            (cost.seconds(grid) / 60.0).ceil(),
-            limits.time.as_secs_f64() / 60.0
+            "{cols} x {rows} cells take about {}, and an op here may take {}.",
+            seconds_or_minutes(cost.seconds(grid)),
+            seconds_or_minutes(limits.time.as_secs_f64()),
         ),
         false => format!(
             "{cols} x {rows} cells need {} MiB of memory, and an op here gets {} MiB and writes at most {MAX_EXPORT_VALUES} values.",
@@ -818,7 +903,6 @@ fn too_large(
     if let Some(radius) = largest_radius(grid, &cost, limits) {
         sentences.push(format!("The largest radius that fits is {radius}."));
     }
-    let finest = finest_cell_size(in_metres, &cost, limits);
     if let Some(cell_size) = finest {
         sentences.push(format!("The finest cell size that fits is {cell_size} m."));
     }
@@ -843,5 +927,24 @@ fn too_large(
     RasterOpRefusal::TooLarge {
         reason: sentences.join(" "),
         finest_cell_size_metres: finest,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_in_seconds_or_whole_minutes() {
+        for (seconds, text) in [
+            (0.2, "1 second"),
+            (45.0, "45 seconds"),
+            (60.0, "1 minute"),
+            (60.1, "61 seconds"),
+            (120.1, "3 minutes"),
+            (900.0, "15 minutes"),
+        ] {
+            assert_eq!(seconds_or_minutes(seconds), text);
+        }
     }
 }
