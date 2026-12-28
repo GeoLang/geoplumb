@@ -960,6 +960,21 @@ pub enum OpConfig {
     HeightAboveDrainage {
         threshold: f64,
     },
+    // distances and areas in metres
+    BasinReport {
+        outlet: LonLat,
+        snap_metres: f64,
+        threshold: f64,
+        storm_depth_mm: Option<f64>,
+        curve_number: Option<f64>,
+    },
+    CurveNumberRunoff {
+        storm_depth_mm: f64,
+        curve_numbers: Vec<ClassValue>,
+    },
+    ClassValues {
+        values: Vec<ClassValue>,
+    },
     FloodDepth {
         water_level: f64,
         starting_points: Vec<LonLat>,
@@ -1130,6 +1145,19 @@ pub struct ClassRange {
     pub max: f64,
     #[schemars(title = "New value")]
     pub value: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassValue {
+    pub class: f64,
+    pub value: f64,
+}
+
+impl ClassValue {
+    pub const fn new(class: f64, value: f64) -> ClassValue {
+        ClassValue { class, value }
+    }
 }
 
 /// what a `rasterize` burns into every cell a feature covers: a constant
@@ -2144,6 +2172,7 @@ impl LayerConfig {
                 OpConfig::Viewshed { .. } => Some(VIEWSHED_GRAY),
                 OpConfig::Contours { .. }
                 | OpConfig::Polygonize
+                | OpConfig::BasinReport { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
@@ -2160,6 +2189,8 @@ impl LayerConfig {
                 | OpConfig::Watershed { .. }
                 | OpConfig::StreamOrder { .. }
                 | OpConfig::HeightAboveDrainage { .. }
+                | OpConfig::CurveNumberRunoff { .. }
+                | OpConfig::ClassValues { .. }
                 | OpConfig::FloodDepth { .. }
                 | OpConfig::CumulativeCost { .. }
                 | OpConfig::WalkingTime { .. }

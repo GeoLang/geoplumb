@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-28
+
+- `geoplumb_server::image_periods` computes a statistic of an index or band over the clear satellite images of a period, or the difference of two periods
+- `basin_report`, `curve_number_runoff` and `class_values` layer ops. The raster ops `basin_report`, `curve_number_runoff` and `manning_roughness` have a summary of kind `report`, and the settings of a raster op are listed in their written order
+
 ## 2026-12-27
 
 - `work_area = { crs, region, resolution }` on a layer is the grid it is computed on: every source is reprojected onto it before any op. The hydrology ops, `solar_energy`, `runoff`, `ls_factor`, the least cost ops, `flood_depth`, `sieve` and `proximity` have no `crs` or `region` any more and take both from it, so layer files with these ops have to change

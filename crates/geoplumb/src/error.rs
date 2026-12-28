@@ -104,6 +104,8 @@ pub enum Error {
     },
     #[error("least cost search: {0}")]
     LeastCostInput(String),
+    #[error("basin: {0}")]
+    NoStreamAtOutlet(String),
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

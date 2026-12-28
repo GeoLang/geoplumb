@@ -33,6 +33,7 @@ A served layer file can name these:
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
 - Image op: `topographic_correction`, which takes the shading of the terrain out of a satellite image with a DEM and the sun's angles. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
+- `basin_report` gives the basin above a point as a polygon with its numbers, and its longest flow path as a line. `curve_number_runoff` and `class_values` read a raster of land cover classes. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
 - Soil loss op: `ls_factor`, the slope length and steepness factor of the soil loss equation RUSLE over a one-band DEM. See below.
@@ -186,6 +187,44 @@ flatness_degrees = 1.0
 | 10 | pit | 24 40 92 |
 
 The hydrology ops except `flood_depth` need the layer's `work_area`, in a projected CRS. A CRS in longitude and latitude is refused at startup. The region is computed whole, once per zoom level, and every tile is cut out of that result, with nodata outside the region. The region border is the outlet, so flow from outside it is not counted and a basin crossing it is cut there. Flow crosses depressions and flats. `depressions = "breach"`, the default, cuts the path out of a depression that removes the least ground, depth times distance, so flow goes through a dam or a road embankment one to four cells from where the valley meets it as a rule, as through a culvert. Cuts have no depth limit, so a closed basin drains through a thin ridge when that is less ground than its spill point: the deepest cut on 900 square km of the Alps at 30 m is 47 m. `depressions = "fill"` raises a depression to the level it spills at, so flow behind an embankment goes to the lowest point of its crest. `breach` takes longer on very noisy terrain: cutting 2000 by 2000 cells of white noise took 6.2 s, where `fill` took 0.9 s, and 1000 by 1000 cells of the Alps took 0.11 s against 0.10 s. `flow_direction` gives ESRI D8 codes, 1 east, 2 south-east, 4 south and so on to 128 north-east, and 0 where no neighbour is lower. `flow_accumulation` gives the contributing area in CRS units squared, the cell included. With `partition = "multiple"` each cell's flow is split over all its lower neighbours in proportion to slope to the fifth power, which suits wetness on hillslopes, and without it all flow goes to the steepest one. The other ops always use the steepest one. `watershed` gives one label per outlet. `stream_order` takes `threshold`, an area in CRS units squared, and gives the Strahler order of the cells whose contributing area is at least that, with nodata elsewhere. `height_above_drainage` takes the same `threshold` but no `depressions`, and gives each cell's height above the stream cell its flow reaches (HAND), with nodata where the flow leaves the region first. Its streams are those of `stream_order` with `breach`. Heights are the DEM's, before any cut or fill, so ground below its stream is negative. The cells under a value `d` are the ones a river `d` above its bed reaches.  A tile or export at a zoom level where the region is over the engine's pixel cap answers 400 naming the finest resolution that fits. The cap grows with `GEOPLUMB_CACHE_BYTES`.
+
+`basin_report` takes a DEM with heights in metres and a layer with a `work_area` like the other hydrology ops, in a projected CRS other than web mercator:
+
+```toml
+[[layer.op]]
+kind = "basin_report"
+outlet = [7.62, 46.55]     # longitude and latitude
+snap_metres = 100.0        # 0 keeps the cell of the point, which then has to be a stream cell
+threshold = 500000.0       # the smallest catchment of a stream, in square metres
+storm_depth_mm = 80.0      # optional, together with curve_number
+curve_number = 72.0
+```
+
+The outlet moves to the nearest cell with a contributing area of at least `threshold`, by distance and not by size, and the op fails with a text when none is within `snap_metres`. Depressions are breached, as in `stream_order`. The first feature is the basin, with these properties:
+
+| Property | |
+|---|---|
+| `square_metres`, `outlet_moved_metres` | the area, and the distance from the point to the centre of the outlet's cell |
+| `reaches_edge` | true when a cell of the basin is at the border of the region or beside nodata. The basin can be larger then, and so can every number that follows from it |
+| `mean_slope` | rise over run by Horn's formula, the mean of the cells with eight neighbours |
+| `mean_height`, `height_curve` | the heights that 0, 10, 20 to 100 percent of the area lie above, so the first is the highest and the last the lowest |
+| `flow_path_metres`, `flow_path_slope` | the longest way water takes to the outlet, between cell centres, and its fall over its length. Heights are the DEM's, before any cut or fill. The line is the second feature |
+| `kirpich_minutes` | time of concentration after Kirpich (1940), `0.0195 L^0.77 S^-0.385` with the length in metres, equation 4-15 of the TxDOT Hydraulic Design Manual. `null` when the path does not fall. It was made from seven basins of 1.25 to 112 acres |
+| `rain_mm`, `curve_number`, `runoff_mm`, `runoff_cubic_metres` | with a storm: the runoff depth after equations 10-11 and 10-12 of the NRCS National Engineering Handbook, part 630, with first losses of 0.2 S |
+| `watershed_lag_minutes` | with a storm: time of concentration after the NRCS lag method, equation 15-4b of the same handbook, from the length of the flow path, the mean slope and the curve number. `null` for a curve number under 50 or over 95, where the handbook does not allow it. The handbook names 19 square miles as the upper limit of the area |
+
+`curve_number_runoff` reads one band of classes and gives two: the runoff depth of a storm in mm and the curve number. `class_values` gives the number of each class, such as Manning's roughness. A class that is not in the table is nodata, and a class can be in it once.
+
+```toml
+[[layer.op]]
+kind = "curve_number_runoff"
+storm_depth_mm = 80.0
+curve_numbers = [{ class = 10, value = 60 }, { class = 40, value = 78 }]
+
+[[layer.op]]
+kind = "class_values"
+values = [{ class = 10, value = 0.1 }, { class = 40, value = 0.035 }]
+```
 
 The least cost ops find the cheapest way from the nearest of one or more `starts`, points in degrees, to every cell of the layer's `work_area`, whose CRS is projected. Each zoom level computes the region again on its own cells, so a cost or a path differs a little between zoom levels. Export at the resolution of the source for the numbers to plan with.
 
@@ -970,12 +1009,26 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans` |
-| `classes` | `sieve`, `proximity`, `polygonize` |
+| `classes` | `sieve`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
+They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
+
+The tables of the two land cover ops are used when the request has no table of its own. A row of an own table has a `class` and the curve numbers `a`, `b`, `c` and `d` of the four soil groups, or a `roughness`, and an own table replaces the whole one below. The curve numbers are rows of tables 9-1 and 9-5 of the NRCS National Engineering Handbook, part 630, chapter 9. The choice of the row for a class is ours. The roughnesses are the normal values of Manning's n in table 5-6 of Chow, Open-Channel Hydraulics (1959), as the HEC-RAS manual prints them.
+
+| Class of ESA WorldCover | Row of the handbook | A | B | C | D | Row of Chow | n |
+|---|---|---|---|---|---|---|---|
+| 10 tree cover | woods, fair | 36 | 60 | 73 | 79 | heavy stand of timber | 0.1 |
+| 20 shrubland | brush, fair | 35 | 56 | 70 | 77 | light brush and trees, in summer | 0.06 |
+| 30 grassland | pasture, grassland or range, fair | 49 | 69 | 79 | 84 | pasture, high grass | 0.035 |
+| 40 cropland | row crops, straight row, good | 67 | 78 | 85 | 89 | mature row crops | 0.035 |
+| 50 built-up | commercial and business, 85 % impervious | 89 | 92 | 94 | 95 | rough asphalt | 0.016 |
+| 60 bare or sparse | fallow, bare soil | 77 | 86 | 91 | 94 | cultivated ground, no crop | 0.03 |
+| 80 permanent water | water surfaces are always 98 | 98 | 98 | 98 | 98 | clean, straight stream | 0.03 |
+
+Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in either source. Their cells have no value, and the report gives their area. These n are for water that flows deeper than the plants bend, not for the thin sheet at the top of a slope.
 
 `RasterOpRun::open` takes an opened source, a `RasterOpRequest` and `RasterOpLimits`, and chooses the grid:
 
@@ -985,7 +1038,7 @@ They compute what the ops of a layer file with the same name compute, with these
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
@@ -995,9 +1048,10 @@ The border of the area is the edge of the ground for an op that computes its are
 {"kind": "classes", "areas": [{"value": 1.0, "name": "visible", "square_metres": 12000.0}], "other_square_metres": 0.0}
 {"kind": "values", "bands": [{"lowest": 0.0, "highest": 61.2, "mean": 14.8}]}
 {"kind": "features", "count": 1, "length_metres": 2031.4, "cost": 4100.2, "walking_seconds": null}
+{"kind": "report", "values": [{"name": "Area", "value": 6030000.0, "unit": "m²"}], "notes": ["The basin reaches the edge of the heights and is not complete. …"]}
 ```
 
-`areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`report` is the summary of `basin_report` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ### Satellite images of a period
 

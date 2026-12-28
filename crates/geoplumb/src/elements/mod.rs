@@ -1,6 +1,7 @@
 pub mod algebra;
 mod antimeridian;
 pub mod band_math;
+mod basin_report;
 pub mod cast;
 mod cf_calendar;
 mod cf_grid;
@@ -12,6 +13,7 @@ pub mod copc;
 mod csv_reader;
 #[cfg(feature = "cuda")]
 pub mod cuda;
+mod curve_number;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 mod device_transfer;
 mod dimap;
@@ -115,6 +117,7 @@ pub use self::onnx::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider
 pub use self::wgpu::{Download, Upload, WgpuConvolve};
 pub use algebra::{Combine, MapAlgebra};
 pub use band_math::BandMath;
+pub use basin_report::{BasinReport, BasinReportSettings, DesignStorm};
 pub use cast::Cast;
 pub use class_band::ClassBand;
 pub use clip_raster::ClipRaster;
@@ -212,6 +215,7 @@ pub mod despeckle;
 pub use despeckle::Despeckle;
 pub mod curvature;
 pub use curvature::{Curvature, CurvatureBand};
+pub use curve_number::{ClassValues, CurveNumberRunoff};
 pub mod geomorphon;
 pub use geomorphon::Geomorphon;
 pub mod ls_factor;

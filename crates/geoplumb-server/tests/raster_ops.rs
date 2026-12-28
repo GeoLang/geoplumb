@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -163,6 +164,20 @@ fn cell_of_utm_32(column: f64, row: f64) -> [f64; 2] {
 
 fn example_settings(entry: &Value) -> Value {
     let mut settings = json!({ "kind": entry["kind"] });
+    // the classes of the raster are not those of esa worldcover, and its middle has no stream
+    match entry["kind"].as_str().unwrap() {
+        "curve_number_runoff" => {
+            settings["curve_numbers"] = json!([{ "class": 3, "a": 40, "b": 60, "c": 70, "d": 80 }]);
+        }
+        "manning_roughness" => {
+            settings["roughnesses"] = json!([
+                { "class": 2, "roughness": 0.2 },
+                { "class": 3, "roughness": 0.1 },
+            ]);
+        }
+        "basin_report" => settings["snap_metres"] = json!(3000),
+        _ => {}
+    }
     for name in entry["required"].as_array().unwrap() {
         let name = name.as_str().unwrap();
         settings[name] = match name {
@@ -190,15 +205,23 @@ fn example_settings(entry: &Value) -> Value {
             "dtype" => json!("f64"),
             "valid_values" => json!([{ "value": 500 }]),
             "values" => json!([{ "value": 3 }]),
+            "outlet" => json!(cell_of_utm_32(150.0, 150.0)),
+            "storm_depth_mm" => json!(50),
+            "soil_group" => json!("B"),
             other => panic!("{} needs an example of {other}", entry["kind"]),
         };
     }
     settings
 }
 
-fn write_classes(path: &Path, side: usize, format: SampleFormat) {
+fn write_class_raster(
+    path: &Path,
+    side: usize,
+    format: SampleFormat,
+    class: impl Fn(usize, usize) -> f64,
+) {
     let classes = (0..side * side)
-        .map(|index| ((index % side) / 60 + (index / side) / 90 + 1) as f64)
+        .map(|index| class(index % side, index / side))
         .collect();
     let raster = Raster::from_vec(side, side, classes, 10.0, 0.0).unwrap();
     let params = CogParams {
@@ -219,7 +242,9 @@ fn write_classes(path: &Path, side: usize, format: SampleFormat) {
 
 fn classes(directory: &Path, format: SampleFormat) -> Arc<dyn Source> {
     let path = directory.join(format!("classes-{format:?}.tif"));
-    write_classes(&path, SIDE, format);
+    write_class_raster(&path, SIDE, format, |column, row| {
+        (column / 60 + row / 90 + 1) as f64
+    });
     Arc::new(CogSrc::open_file(&path, ValueKind::Categorical, None).unwrap())
 }
 
@@ -270,10 +295,12 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
             let text = std::fs::read_to_string(&output).unwrap();
             let written: Value = serde_json::from_str(&text).unwrap();
             let features = written["features"].as_array().unwrap();
-            let RasterOpSummary::Features { count, .. } = summary else {
-                panic!("{kind}: {summary:?}");
-            };
-            assert!(count > 0 && count == features.len(), "{kind}: {count}");
+            match summary {
+                RasterOpSummary::Features { count, .. } => assert_eq!(count, features.len()),
+                RasterOpSummary::Report { values, .. } => assert!(!values.is_empty()),
+                summary => panic!("{kind}: {summary:?}"),
+            }
+            assert!(!features.is_empty(), "{kind}");
             continue;
         };
         assert_eq!(entry["x-output"], "raster", "{kind}");
@@ -299,6 +326,12 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
                 let lowest = lowest.copied().fold(f64::INFINITY, f64::min);
                 assert_eq!(band.lowest, lowest, "{kind}");
                 assert!(band.lowest <= band.mean && band.mean <= band.highest);
+            }
+            (false, RasterOpSummary::Report { values, .. }) => {
+                assert!(
+                    (values[0].value / square_metres - 1.0).abs() < 1e-9,
+                    "{kind}"
+                );
             }
             (_, summary) => panic!("{kind}: {summary:?}"),
         }
@@ -363,6 +396,10 @@ fn the_list_has_the_limits_units_and_defaults_of_a_setting() {
     assert_eq!(radius["maximum"], 50);
     assert_eq!(radius["x-unit"], "cells");
     assert_eq!(focal["properties"]["op"]["default"], "mean");
+    let viewshed = published.iter().find(|op| op["kind"] == "viewshed");
+    let settings = viewshed.unwrap()["properties"].as_object().unwrap();
+    let in_order: Vec<&String> = settings.keys().collect();
+    assert_eq!(in_order, ["observer", "height", "radius"]);
 }
 
 #[test]
@@ -1300,4 +1337,216 @@ async fn a_distance_ends_at_its_longest_and_a_mask_empties_cells_of_a_photo() {
     let mask = json!({ "kind": "mask", "band": 0, "valid_values": [{ "value": 9 }] });
     let kept = written(&opened(&path), &request(mask), &output).await;
     assert_eq!(kept.data().iter().filter(|v| v.is_finite()).count(), SIDE);
+}
+
+fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<&'static str>) {
+    let RasterOpSummary::Report { values, notes } = summary else {
+        panic!("{summary:?}");
+    };
+    let values = values.into_iter().map(|row| (row.name, row.value));
+    (values.collect(), notes)
+}
+
+fn assert_reported(values: &HashMap<String, f64>, expected: &[(&str, f64)]) {
+    for (name, expected) in expected {
+        let value = values[*name];
+        assert!((value / expected - 1.0).abs() < 1e-5, "{name}: {value}");
+    }
+}
+
+// a channel in column 150 that falls 0.5 m a row to the south, between sides that rise 2 m a column
+fn channel_dem(directory: &Path) -> Arc<dyn Source> {
+    utm_dem(directory, |column, row| {
+        1000.0 - 0.5 * row as f64 + 2.0 * column.abs_diff(150) as f64
+    })
+}
+
+#[tokio::test]
+async fn a_basin_report_has_the_numbers_of_a_channel_worked_out_by_hand() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = channel_dem(directory.path());
+    let output = directory.path().join("basin.geojson");
+    let report = request(json!({
+        "kind": "basin_report",
+        "outlet": cell_of_utm_32(153.0, 200.0),
+        "threshold": 50_000,
+        "storm_depth_mm": 101.6,
+        "curve_number": 80,
+    }));
+    let (values, notes) = reported(summarised(&dem, &report, &output).await);
+    // 201 rows of 300 cells of 100 m2, a path of 150 cells down the side and 200 along the channel
+    let square_metres = 201.0 * 300.0 * 100.0;
+    let slope_of_a_side = 0.2f64.hypot(0.05);
+    let mean_slope = (297.0 * slope_of_a_side + 0.05) / 298.0;
+    // 4 inches of rain on curve number 80 leave 3.5^2 / 6 inches
+    let runoff_mm = 12.25 / 6.0 * 25.4;
+    let path_slope = 400.0 / 3500.0;
+    let kirpich = 0.0195 * 3500f64.powf(0.77) * f64::powf(path_slope, -0.385);
+    assert_reported(
+        &values,
+        &[
+            ("Area", square_metres),
+            ("Longest flow path", 3500.0),
+            ("Slope of the longest flow path", 100.0 * path_slope),
+            ("Mean slope", 100.0 * mean_slope),
+            ("From the point to the outlet", 30.0),
+            ("Height with 0 % of the area above", 1300.0),
+            ("Height with 100 % of the area above", 900.0),
+            ("Time of concentration, Kirpich 1940", kirpich),
+            ("Runoff depth", runoff_mm),
+            ("Runoff volume", runoff_mm / 1000.0 * square_metres),
+        ],
+    );
+    assert!(notes[0].contains("reaches the edge"), "{notes:?}");
+
+    let written: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    let [basin, path] = written["features"].as_array().unwrap().as_slice() else {
+        panic!("{written}");
+    };
+    assert_eq!(basin["properties"]["square_metres"], square_metres);
+    let end = path["geometry"]["coordinates"].as_array().unwrap().last();
+    let outlet = cell_of_utm_32(150.0, 200.0);
+    for (axis, expected) in outlet.iter().enumerate() {
+        let coordinate = end.unwrap()[axis].as_f64().unwrap();
+        assert!((coordinate - expected).abs() < 1e-6, "{end:?} {outlet:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_basin_report_needs_a_stream_near_its_point_and_both_numbers_of_a_storm() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = channel_dem(directory.path());
+    let on_the_side = |further: Value| {
+        let mut op = json!({
+            "kind": "basin_report",
+            "outlet": cell_of_utm_32(170.0, 200.0),
+            "threshold": 50_000,
+        });
+        op.as_object_mut()
+            .unwrap()
+            .extend(further.as_object().unwrap().clone());
+        request(op)
+    };
+    let output = directory.path().join("basin.geojson");
+    let run = RasterOpRun::open(Arc::clone(&dem), &on_the_side(json!({})), PLENTY)
+        .map_err(|refusal| refusal.to_string())
+        .unwrap();
+    let error = run.write(&output).await.unwrap_err();
+    assert!(error.contains("no stream is within 100 m"), "{error}");
+    let (values, _) =
+        reported(summarised(&dem, &on_the_side(json!({ "snap_metres": 200 })), &output).await);
+    assert_reported(&values, &[("From the point to the outlet", 200.0)]);
+    assert!(!values.contains_key("Runoff volume"));
+    let half_a_storm = refusal(&dem, &on_the_side(json!({ "storm_depth_mm": 50 })));
+    assert!(half_a_storm.contains("curve number"), "{half_a_storm}");
+}
+
+#[tokio::test]
+async fn a_layer_with_a_basin_report_has_the_basin_of_the_op() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = channel_dem(directory.path());
+    let outlet = cell_of_utm_32(150.0, 200.0);
+    let report = json!({ "kind": "basin_report", "outlet": outlet, "threshold": 50_000 });
+    let of_op = directory.path().join("op.geojson");
+    summarised(&dem, &request(report), &of_op).await;
+    let (x, y) = UTM_32.origin;
+    let side = SIDE as f64 * UTM_32.cell_size;
+    let edges = [x, y - side, x + side, y];
+    let layers = directory.path().join("layers.toml");
+    let text = format!(
+        "[[layer]]\nname = \"basin\"\nsource = {{ kind = \"cog\", path = {:?} }}\n\
+         work_area = {{ crs = \"EPSG:32632\", region = {edges:?}, resolution = 10.0 }}\n\
+         [[layer.op]]\nkind = \"basin_report\"\noutlet = {outlet:?}\nsnap_metres = 0.0\nthreshold = 50000.0\n",
+        directory.path().join("plane.tif").display().to_string()
+    );
+    std::fs::write(&layers, text).unwrap();
+    let of_layer = directory.path().join("layer.geojson");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_geoplumb"))
+        .args(["run", layers.to_str().unwrap(), "basin"])
+        .args(["--bbox", &edges.map(|edge| edge.to_string()).join(",")])
+        .args(["--crs", "EPSG:32632", "--resolution", "10"])
+        .args(["-o", of_layer.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let [of_op, of_layer] = [of_op, of_layer].map(|path| -> Value {
+        let written: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        written["features"][0]["properties"].clone()
+    });
+    assert_eq!(of_op["square_metres"], 201.0 * 300.0 * 100.0);
+    assert_eq!(of_layer["height_curve"], of_op["height_curve"]);
+    assert_eq!(of_layer["flow_path_metres"], of_op["flow_path_metres"]);
+}
+
+fn world_cover(directory: &Path) -> Arc<dyn Source> {
+    let path = directory.join("cover.tif");
+    // cropland, water and wetland in columns of 150, 90 and 60 cells
+    write_class_raster(&path, SIDE, SampleFormat::U8, |column, _| match column {
+        0..150 => 40.0,
+        150..240 => 80.0,
+        _ => 90.0,
+    });
+    Arc::new(CogSrc::open_file(&path, ValueKind::Categorical, None).unwrap())
+}
+
+#[tokio::test]
+async fn runoff_from_land_cover_counts_the_classes_with_a_curve_number() {
+    let directory = tempfile::tempdir().unwrap();
+    let cover = world_cover(directory.path());
+    let output = directory.path().join("runoff.tif");
+    let storm =
+        json!({ "kind": "curve_number_runoff", "storm_depth_mm": 101.6, "soil_group": "B" });
+    let (values, notes) = reported(summarised(&cover, &request(storm.clone()), &output).await);
+    // 4 inches of rain, cropland on soil b has 78 and water 98
+    let depth_mm = |curve_number: f64| {
+        let retention = 1000.0 / curve_number - 10.0;
+        (4.0f64 - 0.2 * retention).powi(2) / (4.0 + 0.8 * retention) * 25.4
+    };
+    let column = 300.0 * 100.0;
+    let cubic_metres = column * (150.0 * depth_mm(78.0) + 90.0 * depth_mm(98.0)) / 1000.0;
+    assert_reported(
+        &values,
+        &[
+            ("Area with a curve number", 240.0 * column),
+            ("Area without a curve number", 60.0 * column),
+            ("Mean curve number", (150.0 * 78.0 + 90.0 * 98.0) / 240.0),
+            ("Runoff volume", cubic_metres),
+        ],
+    );
+    assert_eq!(notes.len(), 1);
+    let depths = first_band(&output);
+    assert!((depths.get(10, 10).unwrap() - depth_mm(78.0)).abs() < 1e-9);
+    assert!(depths.get(10, 280).unwrap().is_nan());
+
+    let mut own = storm.clone();
+    own["curve_numbers"] = json!([{ "class": 90, "a": 50, "b": 100, "c": 100, "d": 100 }]);
+    let (values, _) = reported(summarised(&cover, &request(own), &output).await);
+    let on_wetland = [
+        ("Area with a curve number", 60.0 * column),
+        ("Mean runoff depth", 101.6),
+    ];
+    assert_reported(&values, &on_wetland);
+
+    let other_classes = classes(directory.path(), SampleFormat::U8);
+    let run = RasterOpRun::open(other_classes, &request(storm.clone()), PLENTY)
+        .map_err(|refusal| refusal.to_string())
+        .unwrap();
+    let error = run.write(&output).await.unwrap_err();
+    assert!(error.contains("ESA WorldCover"), "{error}");
+
+    let mut twice = storm;
+    let row = json!({ "class": 40, "a": 50, "b": 60, "c": 70, "d": 80 });
+    twice["curve_numbers"] = json!([row, row]);
+    assert!(refusal(&cover, &request(twice)).contains("twice"));
+}
+
+#[tokio::test]
+async fn roughness_from_land_cover_has_chows_values() {
+    let directory = tempfile::tempdir().unwrap();
+    let cover = world_cover(directory.path());
+    let op = request(json!({ "kind": "manning_roughness" }));
+    let raster = written(&cover, &op, &directory.path().join("roughness.tif")).await;
+    assert_eq!(raster.get(5, 5), Some(0.035));
+    assert_eq!(raster.get(5, 200), Some(0.03));
+    assert!(raster.get(5, 299).unwrap().is_nan());
 }

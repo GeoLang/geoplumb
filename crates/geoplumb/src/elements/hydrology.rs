@@ -96,7 +96,7 @@ pub(crate) fn drained_dem(
     })
 }
 
-fn drained_flow_directions(
+pub(crate) fn drained_flow_directions(
     out: &WindowReq,
     input: &Chunk,
     data_bounds: Option<Bbox>,

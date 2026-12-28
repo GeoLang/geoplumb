@@ -36,6 +36,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `export-cog.sh` | a categorical COG in UTM 32N against `gdalwarp -r near` and GDAL's COG validator |
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |
+| `basin-report.sh` | `basin_report` above five points against `r.water.outlet`, `r.lfp`, `r.slope.aspect` and numpy along geoplumb's flow directions, and against `r.watershed`'s basins. `curve_number_runoff` on ESA WorldCover against numpy. Needs GRASS 8.4 with the add-on r.lfp |
 | `flood-depth.sh` | `flood_depth` against `r.lake`, and `height_above_drainage` against heights traced along geoplumb's flow directions and along `r.watershed`'s. Needs GRASS 8.4 |
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
 | `least-cost.sh` | `cumulative_cost`, `walking_time` and `least_cost_path` against GRASS's `r.cost -k`, `r.walk -k` and `r.path` on 1000 by 1000 cells of the Alps, and rivers of nodata one and two cells thick. Needs GRASS 8.4 |

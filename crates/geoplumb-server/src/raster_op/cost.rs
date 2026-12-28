@@ -153,6 +153,8 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::Reclassify { classes } => {
             level.per_value(15.0 + 0.5 * classes.len() as f64, 25.0)
         }
+        PublishedOp::CurveNumberRunoff { .. } => level.per_value(100.0, 260.0),
+        PublishedOp::ManningRoughness { .. } => level.per_value(100.0, 260.0),
         PublishedOp::ApplyConstant { .. }
         | PublishedOp::ApplyFunction { .. }
         | PublishedOp::Cast { .. } => level.per_value(60.0, 260.0),
@@ -253,6 +255,9 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::Watershed { depressions } => level.as_a_region(drainage(*depressions, 60.0)),
         PublishedOp::StreamOrder { depressions, .. } => {
             level.as_a_region(drainage(*depressions, 80.0))
+        }
+        PublishedOp::BasinReport { .. } => {
+            level.as_a_region(drainage(DepressionRouting::Breach, 300.0))
         }
         PublishedOp::HeightAboveDrainage { .. } => {
             level.as_a_region(drainage(DepressionRouting::Breach, 130.0))
@@ -565,7 +570,7 @@ impl RunCost<'_> {
             _ => BYTES_OF_THE_PROGRAM + 1.3 * computed * bytes_per_band_computed,
         };
         of_computed_bands
-            + bytes_per_band_only_read * (f64::from(self.raster_bands) - computed)
+            + bytes_per_band_only_read * (f64::from(self.raster_bands) - computed).max(0.0)
             + bytes_per_band_added * added
     }
 

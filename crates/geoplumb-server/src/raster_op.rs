@@ -1,6 +1,8 @@
 pub(crate) mod cost;
 mod features;
+mod land_cover;
 mod published;
+mod report;
 pub(crate) mod summary;
 
 use std::fs::File;
@@ -28,6 +30,7 @@ use cost::{FileLayout, Regridding, RunCost};
 use features::{check_features, features_of, in_lonlat};
 use published::{ChainOp, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
+pub use report::ReportValue;
 pub use summary::{BandValues, ClassArea, RasterOpSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -550,6 +553,8 @@ impl RasterOpRun {
         }
         let bands_computed = match &op.op {
             PublishedOp::Bandmath { expr } => bands_of_formula(expr, raster.bands)?,
+            // the curve numbers are held once between its two elements and once in its result
+            PublishedOp::CurveNumberRunoff { .. } => 3,
             _ => raster.bands,
         };
 
@@ -693,9 +698,14 @@ impl RasterOpRun {
         .await
         .map_err(|e| e.to_string())?;
         let written = File::open(output).map_err(not_written)?;
-        match is_categorical {
-            true => summary::summary_of_classes(written, &self.op, &self.crs, &self.grid),
-            false => summary::summary_of_values(written, bands),
+        match self.op {
+            PublishedOp::CurveNumberRunoff { storm_depth_mm, .. } => {
+                report::report_of_runoff(written, storm_depth_mm, &self.crs, &self.grid)
+            }
+            _ if is_categorical => {
+                summary::summary_of_classes(written, &self.op, &self.crs, &self.grid)
+            }
+            _ => summary::summary_of_values(written, bands),
         }
     }
 
@@ -704,7 +714,10 @@ impl RasterOpRun {
         check_features(&self.op, &raster.engine, raster.node, &self.grid).await?;
         drop(raster);
         let features = features_of(&self.chain.engine, self.chain.node, &self.grid).await?;
-        let summary = summary::summary_of_features(&features, &self.crs)?;
+        let summary = match self.op {
+            PublishedOp::BasinReport { .. } => report::report_of_basin(&features),
+            _ => summary::summary_of_features(&features, &self.crs)?,
+        };
         let features = in_lonlat(features, &self.crs)?;
         let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
         let mut file = BufWriter::new(File::create(output).map_err(not_written)?);

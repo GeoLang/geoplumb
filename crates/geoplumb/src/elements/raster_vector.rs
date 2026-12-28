@@ -9,7 +9,7 @@ use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use serde_json::Value;
-use terrano_core::{contours, polygonize};
+use terrano_core::{Raster, contours, polygonize};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, LineString, MultiLineString, MultiPolygon, Polygon, Ring};
 
@@ -191,6 +191,37 @@ pub(crate) fn class_code(value: f64) -> Result<i64> {
     Ok(value as i64)
 }
 
+pub(crate) fn class_outlines(
+    mut cells: Raster,
+    out: &WindowReq,
+) -> Result<BTreeMap<i64, Vec<Polygon>>> {
+    let (x_axis, y_axis) = (TileAxis::x(out), TileAxis::y(out));
+    cells.cell_size = 1.0;
+    let mut classes: BTreeMap<i64, Vec<Polygon>> = BTreeMap::new();
+    for region in polygonize(&cells) {
+        let code = class_code(region.value)?;
+        // terrano's ring vertices are whole cell corners, column then row
+        let mut rings = region.rings.iter().map(|ring| {
+            Ring::new(
+                ring.iter()
+                    .map(|&(column, row)| {
+                        Coord::new(
+                            x_axis.position(column as i64, 0.0),
+                            y_axis.position(row as i64, 0.0),
+                        )
+                    })
+                    .collect(),
+            )
+        });
+        let exterior = rings.next().expect("terrano puts the exterior first");
+        classes
+            .entry(code)
+            .or_default()
+            .push(Polygon::new(exterior, rings.collect()));
+    }
+    Ok(classes)
+}
+
 #[derive(Default)]
 pub struct Polygonize {
     data_bounds: Option<Bbox>,
@@ -217,31 +248,7 @@ impl Transform for Polygonize {
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?.crop_to(&out.bbox);
         let band = input.band_within(0, self.data_bounds)?;
-        let (x_axis, y_axis) = (TileAxis::x(out), TileAxis::y(out));
-        let mut cells = band.into_owned();
-        cells.cell_size = 1.0;
-        let mut classes: BTreeMap<i64, Vec<Polygon>> = BTreeMap::new();
-        for region in polygonize(&cells) {
-            let code = class_code(region.value)?;
-            // terrano's ring vertices are whole cell corners, column then row
-            let mut rings = region.rings.iter().map(|ring| {
-                Ring::new(
-                    ring.iter()
-                        .map(|&(column, row)| {
-                            Coord::new(
-                                x_axis.position(column as i64, 0.0),
-                                y_axis.position(row as i64, 0.0),
-                            )
-                        })
-                        .collect(),
-                )
-            });
-            let exterior = rings.next().expect("terrano puts the exterior first");
-            classes
-                .entry(code)
-                .or_default()
-                .push(Polygon::new(exterior, rings.collect()));
-        }
+        let classes = class_outlines(band.into_owned(), out)?;
         let features = classes
             .into_iter()
             .map(|(code, polygons)| {

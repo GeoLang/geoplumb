@@ -11,6 +11,7 @@ use topoi_core::{Coord, LineString};
 
 use super::measures_metres;
 use super::published::PublishedOp;
+use super::report::ReportValue;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -28,6 +29,10 @@ pub enum RasterOpSummary {
         length_metres: Option<f64>,
         cost: Option<f64>,
         walking_seconds: Option<f64>,
+    },
+    Report {
+        values: Vec<ReportValue>,
+        notes: Vec<&'static str>,
     },
 }
 
@@ -218,7 +223,7 @@ impl RunningValues {
     }
 }
 
-fn for_each_value(
+pub(super) fn for_each_value(
     file: File,
     mut visit: impl FnMut(usize, usize, f64),
 ) -> Result<(), terrano_core::Error> {
@@ -238,21 +243,25 @@ fn for_each_value(
     Ok(())
 }
 
+pub(super) fn cell_square_metres_of_rows(crs: &Crs, grid: &ExportGrid) -> Result<Vec<f64>, String> {
+    let ground = Ground::of(crs)?;
+    let bbox = grid.bbox();
+    let middle_column = (bbox.min_x + bbox.max_x) / 2.0;
+    (0..grid.rows)
+        .map(|row| {
+            let y = grid.origin_y - (row as f64 + 0.5) * grid.pixel_size;
+            ground.cell_square_metres(middle_column, y, grid.pixel_size)
+        })
+        .collect()
+}
+
 pub(super) fn summary_of_classes(
     file: File,
     op: &PublishedOp,
     crs: &Crs,
     grid: &ExportGrid,
 ) -> Result<RasterOpSummary, String> {
-    let ground = Ground::of(crs)?;
-    let bbox = grid.bbox();
-    let middle_column = (bbox.min_x + bbox.max_x) / 2.0;
-    let cell_square_metres = (0..grid.rows)
-        .map(|row| {
-            let y = grid.origin_y - (row as f64 + 0.5) * grid.pixel_size;
-            ground.cell_square_metres(middle_column, y, grid.pixel_size)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let cell_square_metres = cell_square_metres_of_rows(crs, grid)?;
     let mut areas = ClassAreas::default();
     for_each_value(file, |_, row, value| {
         areas.add(value, cell_square_metres[row]);

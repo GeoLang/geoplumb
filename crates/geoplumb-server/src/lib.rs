@@ -58,19 +58,19 @@ use geoplumb::elements::sensor_ortho::{
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, Cast, ClassBand, ClipRaster, CogSrc, Combine, Contours, CopcSrc,
-    CumulativeCost, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth,
-    FlowAccumulation, FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid,
-    LasSrc, LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic,
-    NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
-    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
-    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff,
-    Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc, StoredRaster, StreamOrder, SunIncidence,
-    SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
-    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
-    WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
-    read_esrijson_url,
+    Aspect, BandMath, BasinReport, BasinReportSettings, Cast, ClassBand, ClassValues, ClipRaster,
+    CogSrc, Combine, Contours, CopcSrc, CumulativeCost, CurveNumberRunoff, DesignStorm, Despeckle,
+    Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
+    FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
+    LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
+    NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
+    PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
+    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SolarEnergy,
+    StacSrc, StoredRaster, StreamOrder, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex,
+    TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip,
+    VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc,
+    Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
+    geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -81,9 +81,9 @@ use terrano_core::{ClearSky, DespeckleFilter, Storm, SunPosition};
 use topoi_core::Coord;
 
 use config::{
-    Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig, LayerConfig,
-    LayerShape, LonLat, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding, SourceConfig,
-    WorkAreaConfig,
+    ClassValue, Config, DemInterpolationConfig, DespeckleConfig, FaninConfig, InputConfig,
+    LayerConfig, LayerShape, LonLat, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding,
+    SourceConfig, WorkAreaConfig,
 };
 use topographic_correction::{TopographicTraining, train_topographic_correction};
 use training::{Trained, TrainingChain, TrainingGrid};
@@ -581,6 +581,10 @@ fn projected_point(crs: &Crs, point: LonLat, role: &str) -> Result<Coord, String
         .map_err(|e| format!("{role} {longitude}, {latitude} into {crs}: {e}"))
 }
 
+fn class_values(values: &[ClassValue]) -> ClassValues {
+    ClassValues::new(values.iter().map(|row| (row.class, row.value)).collect())
+}
+
 fn least_cost_search(
     crs: &Crs,
     region: Bbox,
@@ -959,6 +963,54 @@ fn add_ops(
                     *threshold,
                 );
                 graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::BasinReport {
+                outlet,
+                snap_metres,
+                threshold,
+                storm_depth_mm,
+                curve_number,
+            } => {
+                let storm = match (*storm_depth_mm, *curve_number) {
+                    (Some(rain_mm), Some(curve_number)) => Some(DesignStorm {
+                        rain_mm,
+                        curve_number,
+                    }),
+                    (None, None) => None,
+                    _ => {
+                        return Err(
+                            "the runoff of a basin needs both its rain and its curve number, storm_depth_mm and curve_number"
+                                .into(),
+                        );
+                    }
+                };
+                let settings = BasinReportSettings {
+                    crs: crs.clone(),
+                    region: region_of("basin_report")?,
+                    outlet: projected_point(crs, *outlet, "basin_report outlet")?,
+                    snap_metres: *snap_metres,
+                    stream_square_metres: *threshold,
+                    storm,
+                };
+                graph.add_transform(node, Box::new(BasinReport::new(settings)))
+            }
+            OpConfig::CurveNumberRunoff {
+                storm_depth_mm,
+                curve_numbers,
+            } => {
+                let is_curve_number = |value: f64| value > 0.0 && value <= 100.0;
+                if let Some(ClassValue { class, value }) =
+                    curve_numbers.iter().find(|row| !is_curve_number(row.value))
+                {
+                    return Err(format!(
+                        "class {class} has the curve number {value}, and they go from above 0 to 100"
+                    ));
+                }
+                let node = graph.add_transform(node, Box::new(class_values(curve_numbers)));
+                graph.add_transform(node, Box::new(CurveNumberRunoff::new(*storm_depth_mm)))
+            }
+            OpConfig::ClassValues { values } => {
+                graph.add_transform(node, Box::new(class_values(values)))
             }
             OpConfig::FloodDepth {
                 water_level,
@@ -2136,7 +2188,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::SeveralDates { .. }
         | geoplumb::Error::RunoffTooLong { .. }
         | geoplumb::Error::SunPosition(_)
-        | geoplumb::Error::LeastCostInput(_) => StatusCode::BAD_REQUEST,
+        | geoplumb::Error::LeastCostInput(_)
+        | geoplumb::Error::NoStreamAtOutlet(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()

@@ -5,6 +5,7 @@ use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use crate::config::{
     ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, FocalOpConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
@@ -233,6 +234,30 @@ pub(super) enum PublishedOp {
         #[serde(default)]
         #[schemars(title = "Depressions")]
         depressions: DepressionRouting,
+    },
+    #[schemars(
+        title = "Basin above a point",
+        description = "The ground that drains through a point, with its area, slope, height curve, longest flow path and time of concentration. The point moves to the nearest stream first. With a rain and a curve number the report has the runoff too, after the NRCS curve number method.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    BasinReport {
+        #[schemars(title = "Point at the stream")]
+        outlet: LonLat,
+        #[serde(default = "default_snap_metres")]
+        #[schemars(title = "Farthest the point may move", range(min = 0.0, max = 10000.0), extend("x-unit" = "m"))]
+        snap_metres: f64,
+        #[schemars(title = "Smallest catchment of a stream", range(min = 1.0), extend("x-unit" = "m²"))]
+        threshold: f64,
+        #[serde(default)]
+        #[schemars(with = "f64", title = "Rain of the storm", range(min = 0.1, max = 2000.0), extend("x-unit" = "mm"))]
+        storm_depth_mm: Option<f64>,
+        #[serde(default)]
+        #[schemars(
+            with = "f64",
+            title = "Curve number of the basin",
+            range(min = 1.0, max = 100.0)
+        )]
+        curve_number: Option<f64>,
     },
     #[schemars(
         title = "Stream order",
@@ -582,6 +607,30 @@ pub(super) enum PublishedOp {
         maximum_distance: Option<f64>,
     },
     #[schemars(
+        title = "Runoff from land cover",
+        description = "The part of a storm's rain that runs off, in mm, after the NRCS curve number method, and the curve number in a second band. It reads the classes of ESA WorldCover, or those of your own table. The soil group is one for the whole area.",
+        extend("x-input" = "classes", "x-one-band" = true)
+    )]
+    CurveNumberRunoff {
+        #[schemars(title = "Rain of the storm", range(min = 0.1, max = 2000.0), extend("x-unit" = "mm"))]
+        storm_depth_mm: f64,
+        #[schemars(title = "Soil group, A takes in the most water and D the least")]
+        soil_group: SoilGroup,
+        #[serde(default)]
+        #[schemars(title = "Your own curve numbers", length(max = 256))]
+        curve_numbers: Vec<ClassCurveNumbers>,
+    },
+    #[schemars(
+        title = "Roughness from land cover",
+        description = "Manning's roughness of each cell, for the runoff of a storm. It reads the classes of ESA WorldCover, or those of your own table.",
+        extend("x-input" = "classes", "x-one-band" = true)
+    )]
+    ManningRoughness {
+        #[serde(default)]
+        #[schemars(title = "Your own roughnesses", length(max = 256))]
+        roughnesses: Vec<ClassRoughness>,
+    },
+    #[schemars(
         title = "Outlines of classes",
         description = "One set of polygons for each class of the raster, with its value.",
         extend("x-input" = "classes", "x-output" = "features")
@@ -628,6 +677,10 @@ fn default_day() -> u8 {
 
 fn default_roughness() -> f64 {
     0.03
+}
+
+fn default_snap_metres() -> f64 {
+    100.0
 }
 
 fn default_centre_weight() -> f32 {
@@ -747,6 +800,30 @@ impl PublishedOp {
                 partition,
             },
             PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
+            PublishedOp::BasinReport {
+                outlet,
+                snap_metres,
+                threshold,
+                storm_depth_mm,
+                curve_number,
+            } => OpConfig::BasinReport {
+                outlet,
+                snap_metres,
+                threshold,
+                storm_depth_mm,
+                curve_number,
+            },
+            PublishedOp::CurveNumberRunoff {
+                storm_depth_mm,
+                soil_group,
+                curve_numbers,
+            } => OpConfig::CurveNumberRunoff {
+                storm_depth_mm,
+                curve_numbers: land_cover::curve_numbers(&curve_numbers, soil_group),
+            },
+            PublishedOp::ManningRoughness { roughnesses } => OpConfig::ClassValues {
+                values: land_cover::roughnesses(&roughnesses),
+            },
             PublishedOp::StreamOrder {
                 depressions,
                 threshold,
@@ -978,6 +1055,7 @@ impl PublishedOp {
             | PublishedOp::FlowAccumulation { .. }
             | PublishedOp::Watershed { .. }
             | PublishedOp::StreamOrder { .. }
+            | PublishedOp::BasinReport { .. }
             | PublishedOp::HeightAboveDrainage { .. }
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }
@@ -1008,10 +1086,9 @@ pub fn published_ops() -> Vec<Value> {
             let mut settings: Map<String, Value> =
                 serde_json::from_value(variant["properties"].take())
                     .expect("schemars writes properties as an object");
-            let kind = settings
-                .remove("kind")
-                .expect("every variant has the kind tag")["const"]
-                .take();
+            let kind = settings["kind"]["const"].take();
+            // Map::remove puts the last setting in the place of the removed one
+            settings.retain(|name, _| name != "kind");
             for setting in settings.values_mut() {
                 // schemars writes the default of an absent option as null
                 if let Value::Object(setting) = setting
@@ -1046,12 +1123,14 @@ pub fn published_ops() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 8] = [
+    const KINDS: [&str; 10] = [
         "apply_constant",
         "apply_function",
         "bandmath",
         "cast",
+        "curve_number_runoff",
         "kmeans",
+        "manning_roughness",
         "mask",
         "pca",
         "reclassify",
