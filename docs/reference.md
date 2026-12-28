@@ -958,7 +958,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 `x-input` is `elevation` for an op that reads one band of heights and `raster` for any raster. `x-metres` is true for an op that measures distances on the ground. The list has `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `focal`, `bandmath` and `reclassify`. Every other op of a layer file is refused, and so is a setting the entry does not list or one past its limits.
 
-`RasterOpRun::open` takes an opened source, a `RasterOpRequest` and a memory limit in bytes, and chooses the grid:
+`RasterOpRun::open` takes an opened source, a `RasterOpRequest` and `RasterOpLimits`, and chooses the grid:
 
 - The raster's own cells, when the op does not measure on the ground or the raster is in a projected CRS in metres other than web mercator
 - Otherwise the UTM zone at the middle of the area. An area past 84 north or 80 south, or more than 30 degrees of longitude wide, is refused
@@ -966,7 +966,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-`RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When no cell size fits, the refusal says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the radius, formula or classes of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 3.5 times the time of a run over a second. `works_on_single_cells` is true for `bandmath` and `reclassify`, which give right values on a copy of the raster with repeated cells. `RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
+`RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the radius, formula or classes of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 3.5 times the time of a run over a second. `works_on_single_cells` is true for `bandmath` and `reclassify`, which give right values on a copy of the raster with repeated cells. `RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
 
 ## Build
 

@@ -566,8 +566,16 @@ fn nanoseconds_of_op(op: &PublishedOp, chunk_px: f64) -> NanosecondsPerCell {
 }
 
 #[derive(Clone, Copy)]
+enum FileLayout {
+    AsStored,
+    // blocks of 512 cells a side and an overview at every power of two
+    Converted,
+}
+
+#[derive(Clone, Copy)]
 struct RunCost<'a> {
     source: &'a dyn Source,
+    layout: FileLayout,
     op: &'a PublishedOp,
     regridding: Regridding,
     chunk_px: u32,
@@ -583,7 +591,44 @@ fn processors() -> f64 {
     std::thread::available_parallelism().map_or(1, |count| count.get()) as f64
 }
 
+// the overview read for a pixel has at least half its size
+fn overview_cells_per_pixel(cells_per_pixel: f64) -> f64 {
+    match cells_per_pixel < 1.0 {
+        true => cells_per_pixel,
+        false => cells_per_pixel / cells_per_pixel.log2().floor().exp2(),
+    }
+}
+
 impl RunCost<'_> {
+    fn cells_held_by_read(&self, resolution: f64) -> CellsHeldByRead {
+        match self.layout {
+            FileLayout::AsStored => self.source.cells_held_by_read(resolution, CHUNK_PX),
+            FileLayout::Converted => {
+                let cells =
+                    overview_cells_per_pixel(resolution / self.source.grid().base_resolution);
+                CellsHeldByRead {
+                    window: (CHUNK_PX * cells).powi(2),
+                    decoded_block: (COG_TILE_PX * COG_TILE_PX) as f64,
+                }
+            }
+        }
+    }
+
+    fn cells_decoded_by_read(&self, resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
+        match self.layout {
+            FileLayout::AsStored => self
+                .source
+                .cells_decoded_by_read(resolution, columns_px, rows_px),
+            FileLayout::Converted => {
+                let cells =
+                    overview_cells_per_pixel(resolution / self.source.grid().base_resolution);
+                let block = COG_TILE_PX as f64;
+                let decoded = |pixels: f64| (pixels * cells / block).ceil() * block;
+                decoded(columns_px) * decoded(rows_px)
+            }
+        }
+    }
+
     fn bytes_of_large_reads(&self, reads: f64, cells: CellsHeldByRead) -> f64 {
         // 8000 x 8000 cells without overviews took 10 bytes a cell
         const BYTES_PER_WINDOW_CELL: f64 = 12.0;
@@ -608,7 +653,7 @@ impl RunCost<'_> {
                 let chunks_down = (level.rows as f64 / CHUNK_PX).ceil();
                 self.bytes_of_large_reads(
                     (chunks_across * chunks_down).min(processors()),
-                    self.source.cells_held_by_read(resolution, CHUNK_PX),
+                    self.cells_held_by_read(resolution),
                 )
             })
             .fold(0.0, f64::max)
@@ -654,12 +699,10 @@ impl RunCost<'_> {
                 let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
                 let chunks_across = (level.cols as f64 / chunk_px).ceil();
                 let reads = chunks_across * (level.rows as f64 / rows_per_read).ceil();
-                let decoded_cells =
-                    self.source
-                        .cells_decoded_by_read(resolution, chunk_px, rows_per_read)
-                        * reads
-                        * decodes_per_read
-                        * f64::from(self.raster_bands);
+                let decoded_cells = self.cells_decoded_by_read(resolution, chunk_px, rows_per_read)
+                    * reads
+                    * decodes_per_read
+                    * f64::from(self.raster_bands);
                 let cells = level.cols as f64 * level.rows as f64;
                 let result_cells = cells * f64::from(self.result_bands);
                 let pulled = decoded_cells * NANOSECONDS_PER_DECODED_CELL
@@ -771,6 +814,7 @@ impl RasterOpRun {
         };
         let cost = RunCost {
             source: raster.source.as_ref(),
+            layout: FileLayout::AsStored,
             op: &op.op,
             regridding: match work.is_the_rasters {
                 true => Regridding::None,
@@ -879,6 +923,8 @@ fn seconds_or_minutes(seconds: f64) -> String {
     format!("{count} {unit}{plural}")
 }
 
+const CONVERSION: &str = "gdal_translate -of COG -co COMPRESS=DEFLATE";
+
 fn too_large(
     grid: &ExportGrid,
     finest: Option<f64>,
@@ -911,14 +957,25 @@ fn too_large(
         rows: rows.min(COG_TILE_PX),
         ..*grid
     };
-    if limits.fit(&cost, &one_tile) {
+    let part_fits = limits.fit(&cost, &one_tile);
+    if part_fits {
         sentences.push("A smaller region can fit too.".to_string());
-    } else if finest.is_none() && cost.memory_without_large_reads(&one_tile) <= limits.memory_bytes
-    {
-        sentences.push(
-            "The blocks of its file are too large or it has no overviews: convert it with gdal_translate -of COG -co COMPRESS=DEFLATE and upload the result.".to_string(),
-        );
-    } else if finest.is_none() {
+    }
+    let converted = RunCost {
+        layout: FileLayout::Converted,
+        // cogs are pulled in chunks of the side of their blocks
+        chunk_px: COG_TILE_PX as u32,
+        ..cost
+    };
+    if limits.fit(&converted, grid) {
+        sentences.push(format!(
+            "Without a change of size it fits after {CONVERSION} on its file, which writes blocks of {COG_TILE_PX} cells and overviews: upload the result."
+        ));
+    } else if finest.is_none() && !part_fits && limits.fit(&converted, &one_tile) {
+        sentences.push(format!(
+            "The blocks of its file are too large or it has no overviews: convert it with {CONVERSION} and upload the result."
+        ));
+    } else if finest.is_none() && !part_fits && cost.raster_bands > 1 {
         sentences.push(format!(
             "Its {} bands do not fit at any cell size: upload the bands you need as a raster of their own.",
             cost.raster_bands

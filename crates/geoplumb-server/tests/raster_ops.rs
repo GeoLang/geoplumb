@@ -535,6 +535,56 @@ fn estimated_time(source: &Arc<dyn Source>, request: &RasterOpRequest) -> Durati
 }
 
 #[test]
+fn a_refusal_names_the_conversion_only_when_the_converted_file_fits() {
+    let directory = tempfile::tempdir().unwrap();
+    let with_blocks = |tile_side: u32| {
+        let layout = Layout {
+            bands: 1,
+            tile_side,
+        };
+        laid_out_dem(directory.path(), &UTM_32, &layout)
+    };
+    let focal = request(json!({ "kind": "focal" }));
+    let large_blocks = with_blocks(4096);
+    let memory_of_large_blocks = memory_of(&large_blocks, focal.op.clone());
+    let time_of_large_blocks = estimated_time(&large_blocks, &focal);
+    let converted = with_blocks(512);
+    let memory = RasterOpLimits {
+        memory_bytes: memory_of(&converted, focal.op.clone()),
+        ..PLENTY
+    };
+    let time = RasterOpLimits {
+        time: estimated_time(&converted, &focal),
+        ..PLENTY
+    };
+    assert!(memory.memory_bytes < memory_of_large_blocks && time.time < time_of_large_blocks);
+    let large_blocks = with_blocks(4096);
+    let refused = |source: &Arc<dyn Source>, limits: RasterOpLimits| match RasterOpRun::open(
+        Arc::clone(source),
+        &focal,
+        limits,
+    ) {
+        Ok(_) => panic!("the op was not refused"),
+        Err(refusal) => refusal.to_string(),
+    };
+    let named = "it fits after gdal_translate -of COG -co COMPRESS=DEFLATE";
+    for limits in [memory, time] {
+        let reason = refused(&large_blocks, limits);
+        assert!(reason.contains(named), "{reason}");
+    }
+    let converted = with_blocks(512);
+    for limits in [memory, time] {
+        assert!(RasterOpRun::open(Arc::clone(&converted), &focal, limits).is_ok());
+    }
+    let too_short = RasterOpLimits {
+        time: time.time / 2,
+        ..PLENTY
+    };
+    let reason = refused(&converted, too_short);
+    assert!(!reason.contains("gdal_translate"), "{reason}");
+}
+
+#[test]
 fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
     let directory = tempfile::tempdir().unwrap();
     let source = dem(directory.path(), &UTM_32);

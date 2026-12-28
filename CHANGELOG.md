@@ -3,7 +3,7 @@
 ## 2026-12-27
 
 - `work_area = { crs, region, resolution }` on a layer reprojects its source onto that grid before its ops
-- In the crate `geoplumb_server::raster_op` has the list of ops a service can offer its users, with titles, units and limits as JSON Schema, and runs one of them on an opened source into a cloud optimized GeoTIFF. It chooses the CRS, area and cell size and refuses a run over a memory or time limit with the finest cell size that fits
+- In the crate `geoplumb_server::raster_op` has the list of ops a service can offer its users, with titles, units and limits as JSON Schema, and runs one of them on an opened source into a cloud optimized GeoTIFF. It chooses the CRS, area and cell size and refuses a run over a memory or time limit with the finest cell size that fits. When the file is the reason, because of large blocks or missing overviews, the refusal names the `gdal_translate` command that makes it fit
 - `focal` takes 10 to 450 times less time from radius 5 up. Its mean can differ in the last digits, its median, min and max are the same
 - `flow_direction`, `flow_accumulation`, `watershed` and `stream_order` cut through depressions by default, so flow goes through dams and road embankments instead of over their lowest crest point. The output of existing layer files changes, and `depressions = "fill"` gives the earlier output. Cuts have no depth limit. `flow_accumulation` takes `partition = "multiple"`, which splits a cell's flow over all its lower neighbours
 - `flood_depth` layer op, the water depth at a level over the cells connected to starting points, equal to GRASS `r.lake`, and `height_above_drainage`, each cell's height above the stream cell its flow reaches (HAND)
