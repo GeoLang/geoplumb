@@ -4,6 +4,9 @@
 
 - `geoplumb_server::image_periods` computes a statistic of an index or band over the clear satellite images of a period, or the difference of two periods
 - `basin_report`, `curve_number_runoff` and `class_values` layer ops. The raster ops `basin_report`, `curve_number_runoff` and `manning_roughness` have a summary of kind `report`, and the settings of a raster op are listed in their written order
+- Raster ops read a second raster, an outline or shapes with a number: `height_change` between two surveys with cut, fill and net volume, `combine`, `clip_to_outline`, `mosaic`, `stack_bands`, `rasterize`, `class_statistics`, `pansharpen` and `topographic_correction`. New with one raster: `reproject`, `remove_depressions` and `most_common_class`. `focal` has `sum`, `range` and the standard deviation, in square or round windows
+- `geoplumb run --crs` with a CRS of heights alone says that an output takes a horizontal CRS, also when the PROJ grids are installed
+- The memory estimate of `raster_op` counts a band that is only read at most as high as a computed one. On many processors it was higher, so `bandmath` on a few bands of a file with many was refused too early
 
 ## 2026-12-27
 
