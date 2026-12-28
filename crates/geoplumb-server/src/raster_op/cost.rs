@@ -1,5 +1,6 @@
 use std::f64::consts::{PI, SQRT_2, TAU};
 
+use geoplumb::caps::Dtype;
 use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::{DepressionRouting, FlowPartition};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
@@ -290,7 +291,7 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::WalkingPath { .. } => level.as_a_region(least_cost(480.0)),
         PublishedOp::Sieve { .. } => level.as_a_region(RegionKernel {
             nanoseconds: 120.0,
-            bytes: 86.0,
+            bytes: 96.0,
             encode: 60.0,
         }),
         PublishedOp::Proximity { .. } => level.as_a_region(RegionKernel {
@@ -356,7 +357,7 @@ fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Opti
         } => Some(FarWindow {
             margin_cells: maximum_distance + 1.0 + f64::from(*smoothing_iterations),
             bytes_per_chunk_cell: 40.0,
-            bytes_per_margin_cell: 130.0,
+            bytes_per_margin_cell: 150.0,
         }),
         _ => None,
     }
@@ -421,6 +422,7 @@ pub(super) struct RunCost<'a> {
     // in the crs of the result
     pub(super) raster_cell_size: f64,
     pub(super) raster_bands: u16,
+    pub(super) raster_dtype: Dtype,
     pub(super) bands_computed: u16,
     pub(super) result_bands: u16,
     pub(super) makes_features: bool,
@@ -533,7 +535,13 @@ impl RunCost<'_> {
         let region_bytes = self.kernel(grid).region_bytes;
         if region_bytes > 0.0 {
             // regions of 1 to 9 million cells with 5 processors took 74 to 95 % of the sum
-            return (74.0 + 2.0 * processors()) * MEBIBYTE + region_bytes;
+            // sieve and proximity on 24 million cells took 9 bytes a cell more on f32 than on i32, and 14 more on f64
+            const BYTES_PER_CAST_CELL: f64 = 16.0;
+            let cast_bytes = match self.op.format_read(self.raster_dtype) {
+                Some(_) => (grid.cols * grid.rows) as f64 * BYTES_PER_CAST_CELL,
+                None => 0.0,
+            };
+            return (74.0 + 2.0 * processors()) * MEBIBYTE + region_bytes + cast_bytes;
         }
         let columns = grid.cols as f64;
         if self.makes_features {

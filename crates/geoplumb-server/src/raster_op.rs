@@ -601,6 +601,7 @@ impl RasterOpRun {
             reads_neighbours: !works_on_single_cells(&request.op),
             raster_cell_size: work.raster_cell_size,
             raster_bands: raster.bands,
+            raster_dtype: raster.dtypes.band(0),
             bands_computed,
             result_bands: match result {
                 RasterOpResult::Raster { bands, .. } => bands,

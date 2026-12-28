@@ -1030,6 +1030,21 @@ async fn class_ops_read_whole_numbers_stored_as_floats() {
     }
 }
 
+#[test]
+fn memory_counts_the_cast_of_floats_to_whole_numbers() {
+    let directory = tempfile::tempdir().unwrap();
+    let [integers, floats] =
+        [SampleFormat::I32, SampleFormat::F32].map(|format| classes(directory.path(), format));
+    let operations = [
+        json!({ "kind": "sieve" }),
+        json!({ "kind": "proximity", "values": [{ "value": 3 }] }),
+    ];
+    for op in operations {
+        let of_cast = memory_of(&floats, op.clone()) - memory_of(&integers, op.clone());
+        assert!(of_cast >= 9 * (SIDE * SIDE) as u64, "{op}: {of_cast}");
+    }
+}
+
 #[tokio::test]
 async fn groups_of_similar_cells_have_values_in_every_overview() {
     let directory = tempfile::tempdir().unwrap();
