@@ -1,8 +1,10 @@
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use crate::elements::reflectance::digital_globe_reflectance_scales;
-use crate::elements::rpc::{KeywordText, in_file, sibling, sidecar_rpc_coefficients};
+use crate::elements::rpc::{
+    KeywordText, in_file, named_in_product, sibling, sidecar_rpc_coefficients,
+};
 use crate::elements::scene_image::{ImageFile, LevelSize, SceneImage, SceneTile};
 use crate::elements::sensor_ortho::OpenedScene;
 use crate::elements::xml::parse_xml;
@@ -72,7 +74,6 @@ pub(crate) fn til_scene(til: &Path, toa_reflectance: bool) -> Result<OpenedScene
             format!("has no {stem}.RPB and no <isd> {stem}.XML with an RPB node beside it"),
         )
     })?;
-    let directory = til.parent().unwrap_or(Path::new("."));
     let tile_count = keyword_count(&keywords, til, "numTiles")?;
     let tiles = (1..=tile_count)
         .map(|index| {
@@ -81,17 +82,7 @@ pub(crate) fn til_scene(til: &Path, toa_reflectance: bool) -> Result<OpenedScene
                 .get(&key("filename"))
                 .ok_or_else(|| in_file(til, format!("has no {}", key("filename"))))?
                 .trim_matches('"');
-            let relative = PathBuf::from(filename);
-            if relative
-                .components()
-                .any(|part| part == Component::ParentDir)
-            {
-                return Err(in_file(
-                    til,
-                    format!("names tile {filename}, outside its directory"),
-                ));
-            }
-            let file = ImageFile::open(&directory.join(relative))?;
+            let file = ImageFile::open(&named_in_product(til, filename)?)?;
             let offset = |name: &str| keyword_count(&keywords, til, &key(name));
             let (column, row) = (offset("ULColOffset")?, offset("ULRowOffset")?);
             // gdal's TILDataset takes the lower right offsets as the last pixel of the tile

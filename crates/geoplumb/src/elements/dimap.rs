@@ -1,11 +1,12 @@
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use terrano_core::RpcCoefficients;
 
 use crate::elements::reflectance::dimap_reflectance_scales;
 use crate::elements::rpc::{
-    RpcMetadata, coefficients_from_metadata, fifteen_significant_digits, in_file, sibling,
+    RpcMetadata, coefficients_from_metadata, fifteen_significant_digits, in_file, named_in_product,
+    sibling,
 };
 use crate::elements::scene_image::{ImageFile, LevelSize, SceneImage, SceneTile};
 use crate::elements::sensor_ortho::OpenedScene;
@@ -60,14 +61,7 @@ fn attribute_count(element: &Element, file: &Path, name: &str) -> Result<usize> 
 }
 
 fn beside(dim: &Path, href: &str) -> Result<PathBuf> {
-    let relative = PathBuf::from(href);
-    if relative
-        .components()
-        .any(|part| part == Component::ParentDir)
-    {
-        return Err(in_file(dim, format!("names {href}, outside its directory")));
-    }
-    let joined = dim.parent().unwrap_or(Path::new(".")).join(&relative);
+    let joined = named_in_product(dim, href)?;
     let name = joined
         .file_name()
         .and_then(|name| name.to_str())

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use terrano_core::{CogReader, RangeRead, RpcCoefficients};
 
@@ -123,6 +123,21 @@ fn sidecar_coefficients(
     metadata(&text)
         .and_then(|metadata| coefficients_from_metadata(&metadata))
         .map_err(|message| in_file(path, message))
+}
+
+pub(crate) fn named_in_product(product: &Path, name: &str) -> Result<PathBuf> {
+    let relative = PathBuf::from(name);
+    // Path::join drops the directory of the product when the name starts with a slash
+    let stays_inside = relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if !stays_inside {
+        return Err(in_file(
+            product,
+            format!("names {name}, outside its directory"),
+        ));
+    }
+    Ok(product.parent().unwrap_or(Path::new(".")).join(relative))
 }
 
 pub(crate) fn sibling(image: &Path, name: &str) -> Result<Option<PathBuf>> {
@@ -1261,6 +1276,20 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn a_product_names_no_file_outside_its_directory() {
+        let product = Path::new("/scenes/one/DIM_x.XML");
+        let named = |name: &str| named_in_product(product, name);
+        assert_eq!(
+            named("./IMG/x_R1C1.TIF").unwrap(),
+            Path::new("/scenes/one/IMG/x_R1C1.TIF")
+        );
+        for name in ["../two/x.TIF", "IMG/../../two/x.TIF", "/scenes/two/x.TIF"] {
+            let error = named(name).unwrap_err().to_string();
+            assert!(error.contains("outside its directory"), "{error}");
+        }
     }
 
     #[test]
