@@ -219,6 +219,13 @@ fn example_settings(entry: &Value) -> Value {
                 let place = cell_of_utm_32(20.0, 30.0);
                 json!([{ "value": 2, "geometry": { "type": "Point", "coordinates": place } }])
             }
+            "examples" | "checks" => {
+                let places = [("1", 20.0, 30.0), ("7", 270.0, 200.0)];
+                json!(places.map(|(class, column, row)| {
+                    let place = cell_of_utm_32(column, row);
+                    json!({ "class": class, "geometry": { "type": "Point", "coordinates": place } })
+                }))
+            }
             "sun_height" => json!(40),
             "sun_direction" => json!(120),
             "outline" => {
@@ -356,6 +363,8 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
             match summary {
                 RasterOpSummary::Features { count, .. } => assert_eq!(count, features.len()),
                 RasterOpSummary::Report { values, .. } => assert!(!values.is_empty()),
+                RasterOpSummary::Accuracy { places, .. } => assert_eq!(places, features.len()),
+                RasterOpSummary::Objects { count, .. } => assert_eq!(count, features.len()),
                 summary => panic!("{kind}: {summary:?}"),
             }
             assert!(!features.is_empty(), "{kind}");
@@ -409,7 +418,7 @@ fn is_point(setting: &Value) -> bool {
 }
 
 fn check_setting(op: &str, name: &str, setting: &Value) {
-    let is_shape = ["polygons", "features"]
+    let is_shape = ["polygons", "features", "class_features"]
         .map(Value::from)
         .contains(&setting["x-pick"]);
     if setting["enum"].is_array() || is_point(setting) || is_shape {
@@ -1348,7 +1357,7 @@ async fn an_area_of_a_million_cells_is_computed_as_a_whole() {
 async fn classes_have_names_and_only_hidden_ground_is_transparent() {
     let directory = tempfile::tempdir().unwrap();
     let inputs = Inputs::new(directory.path());
-    let names_of = async |kind: &str| -> Vec<(f64, Option<&'static str>)> {
+    let names_of = async |kind: &str| -> Vec<(f64, Option<String>)> {
         let entry = published_ops()
             .into_iter()
             .find(|entry| entry["kind"] == kind)
@@ -1363,11 +1372,14 @@ async fn classes_have_names_and_only_hidden_ground_is_transparent() {
         let RasterOpSummary::Classes { areas, .. } = run.write(&output).await.unwrap() else {
             panic!("{kind} has no classes");
         };
-        areas.iter().map(|area| (area.value, area.name)).collect()
+        areas
+            .into_iter()
+            .map(|area| (area.value, area.name))
+            .collect()
     };
     assert_eq!(
         names_of("viewshed").await,
-        [(0.0, Some("hidden")), (1.0, Some("visible"))]
+        [("hidden", 0.0), ("visible", 1.0)].map(|(name, value)| (value, Some(name.to_string())))
     );
     for kind in ["geomorphon", "flow_direction"] {
         let names = names_of(kind).await;

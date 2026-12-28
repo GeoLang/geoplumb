@@ -86,13 +86,19 @@ async fn check_contours(
     Ok(())
 }
 
-async fn check_outlines(raster: &Engine, node: NodeId, grid: &ExportGrid) -> Result<(), String> {
+pub(super) async fn check_outlines(
+    raster: &Engine,
+    node: NodeId,
+    grid: &ExportGrid,
+    most_points: f64,
+    or_else: &str,
+) -> Result<(), String> {
     let mut points = 0.0;
     for strip in strips(grid) {
         points += points_of_outlines(&raster_strip(raster, node, strip).await?);
-        if points > MOST_OUTLINE_POINTS {
+        if points > most_points {
             return Err(format!(
-                "the outlines have more than {MOST_OUTLINE_POINTS} points, which is the most: choose a larger cell size or a smaller region, or remove small patches with sieve first"
+                "the outlines have more than {most_points} points, which is the most: choose a larger cell size or a smaller region, or {or_else}"
             ));
         }
     }
@@ -109,7 +115,16 @@ pub(super) async fn check_features(
         PublishedOp::Contours { interval, base } => {
             check_contours(raster, node, grid, *interval, *base).await
         }
-        PublishedOp::Polygonize => check_outlines(raster, node, grid).await,
+        PublishedOp::Polygonize => {
+            check_outlines(
+                raster,
+                node,
+                grid,
+                MOST_OUTLINE_POINTS,
+                "remove small patches with sieve first",
+            )
+            .await
+        }
         _ => Ok(()),
     }
 }

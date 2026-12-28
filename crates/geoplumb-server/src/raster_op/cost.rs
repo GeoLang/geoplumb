@@ -7,11 +7,13 @@ use geoplumb::elements::{DepressionRouting, FlowPartition};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 
+use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseconds_of_training};
 use super::features::{MOST_CONTOUR_POINTS, MOST_OUTLINE_POINTS};
+use super::from_examples::MOST_OBJECT_POINTS;
 use super::graph_ops::{WindowShape, WindowStatistic, kernel_of_graph_op};
 use super::published::PublishedOp;
 
-const MEBIBYTE: f64 = 1048576.0;
+pub(super) const MEBIBYTE: f64 = 1048576.0;
 const CHUNK_PX: f64 = 256.0;
 
 #[derive(Clone, Copy)]
@@ -331,6 +333,9 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         }),
         // up to 64 cells are read for one, the resampling itself is in the pull
         PublishedOp::Reproject { .. } => level.per_value(600.0, 260.0),
+        PublishedOp::LandCover { .. }
+        | PublishedOp::ClassAccuracy { .. }
+        | PublishedOp::Objects { .. } => kernel_of_examples_op(op, level),
         PublishedOp::Combine { .. }
         | PublishedOp::HeightChange { .. }
         | PublishedOp::ClipToOutline { .. }
@@ -426,6 +431,8 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
         }),
         // no more corners than cells
         PublishedOp::Polygonize => of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells)),
+        // bytes_of_examples_op has their bytes, since the image is cut before
+        PublishedOp::Objects { .. } => of_points(0.0, 2000.0, MOST_OBJECT_POINTS.min(cells)),
         _ => None,
     }
 }
@@ -441,6 +448,9 @@ fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
         // 10000 cells are grouped, over and over
         PublishedOp::Kmeans { clusters } => {
             read + 1e4 * 200.0 * f64::from(*clusters) * raster_bands
+        }
+        PublishedOp::LandCover { examples } => {
+            read + nanoseconds_of_training(cells, raster_bands, examples)
         }
         _ => 0.0,
     };
@@ -631,6 +641,8 @@ impl RunCost<'_> {
         let corners = match self.op {
             PublishedOp::ClipToOutline { outline } => outline.0.corners(),
             PublishedOp::Rasterize { features } => features.0.corners(),
+            PublishedOp::LandCover { examples } => examples.0.corners(),
+            PublishedOp::ClassAccuracy { checks } => checks.0.corners(),
             _ => 0,
         };
         corners as f64 * BYTES_PER_CORNER
@@ -676,6 +688,7 @@ impl RunCost<'_> {
             + self.bytes_of_far_windows(grid)
             + self.bytes_of_shadows()
             + self.bytes_of_shapes()
+            + bytes_of_examples_op(self.op, grid, f64::from(self.raster_bands))
             + self.bytes_of_resampling()
             + features) as u64
     }

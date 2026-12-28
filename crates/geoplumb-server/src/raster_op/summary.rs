@@ -11,8 +11,8 @@ use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, LineString};
 
 use super::class_statistics::StatisticsOfClass;
+use super::from_examples::{CheckedClass, TrainingReport};
 use super::measures_metres;
-use super::published::PublishedOp;
 use super::report::ReportValue;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -21,6 +21,24 @@ pub enum RasterOpSummary {
     Classes {
         areas: Vec<ClassArea>,
         other_square_metres: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        training: Option<TrainingReport>,
+    },
+    // the table has a row for each class of the check places and a column for each of the map, in the order of classes
+    Accuracy {
+        right_share: f64,
+        // none when there is one class
+        kappa: Option<f64>,
+        cells: u64,
+        places: usize,
+        classes: Vec<CheckedClass>,
+        table: Vec<Vec<u64>>,
+        notes: Vec<String>,
+    },
+    Objects {
+        count: usize,
+        areas: Vec<ClassArea>,
+        training: Option<TrainingReport>,
     },
     // a band without any value is null
     Values {
@@ -76,11 +94,11 @@ pub enum FirstBandDrawnAs {
     Values,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ClassArea {
     pub value: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<&'static str>,
+    pub name: Option<String>,
     pub square_metres: f64,
 }
 
@@ -218,7 +236,11 @@ impl ClassAreas {
         }
     }
 
-    fn summary(self, op: &PublishedOp) -> RasterOpSummary {
+    fn summary(
+        self,
+        name: impl Fn(f64) -> Option<String>,
+        training: Option<TrainingReport>,
+    ) -> RasterOpSummary {
         const MOST_VALUES_LISTED: usize = 256;
         let mut areas: Vec<ClassArea> = self
             .square_metres
@@ -227,7 +249,7 @@ impl ClassAreas {
                 let value = f64::from_bits(bits);
                 ClassArea {
                     value,
-                    name: op.class_name(value),
+                    name: name(value),
                     square_metres,
                 }
             })
@@ -246,6 +268,7 @@ impl ClassAreas {
                     .iter()
                     .map(|area| area.square_metres)
                     .sum::<f64>(),
+            training,
         }
     }
 }
@@ -344,9 +367,10 @@ pub(super) fn summary_of_height_change(
 
 pub(super) fn summary_of_classes(
     file: File,
-    op: &PublishedOp,
+    name: impl Fn(f64) -> Option<String>,
     crs: &Crs,
     grid: &ExportGrid,
+    training: Option<TrainingReport>,
 ) -> Result<RasterOpSummary, String> {
     let cell_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let mut areas = ClassAreas::default();
@@ -354,7 +378,7 @@ pub(super) fn summary_of_classes(
         areas.add(value, cell_square_metres[row]);
     })
     .map_err(|e| e.to_string())?;
-    Ok(areas.summary(op))
+    Ok(areas.summary(name, training))
 }
 
 pub(crate) fn summary_of_values(

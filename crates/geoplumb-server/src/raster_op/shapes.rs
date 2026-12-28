@@ -79,22 +79,10 @@ impl TryFrom<Vec<ValuedGeometry>> for ValuedShapes {
     type Error = String;
 
     fn try_from(shapes: Vec<ValuedGeometry>) -> Result<ValuedShapes, String> {
-        let features: Vec<Value> = shapes
+        let shapes = shapes
             .into_iter()
-            .map(|ValuedGeometry { value, geometry }| {
-                json!({ "type": "Feature", "properties": { VALUE_PROPERTY: value }, "geometry": geometry })
-            })
-            .collect();
-        let collection = json!({ "type": "FeatureCollection", "features": features });
-        let read = read_geojson(&collection.to_string()).map_err(|e| e.to_string())?;
-        if read
-            .features
-            .iter()
-            .any(|feature| feature.geometry.is_none())
-        {
-            return Err("a feature has no geometry".to_string());
-        }
-        Shapes::new(read.features).map(ValuedShapes)
+            .map(|ValuedGeometry { value, geometry }| (json!({ VALUE_PROPERTY: value }), geometry));
+        Shapes::read(shapes).map(ValuedShapes)
     }
 }
 
@@ -106,7 +94,7 @@ fn feature(geometry: FeatureGeometry, properties: HashMap<String, Value>) -> Fea
     }
 }
 
-fn lines_of(geometry: &FeatureGeometry) -> Vec<&[Coord]> {
+pub(super) fn lines_of(geometry: &FeatureGeometry) -> Vec<&[Coord]> {
     match geometry {
         FeatureGeometry::Point(point) => vec![std::slice::from_ref(&point.0)],
         FeatureGeometry::MultiPoint(points) => {
@@ -225,9 +213,43 @@ impl Shapes {
         Ok(shapes)
     }
 
+    // the properties and the geojson geometry of each
+    pub(super) fn read(shapes: impl Iterator<Item = (Value, Value)>) -> Result<Shapes, String> {
+        let features: Vec<Value> = shapes
+            .map(|(properties, geometry)| {
+                json!({ "type": "Feature", "properties": properties, "geometry": geometry })
+            })
+            .collect();
+        let collection = json!({ "type": "FeatureCollection", "features": features });
+        let read = read_geojson(&collection.to_string()).map_err(|e| e.to_string())?;
+        if read
+            .features
+            .iter()
+            .any(|feature| feature.geometry.is_none())
+        {
+            return Err("a feature has no geometry".to_string());
+        }
+        Shapes::new(read.features)
+    }
+
+    // in longitude and latitude
+    pub(super) fn geometries(&self) -> impl Iterator<Item = &FeatureGeometry> {
+        self.features.iter().filter_map(|of| of.geometry.as_ref())
+    }
+
+    // of each shape, read gave every one the property
+    pub(super) fn texts<'a>(&'a self, property: &'a str) -> impl Iterator<Item = &'a str> {
+        let properties = self.features.iter().map(|of| &of.properties[property]);
+        properties.map(|value| value.as_str().expect("the property is a text"))
+    }
+
+    pub(super) fn geometries_in(&self, crs: &Crs) -> Result<Vec<FeatureGeometry>, String> {
+        let to_crs = self.to_crs(crs)?;
+        self.geometries().map(|of| to_crs.geometry(of)).collect()
+    }
+
     fn lines(&self) -> impl Iterator<Item = &[Coord]> {
-        let geometries = self.features.iter().filter_map(|it| it.geometry.as_ref());
-        geometries.flat_map(lines_of)
+        self.geometries().flat_map(lines_of)
     }
 
     pub(super) fn corners(&self) -> usize {

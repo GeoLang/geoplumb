@@ -1008,7 +1008,8 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 - `x-one-band` is true for an op that takes a raster of one band. `x-metres` is true for an op that measures on the ground. `x-output` is `raster` for a GeoTIFF or `features` for GeoJSON.
 - A setting is a number, a choice from `enum`, a point (`x-pick`, longitude and latitude in degrees), an array of points, an array of objects whose fields are all numbers, the formula of `bandmath`, another raster, or shapes.
 - `x-pick` `raster` is the id of another raster, in `others` on `items`, and `x-values` says what it has, `elevation`, `classes` or `raster`. The id is any text the caller knows a raster by. `other_rasters_of_op(op)` lists the ids of a request with the value kind to open each with, and `OpRasters::new(input, others)` takes the opened sources by id.
-- `x-pick` `polygons` is the coordinates of a GeoJSON MultiPolygon, and `x-pick` `features` an array of `{"value": number, "geometry": GeoJSON geometry}`, both in longitude and latitude. The most is 100,000 corners.
+- `x-pick` `polygons` is the coordinates of a GeoJSON MultiPolygon, and `x-pick` `features` an array of `{"value": number, "geometry": GeoJSON geometry}`, both in longitude and latitude. `x-pick` `class_features` is an array of `{"class": text, "geometry": point or area}`. The most is 100,000 corners.
+- `OpRasters::with_known_classes` takes what the caller knows of a raster of classes: the names of its codes, which are in the summary of the op that made it, and the `examples` of the `land_cover` op it comes from. `class_accuracy` matches the check places by name and leaves out the cells of those examples. `sieve`, `most_common_class`, `reproject` and `polygonize` pass the names on.
 - `x-sets-cells` is true for `reproject` and `pansharpen`, which take no `cell_size_metres`.
 
 | `x-input` | Ops |

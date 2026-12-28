@@ -1,7 +1,11 @@
 mod base_cells;
+mod class_shapes;
 mod class_statistics;
 pub(crate) mod cost;
+mod cut_to_area;
+mod examples_cost;
 mod features;
+mod from_examples;
 mod graph_ops;
 mod joins;
 mod land_cover;
@@ -27,7 +31,7 @@ use geoplumb::elements::{
 use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::Resampling;
 use geoplumb::window::{GridSpec, WindowReq};
-use geoplumb::{Bbox, Caps, CapsSet, Chunk, Crs, Engine, Graph, NodeId, Source};
+use geoplumb::{Bbox, Caps, CapsSet, Chunk, Crs, Engine, Graph, NodeId, Source, VectorFeature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terrano_core::SampleFormat;
@@ -40,12 +44,15 @@ use crate::topographic_correction::{TopographicTraining, train_topographic_corre
 use crate::training::TrainingChain;
 use crate::{ChainFiles, OpChain, add_ops, add_work_area, region_bbox};
 use base_cells::without_overviews_at;
+pub use class_shapes::ClassName;
 pub use class_statistics::StatisticsOfClass;
 use class_statistics::{ClassStatistic, painted, statistics_by_class};
 use cost::{FileLayout, Regridding, RunCost};
 use features::{check_features, features_of, in_lonlat};
+pub use from_examples::{CheckedClass, TrainedClass, TrainingReport};
+use from_examples::{ExamplesOp, ExamplesRun, FoundFeatures, MappedClasses};
 use graph_ops::{GraphOp, GraphOpInputs};
-pub use other_rasters::{NeededRaster, OpRasters, OtherSource, other_rasters_of_op};
+pub use other_rasters::{KnownClasses, NeededRaster, OpRasters, OtherSource, other_rasters_of_op};
 use other_rasters::{OtherRasters, PreparedOthers};
 use published::{ChainOp, OpAfterReading, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
@@ -691,6 +698,8 @@ pub struct RasterOpRun {
     chain: SolvedChain,
     // the chain ends before this op, which has not read the raster yet
     untrained: Option<OpAfterReading>,
+    from_examples: Option<ExamplesOp>,
+    known: KnownClasses,
     kind: String,
     result: RasterOpResult,
     crs: Crs,
@@ -710,10 +719,14 @@ impl RasterOpRun {
         let rasters = rasters.into();
         let mut raster = OpenedRaster::new(Arc::clone(&rasters.input))?;
         raster.check_for(&op)?;
+        let known = rasters.known.clone();
         let others = OtherRasters::open(&request.op, rasters)?;
         let chain_op = op.op.clone().chain_op(raster.bands);
         if let ChainOp::Graph(graph_op) | ChainOp::GraphThen { graph_op, .. } = &chain_op {
             raster.extent = graph_op.extent(&raster, &others)?;
+        }
+        if let ChainOp::FromExamples(op) = &chain_op {
+            op.check(&raster)?;
         }
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
         let mut work = match &op.op {
@@ -760,12 +773,17 @@ impl RasterOpRun {
             PreparedOthers::new(&others, &work)?,
         );
         let mut graph = Graph::new();
+        let mut from_examples = None;
         let (node, untrained) = match chain_op {
             ChainOp::Layer(layer_op) => (prepared.add_to(&mut graph, Some(*layer_op))?, None),
             ChainOp::Trained(trained) => (
                 prepared.add_to(&mut graph, None)?,
                 Some(OpAfterReading::Trained(trained)),
             ),
+            ChainOp::FromExamples(op) => {
+                from_examples = Some(op);
+                (prepared.add_to(&mut graph, None)?, None)
+            }
             ChainOp::GraphThen { graph_op, then } => {
                 let node = prepared.add_graph_op_to(&mut graph, &graph_op)?;
                 prepared.before_training = Some(graph_op);
@@ -795,6 +813,7 @@ impl RasterOpRun {
             (Caps::Vector(caps), None) => (caps.chunk_px, RasterOpResult::Features),
             _ => unreachable!("the published ops end in a raster or in features"),
         };
+        let result = from_examples.as_ref().map_or(result, ExamplesOp::result);
         let reads_of_others = prepared.others.reads_at(work.grid.pixel_size);
         let cost = RunCost {
             source: work.source.as_ref(),
@@ -865,6 +884,8 @@ impl RasterOpRun {
             prepared,
             chain: SolvedChain { engine, node },
             untrained,
+            from_examples,
+            known,
             kind: request.op["kind"].as_str().unwrap_or_default().to_string(),
             result,
             crs: work.crs,
@@ -897,7 +918,10 @@ impl RasterOpRun {
     }
 
     // a geotiff in the crs of the run, or geojson in longitude and latitude
-    pub async fn write(self, output: &Path) -> Result<RasterOpSummary, String> {
+    pub async fn write(mut self, output: &Path) -> Result<RasterOpSummary, String> {
+        if let Some(op) = self.from_examples.take() {
+            return self.write_from_examples(op, output).await;
+        }
         let RasterOpResult::Raster {
             is_categorical,
             bands,
@@ -906,7 +930,7 @@ impl RasterOpRun {
             return self.write_features(output).await;
         };
         let mut classes = None;
-        let SolvedChain { engine, node } = match self.untrained {
+        let chain = match self.untrained {
             None => self.chain,
             Some(OpAfterReading::ClassStatistics(statistic)) => {
                 let SolvedChain { engine, node } = self.chain;
@@ -921,19 +945,7 @@ impl RasterOpRun {
                     .map_err(|e| e.to_string())??
             }
         };
-        let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
-        let file = File::create(output).map_err(not_written)?;
-        write_geotiff(
-            Arc::new(engine),
-            node,
-            self.grid,
-            None,
-            TiffOptions::DEFLATE_COG,
-            file,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let written = File::open(output).map_err(not_written)?;
+        let written = write_raster(chain, self.grid, output).await?;
         if let Some(classes) = classes {
             return Ok(RasterOpSummary::ClassStatistics { classes });
         }
@@ -945,28 +957,113 @@ impl RasterOpRun {
                 summary::summary_of_height_change(written, &self.crs, &self.grid)
             }
             _ if is_categorical => {
-                summary::summary_of_classes(written, &self.op, &self.crs, &self.grid)
+                let name = |value: f64| name_of_class(&self.op, &self.known, value);
+                summary::summary_of_classes(written, name, &self.crs, &self.grid, None)
             }
             _ => summary::summary_of_values(written, bands, self.op.shown_bands()),
         }
+    }
+
+    async fn write_from_examples(
+        self,
+        op: ExamplesOp,
+        output: &Path,
+    ) -> Result<RasterOpSummary, String> {
+        let run = ExamplesRun {
+            prepared: &self.prepared,
+            known: &self.known,
+            crs: &self.crs,
+            grid: &self.grid,
+            output,
+        };
+        let FoundFeatures { features, summary } = match op {
+            ExamplesOp::LandCover { examples } => {
+                let MappedClasses {
+                    chain,
+                    names,
+                    training,
+                } = run.land_cover(&examples).await?;
+                let written = write_raster(chain, self.grid, output).await?;
+                let name = |value: f64| {
+                    let class = names.iter().find(|class| class.value == value);
+                    class.map(|class| class.name.clone())
+                };
+                return summary::summary_of_classes(
+                    written,
+                    name,
+                    &self.crs,
+                    &self.grid,
+                    Some(training),
+                );
+            }
+            ExamplesOp::ClassAccuracy { checks } => run.class_accuracy(&checks).await?,
+            ExamplesOp::Objects {
+                range,
+                smallest,
+                radius,
+                examples,
+            } => {
+                run.objects(range, smallest, radius, examples.as_ref())
+                    .await?
+            }
+        };
+        write_layer(output, &self.kind, features)?;
+        Ok(summary)
     }
 
     async fn write_features(self, output: &Path) -> Result<RasterOpSummary, String> {
         let raster = self.prepared.solved()?;
         check_features(&self.op, &raster.engine, raster.node, &self.grid).await?;
         drop(raster);
-        let features = features_of(&self.chain.engine, self.chain.node, &self.grid).await?;
+        let mut features = features_of(&self.chain.engine, self.chain.node, &self.grid).await?;
+        for feature in &mut features {
+            let value = feature.properties.get("value").and_then(Value::as_f64);
+            if let Some(name) = value.and_then(|value| name_of_class(&self.op, &self.known, value))
+            {
+                feature.properties.insert("name".to_string(), name.into());
+            }
+        }
         let summary = match self.op {
             PublishedOp::BasinReport { .. } => report::report_of_basin(&features),
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
         let features = in_lonlat(features, &self.crs)?;
-        let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
-        let mut file = BufWriter::new(File::create(output).map_err(not_written)?);
-        write_rfc7946_layer(&mut file, &self.kind, features).map_err(|e| e.to_string())?;
-        file.flush().map_err(not_written)?;
+        write_layer(output, &self.kind, features)?;
         Ok(summary)
     }
+}
+
+fn name_of_class(op: &PublishedOp, known: &KnownClasses, value: f64) -> Option<String> {
+    if let Some(name) = op.class_name(value) {
+        return Some(name.to_string());
+    }
+    let mut known = known.names.iter().filter(|_| op.keeps_classes());
+    let class = known.find(|class| class.value == value)?;
+    Some(class.name.clone())
+}
+
+async fn write_raster(chain: SolvedChain, grid: ExportGrid, output: &Path) -> Result<File, String> {
+    let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
+    let file = File::create(output).map_err(not_written)?;
+    let options = TiffOptions::DEFLATE_COG;
+    write_geotiff(
+        Arc::new(chain.engine),
+        chain.node,
+        grid,
+        None,
+        options,
+        file,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    File::open(output).map_err(not_written)
+}
+
+fn write_layer(output: &Path, name: &str, features: Vec<VectorFeature>) -> Result<(), String> {
+    let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
+    let mut file = BufWriter::new(File::create(output).map_err(not_written)?);
+    write_rfc7946_layer(&mut file, name, features).map_err(|e| e.to_string())?;
+    file.flush().map_err(not_written)
 }
 
 fn three_digits(value: f64) -> f64 {
@@ -998,9 +1095,9 @@ fn finest_cell_size(in_metres: &WorkGrid, fits: impl Fn(f64, &ExportGrid) -> boo
 
 fn radius_of(op: &mut PublishedOp) -> Option<&mut u32> {
     match op {
-        PublishedOp::Focal { radius, .. } | PublishedOp::MostCommonClass { radius, .. } => {
-            Some(radius)
-        }
+        PublishedOp::Focal { radius, .. }
+        | PublishedOp::MostCommonClass { radius, .. }
+        | PublishedOp::Objects { radius, .. } => Some(radius),
         _ => None,
     }
 }

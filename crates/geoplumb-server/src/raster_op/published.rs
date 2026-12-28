@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 use terrano_core::SunPosition;
 
 use super::RasterOpResult;
+use super::class_shapes::ClassShapes;
 use super::class_statistics::ClassStatistic;
+use super::from_examples::ExamplesOp;
 use super::graph_ops::{GraphOp, WindowShape, WindowStatistic};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
@@ -640,6 +642,52 @@ pub(super) enum PublishedOp {
         clusters: u16,
     },
     #[schemars(
+        title = "Land cover from examples",
+        description = "A map of classes, such as forest, water and fields, learned from places where you know the class. It reads all bands of an image, with a random forest. Give at least two classes, and about ten places of each in different parts of the image. The result says how often it was right on places it had not seen.",
+        extend("x-input" = "raster")
+    )]
+    LandCover {
+        #[schemars(
+            title = "Examples and the column with their class",
+            length(min = 2, max = 10000)
+        )]
+        examples: ClassShapes,
+    },
+    #[schemars(
+        title = "Objects of an image",
+        description = "Cuts an image into even areas such as fields and roofs, as polygons with the mean and spread of each band. With examples each object gets a class. Start with a difference of about a tenth of the range of the values.",
+        extend("x-input" = "raster", "x-output" = "features")
+    )]
+    Objects {
+        #[schemars(title = "Largest difference of a similar value", range(min = 0.000001))]
+        range: f64,
+        #[serde(default = "default_smallest_object")]
+        #[schemars(title = "Smallest object", range(min = 1, max = 100000), extend("x-unit" = "cells"))]
+        smallest: u32,
+        #[serde(default = "default_mean_shift_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 10), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[serde(default)]
+        #[schemars(
+            with = "ClassShapes",
+            title = "Examples and the column with their class",
+            length(min = 2, max = 10000)
+        )]
+        examples: Option<ClassShapes>,
+    },
+    #[schemars(
+        title = "Accuracy of a class map",
+        description = "Compares a map of classes with places where you know the class: error table, share that is right, kappa, and precision and recall of each class. Use places that were not examples for the map, since a map is right there more often than elsewhere.",
+        extend("x-input" = "classes", "x-one-band" = true, "x-output" = "features")
+    )]
+    ClassAccuracy {
+        #[schemars(
+            title = "Check places and the column with their class",
+            length(min = 1, max = 10000)
+        )]
+        checks: ClassShapes,
+    },
+    #[schemars(
         title = "Remove small patches",
         description = "Gives each patch of one class that is smaller than the limit the class of its largest neighbour.",
         extend("x-input" = "classes", "x-one-band" = true)
@@ -917,6 +965,11 @@ fn default_clusters() -> u16 {
     5
 }
 
+fn default_smallest_object() -> u32 {
+    // the minsize of otb's LargeScaleMeanShift
+    50
+}
+
 fn default_smallest_patch() -> u32 {
     10
 }
@@ -961,6 +1014,7 @@ impl OpAfterReading {
 pub(super) enum ChainOp {
     Layer(Box<OpConfig>),
     Trained(TrainedOp),
+    FromExamples(ExamplesOp),
     Graph(GraphOp),
     GraphThen {
         graph_op: GraphOp,
@@ -1208,6 +1262,25 @@ impl PublishedOp {
                     clusters: usize::from(clusters),
                 });
             }
+            PublishedOp::LandCover { examples } => {
+                return ChainOp::FromExamples(ExamplesOp::LandCover { examples });
+            }
+            PublishedOp::ClassAccuracy { checks } => {
+                return ChainOp::FromExamples(ExamplesOp::ClassAccuracy { checks });
+            }
+            PublishedOp::Objects {
+                range,
+                smallest,
+                radius,
+                examples,
+            } => {
+                return ChainOp::FromExamples(ExamplesOp::Objects {
+                    range,
+                    smallest,
+                    radius,
+                    examples,
+                });
+            }
             PublishedOp::Sieve {
                 threshold,
                 connectedness,
@@ -1344,6 +1417,17 @@ impl PublishedOp {
         matches!(self, PublishedOp::Trend { .. }).then(ShownBands::of_a_trend)
     }
 
+    // its result has the codes of the raster it reads
+    pub(super) fn keeps_classes(&self) -> bool {
+        matches!(
+            self,
+            PublishedOp::Sieve { .. }
+                | PublishedOp::MostCommonClass { .. }
+                | PublishedOp::Polygonize
+                | PublishedOp::Reproject { .. }
+        )
+    }
+
     pub(super) fn transparent_class(&self) -> Option<f64> {
         matches!(self, PublishedOp::Viewshed { .. }).then_some(0.0)
     }
@@ -1429,17 +1513,19 @@ pub fn published_ops() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 19] = [
+    const KINDS: [&str; 21] = [
         "apply_constant",
         "apply_function",
         "bandmath",
         "cast",
+        "class_accuracy",
         "class_statistics",
         "clip_to_outline",
         "combine",
         "curve_number_runoff",
         "height_change",
         "kmeans",
+        "land_cover",
         "manning_roughness",
         "mask",
         "mosaic",

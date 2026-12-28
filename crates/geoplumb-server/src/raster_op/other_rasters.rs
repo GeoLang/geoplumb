@@ -11,6 +11,7 @@ use serde_json::Value;
 use terrano_core::{SampleFormat, UnaryOp};
 
 use super::base_cells::without_overviews_at;
+use super::class_shapes::ClassName;
 use super::cost::{OtherRead, Regridding};
 use super::published::{published_op, value_kind_of_values};
 use super::{OpenedRaster, PartOfSource, WorkGrid};
@@ -80,15 +81,32 @@ pub struct OtherSource {
     pub metres_per_height_unit: Option<f64>,
 }
 
+// what the caller knows of the raster of classes that an op reads
+#[derive(Debug, Clone, Default)]
+pub struct KnownClasses {
+    pub names: Vec<ClassName>,
+    // as in the settings of the op that made the map from them
+    pub examples: Option<Value>,
+}
+
 pub struct OpRasters {
     pub(super) input: Arc<dyn Source>,
+    pub(super) known: KnownClasses,
     others: HashMap<String, OtherSource>,
 }
 
 impl OpRasters {
     // others by the id a request names them with
     pub fn new(input: Arc<dyn Source>, others: HashMap<String, OtherSource>) -> OpRasters {
-        OpRasters { input, others }
+        OpRasters {
+            input,
+            known: KnownClasses::default(),
+            others,
+        }
+    }
+
+    pub fn with_known_classes(self, known: KnownClasses) -> OpRasters {
+        OpRasters { known, ..self }
     }
 }
 
