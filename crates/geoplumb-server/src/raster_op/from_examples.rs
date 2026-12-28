@@ -11,8 +11,8 @@ use geoplumb::elements::Polygonize;
 use geoplumb::export::ExportGrid;
 use geoplumb::labels::Label;
 use geoplumb::segmentation::{
-    LabelledSegments, SegmentationParameters, Segments, classify_segments, labelled_segments,
-    samples_of_segments, segment_number_source, segments,
+    AreaLabels, LabelledSegments, SegmentationParameters, Segments, classify_segments,
+    labelled_segments, samples_of_segments, segment_number_source, segments,
 };
 use geoplumb::{
     Chunk, Crs, Engine, Error, Graph, NodeId, Transform, VectorChunk, VectorFeature, WindowReq,
@@ -679,7 +679,13 @@ async fn classified_objects(
     segments: &Arc<Segments>,
     numbers: &NumberedSegments,
 ) -> Result<ClassedObjects, String> {
-    let labelled = labelled_segments(&numbers.engine, numbers.numbers, segments, &places.labels);
+    let labelled = labelled_segments(
+        &numbers.engine,
+        numbers.numbers,
+        segments,
+        &places.labels,
+        AreaLabels::MostlyCoveredOrAround,
+    );
     let labelled: LabelledSegments = labelled.await.map_err(|e| e.to_string())?;
     let mut objects: BTreeMap<i32, u64> = BTreeMap::new();
     for of_segment in labelled.segments.values() {
@@ -687,7 +693,7 @@ async fn classified_objects(
     }
     places.check_every_class(
         |code| objects.contains_key(&code),
-        "no object belongs to these examples. A point stands for the object it is in, and an area for the objects it covers more than half of: draw larger areas, choose a smaller difference, or check that they are inside the raster",
+        "no object belongs to these examples. They are outside the raster or the chosen area, on cells without a value, or each lies on several objects: take points, or larger areas",
     )?;
     if labelled.segments.len() > MOST_SAMPLES {
         return Err(format!(

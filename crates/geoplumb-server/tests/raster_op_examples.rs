@@ -513,7 +513,8 @@ async fn objects_get_the_class_of_the_examples_like_them() {
         point("roof", 45, 50),
         point("roof", 105, 50),
         area("grass", [0, 30], [0, 150]),
-        point("grass", 75, 50),
+        // inside one object, where it is a small part
+        area("grass", [70, 74], [50, 54]),
         // both on one object
         point("grass", 135, 50),
         point("roof", 136, 60),

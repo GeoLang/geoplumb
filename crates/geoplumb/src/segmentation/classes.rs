@@ -35,15 +35,19 @@ pub struct LabelledSegments {
     pub of_two_classes: Vec<SegmentOfTwoClasses>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct SegmentAndClass {
-    segment: usize,
-    class: u8,
+// which segments an area labels
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaLabels {
+    // those it covers more than half of
+    MostlyCovered,
+    // also the one that more than half of the area is in
+    MostlyCoveredOrAround,
 }
 
-struct PixelsOfClass {
-    pixels: u64,
-    first_label: usize,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SegmentAndLabel {
+    segment: usize,
+    label: usize,
 }
 
 async fn labelled_pixels(
@@ -51,7 +55,7 @@ async fn labelled_pixels(
     segment_numbers: NodeId,
     labels: &[Label],
     is_point: bool,
-) -> Result<BTreeMap<SegmentAndClass, PixelsOfClass>> {
+) -> Result<BTreeMap<SegmentAndLabel, u64>> {
     let kept: Vec<usize> = (0..labels.len())
         .filter(|label| {
             let point = matches!(
@@ -62,7 +66,7 @@ async fn labelled_pixels(
         })
         .collect();
     let of_kind: Vec<Label> = kept.iter().map(|label| labels[*label].clone()).collect();
-    let mut found = BTreeMap::new();
+    let mut pixels = BTreeMap::new();
     for_each_labelled_chunk(
         engine,
         segment_numbers,
@@ -74,52 +78,58 @@ async fn labelled_pixels(
                 let (Some(segment), Some(label)) = (numbers.finite_value(pixel), label) else {
                     continue;
                 };
-                let class = of_kind[label].class;
-                let labelled = SegmentAndClass {
+                let labelled = SegmentAndLabel {
                     segment: segment as usize,
-                    class: u8::try_from(class)
-                        .ok()
-                        .filter(|class| *class != u8::MAX)
-                        .ok_or_else(|| {
-                            segmentation_error(format!(
-                                "class {class} is not a class code from 0 to 254"
-                            ))
-                        })?,
+                    label: kept[label],
                 };
-                let label = kept[label];
-                let of_class = found.entry(labelled).or_insert(PixelsOfClass {
-                    pixels: 0,
-                    first_label: label,
-                });
-                of_class.pixels += 1;
-                of_class.first_label = of_class.first_label.min(label);
+                *pixels.entry(labelled).or_default() += 1;
             }
             Ok(())
         },
     )
     .await?;
-    Ok(found)
+    Ok(pixels)
 }
 
-// a point labels the segment it is in, and polygons one that they cover more than half of
+fn class_code(label: &Label) -> Result<u8> {
+    let class = u8::try_from(label.class).ok();
+    class.filter(|class| *class != u8::MAX).ok_or_else(|| {
+        segmentation_error(format!(
+            "class {} is not a class code from 0 to 254",
+            label.class
+        ))
+    })
+}
+
+// a point labels the segment it is in
 pub async fn labelled_segments(
     engine: &Engine,
     segment_numbers: NodeId,
     segments: &Segments,
     labels: &[Label],
+    area_labels: AreaLabels,
 ) -> Result<LabelledSegments> {
+    let codes = labels.iter().map(class_code).collect::<Result<Vec<u8>>>()?;
     let under_points = labelled_pixels(engine, segment_numbers, labels, true).await?;
-    let under_polygons = labelled_pixels(engine, segment_numbers, labels, false).await?;
-    let mostly_covered = under_polygons
-        .into_iter()
-        .filter(|(labelled, under)| 2 * under.pixels > segments.pixels(labelled.segment));
+    let under_areas = labelled_pixels(engine, segment_numbers, labels, false).await?;
+    let mut of_class: BTreeMap<(usize, u8), u64> = BTreeMap::new();
+    let mut of_label: BTreeMap<usize, u64> = BTreeMap::new();
+    for (SegmentAndLabel { segment, label }, pixels) in &under_areas {
+        *of_class.entry((*segment, codes[*label])).or_default() += pixels;
+        *of_label.entry(*label).or_default() += pixels;
+    }
+    let by_areas = under_areas.iter().filter(|(labelled, pixels)| {
+        let SegmentAndLabel { segment, label } = **labelled;
+        let mostly_covered = 2 * of_class[&(segment, codes[label])] > segments.pixels(segment);
+        let is_around = 2 * **pixels > of_label[&label];
+        mostly_covered || (area_labels == AreaLabels::MostlyCoveredOrAround && is_around)
+    });
     let mut classes: BTreeMap<usize, BTreeMap<u8, usize>> = BTreeMap::new();
-    for (SegmentAndClass { segment, class }, under) in
-        under_points.into_iter().chain(mostly_covered)
-    {
-        let label = classes.entry(segment).or_default().entry(class);
-        let label = label.or_insert(under.first_label);
-        *label = under.first_label.min(*label);
+    let labelled = under_points.keys().chain(by_areas.map(|(of, _)| of));
+    for SegmentAndLabel { segment, label } in labelled {
+        let of_segment = classes.entry(*segment).or_default();
+        let first = of_segment.entry(codes[*label]).or_insert(*label);
+        *first = (*first).min(*label);
     }
     let mut labelled = LabelledSegments::default();
     for (segment, classes) in classes {
@@ -211,7 +221,14 @@ pub async fn classified_segments(
     trees: u16,
     seed: u64,
 ) -> Result<SegmentClasses> {
-    let labelled = labelled_segments(engine, segment_numbers, segments, &labels).await?;
+    let labelled = labelled_segments(
+        engine,
+        segment_numbers,
+        segments,
+        &labels,
+        AreaLabels::MostlyCovered,
+    )
+    .await?;
     check_labels(&labels, &labelled, segments)?;
     classify_segments(
         segments,

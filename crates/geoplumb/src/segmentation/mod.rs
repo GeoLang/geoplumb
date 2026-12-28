@@ -19,8 +19,8 @@ use crate::graph::NodeId;
 use crate::window::{Bbox, TimeInterval};
 
 pub use classes::{
-    LabelOfSegment, LabelledSegments, SegmentClasses, SegmentOfTwoClasses, classified_segments,
-    classify_segments, labelled_segments, samples_of_segments,
+    AreaLabels, LabelOfSegment, LabelledSegments, SegmentClasses, SegmentOfTwoClasses,
+    classified_segments, classify_segments, labelled_segments, samples_of_segments,
 };
 use part_file::PartFile;
 use parts::{Edge, Similarity, TileSearch, tile_parts};

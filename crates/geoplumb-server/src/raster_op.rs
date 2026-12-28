@@ -762,6 +762,8 @@ impl RasterOpRun {
             PublishedOp::Bandmath { expr } => bands_of_formula(expr, raster.bands)?,
             // the curve numbers are held once between its two elements and once in its result
             PublishedOp::CurveNumberRunoff { .. } => 3,
+            // the trees read all bands and write one, 13 bands of 3000 x 3000 cells took 213 MiB
+            PublishedOp::LandCover { .. } => 1,
             _ => raster.bands,
         };
 

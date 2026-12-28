@@ -14,8 +14,8 @@ pub(super) fn kernel_of_examples_op(op: &PublishedOp, level: &LevelCells) -> Ker
         PublishedOp::LandCover { .. } => level.by_chunks(level.cells * 10_000.0, 90.0),
         PublishedOp::Objects { radius, .. } => {
             let window = (2.0 * f64::from(*radius) + 3.0).powi(2);
-            // four times that of mean_shift, since a large difference takes more steps
-            const NANOSECONDS_PER_WINDOW_CELL: f64 = 48.0;
+            // twice that of mean_shift, since a large difference takes more steps
+            const NANOSECONDS_PER_WINDOW_CELL: f64 = 26.0;
             level.by_chunks(
                 level.cells
                     * (1000.0 + window * NANOSECONDS_PER_WINDOW_CELL * (1.5 + level.raster_bands)),
