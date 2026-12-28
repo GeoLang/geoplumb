@@ -5,8 +5,8 @@ use geoplumb::{Bbox, Crs};
 use projicio_core::{Coord3d, Transform};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::Value;
-use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry};
+use serde_json::{Value, json};
+use topoi_core::geojson::{Feature, FeatureCollection, FeatureGeometry, read_geojson};
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
@@ -14,12 +14,27 @@ use topoi_core::{
 use crate::config::WorkAreaConfig;
 
 const MOST_CORNERS: usize = 100_000;
+pub(super) const VALUE_PROPERTY: &str = "value";
 
 // the coordinates of a geojson multipolygon, in longitude and latitude
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "Vec<Vec<Vec<[f64; 2]>>>")]
 #[schemars(extend("x-pick" = "polygons"))]
 pub(super) struct Outline(#[schemars(with = "Vec<Vec<Vec<[f64; 2]>>>")] pub(super) Shapes);
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ValuedGeometry {
+    value: f64,
+    #[schemars(with = "serde_json::Map<String, Value>")]
+    geometry: Value,
+}
+
+// geojson geometries in longitude and latitude, a later one lies over an earlier one
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(try_from = "Vec<ValuedGeometry>")]
+#[schemars(extend("x-pick" = "features"))]
+pub(super) struct ValuedShapes(#[schemars(with = "Vec<ValuedGeometry>")] pub(super) Shapes);
 
 #[derive(Debug, Clone)]
 pub(super) struct Shapes {
@@ -57,6 +72,29 @@ impl TryFrom<Vec<Vec<Vec<[f64; 2]>>>> for Outline {
             feature(FeatureGeometry::Polygon(polygon), HashMap::new())
         });
         Shapes::new(features.collect()).map(Outline)
+    }
+}
+
+impl TryFrom<Vec<ValuedGeometry>> for ValuedShapes {
+    type Error = String;
+
+    fn try_from(shapes: Vec<ValuedGeometry>) -> Result<ValuedShapes, String> {
+        let features: Vec<Value> = shapes
+            .into_iter()
+            .map(|ValuedGeometry { value, geometry }| {
+                json!({ "type": "Feature", "properties": { VALUE_PROPERTY: value }, "geometry": geometry })
+            })
+            .collect();
+        let collection = json!({ "type": "FeatureCollection", "features": features });
+        let read = read_geojson(&collection.to_string()).map_err(|e| e.to_string())?;
+        if read
+            .features
+            .iter()
+            .any(|feature| feature.geometry.is_none())
+        {
+            return Err("a feature has no geometry".to_string());
+        }
+        Shapes::new(read.features).map(ValuedShapes)
     }
 }
 

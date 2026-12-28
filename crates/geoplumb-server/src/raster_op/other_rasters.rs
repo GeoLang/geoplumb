@@ -224,6 +224,7 @@ impl OtherRaster {
             raster_cell_size: cell_size,
             share_of_grid,
             formats: self.raster.formats(),
+            crs: self.raster.crs.clone(),
             is_regridded,
             metres_per_height_unit: self.metres_per_height_unit,
         }))
@@ -238,6 +239,7 @@ pub(super) struct PreparedOther {
     share_of_grid: f64,
     // of each band
     pub(super) formats: Vec<SampleFormat>,
+    crs: Crs,
     is_regridded: bool,
     metres_per_height_unit: Option<f64>,
 }
@@ -259,11 +261,24 @@ impl PreparedOther {
         }
     }
 
+    pub(super) fn on_the_cells(&self) -> Option<Arc<dyn Source>> {
+        (!self.is_regridded).then(|| Arc::clone(&self.source))
+    }
+
     pub(super) fn add_to(&self, graph: &mut Graph, work_area: &WorkAreaConfig) -> NodeId {
         let node = graph.add_shared_source(self.source_at(work_area.resolution));
         match self.is_regridded {
             true => add_work_area(graph, node, work_area),
             false => node,
+        }
+    }
+
+    // not resampled onto the cells of the result
+    pub(super) fn add_own_cells_to(&self, graph: &mut Graph, crs: &Crs) -> NodeId {
+        let node = graph.add_shared_source(Arc::clone(&self.source));
+        match self.crs == *crs {
+            true => node,
+            false => graph.add_transform(node, Box::new(Reproject::new(crs.clone()))),
         }
     }
 

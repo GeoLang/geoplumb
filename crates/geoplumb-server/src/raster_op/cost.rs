@@ -323,7 +323,13 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::Reproject { .. } => level.per_value(600.0, 260.0),
         PublishedOp::Combine { .. }
         | PublishedOp::HeightChange { .. }
-        | PublishedOp::ClipToOutline { .. } => kernel_of_graph_op(op, level),
+        | PublishedOp::ClipToOutline { .. }
+        | PublishedOp::StackBands { .. }
+        | PublishedOp::Mosaic { .. }
+        | PublishedOp::Rasterize { .. }
+        | PublishedOp::ClassStatistics { .. }
+        | PublishedOp::Pansharpen { .. }
+        | PublishedOp::TopographicCorrection { .. } => kernel_of_graph_op(op, level),
     }
 }
 
@@ -419,6 +425,8 @@ fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
     const NANOSECONDS_PER_VALUE: f64 = 60.0;
     let read = cells * raster_bands * NANOSECONDS_PER_VALUE;
     let nanoseconds = match op {
+        PublishedOp::ClassStatistics { .. } => cells * 200.0,
+        PublishedOp::TopographicCorrection { .. } => cells * (6000.0 + 200.0 * raster_bands),
         PublishedOp::Pca { .. } => read + cells * raster_bands * raster_bands * 5.0,
         // 10000 cells are grouped, over and over
         PublishedOp::Kmeans { clusters } => {
@@ -465,6 +473,7 @@ pub(super) struct RunCost<'a> {
     // of an op that follows the sun
     pub(super) latitude: Option<f64>,
     pub(super) others: &'a [OtherRead],
+    pub(super) metres_per_crs_unit: f64,
     // read for a pixel of the finest level, a side
     pub(super) cells_per_pixel: f64,
 }
@@ -611,9 +620,26 @@ impl RunCost<'_> {
         const BYTES_PER_CORNER: f64 = 600.0;
         let corners = match self.op {
             PublishedOp::ClipToOutline { outline } => outline.0.corners(),
+            PublishedOp::Rasterize { features } => features.0.corners(),
             _ => 0,
         };
         corners as f64 * BYTES_PER_CORNER
+    }
+
+    fn bytes_of_shadows(&self) -> f64 {
+        let PublishedOp::TopographicCorrection { sun_height, .. } = self.op else {
+            return 0.0;
+        };
+        // SunIncidence reads the ground toward the sun for summits of 9000 m, up to 4096 cells
+        const HIGHEST_SUMMIT_METRES: f64 = 9000.0;
+        const LONGEST_SHADOW_CELLS: f64 = 4096.0;
+        const BYTES_PER_CELL: f64 = 40.0;
+        let shadow_metres = HIGHEST_SUMMIT_METRES / sun_height.to_radians().tan();
+        let dem_cells = self.others.iter().map(|dem| {
+            let cell_metres = dem.raster_cell_size * self.metres_per_crs_unit;
+            (shadow_metres / cell_metres).min(LONGEST_SHADOW_CELLS) + CHUNK_PX
+        });
+        processors() * BYTES_PER_CELL * dem_cells.map(|side| side * side).sum::<f64>()
     }
 
     pub(super) fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
@@ -622,6 +648,14 @@ impl RunCost<'_> {
             .reads_of_others()
             .map(|(_, other)| {
                 let bands = f64::from(other.raster_bands);
+                // sheets on the same cells are read as one raster with the first
+                let is_a_sheet = matches!(
+                    (self.op, other.regridding),
+                    (PublishedOp::Mosaic { .. }, Regridding::None)
+                );
+                if is_a_sheet {
+                    return 0.0;
+                }
                 bands * (other.bytes_of_the_largest_reads(grid) + bytes_per_band(grid))
             })
             .sum();
@@ -630,6 +664,7 @@ impl RunCost<'_> {
             + large_reads
             + others
             + self.bytes_of_far_windows(grid)
+            + self.bytes_of_shadows()
             + self.bytes_of_shapes()
             + self.bytes_of_resampling()
             + features) as u64

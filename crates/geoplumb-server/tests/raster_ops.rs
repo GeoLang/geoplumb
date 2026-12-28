@@ -182,6 +182,7 @@ fn example_settings(entry: &Value) -> Value {
         let name = name.as_str().unwrap();
         settings[name] = match name {
             "expr" => json!("b0 * 2"),
+            "classes" if entry["kind"] == "class_statistics" => json!("classes"),
             "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
             "search_metres" => json!(100),
             "observer" => json!(cell_of_utm_32(150.0, 150.0)),
@@ -201,7 +202,14 @@ fn example_settings(entry: &Value) -> Value {
             "band" => json!(0),
             "op" => json!("add"),
             "epsg" => json!(32632),
-            "other" | "earlier" => json!("dem"),
+            "other" | "earlier" | "dem" | "colours" => json!("dem"),
+            "others" => json!(["dem"]),
+            "features" => {
+                let place = cell_of_utm_32(20.0, 30.0);
+                json!([{ "value": 2, "geometry": { "type": "Point", "coordinates": place } }])
+            }
+            "sun_height" => json!(40),
+            "sun_direction" => json!(120),
             "outline" => {
                 let corners = [(10.0, 10.0), (290.0, 10.0), (150.0, 290.0), (10.0, 10.0)];
                 json!([[corners.map(|(column, row)| cell_of_utm_32(column, row))]])
@@ -302,6 +310,10 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
     let inputs = Inputs::new(directory.path());
     for entry in &published_ops() {
         let kind = &entry["kind"];
+        // heights are no image of light on the ground
+        if kind == "topographic_correction" {
+            continue;
+        }
         let output = directory.path().join("result");
         let request = request(example_settings(entry));
         let run = RasterOpRun::open(inputs.of_request(entry, &request), &request, PLENTY)
@@ -334,7 +346,7 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
         let valid = raster.data().iter().filter(has_value).count();
         // a stream covers few cells, and a quality band has one value on few
         let fewest = match kind.as_str().unwrap() {
-            "stream_order" | "mask" => 1,
+            "stream_order" | "mask" | "rasterize" => 1,
             _ => SIDE * SIDE / 10,
         };
         assert!(valid >= fewest, "{kind} has {valid} cells");
@@ -358,6 +370,7 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
                 );
             }
             (false, RasterOpSummary::HeightChange { .. }) => assert_eq!(kind, "height_change"),
+            (false, RasterOpSummary::ClassStatistics { classes }) => assert!(!classes.is_empty()),
             (_, summary) => panic!("{kind}: {summary:?}"),
         }
     }
@@ -372,10 +385,13 @@ fn is_point(setting: &Value) -> bool {
 }
 
 fn check_setting(op: &str, name: &str, setting: &Value) {
-    if setting["enum"].is_array() || is_point(setting) || setting["x-pick"] == "polygons" {
+    let is_shape = ["polygons", "features"]
+        .map(Value::from)
+        .contains(&setting["x-pick"]);
+    if setting["enum"].is_array() || is_point(setting) || is_shape {
         return;
     }
-    if setting["x-pick"] == "raster" {
+    if setting["x-pick"] == "raster" || setting["items"]["x-pick"] == "raster" {
         let values = setting["x-values"].as_str().unwrap();
         assert!(["elevation", "classes", "raster"].contains(&values));
         return;

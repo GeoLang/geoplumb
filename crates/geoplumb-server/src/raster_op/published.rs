@@ -7,11 +7,14 @@ use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use terrano_core::SunPosition;
 
+use super::RasterOpResult;
+use super::class_statistics::ClassStatistic;
 use super::graph_ops::{GraphOp, WindowShape, WindowStatistic};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
-use super::shapes::Outline;
+use super::shapes::{Outline, ValuedShapes};
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
@@ -745,6 +748,70 @@ pub(super) enum PublishedOp {
         #[schemars(title = "Outline", length(min = 1, max = 1000))]
         outline: Outline,
     },
+    #[schemars(
+        title = "Bands of several rasters in one",
+        description = "Puts the bands of other rasters behind those of the first, on its cells, so that band math works on all of them. b0 is the first band of the first raster.",
+        extend("x-input" = "raster")
+    )]
+    StackBands {
+        #[schemars(title = "Other rasters, in order", length(min = 1, max = 15), extend("x-values" = "raster"))]
+        others: Vec<RasterId>,
+    },
+    #[schemars(
+        title = "Join map sheets",
+        description = "One raster from several that lie side by side, on the cells of the first. Where two overlap, the one named first is used.",
+        extend("x-input" = "raster")
+    )]
+    Mosaic {
+        #[schemars(title = "Other rasters", length(min = 1, max = 15), extend("x-values" = "raster"))]
+        others: Vec<RasterId>,
+    },
+    #[schemars(
+        title = "Shapes to raster",
+        description = "Writes a number of each area, line or point of a layer into the cells it covers, on the cells of the raster. Cells without a shape are empty.",
+        extend("x-input" = "raster")
+    )]
+    Rasterize {
+        #[schemars(title = "Layer and column", length(min = 1, max = 10000))]
+        features: ValuedShapes,
+    },
+    #[schemars(
+        title = "Statistics for each class",
+        description = "The mean, lowest, highest, sum and spread of the raster for each class of another one, such as the mean slope of each land cover. The map shows the one you choose.",
+        extend("x-input" = "raster", "x-one-band" = true)
+    )]
+    ClassStatistics {
+        #[schemars(title = "Raster of classes", extend("x-values" = "classes"))]
+        classes: RasterId,
+        #[serde(default)]
+        #[schemars(title = "On the map")]
+        statistic: ClassStatistic,
+    },
+    #[schemars(
+        title = "Sharpen a colour image",
+        description = "Gives a colour satellite image the detail of its finer black and white band. The first raster is the black and white band, and both have the same coordinate system.",
+        extend("x-input" = "raster", "x-one-band" = true, "x-sets-cells" = true)
+    )]
+    Pansharpen {
+        #[schemars(title = "Colour image", extend("x-values" = "raster"))]
+        colours: RasterId,
+    },
+    #[schemars(
+        title = "Even out mountain light",
+        description = "Removes the bright and dark sides of mountains from a satellite image before land cover is mapped. Not for an image that is corrected for the terrain already, such as Sentinel-2 L2A. Slopes the sun does not reach have no value.",
+        extend("x-input" = "raster")
+    )]
+    TopographicCorrection {
+        #[schemars(title = "Heights", extend("x-values" = "elevation"))]
+        dem: RasterId,
+        #[schemars(title = "Height of the sun, from the data of the scene", range(min = 5.0, max = 90.0), extend("x-unit" = "°"))]
+        sun_height: f64,
+        #[schemars(title = "Direction of the sun, from north", range(min = 0.0, max = 360.0), extend("x-unit" = "°"))]
+        sun_direction: f64,
+        #[serde(default)]
+        #[schemars(with = "HeightUnit", title = "Unit of the heights")]
+        height_unit: Option<HeightUnit>,
+    },
 }
 
 fn default_azimuth() -> f64 {
@@ -850,12 +917,42 @@ fn default_touching_cells() -> TouchingCells {
 pub(super) enum TrainedOp {
     PrincipalComponents { components: usize },
     KMeans { clusters: usize },
+    TopographicCorrection { sun: SunPosition, image_bands: u16 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum OpAfterReading {
+    Trained(TrainedOp),
+    ClassStatistics(ClassStatistic),
+}
+
+impl OpAfterReading {
+    pub(super) fn result(self) -> RasterOpResult {
+        let (is_categorical, bands) = match self {
+            OpAfterReading::Trained(TrainedOp::PrincipalComponents { components }) => {
+                (false, components as u16)
+            }
+            OpAfterReading::Trained(TrainedOp::KMeans { .. }) => (true, 1),
+            OpAfterReading::Trained(TrainedOp::TopographicCorrection { image_bands, .. }) => {
+                (false, image_bands)
+            }
+            OpAfterReading::ClassStatistics(_) => (false, 1),
+        };
+        RasterOpResult::Raster {
+            is_categorical,
+            bands,
+        }
+    }
 }
 
 pub(super) enum ChainOp {
     Layer(Box<OpConfig>),
     Trained(TrainedOp),
     Graph(GraphOp),
+    GraphThen {
+        graph_op: GraphOp,
+        then: OpAfterReading,
+    },
 }
 
 impl PublishedOp {
@@ -1137,6 +1234,46 @@ impl PublishedOp {
             PublishedOp::ClipToOutline { outline } => {
                 return ChainOp::Graph(GraphOp::ClipToOutline { outline });
             }
+            PublishedOp::StackBands { others } => {
+                return ChainOp::Graph(GraphOp::StackBands { others });
+            }
+            PublishedOp::Mosaic { others } => {
+                return ChainOp::Graph(GraphOp::Mosaic { others });
+            }
+            PublishedOp::Rasterize { features } => {
+                return ChainOp::Graph(GraphOp::Rasterize { features });
+            }
+            PublishedOp::ClassStatistics { classes, statistic } => {
+                return ChainOp::GraphThen {
+                    graph_op: GraphOp::WithClasses { classes },
+                    then: OpAfterReading::ClassStatistics(statistic),
+                };
+            }
+            PublishedOp::Pansharpen { colours } => {
+                return ChainOp::Graph(GraphOp::Pansharpen { colours });
+            }
+            PublishedOp::TopographicCorrection {
+                dem,
+                sun_height,
+                sun_direction,
+                height_unit,
+            } => {
+                let sun = SunPosition {
+                    zenith_degrees: 90.0 - sun_height,
+                    azimuth_degrees: sun_direction,
+                };
+                return ChainOp::GraphThen {
+                    graph_op: GraphOp::WithSunIncidence {
+                        dem,
+                        height_unit,
+                        sun,
+                    },
+                    then: OpAfterReading::Trained(TrainedOp::TopographicCorrection {
+                        sun,
+                        image_bands: raster_bands,
+                    }),
+                };
+            }
         }))
     }
 
@@ -1274,11 +1411,12 @@ pub fn published_ops() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 13] = [
+    const KINDS: [&str; 18] = [
         "apply_constant",
         "apply_function",
         "bandmath",
         "cast",
+        "class_statistics",
         "clip_to_outline",
         "combine",
         "curve_number_runoff",
@@ -1286,8 +1424,12 @@ pub fn works_on_single_cells(op: &Value) -> bool {
         "kmeans",
         "manning_roughness",
         "mask",
+        "mosaic",
         "pca",
+        "rasterize",
         "reclassify",
+        "stack_bands",
+        "topographic_correction",
     ];
     op["kind"]
         .as_str()

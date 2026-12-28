@@ -669,3 +669,188 @@ async fn a_raster_gets_another_coordinate_system_and_cell_size() {
     let refusal = files.open("dem", &in_metres, PLENTY).err().unwrap();
     assert!(refusal.to_string().contains("in its settings"));
 }
+
+#[tokio::test]
+async fn bands_of_several_rasters_are_in_one() {
+    let twice = |column: usize, row: usize| 2.0 * ground(column, row);
+    let thrice = |column: usize, row: usize| 3.0 * ground(column, row);
+    let files =
+        Files::new()
+            .write("red", &SITE, &[&ground])
+            .write("others", &SITE, &[&twice, &thrice]);
+    let op = json!({ "kind": "stack_bands", "others": ["others", "red"] });
+    files.run("red", op).await;
+    let bands = all_bands(&files.directory.path().join("result"));
+    let at_a_place: Vec<f64> = bands
+        .iter()
+        .map(|band| band.get(77, 201).unwrap())
+        .collect();
+    assert_eq!(
+        at_a_place,
+        [1.0, 2.0, 3.0, 1.0].map(|times| times * ground(201, 77))
+    );
+}
+
+#[tokio::test]
+async fn sheets_side_by_side_are_one_raster() {
+    let east = Placed {
+        west: WEST + 2500.0,
+        north: NORTH - 100.0,
+        ..SITE
+    };
+    let files = Files::new().write("west", &SITE, &[&|_, _| 1.0]).write(
+        "east",
+        &east,
+        &[&|column, _| 2.0 + column as f64],
+    );
+    let op = json!({ "kind": "mosaic", "others": ["east"] });
+    let (joined, _) = files.run("west", op).await;
+    assert_eq!((joined.width(), joined.height()), (550, 210));
+    assert_eq!(joined.get(50, 299).unwrap(), 1.0);
+    assert_eq!(joined.get(50, 300).unwrap(), 2.0 + 50.0);
+    assert_eq!(joined.get(205, 250).unwrap(), 2.0);
+    assert!(joined.get(5, 400).unwrap().is_nan());
+    assert!(joined.get(205, 100).unwrap().is_nan());
+
+    let two_bands =
+        Files::new()
+            .write("west", &SITE, &[&ground])
+            .write("east", &east, &[&ground, &ground]);
+    let refusal = two_bands.refusal("west", json!({ "kind": "mosaic", "others": ["east"] }));
+    assert!(refusal.contains("the same bands everywhere"), "{refusal}");
+}
+
+#[tokio::test]
+async fn shapes_with_numbers_become_cells() {
+    let files = Files::new().write("first", &SITE, &[&ground]);
+    let zone = json!({ "type": "Polygon", "coordinates": [square((10.2, 20.2), (60.2, 70.2))] });
+    let well = json!({ "type": "Point", "coordinates": lon_lat(30.5, 40.5) });
+    let op = |features: Value| json!({ "kind": "rasterize", "features": features });
+    let features = json!([{ "value": 3.5, "geometry": zone }, { "value": 9, "geometry": well }]);
+    let (burned, summary) = files.run("first", op(features)).await;
+    assert_eq!((burned.width(), burned.height()), (300, 200));
+    assert_eq!(burned.get(40, 30).unwrap(), 9.0);
+    assert_eq!(burned.get(40, 31).unwrap(), 3.5);
+    assert_eq!(valid_cells(&burned), 2500);
+    let areas = json!([
+        { "value": 3.5, "square_metres": 249_900.0 },
+        { "value": 9.0, "square_metres": 100.0 },
+    ]);
+    assert_eq!(summary_of(&summary)["areas"], areas);
+
+    let far = json!({ "type": "Point", "coordinates": [7.0, 6.0] });
+    let refusal = files.refusal("first", op(json!([{ "value": 1, "geometry": far }])));
+    assert!(refusal.contains("do not touch"), "{refusal}");
+    let nothing = json!([{ "value": 1, "geometry": { "type": "Circle" } }]);
+    assert!(files.refusal("first", op(nothing)).contains("rasterize"));
+}
+
+#[tokio::test]
+async fn each_class_has_the_statistics_of_the_other_raster() {
+    // class 1 has the values 0 and 4 as often, class 2 has 10, and class 3 has none
+    let measured = |column: usize, row: usize| match column {
+        0..100 => (row % 2) as f64 * 4.0,
+        100..200 => 10.0,
+        _ => f64::NAN,
+    };
+    let classes = |column: usize, _: usize| (column / 100 + 1) as f64;
+    let files = Files::new()
+        .write("measured", &SITE, &[&measured])
+        .write_classes("classes", &SITE, &classes);
+    let op = |statistic: &str| json!({ "kind": "class_statistics", "classes": "classes", "statistic": statistic });
+    let (painted, summary) = files.run("measured", op("mean")).await;
+    assert_close(painted.get(3, 50).unwrap(), 2.0, 1e-9);
+    assert_eq!(painted.get(3, 150).unwrap(), 10.0);
+    assert!(painted.get(3, 250).unwrap().is_nan());
+    let RasterOpSummary::ClassStatistics { classes } = summary else {
+        panic!("{summary:?}");
+    };
+    // class, square metres, mean, lowest, highest, standard deviation and sum
+    let expected = [
+        [1.0, 2e6, 2.0, 0.0, 4.0, 2.0, 40_000.0],
+        [2.0, 2e6, 10.0, 10.0, 10.0, 0.0, 200_000.0],
+    ];
+    assert_eq!(classes.len(), expected.len());
+    for (class, expected) in classes.iter().zip(expected) {
+        let found = [
+            class.value,
+            class.square_metres,
+            class.mean,
+            class.lowest,
+            class.highest,
+            class.standard_deviation,
+            class.sum,
+        ];
+        for (found, expected) in found.into_iter().zip(expected) {
+            assert_close(found, expected, 1e-6);
+        }
+    }
+    let (painted, _) = files.run("measured", op("max")).await;
+    assert_eq!(painted.get(3, 50).unwrap(), 4.0);
+}
+
+#[tokio::test]
+async fn a_colour_image_gets_the_detail_of_the_fine_band() {
+    let coarse = Placed {
+        cell: 40.0,
+        columns: 75,
+        rows: 50,
+        ..SITE
+    };
+    // one bright cell in an even band
+    let fine = |column: usize, row: usize| {
+        if (column, row) == (150, 100) {
+            200.0
+        } else {
+            100.0
+        }
+    };
+    let files = Files::new().write("fine", &SITE, &[&fine]).write(
+        "colours",
+        &coarse,
+        &[&|_, _| 30.0, &|_, _| 60.0],
+    );
+    let op = json!({ "kind": "pansharpen", "colours": "colours" });
+    files.run("fine", op.clone()).await;
+    let bands = all_bands(&files.directory.path().join("result"));
+    // the mean of the 19 x 19 cells around it is 100 and 100 / 361
+    let mean = 100.0 + 100.0 / 361.0;
+    for (band, colour) in bands.iter().zip([30.0, 60.0]) {
+        assert_eq!((band.width(), band.height()), (300, 200));
+        assert_close(band.get(100, 150).unwrap(), colour * 200.0 / mean, 1e-3);
+        assert_close(band.get(100, 151).unwrap(), colour * 100.0 / mean, 1e-3);
+        assert_close(band.get(10, 10).unwrap(), colour, 1e-4);
+    }
+    let swapped =
+        Files::new()
+            .write("fine", &coarse, &[&|_, _| 30.0])
+            .write("colours", &SITE, &[&fine]);
+    assert!(swapped.refusal("fine", op).contains("swap the two rasters"));
+}
+
+#[tokio::test]
+async fn both_sides_of_a_ridge_get_the_light_of_level_ground() {
+    let (slope_degrees, sun_height) = (20f64, 40f64);
+    let rise = slope_degrees.to_radians().tan() * SITE.cell;
+    // a ridge from north to south, lit from the east
+    let ridge = |column: usize, _: usize| 1000.0 - rise * (column as f64 - 150.0).abs();
+    let light_on = |tilt_to_the_sun: f64| (sun_height + tilt_to_the_sun).to_radians().sin();
+    let (east, west) = (light_on(slope_degrees), light_on(-slope_degrees));
+    let c = 0.3;
+    let image = |column: usize, _: usize| {
+        let light = if column > 150 { east } else { west };
+        1000.0 * (light + c)
+    };
+    let files = Files::new()
+        .write("image", &SITE, &[&image])
+        .write("dem", &SITE, &[&ridge]);
+    let op = json!({
+        "kind": "topographic_correction", "dem": "dem", "sun_height": sun_height, "sun_direction": 90,
+    });
+    let (even, _) = files.run("image", op).await;
+    let level = 1000.0 * (sun_height.to_radians().sin() + c);
+    // grid north is 1 degree from true north there
+    for column in [50, 250] {
+        assert_close(even.get(100, column).unwrap(), level, 0.02 * level);
+    }
+}

@@ -1,12 +1,15 @@
 mod base_cells;
+mod class_statistics;
 pub(crate) mod cost;
 mod features;
 mod graph_ops;
+mod joins;
 mod land_cover;
 mod other_rasters;
 mod published;
 mod report;
 mod shapes;
+mod sheets;
 pub(crate) mod summary;
 
 use std::fs::File;
@@ -33,15 +36,18 @@ use crate::config::{CrsConfig, OpConfig, UnaryOpConfig, WorkAreaConfig, default_
 use crate::export::{MAX_EXPORT_VALUES, refuse_vertical_part, stored_values};
 use crate::kmeans::{KMeansTraining, train_kmeans_classifier};
 use crate::pca::train_pca;
+use crate::topographic_correction::{TopographicTraining, train_topographic_correction};
 use crate::training::TrainingChain;
 use crate::{ChainFiles, OpChain, add_ops, add_work_area, region_bbox};
 use base_cells::without_overviews_at;
+pub use class_statistics::StatisticsOfClass;
+use class_statistics::{ClassStatistic, painted, statistics_by_class};
 use cost::{FileLayout, Regridding, RunCost};
 use features::{check_features, features_of, in_lonlat};
 use graph_ops::{GraphOp, GraphOpInputs};
 pub use other_rasters::{NeededRaster, OpRasters, OtherSource, other_rasters_of_op};
 use other_rasters::{OtherRasters, PreparedOthers};
-use published::{ChainOp, PublishedOp, ReadOp, TrainedOp, read_op};
+use published::{ChainOp, OpAfterReading, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
 pub use summary::{BandValues, ClassArea, RasterOpSummary};
@@ -460,6 +466,7 @@ fn check_request(request: &RasterOpRequest) -> Result<(), String> {
 const FEWEST_CELLS: usize = 3;
 // a side, so an average or a most common class is that of 16 cells or more, and of all cells up to a cell four times as large
 const CELLS_PER_RESAMPLED_PIXEL: f64 = 4.0;
+const METRES_PER_DEGREE: f64 = 111_320.0;
 const CACHE_BYTES: usize = 64 << 20;
 
 fn bands_of_formula(expression: &str, raster_bands: u16) -> Result<u16, String> {
@@ -506,6 +513,9 @@ struct PreparedRaster {
     resampling: Option<Resampling>,
     ops: Vec<OpConfig>,
     others: PreparedOthers,
+    // of each band of the raster
+    formats: Vec<SampleFormat>,
+    before_training: Option<GraphOp>,
 }
 
 impl PreparedRaster {
@@ -536,6 +546,8 @@ impl PreparedRaster {
             resampling: work.resampling,
             ops,
             others,
+            formats: raster.formats(),
+            before_training: None,
         }
     }
 
@@ -579,6 +591,9 @@ impl PreparedRaster {
             first: self.add_to(graph, None)?,
             others: &self.others,
             work_area: &self.work_area,
+            formats: self.formats.clone(),
+            first_source: &self.source,
+            is_the_rasters: self.is_the_rasters,
         };
         op.add_to(graph, &inputs)
     }
@@ -590,15 +605,43 @@ impl PreparedRaster {
         Ok(SolvedChain { engine, node })
     }
 
+    fn add_training_image_to(&self, graph: &mut Graph) -> Result<NodeId, String> {
+        match &self.before_training {
+            Some(op) => self.add_graph_op_to(graph, op),
+            None => self.add_to(graph, None),
+        }
+    }
+
+    fn painted(
+        &self,
+        classes: &[StatisticsOfClass],
+        statistic: ClassStatistic,
+    ) -> Result<SolvedChain, String> {
+        let mut graph = Graph::new();
+        let image = self.add_training_image_to(&mut graph)?;
+        let node = graph.add_transform(image, Box::new(painted(classes, statistic)));
+        let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
+        Ok(SolvedChain { engine, node })
+    }
+
     fn trained(&self, op: TrainedOp) -> Result<SolvedChain, String> {
         let mut graph = Graph::new();
-        let image = self.add_to(&mut graph, None)?;
+        let image = self.add_training_image_to(&mut graph)?;
         let chain = TrainingChain::on_grid(graph, image, "raster op", Self::FILES, CACHE_BYTES)?;
         let [min_x, min_y, max_x, max_y] = self.work_area.region;
         let region = Bbox::new(min_x, min_y, max_x, max_y);
         let mut graph = Graph::new();
-        let image = self.add_to(&mut graph, None)?;
+        let image = self.add_training_image_to(&mut graph)?;
         let node = match op {
+            TrainedOp::TopographicCorrection { sun, image_bands } => {
+                let training = TopographicTraining {
+                    image_bands,
+                    region,
+                    sun,
+                };
+                let trained = train_topographic_correction(&chain, &training)?;
+                graph.add_transform(image, Box::new(trained.element))
+            }
             TrainedOp::PrincipalComponents { components } => {
                 let trained = train_pca(&chain, region, components)?;
                 graph.add_transform(image, Box::new(trained.element))
@@ -637,7 +680,7 @@ pub struct RasterOpRun {
     prepared: PreparedRaster,
     chain: SolvedChain,
     // the chain ends before this op, which has not read the raster yet
-    untrained: Option<TrainedOp>,
+    untrained: Option<OpAfterReading>,
     kind: String,
     result: RasterOpResult,
     crs: Crs,
@@ -659,7 +702,7 @@ impl RasterOpRun {
         raster.check_for(&op)?;
         let others = OtherRasters::open(&request.op, rasters)?;
         let chain_op = op.op.clone().chain_op(raster.bands);
-        if let ChainOp::Graph(graph_op) = &chain_op {
+        if let ChainOp::Graph(graph_op) | ChainOp::GraphThen { graph_op, .. } = &chain_op {
             raster.extent = graph_op.extent(&raster, &others)?;
         }
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
@@ -681,7 +724,7 @@ impl RasterOpRun {
             _ => raster.work_grid(request, needs_metres)?,
         };
         // rasters are compared cell by cell, so none may lie off its place
-        let compares_places = matches!(chain_op, ChainOp::Graph(_));
+        let compares_places = matches!(chain_op, ChainOp::Graph(_) | ChainOp::GraphThen { .. });
         if compares_places {
             work.source = work.source_at(work.grid.pixel_size);
         }
@@ -699,7 +742,7 @@ impl RasterOpRun {
             _ => raster.bands,
         };
 
-        let prepared = PreparedRaster::new(
+        let mut prepared = PreparedRaster::new(
             &raster,
             &work,
             &op,
@@ -709,7 +752,15 @@ impl RasterOpRun {
         let mut graph = Graph::new();
         let (node, untrained) = match chain_op {
             ChainOp::Layer(layer_op) => (prepared.add_to(&mut graph, Some(*layer_op))?, None),
-            ChainOp::Trained(trained) => (prepared.add_to(&mut graph, None)?, Some(trained)),
+            ChainOp::Trained(trained) => (
+                prepared.add_to(&mut graph, None)?,
+                Some(OpAfterReading::Trained(trained)),
+            ),
+            ChainOp::GraphThen { graph_op, then } => {
+                let node = prepared.add_graph_op_to(&mut graph, &graph_op)?;
+                prepared.before_training = Some(graph_op);
+                (node, Some(then))
+            }
             ChainOp::Graph(graph_op) => (prepared.add_graph_op_to(&mut graph, &graph_op)?, None),
         };
         let cache_bytes = match op.op.bands_of_region() {
@@ -722,20 +773,7 @@ impl RasterOpRun {
         };
         let engine = Engine::new(graph, cache_bytes).map_err(|e| e.to_string())?;
         let (chunk_px, result) = match (engine.caps(node), untrained) {
-            (Caps::Raster(caps), Some(TrainedOp::PrincipalComponents { components })) => (
-                caps.chunk_px,
-                RasterOpResult::Raster {
-                    is_categorical: false,
-                    bands: components as u16,
-                },
-            ),
-            (Caps::Raster(caps), Some(TrainedOp::KMeans { .. })) => (
-                caps.chunk_px,
-                RasterOpResult::Raster {
-                    is_categorical: true,
-                    bands: 1,
-                },
-            ),
+            (Caps::Raster(caps), Some(then)) => (caps.chunk_px, then.result()),
             (Caps::Raster(caps), None) => (
                 caps.chunk_px,
                 RasterOpResult::Raster {
@@ -775,6 +813,10 @@ impl RasterOpRun {
             cells_per_pixel: match work.resampling {
                 Some(_) => CELLS_PER_RESAMPLED_PIXEL,
                 None => 1.0,
+            },
+            metres_per_crs_unit: match work.crs.is_geographic().map_err(|e| e.to_string())? {
+                true => METRES_PER_DEGREE,
+                false => work.crs.metres_per_unit().map_err(|e| e.to_string())?,
             },
         };
         if !limits.fit(&cost, &work.grid) {
@@ -853,11 +895,21 @@ impl RasterOpRun {
         else {
             return self.write_features(output).await;
         };
+        let mut classes = None;
         let SolvedChain { engine, node } = match self.untrained {
             None => self.chain,
-            Some(op) => tokio::task::spawn_blocking(move || self.prepared.trained(op))
-                .await
-                .map_err(|e| e.to_string())??,
+            Some(OpAfterReading::ClassStatistics(statistic)) => {
+                let SolvedChain { engine, node } = self.chain;
+                let found = statistics_by_class(&engine, node, &self.crs, &self.grid).await?;
+                let painted = self.prepared.painted(&found, statistic)?;
+                classes = Some(found);
+                painted
+            }
+            Some(OpAfterReading::Trained(op)) => {
+                tokio::task::spawn_blocking(move || self.prepared.trained(op))
+                    .await
+                    .map_err(|e| e.to_string())??
+            }
         };
         let not_written = |e: std::io::Error| format!("{}: {e}", output.display());
         let file = File::create(output).map_err(not_written)?;
@@ -872,6 +924,9 @@ impl RasterOpRun {
         .await
         .map_err(|e| e.to_string())?;
         let written = File::open(output).map_err(not_written)?;
+        if let Some(classes) = classes {
+            return Ok(RasterOpSummary::ClassStatistics { classes });
+        }
         match &self.op {
             PublishedOp::CurveNumberRunoff { storm_depth_mm, .. } => {
                 report::report_of_runoff(written, *storm_depth_mm, &self.crs, &self.grid)

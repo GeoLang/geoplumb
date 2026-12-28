@@ -1,18 +1,24 @@
+use std::sync::Arc;
+
+use geoplumb::caps::ValueKind;
 use geoplumb::elements::{
-    BandMath, ClipRaster, Combine, CorrectedDem, DepressionRouting, Focal, FocalOp,
+    BandMath, Burn, ClipRaster, Combine, CorrectedDem, DepressionRouting, Focal, FocalOp, Rasterize,
 };
-use geoplumb::{Bbox, Graph, NodeId};
+use geoplumb::{Bbox, Graph, NodeId, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use terrano_core::{BinaryOp, Neighborhood};
+use terrano_core::{BinaryOp, Neighborhood, SampleFormat, SunPosition};
 
 use super::OpenedRaster;
 use super::cost::{Kernel, LevelCells};
+use super::joins::{
+    add_mosaic, add_pansharpen, add_stack, add_sun_incidence, check_colour_image, extent_of_all,
+};
 use super::other_rasters::{
     HeightUnit, OtherRasters, PreparedOthers, RasterId, check_bands, shared_extent,
 };
 use super::published::PublishedOp;
-use super::shapes::Outline;
+use super::shapes::{Outline, VALUE_PROPERTY, ValuedShapes};
 use crate::config::{BinaryOpConfig, WorkAreaConfig};
 use crate::region_bbox;
 
@@ -74,12 +80,35 @@ pub(super) enum GraphOp {
     ClipToOutline {
         outline: Outline,
     },
+    StackBands {
+        others: Vec<RasterId>,
+    },
+    Mosaic {
+        others: Vec<RasterId>,
+    },
+    Rasterize {
+        features: ValuedShapes,
+    },
+    WithClasses {
+        classes: RasterId,
+    },
+    Pansharpen {
+        colours: RasterId,
+    },
+    WithSunIncidence {
+        dem: RasterId,
+        height_unit: Option<HeightUnit>,
+        sun: SunPosition,
+    },
 }
 
 pub(super) struct GraphOpInputs<'a> {
     pub(super) first: NodeId,
     pub(super) others: &'a PreparedOthers,
     pub(super) work_area: &'a WorkAreaConfig,
+    pub(super) formats: Vec<SampleFormat>,
+    pub(super) first_source: &'a Arc<dyn Source>,
+    pub(super) is_the_rasters: bool,
 }
 
 impl GraphOp {
@@ -90,8 +119,34 @@ impl GraphOp {
         others: &OtherRasters,
     ) -> Result<Bbox, String> {
         match self {
-            GraphOp::WorkGridOnly | GraphOp::Focal { .. } | GraphOp::RemoveDepressions { .. } => {
-                Ok(raster.extent)
+            GraphOp::WorkGridOnly
+            | GraphOp::Focal { .. }
+            | GraphOp::RemoveDepressions { .. }
+            | GraphOp::StackBands { .. } => Ok(raster.extent),
+            GraphOp::Mosaic { others: ids } => extent_of_all(raster, ids, others),
+            GraphOp::Rasterize { features } => {
+                let touched = features
+                    .0
+                    .extent_in(&raster.crs)?
+                    .intersects(&raster.extent);
+                touched
+                    .then_some(raster.extent)
+                    .ok_or_else(|| "the shapes do not touch the raster".to_string())
+            }
+            GraphOp::WithClasses { classes: id } | GraphOp::WithSunIncidence { dem: id, .. } => {
+                let other = &others.get(id).raster;
+                if other.bands != 1 {
+                    return Err(format!(
+                        "the second raster has {} bands, and the op reads one: pick it with bandmath, such as b0",
+                        other.bands
+                    ));
+                }
+                shared_extent(raster, other)
+            }
+            GraphOp::Pansharpen { colours } => {
+                let colours = &others.get(colours).raster;
+                check_colour_image(raster, colours)?;
+                shared_extent(raster, colours)
             }
             GraphOp::Combine { other: id, .. } | GraphOp::HeightChange { earlier: id, .. } => {
                 let other = others.get(id);
@@ -115,6 +170,7 @@ impl GraphOp {
             first,
             others,
             work_area,
+            ..
         } = *inputs;
         Ok(match self {
             GraphOp::WorkGridOnly => first,
@@ -157,6 +213,25 @@ impl GraphOp {
                 let outline = graph.add_source(Box::new(outline.0.source(work_area)?));
                 graph.add_fanin(&[first, outline], Box::new(ClipRaster::new(None)))
             }
+            GraphOp::StackBands { others } => {
+                add_stack(graph, inputs, others, ValueKind::Continuous)?
+            }
+            GraphOp::Mosaic { others } => add_mosaic(graph, inputs, others)?,
+            GraphOp::Rasterize { features } => {
+                let features = graph.add_source(Box::new(features.0.source(work_area)?));
+                let burn = Burn::Property(VALUE_PROPERTY.to_string());
+                graph.add_transform(features, Box::new(Rasterize { burn }))
+            }
+            GraphOp::WithClasses { classes } => {
+                let classes = std::slice::from_ref(classes);
+                add_stack(graph, inputs, classes, ValueKind::Categorical)?
+            }
+            GraphOp::Pansharpen { colours } => add_pansharpen(graph, inputs, colours)?,
+            GraphOp::WithSunIncidence {
+                dem,
+                height_unit,
+                sun,
+            } => add_sun_incidence(graph, inputs, dem, *height_unit, *sun)?,
         })
     }
 }
@@ -174,6 +249,14 @@ pub(super) fn kernel_of_graph_op(op: &PublishedOp, level: &LevelCells) -> Kernel
             level.cells * (30.0 + 30.0 * level.raster_bands) + of_corners(outline.0.corners()),
             260.0,
         ),
+        PublishedOp::Rasterize { features } => {
+            level.by_chunks(level.cells * 40.0 + of_corners(features.0.corners()), 120.0)
+        }
+        PublishedOp::ClassStatistics { .. } => level.per_value(130.0, 160.0),
+        PublishedOp::Pansharpen { .. } => level.per_value(250.0, 260.0),
+        PublishedOp::TopographicCorrection { .. } => {
+            level.by_chunks(level.cells * (6000.0 + 100.0 * level.raster_bands), 260.0)
+        }
         _ => level.per_value(80.0, 260.0),
     }
 }

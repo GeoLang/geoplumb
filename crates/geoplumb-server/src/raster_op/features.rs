@@ -11,7 +11,7 @@ use super::published::PublishedOp;
 pub(super) const MOST_CONTOUR_POINTS: f64 = 5e5;
 pub(super) const MOST_OUTLINE_POINTS: f64 = 3e5;
 
-fn strips(grid: &ExportGrid) -> impl Iterator<Item = WindowReq> {
+pub(super) fn strips(grid: &ExportGrid) -> impl Iterator<Item = WindowReq> {
     (0..grid.rows).step_by(COG_TILE_PX).map(|first_row| {
         let strip = ExportGrid {
             origin_y: grid.origin_y - first_row as f64 * grid.pixel_size,

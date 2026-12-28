@@ -9,6 +9,7 @@ use terrano_core::CogReader;
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, LineString};
 
+use super::class_statistics::StatisticsOfClass;
 use super::measures_metres;
 use super::published::PublishedOp;
 use super::report::ReportValue;
@@ -34,6 +35,9 @@ pub enum RasterOpSummary {
         unchanged_square_metres: f64,
         lowest: f64,
         highest: f64,
+    },
+    ClassStatistics {
+        classes: Vec<StatisticsOfClass>,
     },
     Features {
         count: usize,
