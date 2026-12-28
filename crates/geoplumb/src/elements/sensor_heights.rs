@@ -259,6 +259,7 @@ pub struct Dem {
     pub(crate) options: DemOptions,
     to_pixel_line: [f64; 6],
     from_wgs84: Option<Arc<projicio_core::Transform>>,
+    metres_per_vertical_unit: f64,
 }
 
 pub(crate) enum HeightLookup {
@@ -280,6 +281,16 @@ impl BilinearCells {
         let bottom = bottom_left * (1.0 - column_fraction) + bottom_right * column_fraction;
         top * (1.0 - row_fraction) + bottom * row_fraction
     }
+}
+
+fn metres_per_vertical_unit(dem_crs: &iso19111::Crs) -> f64 {
+    dem_crs
+        .extract_vertical_crs()
+        .and_then(|vertical| {
+            let axis = vertical.coordinate_system().axes.first()?;
+            Some(axis.unit.conversion_to_si)
+        })
+        .unwrap_or(1.0)
 }
 
 fn wgs84_of_heights(dem_crs: &iso19111::Crs) -> &'static str {
@@ -400,6 +411,7 @@ impl Dem {
         })?;
         Ok(Dem {
             from_wgs84: transform_from_wgs84(crs, scene_point)?.map(Arc::new),
+            metres_per_vertical_unit: metres_per_vertical_unit(crs),
             grid,
             options,
             to_pixel_line,
@@ -414,6 +426,7 @@ impl Dem {
             grid,
             options: self.options.clone(),
             from_wgs84: self.from_wgs84.clone(),
+            metres_per_vertical_unit: self.metres_per_vertical_unit,
         }
     }
 
@@ -435,7 +448,7 @@ impl Dem {
         let (mut x, y, shift) = match &self.from_wgs84 {
             None => (longitude, latitude, 0.0),
             Some(transform) => match transform.convert(Coord3d::new(longitude, latitude, 0.0)) {
-                Ok(point) => (point.x, point.y, -point.z),
+                Ok(point) => (point.x, point.y, -point.z * self.metres_per_vertical_unit),
                 // gdal's GDALRPCGetHeightAtLongLat fails here before it sets the DEM pixel and line, which stay 0
                 Err(_) => {
                     return Ok(HeightLookup::Missed {
@@ -767,6 +780,41 @@ mod tests {
                 .unwrap();
             assert!(error.to_string().contains("no horizontal CRS"), "{error}");
         }
+    }
+
+    #[test]
+    fn the_geoid_under_heights_in_feet_is_added_in_metres() {
+        projicio_core::horizontal_shift_grid::register_from_directory(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture"),
+            "us_nga_egm08_25.tif",
+        )
+        .unwrap();
+        // EPSG:4326+3855 with the height axis in feet
+        const IN_FEET: &str = r#"COMPD_CS["a",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],VERT_CS["EGM2008 height (ft)",VERT_DATUM["EGM2008 geoid",2005,AUTHORITY["EPSG","1027"]],UNIT["foot",0.3048],AXIS["Up",UP]]]"#;
+        let dem = Dem::new(
+            DemGrid {
+                geotransform: [12.0, 0.5, 0.0, 42.5, 0.0, -0.5],
+                columns: 2,
+                rows: 2,
+            },
+            &iso19111::Crs::from_wkt(IN_FEET).unwrap(),
+            DemOptions {
+                interpolation: DemInterpolation::Near,
+                missing_value: None,
+                height: 0.0,
+                height_scale: 0.3048,
+            },
+            (12.5798, 41.8791),
+        )
+        .unwrap();
+        let cells = DemWindow::new(0..2, 0..2, vec![1000.0; 4]).unwrap();
+        let heights = SensorHeights::Dem {
+            dem: &dem,
+            cells: &cells,
+        };
+        let height = heights.height(12.5798, 41.8791).unwrap().unwrap();
+        // 1000 feet and the 48.46287609 m of the test below
+        assert!((height - (304.8 + 48.46287609)).abs() < 1e-6, "{height}");
     }
 
     #[test]
