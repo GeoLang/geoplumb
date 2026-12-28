@@ -1040,8 +1040,9 @@ pub enum OpConfig {
 }
 
 // `[7.3, 46.8]`, the order of geojson
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(try_from = "[f64; 2]")]
+#[schemars(extend("x-pick" = "point"))]
 pub struct LonLat {
     pub longitude: f64,
     pub latitude: f64,
@@ -1219,25 +1220,25 @@ pub(crate) fn default_trees() -> u16 {
     100
 }
 
-fn default_max_samples() -> usize {
+pub(crate) fn default_max_samples() -> usize {
     10_000
 }
 
-fn default_longest_slope_metres() -> f64 {
+pub(crate) fn default_longest_slope_metres() -> f64 {
     // usda's rusle manual gives 400 feet as the length slopes usually do not exceed
     121.92
 }
 
-fn default_linke_turbidity() -> f64 {
+pub(crate) fn default_linke_turbidity() -> f64 {
     // r.sun documents a turbidity of 3 and an albedo of 0.2
     3.0
 }
 
-fn default_albedo() -> f64 {
+pub(crate) fn default_albedo() -> f64 {
     0.2
 }
 
-fn default_fill_maximum_distance() -> f64 {
+pub(crate) fn default_fill_maximum_distance() -> f64 {
     100.0
 }
 

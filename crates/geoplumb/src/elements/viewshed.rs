@@ -1,6 +1,6 @@
 use crate::bands::{RasterBands, narrowed_raster};
 use crate::caps::{BandKinds, Caps, Constraint, Dtype, ValueKind};
-use crate::chunk::{Chunk, RasterChunk};
+use crate::chunk::{Chunk, RasterChunk, tile_contains};
 use crate::element::{InputArea, Transform};
 use crate::elements::raster_vector::one_band;
 use crate::error::{Error, Result};
@@ -21,6 +21,7 @@ pub struct Observer {
 pub struct Viewshed {
     observer: Observer,
     radius: f64,
+    region: Option<Bbox>,
     data_bounds: Option<Bbox>,
 }
 
@@ -29,7 +30,15 @@ impl Viewshed {
         Viewshed {
             observer,
             radius,
+            region: None,
             data_bounds: None,
+        }
+    }
+
+    pub fn within(self, region: Bbox) -> Viewshed {
+        Viewshed {
+            region: Some(region),
+            ..self
         }
     }
 }
@@ -37,8 +46,8 @@ impl Viewshed {
 impl Transform for Viewshed {
     fn identity(&self) -> String {
         format!(
-            "Viewshed observer_x={:?} observer_y={:?} observer_height={:?} radius={:?}",
-            self.observer.x, self.observer.y, self.observer.height, self.radius
+            "Viewshed observer_x={:?} observer_y={:?} observer_height={:?} radius={:?} region={:?}",
+            self.observer.x, self.observer.y, self.observer.height, self.radius, self.region
         )
     }
 
@@ -64,6 +73,14 @@ impl Transform for Viewshed {
                 self.radius
             )));
         }
+        if let Some(region) = self.region
+            && !tile_contains(&region, self.observer.x, self.observer.y)
+        {
+            return Err(Error::InvalidGraph(format!(
+                "the viewshed observer at {}, {} is outside the region {region:?}",
+                self.observer.x, self.observer.y
+            )));
+        }
         Ok(())
     }
 
@@ -72,12 +89,16 @@ impl Transform for Viewshed {
     }
 
     fn region(&self) -> Option<Bbox> {
-        Some(Bbox::new(
+        let disc = Bbox::new(
             self.observer.x - self.radius,
             self.observer.y - self.radius,
             self.observer.x + self.radius,
             self.observer.y + self.radius,
-        ))
+        );
+        let bounds = [self.region, self.data_bounds].into_iter().flatten();
+        Some(bounds.fold(disc, |seen, bounds| {
+            seen.intersection(&bounds).unwrap_or(seen)
+        }))
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {

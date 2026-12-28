@@ -563,7 +563,7 @@ enum OpChain<'a> {
     },
     Published {
         ops: &'a [OpConfig],
-        work_area: Option<&'a WorkAreaConfig>,
+        work_area: &'a WorkAreaConfig,
     },
 }
 
@@ -609,7 +609,7 @@ fn add_ops(
     let (ops, work_area): (&[OpConfig], Option<&WorkAreaConfig>) = match chain {
         OpChain::Layer(layer) => (&layer.ops, layer.work_area.as_ref()),
         OpChain::Input { input, layer } => (&input.ops, layer.work_area.as_ref()),
-        OpChain::Published { ops, work_area } => (ops, work_area),
+        OpChain::Published { ops, work_area } => (ops, Some(work_area)),
     };
     let region = work_area.map(|work_area| region_bbox(work_area.region));
     let region_of = |op: &str| {
@@ -918,6 +918,10 @@ fn add_ops(
                     height: *height,
                 };
                 let viewshed = Viewshed::new(observer, *radius);
+                let viewshed = match region {
+                    Some(region) => viewshed.within(region),
+                    None => viewshed,
+                };
                 graph.add_transform(node, Box::new(viewshed))
             }
             OpConfig::FlowDirection { depressions } => {

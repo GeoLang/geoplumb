@@ -1,0 +1,589 @@
+use std::f64::consts::{PI, SQRT_2, TAU};
+
+use geoplumb::element::CellsHeldByRead;
+use geoplumb::elements::{DepressionRouting, FlowPartition};
+use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
+use geoplumb::{Crs, Source};
+
+use super::published::PublishedOp;
+use crate::config::FocalOpConfig;
+
+const MEBIBYTE: f64 = 1048576.0;
+const CHUNK_PX: f64 = 256.0;
+
+#[derive(Clone, Copy)]
+pub(super) enum Regridding {
+    None,
+    SameCrs,
+    OtherCrs,
+}
+
+impl Regridding {
+    pub(super) fn onto(crs: &Crs, raster_crs: &Crs) -> Regridding {
+        match crs == raster_crs {
+            true => Regridding::SameCrs,
+            false => Regridding::OtherCrs,
+        }
+    }
+
+    fn nanoseconds(self) -> f64 {
+        match self {
+            Regridding::None => 0.0,
+            Regridding::SameCrs => 200.0,
+            Regridding::OtherCrs => 1300.0,
+        }
+    }
+}
+
+// what one level of the result takes
+struct Kernel {
+    // of one processor
+    nanoseconds: f64,
+    most_processors: f64,
+    region_bytes: f64,
+    encode_nanoseconds: f64,
+}
+
+struct LevelCells {
+    cells: f64,
+    longest_side: f64,
+    cell_size: f64,
+    chunk_px: f64,
+    raster_bands: f64,
+    result_bands: f64,
+    latitude: Option<f64>,
+}
+
+impl LevelCells {
+    // a chunk is computed with the cells around it and then cropped
+    fn cells_with_margin(&self, margin: f64) -> f64 {
+        self.cells * ((self.chunk_px + 2.0 * margin) / self.chunk_px).powi(2)
+    }
+
+    fn by_chunks(&self, nanoseconds: f64, encode_per_value: f64) -> Kernel {
+        Kernel {
+            nanoseconds,
+            most_processors: f64::INFINITY,
+            region_bytes: 0.0,
+            encode_nanoseconds: self.cells * self.result_bands * encode_per_value,
+        }
+    }
+
+    fn per_value(&self, nanoseconds: f64, encode_per_value: f64) -> Kernel {
+        self.by_chunks(
+            self.cells * self.result_bands * nanoseconds,
+            encode_per_value,
+        )
+    }
+
+    fn as_a_region(&self, region: RegionKernel) -> Kernel {
+        Kernel {
+            nanoseconds: self.cells * region.nanoseconds,
+            most_processors: 1.0,
+            region_bytes: self.cells * region.bytes,
+            encode_nanoseconds: self.cells * self.result_bands * region.encode,
+        }
+    }
+
+    fn on_all_processors(&self, region: RegionKernel) -> Kernel {
+        Kernel {
+            most_processors: f64::INFINITY,
+            ..self.as_a_region(region)
+        }
+    }
+}
+
+// all per cell
+struct RegionKernel {
+    nanoseconds: f64,
+    bytes: f64,
+    encode: f64,
+}
+
+fn drainage(depressions: DepressionRouting, further_nanoseconds: f64) -> RegionKernel {
+    // breach took 180 on hills and 1830 on level ground with the noise of a scan, fill 140 to 220
+    let nanoseconds = match depressions {
+        DepressionRouting::Fill => 300.0,
+        DepressionRouting::Breach => 2400.0,
+    };
+    RegionKernel {
+        nanoseconds: nanoseconds + further_nanoseconds,
+        bytes: 76.0,
+        encode: 200.0,
+    }
+}
+
+fn least_cost(nanoseconds: f64) -> RegionKernel {
+    RegionKernel {
+        nanoseconds,
+        bytes: 46.0,
+        encode: 260.0,
+    }
+}
+
+// measured on 5 cores of an ARM server with terrain, noise and photos of 1000 to 16000 cells a side, which took a tenth to nine tenths of these
+fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
+    match op {
+        PublishedOp::Slope => level.per_value(120.0, 260.0),
+        PublishedOp::Aspect => level.per_value(120.0, 220.0),
+        PublishedOp::Hillshade { .. } => level.per_value(35.0, 50.0),
+        PublishedOp::Tri { .. } => level.per_value(35.0, 150.0),
+        PublishedOp::Tpi => level.per_value(35.0, 120.0),
+        PublishedOp::Roughness => level.per_value(35.0, 130.0),
+        PublishedOp::ProfileCurvature | PublishedOp::TangentialCurvature => {
+            level.per_value(120.0, 300.0)
+        }
+        PublishedOp::Focal { op, radius } => {
+            let radius = f64::from(*radius);
+            let window_side = 2.0 * radius + 1.0;
+            let of_window = match op {
+                FocalOpConfig::Median => 60.0 + 5.0 * window_side,
+                FocalOpConfig::Mean | FocalOpConfig::Min | FocalOpConfig::Max => 10.0 + window_side,
+            };
+            let computed = level.cells_with_margin(radius);
+            level.by_chunks(
+                (level.cells * 40.0 + computed * of_window) * level.result_bands,
+                210.0,
+            )
+        }
+        PublishedOp::Convolve { .. } => level.per_value(60.0, 260.0),
+        PublishedOp::Bandmath { expr } => level.per_value(30.0 + 3.0 * expr.len() as f64, 170.0),
+        PublishedOp::Reclassify { classes } => {
+            level.per_value(15.0 + 0.5 * classes.len() as f64, 25.0)
+        }
+        PublishedOp::ApplyConstant { .. }
+        | PublishedOp::ApplyFunction { .. }
+        | PublishedOp::Cast { .. } => level.per_value(60.0, 260.0),
+        PublishedOp::Mask { valid_values, .. } => {
+            level.per_value(30.0 + 2.0 * valid_values.len() as f64, 200.0)
+        }
+        PublishedOp::Geomorphon { search_metres, .. } => {
+            let search = search_metres / level.cell_size;
+            level.by_chunks(
+                level.cells_with_margin(search) * (120.0 + 9.0 * search),
+                60.0,
+            )
+        }
+        PublishedOp::Despeckle { radius, .. } | PublishedOp::DespeckleFrost { radius, .. } => {
+            let radius = f64::from(*radius);
+            let window = (2.0 * radius + 1.0).powi(2);
+            let of_window_cell = match op {
+                PublishedOp::DespeckleFrost { .. } => 8.0,
+                _ => 4.2,
+            };
+            let computed = level.cells_with_margin(radius) * level.result_bands;
+            level.by_chunks(computed * (160.0 + of_window_cell * window), 260.0)
+        }
+        PublishedOp::MeanShift { radius, .. } => {
+            // a cell takes 1 to 100 steps, and all of them came to 1 to 9 on photos, hills and noise
+            const NANOSECONDS_PER_WINDOW_CELL: f64 = 12.0;
+            let window = (2.0 * f64::from(*radius) + 3.0).powi(2);
+            level.by_chunks(
+                level.cells
+                    * (600.0 + window * NANOSECONDS_PER_WINDOW_CELL * (1.5 + level.raster_bands)),
+                260.0,
+            )
+        }
+        PublishedOp::Texture { bins, radius, .. } => {
+            let window_side = 2.0 * f64::from(*radius) + 1.0;
+            level.by_chunks(
+                level.cells * (250.0 + 25.0 * window_side + 12.0 * f64::from(*bins)),
+                160.0,
+            )
+        }
+        PublishedOp::FillNodata {
+            maximum_distance,
+            smoothing_iterations,
+        } => {
+            let smoothing = f64::from(*smoothing_iterations);
+            let computed = level.cells_with_margin(maximum_distance + 1.0 + smoothing);
+            // the search ends at the nearest values, so its length is that of the gaps
+            level.by_chunks(
+                computed * (120.0 + 1.5 * maximum_distance + 15.0 * smoothing),
+                260.0,
+            )
+        }
+        PublishedOp::Pca { components } => level.by_chunks(
+            level.cells * f64::from(*components) * (40.0 + 5.0 * level.raster_bands),
+            260.0,
+        ),
+        PublishedOp::Kmeans { clusters } => level.by_chunks(
+            level.cells * (60.0 + 3.0 * f64::from(*clusters) * level.raster_bands),
+            90.0,
+        ),
+        PublishedOp::Viewshed { radius, .. } => {
+            // each cell costs its distance to the observer, and least where near ground hides it
+            let longest_ray = (radius / level.cell_size).min(level.longest_side * SQRT_2);
+            level.as_a_region(RegionKernel {
+                nanoseconds: 60.0 + 2.4 * longest_ray,
+                bytes: 46.0,
+                encode: 60.0,
+            })
+        }
+        PublishedOp::SolarEnergy { month, day, .. } => {
+            // the sunbeam of a step crosses more terrain when the sun is low: 170 to 220 on 1000 to 3000 cells a side at 47 degrees north, 260 and 340 on 1000 and 2000 at 72
+            let nanoseconds_per_step = 220.0 + 0.11 * level.longest_side;
+            // terrano's daily_sun takes steps of 5 minutes
+            const STEPS_OF_24_HOURS: f64 = 288.0;
+            let latitude = level.latitude.expect("open sets it for this op");
+            let daylight = share_of_daylight(latitude, *month, *day);
+            level.on_all_processors(RegionKernel {
+                nanoseconds: 2000.0 + daylight * STEPS_OF_24_HOURS * nanoseconds_per_step,
+                bytes: 58.0,
+                encode: 260.0,
+            })
+        }
+        PublishedOp::FlowDirection { depressions } => {
+            level.as_a_region(drainage(*depressions, 0.0))
+        }
+        PublishedOp::FlowAccumulation {
+            depressions,
+            partition,
+        } => {
+            let of_partition = match partition {
+                FlowPartition::Single => 60.0,
+                FlowPartition::Multiple => 300.0,
+            };
+            level.as_a_region(drainage(*depressions, of_partition))
+        }
+        PublishedOp::Watershed { depressions } => level.as_a_region(drainage(*depressions, 60.0)),
+        PublishedOp::StreamOrder { depressions, .. } => {
+            level.as_a_region(drainage(*depressions, 80.0))
+        }
+        PublishedOp::HeightAboveDrainage { .. } => {
+            level.as_a_region(drainage(DepressionRouting::Breach, 130.0))
+        }
+        PublishedOp::LsFactor { .. } => {
+            level.as_a_region(drainage(DepressionRouting::Breach, 280.0))
+        }
+        PublishedOp::FloodDepth { .. } => level.as_a_region(RegionKernel {
+            nanoseconds: 60.0,
+            bytes: 56.0,
+            encode: 260.0,
+        }),
+        PublishedOp::Runoff {
+            rainfall_mm_per_hour,
+            infiltration_mm_per_hour,
+            duration_minutes,
+            roughness,
+        } => {
+            const NANOSECONDS_PER_STEP: f64 = 40.0;
+            let storm = SteadyStorm {
+                metres_per_second: (rainfall_mm_per_hour - infiltration_mm_per_hour).max(0.0)
+                    / 1000.0
+                    / 3600.0,
+                seconds: duration_minutes * 60.0,
+                manning_roughness: *roughness,
+            };
+            level.on_all_processors(RegionKernel {
+                nanoseconds: storm.most_steps(level) * NANOSECONDS_PER_STEP,
+                bytes: 190.0,
+                encode: 260.0,
+            })
+        }
+        PublishedOp::CumulativeCost { .. } => level.as_a_region(least_cost(380.0)),
+        PublishedOp::WalkingTime { .. } => level.as_a_region(least_cost(480.0)),
+        PublishedOp::Sieve { .. } => level.as_a_region(RegionKernel {
+            nanoseconds: 120.0,
+            bytes: 86.0,
+            encode: 60.0,
+        }),
+        PublishedOp::Proximity { .. } => level.as_a_region(RegionKernel {
+            nanoseconds: 90.0,
+            bytes: 40.0,
+            encode: 200.0,
+        }),
+    }
+}
+
+fn share_of_daylight(latitude: f64, month: u8, day: u8) -> f64 {
+    let day_of_year = f64::from(month - 1) * 30.4 + f64::from(day);
+    // cooper's formula for the declination of the sun
+    let declination = 23.45f64.to_radians() * (TAU * (284.0 + day_of_year) / 365.0).sin();
+    let cos_sunset = -latitude.to_radians().tan() * declination.tan();
+    cos_sunset.clamp(-1.0, 1.0).acos() / PI
+}
+
+struct SteadyStorm {
+    metres_per_second: f64,
+    seconds: f64,
+    manning_roughness: f64,
+}
+
+impl SteadyStorm {
+    fn most_steps(&self, level: &LevelCells) -> f64 {
+        // terrano's runoff takes steps of 0.35 cells over the fastest wave
+        const COURANT_NUMBER: f64 = 0.35;
+        // the wave on a pond 5 m deep
+        const POND_METRES_PER_SECOND: f64 = 7.0;
+        // all rain of the area runs through one cell of a channel that falls 45 degrees
+        let flow = self.metres_per_second * level.cells * level.cell_size;
+        // the kinematic wave of manning's formula
+        let channel_wave = 5.0 / 3.0 * flow.powf(0.4) / self.manning_roughness.powf(0.6);
+        let fastest_wave = channel_wave.max(POND_METRES_PER_SECOND);
+        self.seconds * fastest_wave / (COURANT_NUMBER * level.cell_size)
+    }
+}
+
+// the memory of one chunk of a kernel that reads far around it
+struct FarWindow {
+    margin_cells: f64,
+    bytes_per_chunk_cell: f64,
+    bytes_per_margin_cell: f64,
+}
+
+fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Option<FarWindow> {
+    match op {
+        PublishedOp::Geomorphon { search_metres, .. } => Some(FarWindow {
+            margin_cells: search_metres / cell_size,
+            bytes_per_chunk_cell: 30.0,
+            bytes_per_margin_cell: 30.0,
+        }),
+        PublishedOp::MeanShift { radius, .. } => Some(FarWindow {
+            // up to 100 steps of the radius
+            margin_cells: 100.0 * f64::from(*radius) + 1.0,
+            bytes_per_chunk_cell: 16.0 + 11.0 * raster_bands,
+            bytes_per_margin_cell: 16.0 + 11.0 * raster_bands,
+        }),
+        PublishedOp::FillNodata {
+            maximum_distance,
+            smoothing_iterations,
+        } => Some(FarWindow {
+            margin_cells: maximum_distance + 1.0 + f64::from(*smoothing_iterations),
+            bytes_per_chunk_cell: 40.0,
+            bytes_per_margin_cell: 130.0,
+        }),
+        _ => None,
+    }
+}
+
+// a pass over the raster before the op, one chunk at a time
+fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
+    const NANOSECONDS_PER_VALUE: f64 = 60.0;
+    let read = cells * raster_bands * NANOSECONDS_PER_VALUE;
+    let nanoseconds = match op {
+        PublishedOp::Pca { .. } => read + cells * raster_bands * raster_bands * 5.0,
+        // 10000 cells are grouped, over and over
+        PublishedOp::Kmeans { clusters } => {
+            read + 1e4 * 200.0 * f64::from(*clusters) * raster_bands
+        }
+        _ => 0.0,
+    };
+    nanoseconds * 1e-9
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FileLayout {
+    AsStored,
+    // blocks of 512 cells a side and an overview at every power of two
+    Converted,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RunCost<'a> {
+    pub(super) source: &'a dyn Source,
+    pub(super) layout: FileLayout,
+    pub(super) op: &'a PublishedOp,
+    pub(super) regridding: Regridding,
+    pub(super) chunk_px: u32,
+    pub(super) reads_neighbours: bool,
+    // in the crs of the result
+    pub(super) raster_cell_size: f64,
+    pub(super) raster_bands: u16,
+    pub(super) bands_computed: u16,
+    pub(super) result_bands: u16,
+    // of an op that follows the sun
+    pub(super) latitude: Option<f64>,
+}
+
+pub(super) fn processors() -> f64 {
+    std::thread::available_parallelism().map_or(1, |count| count.get()) as f64
+}
+
+// the overview read for a pixel has at least half its size
+fn overview_cells_per_pixel(cells_per_pixel: f64) -> f64 {
+    match cells_per_pixel < 1.0 {
+        true => cells_per_pixel,
+        false => cells_per_pixel / cells_per_pixel.log2().floor().exp2(),
+    }
+}
+
+impl RunCost<'_> {
+    fn cells_held_by_read(&self, resolution: f64) -> CellsHeldByRead {
+        match self.layout {
+            FileLayout::AsStored => self.source.cells_held_by_read(resolution, CHUNK_PX),
+            FileLayout::Converted => {
+                let cells =
+                    overview_cells_per_pixel(resolution / self.source.grid().base_resolution);
+                CellsHeldByRead {
+                    window: (CHUNK_PX * cells).powi(2),
+                    decoded_block: (COG_TILE_PX * COG_TILE_PX) as f64,
+                }
+            }
+        }
+    }
+
+    fn cells_decoded_by_read(&self, resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
+        match self.layout {
+            FileLayout::AsStored => self
+                .source
+                .cells_decoded_by_read(resolution, columns_px, rows_px),
+            FileLayout::Converted => {
+                let cells =
+                    overview_cells_per_pixel(resolution / self.source.grid().base_resolution);
+                let block = COG_TILE_PX as f64;
+                let decoded = |pixels: f64| (pixels * cells / block).ceil() * block;
+                decoded(columns_px) * decoded(rows_px)
+            }
+        }
+    }
+
+    fn bytes_of_large_reads(&self, reads: f64, cells: CellsHeldByRead) -> f64 {
+        // 8000 x 8000 cells without overviews took 10 bytes a cell
+        const BYTES_PER_WINDOW_CELL: f64 = 12.0;
+        // blocks of 2048 and 4096 cells a side took 11 bytes a cell for bandmath and 26 for focal
+        let bytes_per_block_cell = match self.reads_neighbours {
+            true => 28.0,
+            false => 16.0,
+        };
+        // memory_without_large_reads was measured on files with overviews and blocks up to 512 cells a side
+        let window_cells = (cells.window - CHUNK_PX * CHUNK_PX).max(0.0);
+        let block_cells = (cells.decoded_block - (COG_TILE_PX * COG_TILE_PX) as f64).max(0.0);
+        reads * (window_cells * BYTES_PER_WINDOW_CELL + block_cells * bytes_per_block_cell)
+    }
+
+    fn bytes_of_the_largest_reads(&self, grid: &ExportGrid) -> f64 {
+        let raster_resolution = self.source.grid().base_resolution;
+        (0..=overview_levels(grid.cols, grid.rows))
+            .map(|level| {
+                let level = grid.level(level as usize);
+                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
+                let chunks_across = (level.cols as f64 / CHUNK_PX).ceil();
+                let chunks_down = (level.rows as f64 / CHUNK_PX).ceil();
+                self.bytes_of_large_reads(
+                    (chunks_across * chunks_down).min(processors()),
+                    self.cells_held_by_read(resolution),
+                )
+            })
+            .fold(0.0, f64::max)
+    }
+
+    fn bytes_of_far_windows(&self, grid: &ExportGrid) -> f64 {
+        let Some(window) = far_window_of_op(self.op, grid.pixel_size, f64::from(self.raster_bands))
+        else {
+            return 0.0;
+        };
+        let chunk_px = f64::from(self.chunk_px);
+        let chunks = |cells: usize| (cells as f64 / chunk_px).ceil();
+        let side = |cells: usize| {
+            // the first and the last chunk have the edge of the raster on one side
+            let margins = if chunks(cells) > 2.0 { 2.0 } else { 1.0 };
+            (chunk_px + margins * window.margin_cells).min(cells as f64)
+        };
+        let at_once = (chunks(grid.cols) * chunks(grid.rows)).min(processors());
+        let chunk_cells = chunk_px.min(grid.cols as f64) * chunk_px.min(grid.rows as f64);
+        let margin_cells = side(grid.cols) * side(grid.rows) - chunk_cells;
+        at_once
+            * (chunk_cells * window.bytes_per_chunk_cell
+                + margin_cells * window.bytes_per_margin_cell)
+    }
+
+    pub(super) fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
+        let large_reads = self.bytes_of_the_largest_reads(grid) * f64::from(self.raster_bands);
+        (self.bytes_without_large_reads(grid) + large_reads + self.bytes_of_far_windows(grid))
+            as u64
+    }
+
+    fn bytes_without_large_reads(&self, grid: &ExportGrid) -> f64 {
+        let region_bytes = self.kernel(grid).region_bytes;
+        if region_bytes > 0.0 {
+            // regions of 1 to 9 million cells with 5 processors took 74 to 95 % of the sum
+            return (74.0 + 2.0 * processors()) * MEBIBYTE + region_bytes;
+        }
+        let columns = grid.cols as f64;
+        // peaks of 1 band on 2000 to 16000 columns with 4 to 16 processors were 60 to 95 % of the sum
+        const BYTES_WITHOUT_BANDS: f64 = 112.0 * MEBIBYTE;
+        const BYTES_OF_THE_PROGRAM: f64 = 60.0 * MEBIBYTE;
+        const BYTES_PER_BAND: f64 = 30.0 * MEBIBYTE;
+        let bytes_per_column = (11.0 + processors()) * 1024.0;
+        // bandmath over 12 to 40 bands with 5 processors took up to 23 MiB for each band it did not compute
+        let bytes_per_band_only_read = 5.0 * MEBIBYTE * processors();
+        let computed = f64::from(self.bands_computed);
+        let bytes_per_band_computed = BYTES_PER_BAND + bytes_per_column * columns;
+        // the 8 bands of texture over one band took 13 MiB each on 1000 columns and 38 on 5000
+        let bytes_per_band_added = 12.0 * MEBIBYTE + 9.0 * 1024.0 * columns;
+        let added = (f64::from(self.result_bands) - computed).max(0.0);
+        // 3 to 40 bands took 1.2 of this for each band, and the first hides behind the chunk cache
+        let of_computed_bands = match self.bands_computed {
+            1 => BYTES_WITHOUT_BANDS + bytes_per_band_computed,
+            _ => BYTES_OF_THE_PROGRAM + 1.3 * computed * bytes_per_band_computed,
+        };
+        of_computed_bands
+            + bytes_per_band_only_read * (f64::from(self.raster_bands) - computed)
+            + bytes_per_band_added * added
+    }
+
+    fn kernel(&self, level: &ExportGrid) -> Kernel {
+        kernel_of_op(
+            self.op,
+            &LevelCells {
+                cells: level.cols as f64 * level.rows as f64,
+                longest_side: level.cols.max(level.rows) as f64,
+                cell_size: level.pixel_size,
+                chunk_px: f64::from(self.chunk_px),
+                raster_bands: f64::from(self.raster_bands),
+                result_bands: f64::from(self.result_bands),
+                latitude: self.latitude,
+            },
+        )
+    }
+
+    pub(super) fn seconds(&self, grid: &ExportGrid) -> f64 {
+        // float32 cells of deflate blocks took 10 in blocks up to 512 cells a side and 40 in blocks of 4096
+        const NANOSECONDS_PER_DECODED_CELL: f64 = 48.0;
+        let chunk_px = f64::from(self.chunk_px);
+        let raster_resolution = self.source.grid().base_resolution;
+        let rows_per_read = chunk_px.min(COG_TILE_PX as f64);
+        // the chunk cache is too small for chunks of large blocks, and the rows around a strip decode them again
+        let decodes_per_read = match self.reads_neighbours && chunk_px > COG_TILE_PX as f64 {
+            true => 2.0,
+            false => 1.0,
+        };
+        (0..=overview_levels(grid.cols, grid.rows))
+            .map(|level| {
+                let level = grid.level(level as usize);
+                let kernel = self.kernel(&level);
+                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
+                let chunks_across = (level.cols as f64 / chunk_px).ceil();
+                let reads = chunks_across * (level.rows as f64 / rows_per_read).ceil();
+                let decoded_cells = self.cells_decoded_by_read(resolution, chunk_px, rows_per_read)
+                    * reads
+                    * decodes_per_read
+                    * f64::from(self.raster_bands);
+                let cells = level.cols as f64 * level.rows as f64;
+                let pulled = decoded_cells * NANOSECONDS_PER_DECODED_CELL
+                    + cells * f64::from(self.raster_bands) * self.regridding.nanoseconds();
+                let chunks_at_once = match kernel.region_bytes > 0.0 {
+                    true => reads,
+                    // write_geotiff pulls one strip of blocks at a time
+                    false => chunks_across * COG_TILE_PX as f64 / rows_per_read,
+                }
+                .min(processors());
+                pulled / chunks_at_once
+                    + kernel.nanoseconds
+                        / match kernel.region_bytes > 0.0 {
+                            true => kernel.most_processors.min(processors()),
+                            false => chunks_at_once,
+                        }
+                    + kernel.encode_nanoseconds / processors()
+            })
+            .sum::<f64>()
+            * 1e-9
+            + self.seconds_once(grid)
+    }
+
+    fn seconds_once(&self, grid: &ExportGrid) -> f64 {
+        let cells = grid.cols as f64 * grid.rows as f64;
+        training_seconds(self.op, cells, f64::from(self.raster_bands))
+    }
+}

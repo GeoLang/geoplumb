@@ -1,280 +1,27 @@
+mod cost;
+mod published;
+
 use std::fs::File;
 use std::sync::Arc;
 use std::time::Duration;
 
-use geoplumb::element::CellsHeldByRead;
-use geoplumb::elements::{BandMath, Reproject, RuggednessAlgorithm, projected_envelope};
-use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, overview_levels, write_geotiff};
+use geoplumb::caps::{BandDtypes, BandKinds};
+use geoplumb::elements::{BandMath, Reproject, projected_envelope};
+use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::window::GridSpec;
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source};
-use schemars::JsonSchema;
-use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
-use crate::config::{
-    ClassRange, CrsConfig, FocalOpConfig, OpConfig, UnaryOpConfig, WorkAreaConfig,
-};
+use crate::config::{CrsConfig, OpConfig, UnaryOpConfig, WorkAreaConfig, default_max_samples};
 use crate::export::{MAX_EXPORT_VALUES, stored_values};
+use crate::kmeans::{KMeansTraining, train_kmeans_classifier};
+use crate::pca::train_pca;
+use crate::training::TrainingChain;
 use crate::{ChainFiles, OpChain, add_ops, add_work_area};
-
-// a request can name only these ops, and none of them may take a path, a url or a layer name
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum PublishedOp {
-    #[schemars(
-        title = "Slope",
-        description = "How steep the ground is, in degrees.",
-        extend("x-input" = "elevation", "x-metres" = true)
-    )]
-    Slope,
-    #[schemars(
-        title = "Aspect",
-        description = "The compass direction a slope faces, in degrees from north. Flat ground has no value.",
-        extend("x-input" = "elevation", "x-metres" = true)
-    )]
-    Aspect,
-    #[schemars(
-        title = "Hillshade",
-        description = "The ground lit by a sun at a chosen place in the sky, from 1 for dark to 255 for bright.",
-        extend("x-input" = "elevation", "x-metres" = true)
-    )]
-    Hillshade {
-        #[serde(default = "default_azimuth")]
-        #[schemars(title = "Direction of the sun", range(min = 0.0, max = 360.0), extend("x-unit" = "°"))]
-        azimuth: f64,
-        #[serde(default = "default_altitude")]
-        #[schemars(title = "Height of the sun", range(min = 0.0, max = 90.0), extend("x-unit" = "°"))]
-        altitude: f64,
-    },
-    #[schemars(
-        title = "Ruggedness",
-        description = "How much a cell differs from its eight neighbours, in metres.",
-        extend("x-input" = "elevation")
-    )]
-    Tri {
-        #[serde(default)]
-        #[schemars(title = "Formula")]
-        algorithm: RuggednessAlgorithm,
-    },
-    #[schemars(
-        title = "Topographic position",
-        description = "The height of a cell above the mean of its eight neighbours, in metres.",
-        extend("x-input" = "elevation")
-    )]
-    Tpi,
-    #[schemars(
-        title = "Roughness",
-        description = "The largest height difference between a cell and its eight neighbours, in metres.",
-        extend("x-input" = "elevation")
-    )]
-    Roughness,
-    #[schemars(
-        title = "Neighbourhood statistics",
-        description = "The mean, median, lowest or highest value of the square around each cell.",
-        extend("x-input" = "raster")
-    )]
-    Focal {
-        #[serde(default = "default_statistic")]
-        #[schemars(title = "Statistic")]
-        op: FocalOpConfig,
-        #[serde(default = "default_radius")]
-        #[schemars(title = "Radius", range(min = 1, max = 50), extend("x-unit" = "cells"))]
-        radius: u32,
-    },
-    #[schemars(
-        title = "Band math",
-        description = "One band from a formula over the raster's bands, b0 for the first, such as (b1 - b0) / (b1 + b0).",
-        extend("x-input" = "raster")
-    )]
-    Bandmath {
-        #[schemars(title = "Formula", length(min = 1, max = 500))]
-        expr: String,
-    },
-    #[schemars(
-        title = "Reclassify",
-        description = "A new value for each range of values. Cells in no range have no value.",
-        extend("x-input" = "raster")
-    )]
-    Reclassify {
-        #[schemars(title = "Classes", length(min = 1, max = 256))]
-        classes: Vec<ClassRange>,
-    },
-}
-
-fn default_azimuth() -> f64 {
-    315.0
-}
-
-fn default_altitude() -> f64 {
-    45.0
-}
-
-fn default_statistic() -> FocalOpConfig {
-    FocalOpConfig::Mean
-}
-
-fn default_radius() -> u32 {
-    1
-}
-
-impl From<PublishedOp> for OpConfig {
-    fn from(op: PublishedOp) -> OpConfig {
-        match op {
-            PublishedOp::Slope => OpConfig::Slope,
-            PublishedOp::Aspect => OpConfig::Aspect,
-            PublishedOp::Hillshade { azimuth, altitude } => {
-                OpConfig::Hillshade { azimuth, altitude }
-            }
-            PublishedOp::Tri { algorithm } => OpConfig::Ruggedness { algorithm },
-            PublishedOp::Tpi => OpConfig::TopographicPosition,
-            PublishedOp::Roughness => OpConfig::Roughness,
-            PublishedOp::Focal { op, radius } => OpConfig::Focal { op, radius },
-            // only png tiles use the range of a bandmath
-            PublishedOp::Bandmath { expr } => OpConfig::Bandmath {
-                expr,
-                min: 0.0,
-                max: 1.0,
-            },
-            PublishedOp::Reclassify { classes } => OpConfig::Reclassify { classes },
-        }
-    }
-}
-
-pub fn published_ops() -> Vec<Value> {
-    let generator = SchemaSettings::draft2020_12()
-        .with(|settings| settings.inline_subschemas = true)
-        .into_generator();
-    let mut schema = generator.into_root_schema_for::<PublishedOp>().to_value();
-    let Value::Array(variants) = schema["oneOf"].take() else {
-        unreachable!("schemars writes a tagged enum as oneOf")
-    };
-    variants
-        .into_iter()
-        // an op without x-input stays private
-        .filter(|variant| variant["x-input"].is_string())
-        .map(|mut variant| {
-            let mut settings: Map<String, Value> =
-                serde_json::from_value(variant["properties"].take())
-                    .expect("schemars writes properties as an object");
-            let kind = settings
-                .remove("kind")
-                .expect("every variant has the kind tag")["const"]
-                .take();
-            let required: Vec<&Value> = variant["required"]
-                .as_array()
-                .expect("every variant requires its kind")
-                .iter()
-                .filter(|name| *name != "kind")
-                .collect();
-            json!({
-                "kind": kind,
-                "title": variant["title"],
-                "description": variant["description"],
-                "x-input": variant["x-input"],
-                "x-metres": variant["x-metres"] == true,
-                "properties": settings,
-                "required": required,
-            })
-        })
-        .collect()
-}
-
-pub fn works_on_single_cells(op: &Value) -> bool {
-    matches!(op["kind"].as_str(), Some("bandmath" | "reclassify"))
-}
-
-fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String> {
-    let (size, lowest, highest, unit) = match value {
-        Value::Number(number) => (number.as_f64(), "minimum", "maximum", ""),
-        Value::String(text) => (
-            Some(text.chars().count() as f64),
-            "minLength",
-            "maxLength",
-            " characters",
-        ),
-        Value::Array(entries) => {
-            for entry in entries {
-                check_limits(name, entry, &limits["items"])?;
-            }
-            (
-                Some(entries.len() as f64),
-                "minItems",
-                "maxItems",
-                " entries",
-            )
-        }
-        Value::Object(fields) => {
-            for (field, value) in fields {
-                check_limits(field, value, &limits["properties"][field])?;
-            }
-            return Ok(());
-        }
-        Value::Null | Value::Bool(_) => return Ok(()),
-    };
-    let Some(size) = size else {
-        return Err(format!("{name} is not a number this server can read"));
-    };
-    if let Some(lowest) = limits[lowest].as_f64()
-        && size < lowest
-    {
-        return Err(format!("{name} is {size}{unit}, the least is {lowest}"));
-    }
-    if let Some(highest) = limits[highest].as_f64()
-        && size > highest
-    {
-        return Err(format!("{name} is {size}{unit}, the most is {highest}"));
-    }
-    Ok(())
-}
-
-struct ReadOp {
-    op: PublishedOp,
-    reads_elevation: bool,
-    measures_ground: bool,
-}
-
-fn read_op(settings: &Value) -> Result<ReadOp, String> {
-    let kind = settings["kind"]
-        .as_str()
-        .ok_or("the op has no kind, such as {\"kind\": \"slope\"}")?;
-    let published = published_ops();
-    let entry = published
-        .iter()
-        .find(|entry| entry["kind"] == kind)
-        .ok_or_else(|| {
-            let kinds: Vec<&str> = published
-                .iter()
-                .filter_map(|e| e["kind"].as_str())
-                .collect();
-            format!("no op is named {kind}, the ops are {}", kinds.join(", "))
-        })?;
-    // serde accepts unknown fields on the unit variants of a tagged enum
-    let unknown = settings.as_object().and_then(|fields| {
-        fields
-            .keys()
-            .find(|name| *name != "kind" && entry["properties"].get(name.as_str()).is_none())
-    });
-    if let Some(unknown) = unknown {
-        return Err(format!("{kind} has no setting {unknown}"));
-    }
-    check_limits(kind, settings, entry).map_err(|reason| format!("{kind}: {reason}"))?;
-    let op: PublishedOp =
-        serde_json::from_value(settings.clone()).map_err(|error| format!("{kind}: {error}"))?;
-    if let PublishedOp::Reclassify { classes } = &op
-        && let Some(empty) = classes.iter().find(|class| class.min >= class.max)
-    {
-        return Err(format!(
-            "reclassify: no value is in the class from {} to {}",
-            empty.min, empty.max
-        ));
-    }
-    Ok(ReadOp {
-        op,
-        reads_elevation: entry["x-input"] == "elevation",
-        measures_ground: entry["x-metres"] == true,
-    })
-}
+use cost::{FileLayout, Regridding, RunCost};
+use published::{ChainOp, PublishedOp, ReadOp, TrainedOp, read_op};
+pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RasterOpRequest {
@@ -317,6 +64,14 @@ struct WorkGrid {
     raster_cell_size: f64,
 }
 
+impl WorkGrid {
+    fn latitude(&self) -> Result<f64, String> {
+        let area = projected_envelope(&self.crs, &Crs::wgs84(), &self.grid.bbox())
+            .map_err(|e| e.to_string())?;
+        Ok((area.min_y + area.max_y) / 2.0)
+    }
+}
+
 // a transverse mercator stretches distances by 3.5 % 15 degrees from its middle
 const WIDEST_UTM_AREA_DEGREES: f64 = 30.0;
 
@@ -329,7 +84,7 @@ fn utm_crs(area_in_degrees: &Bbox) -> Result<Crs, String> {
     } = *area_in_degrees;
     if south < -80.0 || north > 84.0 {
         return Err(format!(
-            "the area reaches from {south:.2} to {north:.2} degrees of latitude, and the UTM zones an op measures metres in reach from -80 to 84"
+            "the area reaches from {south:.2} to {north:.2} degrees of latitude, and the UTM zones an op measures metres in reach from -80 to 84: choose a region"
         ));
     }
     if east - west > WIDEST_UTM_AREA_DEGREES {
@@ -379,6 +134,8 @@ struct OpenedRaster {
     crs: Crs,
     extent: Bbox,
     bands: u16,
+    dtypes: BandDtypes,
+    value_kinds: BandKinds,
 }
 
 impl OpenedRaster {
@@ -392,7 +149,48 @@ impl OpenedRaster {
             crs: caps.crs,
             extent,
             bands: caps.bands,
+            dtypes: caps.dtypes,
+            value_kinds: caps.value_kinds,
         })
+    }
+
+    fn check_for(&self, op: &ReadOp) -> Result<(), String> {
+        if op.reads_one_band && self.bands != 1 {
+            return Err(format!(
+                "the op reads a raster with one band, and this one has {}: pick one with bandmath, such as b0",
+                self.bands
+            ));
+        }
+        let opened_as = self.value_kinds.band(0);
+        if opened_as != op.value_kind {
+            return Err(format!(
+                "the op reads {:?} values and the raster was opened as {opened_as:?}",
+                op.value_kind
+            ));
+        }
+        if let PublishedOp::Cast {
+            dtype,
+            nodata: None,
+        } = &op.op
+            && dtype.is_whole_numbers()
+            && (0..usize::from(self.bands)).any(|band| self.dtypes.band(band).marks_absent_cells())
+        {
+            return Err(
+                "cast: the raster can have cells without a value, so set nodata, the number they get"
+                    .into(),
+            );
+        }
+        let last_band = self.bands - 1;
+        match &op.op {
+            PublishedOp::Mask { band, .. } if *band > usize::from(last_band) => Err(format!(
+                "the quality band is b{band}, and the last band of the raster is b{last_band}"
+            )),
+            PublishedOp::Pca { components } if *components > self.bands => Err(format!(
+                "{components} bands of the result need as many in the raster, which has {}",
+                self.bands
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn work_grid(&self, request: &RasterOpRequest, needs_metres: bool) -> Result<WorkGrid, String> {
@@ -425,10 +223,10 @@ impl OpenedRaster {
                 raster_cell_size: own.base_resolution,
             });
         }
-        let in_degrees = project(&self.crs, &degrees, &self.extent)?;
+        let whole_in_degrees = project(&self.crs, &degrees, &self.extent)?;
         let in_degrees = match &region {
-            Some(region) => region.intersection(&in_degrees).ok_or_else(outside)?,
-            None => in_degrees,
+            Some(region) => region.intersection(&whole_in_degrees).ok_or_else(outside)?,
+            None => whole_in_degrees,
         };
         let utm = utm_crs(&in_degrees)?;
         let mut graph = Graph::new();
@@ -491,6 +289,9 @@ fn check_request(request: &RasterOpRequest) -> Result<(), String> {
     Ok(())
 }
 
+const FEWEST_CELLS: usize = 3;
+const CACHE_BYTES: usize = 64 << 20;
+
 fn bands_of_formula(expression: &str, raster_bands: u16) -> Result<u16, String> {
     let formula = BandMath::new(expression).map_err(|e| e.to_string())?;
     u16::try_from(formula.bands_read())
@@ -503,219 +304,6 @@ fn bands_of_formula(expression: &str, raster_bands: u16) -> Result<u16, String> 
                 raster_bands - 1
             )
         })
-}
-
-const FEWEST_CELLS: usize = 3;
-const CACHE_BYTES: usize = 64 << 20;
-const MEBIBYTE: f64 = 1048576.0;
-const CHUNK_PX: f64 = 256.0;
-
-#[derive(Clone, Copy)]
-enum Regridding {
-    None,
-    SameCrs,
-    OtherCrs,
-}
-
-impl Regridding {
-    fn onto(crs: &Crs, raster: &OpenedRaster) -> Regridding {
-        match *crs == raster.crs {
-            true => Regridding::SameCrs,
-            false => Regridding::OtherCrs,
-        }
-    }
-
-    fn nanoseconds(self) -> f64 {
-        match self {
-            Regridding::None => 0.0,
-            Regridding::SameCrs => 200.0,
-            Regridding::OtherCrs => 1300.0,
-        }
-    }
-}
-
-struct NanosecondsPerCell {
-    compute: f64,
-    encode: f64,
-}
-
-fn nanoseconds_of_op(op: &PublishedOp, chunk_px: f64) -> NanosecondsPerCell {
-    // terrain and photos of 5000 to 16000 cells a side took a third to nine tenths of these on 5 cores of an ARM server
-    let (compute, encode) = match op {
-        PublishedOp::Slope => (120.0, 260.0),
-        PublishedOp::Aspect => (120.0, 220.0),
-        PublishedOp::Hillshade { .. } => (35.0, 50.0),
-        PublishedOp::Tri { .. } => (35.0, 150.0),
-        PublishedOp::Tpi => (35.0, 120.0),
-        PublishedOp::Roughness => (35.0, 130.0),
-        PublishedOp::Focal { op, radius } => {
-            let radius = f64::from(*radius);
-            let window_side = 2.0 * radius + 1.0;
-            let of_window = match op {
-                FocalOpConfig::Median => 60.0 + 5.0 * window_side,
-                FocalOpConfig::Mean | FocalOpConfig::Min | FocalOpConfig::Max => 10.0 + window_side,
-            };
-            // focal computes the cells around each chunk too and crops them
-            let cells_per_cell_kept = ((chunk_px + 2.0 * radius) / chunk_px).powi(2);
-            (40.0 + of_window * cells_per_cell_kept, 210.0)
-        }
-        PublishedOp::Bandmath { expr } => (30.0 + 3.0 * expr.len() as f64, 170.0),
-        PublishedOp::Reclassify { classes } => (15.0 + 0.5 * classes.len() as f64, 25.0),
-    };
-    NanosecondsPerCell { compute, encode }
-}
-
-#[derive(Clone, Copy)]
-enum FileLayout {
-    AsStored,
-    // blocks of 512 cells a side and an overview at every power of two
-    Converted,
-}
-
-#[derive(Clone, Copy)]
-struct RunCost<'a> {
-    source: &'a dyn Source,
-    layout: FileLayout,
-    op: &'a PublishedOp,
-    regridding: Regridding,
-    chunk_px: u32,
-    reads_neighbours: bool,
-    // in the crs of the result
-    raster_cell_size: f64,
-    raster_bands: u16,
-    bands_computed: u16,
-    result_bands: u16,
-}
-
-fn processors() -> f64 {
-    std::thread::available_parallelism().map_or(1, |count| count.get()) as f64
-}
-
-// the overview read for a pixel has at least half its size
-fn overview_cells_per_pixel(cells_per_pixel: f64) -> f64 {
-    match cells_per_pixel < 1.0 {
-        true => cells_per_pixel,
-        false => cells_per_pixel / cells_per_pixel.log2().floor().exp2(),
-    }
-}
-
-impl RunCost<'_> {
-    fn cells_held_by_read(&self, resolution: f64) -> CellsHeldByRead {
-        match self.layout {
-            FileLayout::AsStored => self.source.cells_held_by_read(resolution, CHUNK_PX),
-            FileLayout::Converted => {
-                let cells =
-                    overview_cells_per_pixel(resolution / self.source.grid().base_resolution);
-                CellsHeldByRead {
-                    window: (CHUNK_PX * cells).powi(2),
-                    decoded_block: (COG_TILE_PX * COG_TILE_PX) as f64,
-                }
-            }
-        }
-    }
-
-    fn cells_decoded_by_read(&self, resolution: f64, columns_px: f64, rows_px: f64) -> f64 {
-        match self.layout {
-            FileLayout::AsStored => self
-                .source
-                .cells_decoded_by_read(resolution, columns_px, rows_px),
-            FileLayout::Converted => {
-                let cells =
-                    overview_cells_per_pixel(resolution / self.source.grid().base_resolution);
-                let block = COG_TILE_PX as f64;
-                let decoded = |pixels: f64| (pixels * cells / block).ceil() * block;
-                decoded(columns_px) * decoded(rows_px)
-            }
-        }
-    }
-
-    fn bytes_of_large_reads(&self, reads: f64, cells: CellsHeldByRead) -> f64 {
-        // 8000 x 8000 cells without overviews took 10 bytes a cell
-        const BYTES_PER_WINDOW_CELL: f64 = 12.0;
-        // blocks of 2048 and 4096 cells a side took 11 bytes a cell for bandmath and 26 for focal
-        let bytes_per_block_cell = match self.reads_neighbours {
-            true => 28.0,
-            false => 16.0,
-        };
-        // memory_without_large_reads was measured on files with overviews and blocks up to 512 cells a side
-        let window_cells = (cells.window - CHUNK_PX * CHUNK_PX).max(0.0);
-        let block_cells = (cells.decoded_block - (COG_TILE_PX * COG_TILE_PX) as f64).max(0.0);
-        reads * (window_cells * BYTES_PER_WINDOW_CELL + block_cells * bytes_per_block_cell)
-    }
-
-    fn bytes_of_the_largest_reads(&self, grid: &ExportGrid) -> f64 {
-        let raster_resolution = self.source.grid().base_resolution;
-        (0..=overview_levels(grid.cols, grid.rows))
-            .map(|level| {
-                let level = grid.level(level as usize);
-                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
-                let chunks_across = (level.cols as f64 / CHUNK_PX).ceil();
-                let chunks_down = (level.rows as f64 / CHUNK_PX).ceil();
-                self.bytes_of_large_reads(
-                    (chunks_across * chunks_down).min(processors()),
-                    self.cells_held_by_read(resolution),
-                )
-            })
-            .fold(0.0, f64::max)
-    }
-
-    fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
-        let large_reads = self.bytes_of_the_largest_reads(grid) * f64::from(self.raster_bands);
-        self.memory_without_large_reads(grid)
-            .saturating_add(large_reads as u64)
-    }
-
-    fn memory_without_large_reads(&self, grid: &ExportGrid) -> u64 {
-        // peaks of 1 band on 2000 to 16000 columns with 4 to 16 processors were 60 to 95 % of the sum
-        const BYTES_WITHOUT_BANDS: f64 = 112.0 * MEBIBYTE;
-        const BYTES_PER_BAND: f64 = 30.0 * MEBIBYTE;
-        let bytes_per_column = (11.0 + processors()) * 1024.0;
-        // 12 to 40 bands took up to 95 MiB a band where 1 band took 50, the chunk cache hides a part of the first
-        const COST_OF_ANOTHER_BAND: f64 = 2.0;
-        // bandmath over 12 to 40 bands with 5 processors took up to 23 MiB for each band it did not compute
-        let bytes_per_band_only_read = 5.0 * MEBIBYTE * processors();
-        let computed = f64::from(self.bands_computed);
-        let bytes_per_band_computed = BYTES_PER_BAND + bytes_per_column * grid.cols as f64;
-        (BYTES_WITHOUT_BANDS
-            + bytes_per_band_computed * (1.0 + (computed - 1.0) * COST_OF_ANOTHER_BAND)
-            + bytes_per_band_only_read * (f64::from(self.raster_bands) - computed)) as u64
-    }
-
-    fn seconds(&self, grid: &ExportGrid) -> f64 {
-        // float32 cells of deflate blocks took 10 in blocks up to 512 cells a side and 40 in blocks of 4096
-        const NANOSECONDS_PER_DECODED_CELL: f64 = 48.0;
-        let chunk_px = f64::from(self.chunk_px);
-        let of_op = nanoseconds_of_op(self.op, chunk_px);
-        let raster_resolution = self.source.grid().base_resolution;
-        let rows_per_read = chunk_px.min(COG_TILE_PX as f64);
-        // the chunk cache is too small for chunks of large blocks, and the rows around a strip decode them again
-        let decodes_per_read = match self.reads_neighbours && chunk_px > COG_TILE_PX as f64 {
-            true => 2.0,
-            false => 1.0,
-        };
-        (0..=overview_levels(grid.cols, grid.rows))
-            .map(|level| {
-                let level = grid.level(level as usize);
-                let resolution = level.pixel_size / self.raster_cell_size * raster_resolution;
-                let chunks_across = (level.cols as f64 / chunk_px).ceil();
-                let reads = chunks_across * (level.rows as f64 / rows_per_read).ceil();
-                let decoded_cells = self.cells_decoded_by_read(resolution, chunk_px, rows_per_read)
-                    * reads
-                    * decodes_per_read
-                    * f64::from(self.raster_bands);
-                let cells = level.cols as f64 * level.rows as f64;
-                let result_cells = cells * f64::from(self.result_bands);
-                let pulled = decoded_cells * NANOSECONDS_PER_DECODED_CELL
-                    + cells * f64::from(self.raster_bands) * self.regridding.nanoseconds()
-                    + result_cells * of_op.compute;
-                // write_geotiff pulls one strip of blocks at a time
-                let chunks_per_strip = chunks_across * COG_TILE_PX as f64 / rows_per_read;
-                pulled / chunks_per_strip.min(processors())
-                    + result_cells * of_op.encode / processors()
-            })
-            .sum::<f64>()
-            * 1e-9
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -740,12 +328,116 @@ impl RasterOpLimits {
     }
 }
 
-pub struct RasterOpRun {
+// the raster on its work grid, with the changes an op needs before it
+struct PreparedRaster {
+    source: Arc<dyn Source>,
+    work_area: WorkAreaConfig,
+    is_the_rasters: bool,
+    ops: Vec<OpConfig>,
+}
+
+impl PreparedRaster {
+    fn new(
+        raster: &OpenedRaster,
+        work: &WorkGrid,
+        op: &ReadOp,
+        metres_per_height_unit: Option<f64>,
+    ) -> PreparedRaster {
+        let Bbox {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        } = work.grid.bbox();
+        let mut ops = Vec::new();
+        if let Some(metres) = metres_per_height_unit
+            && op.reads_elevation
+        {
+            let op = UnaryOpConfig::Multiply(metres);
+            ops.push(OpConfig::Unary { op });
+        }
+        if let Some(format) = op.op.format_read(raster.dtypes.band(0)) {
+            ops.push(OpConfig::Cast {
+                dtype: format.name().to_string(),
+                nodata: format.is_whole_numbers().then_some(f64::from(i32::MIN)),
+            });
+        }
+        PreparedRaster {
+            source: Arc::clone(&raster.source),
+            work_area: WorkAreaConfig {
+                crs: CrsConfig(work.crs.clone()),
+                region: [min_x, min_y, max_x, max_y],
+                resolution: work.grid.pixel_size,
+            },
+            is_the_rasters: work.is_the_rasters,
+            ops,
+        }
+    }
+
+    const FILES: ChainFiles<'static> = ChainFiles {
+        layer_file: &[],
+        trained_dir: None,
+    };
+
+    fn add_to(&self, graph: &mut Graph, last_op: Option<OpConfig>) -> Result<NodeId, String> {
+        let node = graph.add_shared_source(Arc::clone(&self.source));
+        let node = match self.is_the_rasters {
+            true => node,
+            false => add_work_area(graph, node, &self.work_area),
+        };
+        let ops: Vec<OpConfig> = self.ops.iter().cloned().chain(last_op).collect();
+        let chain = OpChain::Published {
+            ops: &ops,
+            work_area: &self.work_area,
+        };
+        add_ops(graph, node, &self.work_area.crs.0, chain, Self::FILES)
+    }
+
+    fn trained(&self, op: TrainedOp) -> Result<SolvedChain, String> {
+        let mut graph = Graph::new();
+        let image = self.add_to(&mut graph, None)?;
+        let chain = TrainingChain::on_grid(graph, image, "raster op", Self::FILES, CACHE_BYTES)?;
+        let [min_x, min_y, max_x, max_y] = self.work_area.region;
+        let region = Bbox::new(min_x, min_y, max_x, max_y);
+        let mut graph = Graph::new();
+        let image = self.add_to(&mut graph, None)?;
+        let node = match op {
+            TrainedOp::PrincipalComponents { components } => {
+                let trained = train_pca(&chain, region, components)?;
+                graph.add_transform(image, Box::new(trained.element))
+            }
+            TrainedOp::KMeans { clusters } => {
+                let training = KMeansTraining {
+                    region,
+                    clusters,
+                    max_samples: default_max_samples(),
+                    seed: 0,
+                };
+                let trained = train_kmeans_classifier(&chain, &training)?;
+                // a classifier has no value on cells twice as large as those it was trained on, and overviews have such cells
+                let every_level = trained.element.at_every_resolution();
+                graph.add_transform(image, Box::new(every_level))
+            }
+        };
+        let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
+        Ok(SolvedChain { engine, node })
+    }
+}
+
+struct SolvedChain {
     engine: Engine,
     node: NodeId,
+}
+
+pub struct RasterOpRun {
+    prepared: PreparedRaster,
+    chain: SolvedChain,
+    // the chain ends before this op, which has not read the raster yet
+    untrained: Option<TrainedOp>,
     crs: Crs,
     grid: ExportGrid,
     memory_bytes: u64,
+    estimated_seconds: f64,
 }
 
 impl RasterOpRun {
@@ -757,12 +449,7 @@ impl RasterOpRun {
         check_request(request)?;
         let op = read_op(&request.op)?;
         let raster = OpenedRaster::new(source)?;
-        if op.reads_elevation && raster.bands != 1 {
-            return Err(RasterOpRefusal::Invalid(format!(
-                "the op reads elevations from a raster with one band, and this one has {}",
-                raster.bands
-            )));
-        }
+        raster.check_for(&op)?;
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
         let work = raster.work_grid(request, needs_metres)?;
 
@@ -777,40 +464,21 @@ impl RasterOpRun {
             _ => raster.bands,
         };
 
-        let mut ops = vec![op.op.clone().into()];
-        if let Some(metres) = request.metres_per_height_unit
-            && op.reads_elevation
-        {
-            let op = UnaryOpConfig::Multiply(metres);
-            ops.insert(0, OpConfig::Unary { op });
-        }
+        let prepared = PreparedRaster::new(&raster, &work, &op, request.metres_per_height_unit);
         let mut graph = Graph::new();
-        let node = graph.add_shared_source(Arc::clone(&raster.source));
-        let Bbox {
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        } = work.grid.bbox();
-        let work_area = WorkAreaConfig {
-            crs: CrsConfig(work.crs.clone()),
-            region: [min_x, min_y, max_x, max_y],
-            resolution: work.grid.pixel_size,
+        let (node, untrained) = match op.op.clone().chain_op(raster.bands) {
+            ChainOp::Layer(layer_op) => (prepared.add_to(&mut graph, Some(*layer_op))?, None),
+            ChainOp::Trained(trained) => (prepared.add_to(&mut graph, None)?, Some(trained)),
         };
-        let node = match work.is_the_rasters {
-            true => node,
-            false => add_work_area(&mut graph, node, &work_area),
+        let cache_bytes = match op.op.bands_of_region() {
+            // the engine refuses a region over its cache
+            Some(bands) => {
+                let cells = (work.grid.cols + 1) as f64 * (work.grid.rows + 1) as f64;
+                CACHE_BYTES.max(Engine::region_bytes(cells, bands).ceil() as usize)
+            }
+            None => CACHE_BYTES,
         };
-        let files = ChainFiles {
-            layer_file: &[],
-            trained_dir: None,
-        };
-        let chain = OpChain::Published {
-            ops: &ops,
-            work_area: Some(&work_area),
-        };
-        let node = add_ops(&mut graph, node, &work.crs, chain, files)?;
-        let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
+        let engine = Engine::new(graph, cache_bytes).map_err(|e| e.to_string())?;
         let Caps::Raster(caps) = engine.caps(node) else {
             unreachable!("the published ops end in a raster")
         };
@@ -820,14 +488,22 @@ impl RasterOpRun {
             op: &op.op,
             regridding: match work.is_the_rasters {
                 true => Regridding::None,
-                false => Regridding::onto(&work.crs, &raster),
+                false => Regridding::onto(&work.crs, &raster.crs),
             },
             chunk_px: caps.chunk_px,
             reads_neighbours: !works_on_single_cells(&request.op),
             raster_cell_size: work.raster_cell_size,
             raster_bands: raster.bands,
             bands_computed,
-            result_bands: caps.bands,
+            result_bands: match untrained {
+                Some(TrainedOp::PrincipalComponents { components }) => components as u16,
+                Some(TrainedOp::KMeans { .. }) => 1,
+                None => caps.bands,
+            },
+            latitude: match op.op {
+                PublishedOp::SolarEnergy { .. } => Some(work.latitude()?),
+                _ => None,
+            },
         };
         if !limits.fit(&cost, &work.grid) {
             // utm covers neither the poles nor a wide raster, which then have no cell size in metres
@@ -839,8 +515,10 @@ impl RasterOpRun {
         }
         Ok(RasterOpRun {
             memory_bytes: cost.memory_bytes(&work.grid),
-            engine,
-            node,
+            estimated_seconds: cost.seconds(&work.grid),
+            prepared,
+            chain: SolvedChain { engine, node },
+            untrained,
             crs: work.crs,
             grid: work.grid,
         })
@@ -858,10 +536,20 @@ impl RasterOpRun {
         self.memory_bytes
     }
 
+    pub fn estimated_time(&self) -> Duration {
+        Duration::from_secs_f64(self.estimated_seconds)
+    }
+
     pub async fn write(self, output: File) -> Result<(), String> {
+        let SolvedChain { engine, node } = match self.untrained {
+            None => self.chain,
+            Some(op) => tokio::task::spawn_blocking(move || self.prepared.trained(op))
+                .await
+                .map_err(|e| e.to_string())??,
+        };
         write_geotiff(
-            Arc::new(self.engine),
-            self.node,
+            Arc::new(engine),
+            node,
             self.grid,
             None,
             TiffOptions::DEFLATE_COG,
@@ -890,7 +578,7 @@ fn finest_cell_size(
 ) -> Option<f64> {
     const MOST_STEPS: usize = 400;
     let cost = RunCost {
-        regridding: Regridding::onto(&in_metres.crs, raster),
+        regridding: Regridding::onto(&in_metres.crs, &raster.crs),
         raster_cell_size: in_metres.raster_cell_size,
         ..*cost
     };

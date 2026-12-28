@@ -146,6 +146,13 @@ pub struct KMeansClassifier {
 }
 
 impl KMeansClassifier {
+    pub fn at_every_resolution(self) -> KMeansClassifier {
+        KMeansClassifier {
+            resolution: f64::INFINITY,
+            ..self
+        }
+    }
+
     fn nearest_cluster(&self, values: &[f64]) -> u8 {
         let distances = self.centroids.iter().map(|centroid| {
             values

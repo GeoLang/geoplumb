@@ -55,7 +55,17 @@ impl TrainingChain {
             None,
         );
         let node = graph.add_transform(image, Box::new(onto_grid));
-        let engine = Engine::new(graph, DEFAULT_CACHE_BYTES).map_err(|e| e.to_string())?;
+        TrainingChain::on_grid(graph, node, layer_name, files, DEFAULT_CACHE_BYTES)
+    }
+
+    pub(crate) fn on_grid(
+        graph: Graph,
+        node: NodeId,
+        layer_name: &str,
+        files: ChainFiles<'_>,
+        cache_bytes: usize,
+    ) -> Result<TrainingChain, String> {
+        let engine = Engine::new(graph, cache_bytes).map_err(|e| e.to_string())?;
         Ok(TrainingChain {
             layer_name: layer_name.to_string(),
             trained_dir: files

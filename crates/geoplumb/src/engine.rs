@@ -560,6 +560,11 @@ impl Engine {
         }
     }
 
+    // the least cache a region op of that many cells runs with
+    pub fn region_bytes(cells: f64, bands: u16) -> f64 {
+        cells * f64::from(bands) * REGION_BYTES_PER_PIXEL as f64
+    }
+
     fn check_region_size(&self, node: usize, region: &Bbox, level: i8) -> Result<()> {
         let grid = self.nodes[node].area.grid;
         let bands = match &self.nodes[node].caps {

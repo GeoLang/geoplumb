@@ -9,7 +9,17 @@ use crate::window::{Bbox, WindowReq};
 use projicio_core::Coord3d;
 use terrano_core::{CellOnEarth, ClearSky, GroundOffset, daily_sun};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SolarOutput {
     #[default]

@@ -136,7 +136,7 @@ A `cog` source with `poll_seconds` serves a file that is replaced while the serv
 
 A `stac` source with `poll_seconds` serves scenes published while the server runs. Without it, a tile or zonal request that names no `t`, or repeats a `t`, gives the scenes of the first one until the server restarts. At that interval the server repeats every search it has made, one for each 2 by 2 degree block and `t` requested, at most 256, so pick an interval the API allows. Where a search lists other scenes than before, the cached tiles over its block are dropped. A scene whose files are replaced under the same asset urls is not noticed.
 
-`work_area = { crs = "EPSG:32632", region = [380000, 5170000, 400000, 5190000], resolution = 10 }` on a layer is the grid the layer is computed on. Its source, or the source of each input of a fan-in, is reprojected onto the grid before any op, so `slope` or `focal` measure on it. `region` is `[min_x, min_y, max_x, max_y]` in units of `crs`, and its west and north edges are where the cells start. The hydrology ops, `solar_energy`, `runoff`, `ls_factor` and the least cost ops compute this region as a whole and need a `work_area`: without one the layer fails at startup. `flood_depth`, `sieve` and `proximity` compute it when the layer has one, else the whole extent of their input. All other ops also give the ground outside the region. Cells are resampled by the value kind of each band, also when `crs` is the source's, and a source that already has these cells is not resampled. Points of a `las` or `copc` source are gridded first, and the result of `idw`, `spline` or `grid` is put on the grid.
+`work_area = { crs = "EPSG:32632", region = [380000, 5170000, 400000, 5190000], resolution = 10 }` on a layer is the grid the layer is computed on. Its source, or the source of each input of a fan-in, is reprojected onto the grid before any op, so `slope` or `focal` measure on it. `region` is `[min_x, min_y, max_x, max_y]` in units of `crs`, and its west and north edges are where the cells start. The hydrology ops, `solar_energy`, `runoff`, `ls_factor` and the least cost ops compute this region as a whole and need a `work_area`: without one the layer fails at startup. `flood_depth`, `sieve` and `proximity` compute it when the layer has one, else the whole extent of their input. `viewshed` then sees only the ground inside it, and its observer has to be there. All other ops also give the ground outside the region. Cells are resampled by the value kind of each band, also when `crs` is the source's, and a source that already has these cells is not resampled. Points of a `las` or `copc` source are gridded first, and the result of `idw`, `spline` or `grid` is put on the grid.
 
 A point in an op is `[longitude, latitude]` in degrees, such as `observer = [7.65, 46.64]`, whatever the CRS of the layer.
 
@@ -955,23 +955,41 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 `geoplumb_server::raster_op` runs one op on a raster for a service that takes requests from its users. `published_ops()` lists the ops a request can have as JSON, one entry per op:
 
 ```json
-{"kind": "focal", "title": "Neighbourhood statistics", "description": "…", "x-input": "raster", "x-metres": false,
- "properties": {"op": {"title": "Statistic", "type": "string", "enum": ["mean", "median", "min", "max"], "default": "mean"},
-   "radius": {"title": "Radius", "type": "integer", "minimum": 1, "maximum": 50, "x-unit": "cells", "default": 1}},
- "required": []}
+{"kind": "viewshed", "title": "Visible ground", "description": "…",
+ "x-input": "elevation", "x-one-band": true, "x-metres": true,
+ "properties": {
+   "observer": {"title": "Observer", "x-pick": "point", "type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+   "height": {"title": "Eye height", "type": "number", "minimum": 0, "maximum": 1000, "x-unit": "m", "default": 2},
+   "radius": {"title": "How far", "type": "number", "minimum": 1, "maximum": 50000, "x-unit": "m"}},
+ "required": ["observer", "radius"]}
 ```
 
-`x-input` is `elevation` for an op that reads one band of heights and `raster` for any raster. `x-metres` is true for an op that measures distances on the ground. The list has `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `focal`, `bandmath` and `reclassify`. Every other op of a layer file is refused, and so is a setting the entry does not list or one past its limits.
+- `x-input` is `elevation` for heights, `cost` for the cost of one metre in each cell, `classes` for class codes and `raster` for any raster. Open the source with the value kind that `value_kind_of_input(op)` gives, which is categorical for `classes`.
+- `x-one-band` is true for an op that takes a raster of one band. `x-metres` is true for an op that measures on the ground.
+- A setting is a number, a choice from `enum`, a point (`x-pick`, longitude and latitude in degrees), an array of points, an array of objects whose fields are all numbers, or the formula of `bandmath`, the one text.
+
+| `x-input` | Ops |
+|---|---|
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage`, `flood_depth`, `runoff`, `ls_factor`, `walking_time` |
+| `cost` | `cumulative_cost` |
+| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans` |
+| `classes` | `sieve`, `proximity` |
+
+They compute what the ops of a layer file with the same name compute, with these differences. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. The ops of a layer file that take a path, another layer, features or points are refused, and so is a setting the entry does not list or one past its limits.
 
 `RasterOpRun::open` takes an opened source, a `RasterOpRequest` and `RasterOpLimits`, and chooses the grid:
 
 - The raster's own cells, when the op does not measure on the ground or the raster is in a projected CRS in metres other than web mercator
 - Otherwise the UTM zone at the middle of the area. An area past 84 north or 80 south, or more than 30 degrees of longitude wide, is refused
-- `region`, west, south, east and north in degrees, cuts the raster
+- `region`, west, south, east and north in degrees, cuts the raster.
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-`RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the radius, formula or classes of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 3.5 times the time of a run over a second. `works_on_single_cells` is true for `bandmath` and `reclassify`, which give right values on a copy of the raster with repeated cells. `RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
+
+`RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
+
+`RasterOpRun::write` writes a deflate COG, with overviews computed on the coarser raster as `/export` does.
 
 ## Build
 

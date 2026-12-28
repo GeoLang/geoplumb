@@ -7,6 +7,7 @@ use geoplumb::caps::ValueKind;
 use geoplumb::elements::CogSrc;
 use geoplumb_server::raster_op::{
     RasterOpLimits, RasterOpRefusal, RasterOpRequest, RasterOpRun, published_ops,
+    value_kind_of_input,
 };
 use serde_json::{Value, json};
 use terrano_core::{
@@ -118,11 +119,10 @@ fn refusal(source: &Arc<dyn Source>, request: &RasterOpRequest) -> String {
 
 async fn written(source: &Arc<dyn Source>, request: &RasterOpRequest, path: &Path) -> Raster {
     let run = RasterOpRun::open(Arc::clone(source), request, PLENTY)
-        .map_err(|refusal| refusal.to_string())
-        .unwrap();
-    run.write(std::fs::File::create(path).unwrap())
-        .await
-        .unwrap();
+        .unwrap_or_else(|refusal| panic!("{}: {refusal}", request.op));
+    let output = std::fs::File::create(path).unwrap();
+    let ended = run.write(output).await;
+    ended.unwrap_or_else(|error| panic!("{}: {error}", request.op));
     first_band(path)
 }
 
@@ -133,39 +133,140 @@ fn first_band(path: &Path) -> Raster {
     window.bands()[0].clone()
 }
 
+fn lon_lat(x: f64, y: f64) -> [f64; 2] {
+    let to_lonlat = projicio_core::Transform::new("EPSG:32632", "EPSG:4326").unwrap();
+    let point = projicio_core::Coord3d::new(x, y, 0.0);
+    let point = to_lonlat.convert(point).unwrap();
+    [point.x, point.y]
+}
+
+fn cell_of_utm_32(column: f64, row: f64) -> [f64; 2] {
+    let (x, y) = UTM_32.origin;
+    lon_lat(
+        x + (column + 0.5) * UTM_32.cell_size,
+        y - (row + 0.5) * UTM_32.cell_size,
+    )
+}
+
 fn example_settings(entry: &Value) -> Value {
     let mut settings = json!({ "kind": entry["kind"] });
     for name in entry["required"].as_array().unwrap() {
-        settings[name.as_str().unwrap()] = match name.as_str().unwrap() {
+        let name = name.as_str().unwrap();
+        settings[name] = match name {
             "expr" => json!("b0 * 2"),
             "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
+            "search_metres" => json!(100),
+            "observer" => json!(cell_of_utm_32(150.0, 150.0)),
+            // leaves the corners of the raster without a value
+            "radius" => json!(1000),
+            "threshold" => json!(20000),
+            "water_level" => json!(600),
+            // the ground there is at 500
+            "starting_points" | "starts" => json!([cell_of_utm_32(0.0, 150.0)]),
+            "destination" => json!(cell_of_utm_32(250.0, 20.0)),
+            "rainfall_mm_per_hour" => json!(50),
+            "duration_minutes" => json!(2),
+            "interval" => json!(50),
+            "range" => json!(20),
+            "min" => json!(300),
+            "max" => json!(700),
+            "band" => json!(0),
+            "op" => json!("add"),
+            "constant" => json!(1),
+            "function" => json!("sqrt"),
+            "dtype" => json!("f64"),
+            "valid_values" => json!([{ "value": 500 }]),
+            "values" => json!([{ "value": 3 }]),
             other => panic!("{} needs an example of {other}", entry["kind"]),
         };
     }
     settings
 }
 
-#[tokio::test]
-async fn every_published_op_writes_a_raster_from_its_defaults() {
-    let directory = tempfile::tempdir().unwrap();
-    let source = dem(directory.path(), &UTM_32);
-    let published = published_ops();
-    assert_eq!(published.len(), 9);
-    for entry in &published {
-        let output = directory.path().join("result.tif");
-        let result = written(&source, &request(example_settings(entry)), &output).await;
-        assert_eq!((result.width(), result.height()), (SIDE, SIDE), "{entry}");
-        let valid = result.data().iter().filter(|v| v.is_finite()).count();
-        assert!(
-            valid > SIDE * SIDE / 4,
-            "{} has {valid} cells",
-            entry["kind"]
+fn write_classes(path: &Path, side: usize, format: SampleFormat) {
+    let classes = (0..side * side)
+        .map(|index| ((index % side) / 60 + (index / side) / 90 + 1) as f64)
+        .collect();
+    let raster = Raster::from_vec(side, side, classes, 10.0, 0.0).unwrap();
+    let params = CogParams {
+        geo_keys: GeoKeyDirectory::projected(UTM_32.epsg),
+        origin_x: UTM_32.origin.0,
+        origin_y: UTM_32.origin.1,
+        pixel_width: UTM_32.cell_size,
+        pixel_height: UTM_32.cell_size,
+        overview_levels: 0,
+        compression: Compression::Deflate,
+        format,
+        nodata: Some(0.0.into()),
+        ..CogParams::default()
+    };
+    let bands = BandedRaster::new(vec![raster]).unwrap();
+    write_cog_bands(&bands, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
+}
+
+fn classes(directory: &Path, format: SampleFormat) -> Arc<dyn Source> {
+    let path = directory.join(format!("classes-{format:?}.tif"));
+    write_classes(&path, SIDE, format);
+    Arc::new(CogSrc::open_file(&path, ValueKind::Categorical, None).unwrap())
+}
+
+struct Inputs {
+    dem: Arc<dyn Source>,
+    classes: Arc<dyn Source>,
+}
+
+impl Inputs {
+    fn new(directory: &Path) -> Inputs {
+        Inputs {
+            dem: dem(directory, &UTM_32),
+            classes: classes(directory, SampleFormat::U8),
+        }
+    }
+
+    fn of(&self, entry: &Value) -> &Arc<dyn Source> {
+        let kind = value_kind_of_input(entry).unwrap();
+        assert_eq!(
+            kind == ValueKind::Categorical,
+            entry["x-input"] == "classes"
         );
+        match kind {
+            ValueKind::Categorical => &self.classes,
+            _ => &self.dem,
+        }
     }
 }
 
+#[tokio::test]
+async fn every_published_op_writes_a_readable_file_from_its_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = Inputs::new(directory.path());
+    for entry in &published_ops() {
+        let kind = &entry["kind"];
+        let output = directory.path().join("result");
+        let request = request(example_settings(entry));
+        let raster = written(inputs.of(entry), &request, &output).await;
+        assert_eq!((raster.width(), raster.height()), (SIDE, SIDE), "{kind}");
+        let has_value = |value: &&f64| !value.is_nan() && !raster.is_nodata(**value);
+        let valid = raster.data().iter().filter(has_value).count();
+        // a stream covers few cells, and a quality band has one value on few
+        let fewest = match kind.as_str().unwrap() {
+            "stream_order" | "mask" => 1,
+            _ => SIDE * SIDE / 10,
+        };
+        assert!(valid >= fewest, "{kind} has {valid} cells");
+    }
+}
+
+fn is_point(setting: &Value) -> bool {
+    setting["x-pick"] == "point"
+        && setting["type"] == "array"
+        && setting["items"]["type"] == "number"
+        && setting["minItems"] == 2
+        && setting["maxItems"] == 2
+}
+
 fn check_setting(op: &str, name: &str, setting: &Value) {
-    if setting["enum"].is_array() {
+    if setting["enum"].is_array() || is_point(setting) {
         return;
     }
     match setting["type"].as_str() {
@@ -174,9 +275,13 @@ fn check_setting(op: &str, name: &str, setting: &Value) {
         Some("string") => assert_eq!((op, name), ("bandmath", "expr"), "{setting}"),
         Some("array") => {
             assert!(setting["maxItems"].is_number(), "{op} {name}");
-            let fields = setting["items"]["properties"].as_object().unwrap();
+            if is_point(&setting["items"]) {
+                return;
+            }
+            let fields = setting["items"]["properties"].as_object();
+            let fields = fields.unwrap_or_else(|| panic!("{op} {name}: {setting}"));
             for (field, setting) in fields {
-                check_setting(op, field, setting);
+                assert!(setting["type"] == "number", "{op} {name} {field}");
             }
         }
         _ => panic!("{op} has a setting {name} of an unknown shape: {setting}"),
@@ -184,12 +289,16 @@ fn check_setting(op: &str, name: &str, setting: &Value) {
 }
 
 #[test]
-fn published_settings_are_numbers_choices_classes_and_one_formula() {
+fn published_settings_are_numbers_choices_points_rows_of_numbers_and_one_formula() {
     for entry in published_ops() {
         let op = entry["kind"].as_str().unwrap();
         assert!(entry["title"].is_string() && entry["description"].is_string());
+        let input = entry["x-input"].as_str().unwrap();
+        assert!(["elevation", "cost", "classes", "raster"].contains(&input));
         for (name, setting) in entry["properties"].as_object().unwrap() {
             assert!(setting["title"].is_string(), "{op} {name}");
+            let has_empty_default = setting.get("default") == Some(&Value::Null);
+            assert!(!has_empty_default, "{op} {name}");
             check_setting(op, name, setting);
         }
     }
@@ -217,7 +326,9 @@ fn private_ops_and_bad_settings_are_refused() {
         json!({ "kind": "clip_raster", "cutline": "secrets" }),
         json!({ "kind": "color_relief", "color_file": "/etc/passwd" }),
         json!({ "kind": "vec_clip", "boundary": "/etc/passwd" }),
-        json!({ "kind": "geomorphon", "search_metres": 100.0, "flatness_degrees": 1.0 }),
+        json!({ "kind": "onnx", "model": "/etc/passwd" }),
+        json!({ "kind": "classifier", "labels": "/etc/passwd" }),
+        json!({ "kind": "topographic_correction", "dem": "secrets" }),
     ] {
         assert!(refused(private).starts_with("no op is named"));
     }
@@ -254,6 +365,29 @@ fn private_ops_and_bad_settings_are_refused() {
         ),
         (json!({ "kind": "bandmath" }), "missing field"),
         (json!("slope"), "no kind"),
+        (
+            json!({ "kind": "viewshed", "observer": [400.0, 46.0], "radius": 10 }),
+            "is not a longitude",
+        ),
+        (
+            json!({ "kind": "viewshed", "observer": [10.0, 46.0], "radius": 10 }),
+            "outside the region",
+        ),
+        (
+            json!({ "kind": "cumulative_cost", "starts": [] }),
+            "the least is 1",
+        ),
+        (
+            json!({ "kind": "solar_energy", "month": 2, "day": 30 }),
+            "is not YYYY-MM-DD",
+        ),
+        (json!({ "kind": "pca", "components": 2 }), "has 1"),
+        (
+            json!({ "kind": "mask", "band": 1, "valid_values": [{ "value": 1 }] }),
+            "the last band of the raster is b0",
+        ),
+        (json!({ "kind": "cast", "dtype": "i16" }), "set nodata"),
+        (json!({ "kind": "sieve" }), "opened as Continuous"),
     ] {
         let message = refused(op.clone());
         assert!(message.contains(reason), "{op}: {message}");
@@ -459,7 +593,7 @@ fn an_area_that_utm_does_not_cover_is_refused() {
 }
 
 #[test]
-fn elevation_ops_refuse_two_bands() {
+fn ops_for_one_band_refuse_two() {
     let directory = tempfile::tempdir().unwrap();
     let two_bands = Layout {
         bands: 2,
@@ -468,6 +602,8 @@ fn elevation_ops_refuse_two_bands() {
     let source = laid_out_dem(directory.path(), &UTM_32, &two_bands);
     let refused = refusal(&source, &request(json!({ "kind": "slope" })));
     assert!(refused.contains("this one has 2"), "{refused}");
+    let texture = json!({ "kind": "texture", "min": 0, "max": 1 });
+    assert!(refusal(&source, &request(texture)).contains("this one has 2"));
 }
 
 fn memory_of(source: &Arc<dyn Source>, op: Value) -> u64 {
@@ -587,17 +723,23 @@ fn a_refusal_names_the_conversion_only_when_the_converted_file_fits() {
 #[test]
 fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
     let directory = tempfile::tempdir().unwrap();
-    let source = dem(directory.path(), &UTM_32);
+    let inputs = Inputs::new(directory.path());
     for entry in published_ops() {
+        let source = inputs.of(&entry);
         let fine = RasterOpRequest {
-            cell_size_metres: Some(0.5),
+            cell_size_metres: Some(1.0),
             ..request(example_settings(&entry))
         };
-        let limit = estimated_time(&source, &fine) / 2;
+        let coarse = RasterOpRequest {
+            cell_size_metres: Some(5.0),
+            ..fine.clone()
+        };
+        // merging the lines of contours takes as long at every cell size
+        let limit = (estimated_time(source, &fine) + estimated_time(source, &coarse)) / 2;
         let Err(RasterOpRefusal::TooLarge {
             reason,
             finest_cell_size_metres: Some(finest),
-        }) = opened_within(&source, &fine, limit)
+        }) = opened_within(source, &fine, limit)
         else {
             panic!("{} was not refused with a cell size", entry["kind"]);
         };
@@ -607,7 +749,7 @@ fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
             cell_size_metres: Some(finest),
             ..fine
         };
-        assert!(opened_within(&source, &coarser, limit).is_ok(), "{reason}");
+        assert!(opened_within(source, &coarser, limit).is_ok(), "{reason}");
     }
 }
 
@@ -680,4 +822,179 @@ fn a_focal_op_that_takes_too_long_is_refused_with_the_largest_radius_that_fits()
     assert!(opened_within(&source, &focal("median", radius), limit).is_ok());
     assert!(opened_within(&source, &focal("median", radius + 1), limit).is_err());
     assert!(opened_within(&source, &focal("mean", radius + 1), limit).is_ok());
+}
+
+fn write_utm_dem(path: &Path, side: usize, height: impl Fn(usize, usize) -> f64) {
+    let heights = (0..side * side)
+        .map(|index| height(index % side, index / side))
+        .collect();
+    let raster = Raster::from_vec(side, side, heights, UTM_32.cell_size, f64::NAN).unwrap();
+    let params = CogParams {
+        tile_width: 512,
+        tile_height: 512,
+        geo_keys: GeoKeyDirectory::projected(UTM_32.epsg),
+        origin_x: UTM_32.origin.0,
+        origin_y: UTM_32.origin.1,
+        pixel_width: UTM_32.cell_size,
+        pixel_height: UTM_32.cell_size,
+        overview_levels: 2,
+        format: SampleFormat::F32,
+        ..CogParams::default()
+    };
+    let bands = BandedRaster::new(vec![raster]).unwrap();
+    write_cog_bands(&bands, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn class_ops_read_whole_numbers_stored_as_floats() {
+    let directory = tempfile::tempdir().unwrap();
+    let as_integers = classes(directory.path(), SampleFormat::U8);
+    let output = directory.path().join("result.tif");
+    let operations = [
+        json!({ "kind": "sieve", "threshold": 6000 }),
+        json!({ "kind": "proximity", "values": [{ "value": 3 }] }),
+    ];
+    for op in operations {
+        let expected = written(&as_integers, &request(op.clone()), &output).await;
+        let as_floats = classes(directory.path(), SampleFormat::F32);
+        let result = written(&as_floats, &request(op), &output).await;
+        assert_eq!(result.data(), expected.data());
+        assert!(result.data().iter().any(|value| *value != result.data()[0]));
+    }
+}
+
+#[tokio::test]
+async fn groups_of_similar_cells_have_values_in_every_overview() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large.tif");
+    write_utm_dem(&path, 1100, |column, row| {
+        (column / 300 * 100 + row / 500) as f64
+    });
+    let output = directory.path().join("groups.tif");
+    let groups = request(json!({ "kind": "kmeans", "clusters": 3 }));
+    written(&opened(&path), &groups, &output).await;
+    let reader = CogReader::open(std::fs::File::open(&output).unwrap()).unwrap();
+    assert_eq!(reader.levels().len(), 3);
+    for (level, size) in reader.levels().iter().enumerate() {
+        let window = reader.read_window_bands(level, 0, 0, size.width, size.height);
+        let window = window.unwrap();
+        let cells = &window.bands()[0];
+        let empty = cells.data().iter().filter(|value| cells.is_nodata(**value));
+        assert!(empty.count() < cells.data().len() / 20, "level {level}");
+    }
+}
+
+#[tokio::test]
+async fn a_region_op_computes_what_a_layer_with_the_same_work_area_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &UTM_32);
+    let streams = request(json!({ "kind": "stream_order", "threshold": 20000 }));
+    let expected = written(&source, &streams, &directory.path().join("op.tif")).await;
+    let (x, y) = UTM_32.origin;
+    let side = SIDE as f64 * UTM_32.cell_size;
+    let edges = [x, y - side, x + side, y];
+    let layers = directory.path().join("layers.toml");
+    let text = format!(
+        "[[layer]]\nname = \"streams\"\nsource = {{ kind = \"cog\", path = {:?} }}\n\
+         gray = {{ min = 0.0, max = 5.0 }}\n\
+         work_area = {{ crs = \"EPSG:32632\", region = {edges:?}, resolution = 10.0 }}\n\
+         [[layer.op]]\nkind = \"stream_order\"\nthreshold = 20000.0\n",
+        directory.path().join("dem.tif").display().to_string()
+    );
+    std::fs::write(&layers, text).unwrap();
+    let output = directory.path().join("layer.tif");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_geoplumb"))
+        .args(["run", layers.to_str().unwrap(), "streams"])
+        .args(["-o", output.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let same = |(a, b): (&f64, &f64)| a == b || (a.is_nan() && b.is_nan());
+    let layer = first_band(&output);
+    assert!(layer.data().iter().zip(expected.data()).all(same));
+}
+
+#[tokio::test]
+async fn an_area_of_a_million_cells_is_computed_as_a_whole() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("slope.tif");
+    write_utm_dem(&path, 1100, |column, _| column as f64);
+    let flood = request(json!({
+        "kind": "flood_depth",
+        "water_level": 550,
+        "starting_points": [cell_of_utm_32(10.0, 10.0)],
+    }));
+    let source = opened(&path);
+    let output = directory.path().join("depth.tif");
+    let depths = written(&source, &flood, &output).await;
+    let deepest = depths.data().iter().copied().fold(0.0, f64::max);
+    assert_eq!(deepest, 550.0);
+
+    let coarse = RasterOpRequest {
+        cell_size_metres: Some(20.0),
+        ..flood.clone()
+    };
+    let memory = |request: &RasterOpRequest| {
+        RasterOpRun::open(Arc::clone(&source), request, PLENTY)
+            .map_err(|refusal| refusal.to_string())
+            .unwrap()
+            .memory_bytes()
+    };
+    let more_cells = 1100 * 1100 - 550 * 550;
+    assert!(memory(&flood) - memory(&coarse) > 40 * more_cells);
+}
+
+#[test]
+fn memory_grows_with_the_cells_read_around_a_chunk() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large.tif");
+    write_utm_dem(&path, 1100, |column, _| column as f64);
+    let source = opened(&path);
+    let landforms = |search: f64| json!({ "kind": "geomorphon", "search_metres": search });
+    // a chunk of 512 cells with 400 cells on each side is wider than the raster
+    let further_cells = 1100 * 1100 - 532 * 532;
+    let more = memory_of(&source, landforms(4000.0)) - memory_of(&source, landforms(100.0));
+    assert!(more > 8 * further_cells, "{more}");
+}
+
+#[tokio::test]
+async fn a_distance_ends_at_its_longest_and_a_mask_empties_cells_of_a_photo() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("result.tif");
+    let distance = json!({
+        "kind": "proximity", "values": [{ "value": 3 }], "maximum_distance": 100,
+    });
+    let source = classes(directory.path(), SampleFormat::U8);
+    let distances = written(&source, &request(distance), &output).await;
+    let valid = distances.data().iter().filter(|d| d.is_finite());
+    let (count, farthest) = valid.fold((0, 0.0f64), |(count, farthest), distance| {
+        (count + 1, farthest.max(*distance))
+    });
+    assert!(count > 1000 && count < SIDE * SIDE, "{count}");
+    // metres, on cells of 10
+    assert_eq!(farthest, 100.0);
+    let outside = distances.data().iter().filter(|d| **d > 0.0);
+    assert_eq!(outside.copied().fold(f64::INFINITY, f64::min), 10.0);
+
+    let path = directory.path().join("photo.tif");
+    let mut greys = vec![7.0; SIDE * SIDE];
+    greys[..SIDE].fill(9.0);
+    let grey = Raster::from_vec(SIDE, SIDE, greys, 10.0, f64::NAN).unwrap();
+    let params = CogParams {
+        geo_keys: GeoKeyDirectory::projected(UTM_32.epsg),
+        pixel_width: UTM_32.cell_size,
+        pixel_height: UTM_32.cell_size,
+        origin_x: UTM_32.origin.0,
+        origin_y: UTM_32.origin.1,
+        overview_levels: 0,
+        format: SampleFormat::U8,
+        nodata: None,
+        ..CogParams::default()
+    };
+    let bands = BandedRaster::new(vec![grey]).unwrap();
+    let mut file = std::fs::File::create(&path).unwrap();
+    write_cog_bands(&bands, &params, &mut file).unwrap();
+    let mask = json!({ "kind": "mask", "band": 0, "valid_values": [{ "value": 9 }] });
+    let kept = written(&opened(&path), &request(mask), &output).await;
+    assert_eq!(kept.data().iter().filter(|v| v.is_finite()).count(), SIDE);
 }

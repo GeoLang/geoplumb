@@ -672,6 +672,33 @@ fn wall_viewshed() -> Viewshed {
 }
 
 #[tokio::test]
+async fn a_viewshed_within_a_region_sees_there_what_the_whole_one_sees() {
+    let part = window(CELL, 14, 20, 36, 40);
+    let values = async |viewshed: Viewshed, bbox: Bbox| {
+        let (engine, node) = engine_over(wall_source(), None, Box::new(viewshed));
+        let chunk = pull(&engine, node, bbox, CELL).await.into_raster().unwrap();
+        let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
+        band.data().to_vec()
+    };
+    let seen = values(wall_viewshed(), part).await;
+    let within = values(wall_viewshed().within(part), part).await;
+    let same = |(a, b): (&f64, &f64)| a == b || (a.is_nan() && b.is_nan());
+    assert!(seen.iter().zip(&within).all(same));
+    assert!(seen.contains(&0.0) && seen.contains(&1.0));
+    let outside = window(CELL, 0, 0, 14, 20);
+    let elsewhere = values(wall_viewshed().within(part), outside).await;
+    assert!(elsewhere.iter().all(|value| value.is_nan()));
+
+    let mut graph = Graph::new();
+    let node = graph.add_source(Box::new(wall_source()));
+    graph.add_transform(node, Box::new(wall_viewshed().within(outside)));
+    let Err(error) = Engine::new(graph, 0) else {
+        panic!("an observer outside the region was accepted");
+    };
+    assert!(error.to_string().contains("outside the region"), "{error}");
+}
+
+#[tokio::test]
 async fn viewshed_hides_what_the_wall_hides_pulled_whole_or_chunked() {
     let bbox = window(CELL, 0, 0, 64, 48);
     let mut pulled: Vec<RasterChunk> = Vec::new();

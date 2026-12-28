@@ -1,0 +1,1077 @@
+use geoplumb::caps::{Dtype, ValueKind};
+use geoplumb::elements::{DepressionRouting, FlowPartition, RuggednessAlgorithm, SolarOutput};
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::config::{
+    ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, FocalOpConfig, LonLat,
+    OpConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
+    default_linke_turbidity, default_longest_slope_metres,
+};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SpeckleFilter {
+    Lee,
+    Kuan,
+    GammaMap,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ConstantOp {
+    Add,
+    Multiply,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum CellFunction {
+    Sqrt,
+    Abs,
+    Log,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TouchingCells {
+    Sides,
+    SidesAndCorners,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum NumberFormat {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    F32,
+    F64,
+}
+
+impl NumberFormat {
+    pub(super) fn is_whole_numbers(self) -> bool {
+        !matches!(self, NumberFormat::F32 | NumberFormat::F64)
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            NumberFormat::U8 => "u8",
+            NumberFormat::I8 => "i8",
+            NumberFormat::U16 => "u16",
+            NumberFormat::I16 => "i16",
+            NumberFormat::U32 => "u32",
+            NumberFormat::I32 => "i32",
+            NumberFormat::F32 => "f32",
+            NumberFormat::F64 => "f64",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Value")]
+pub(super) struct CellValue {
+    #[schemars(title = "Value")]
+    value: f64,
+}
+
+// a request can name only these ops, and none of them may take a path, a url or a layer name
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum PublishedOp {
+    #[schemars(
+        title = "Slope",
+        description = "How steep the ground is, in degrees.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Slope,
+    #[schemars(
+        title = "Aspect",
+        description = "The compass direction a slope faces, in degrees from north. Flat ground has no value.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Aspect,
+    #[schemars(
+        title = "Hillshade",
+        description = "The ground lit by a sun at a chosen place in the sky, from 1 for dark to 255 for bright.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Hillshade {
+        #[serde(default = "default_azimuth")]
+        #[schemars(title = "Direction of the sun", range(min = 0.0, max = 360.0), extend("x-unit" = "°"))]
+        azimuth: f64,
+        #[serde(default = "default_altitude")]
+        #[schemars(title = "Height of the sun", range(min = 0.0, max = 90.0), extend("x-unit" = "°"))]
+        altitude: f64,
+    },
+    #[schemars(
+        title = "Ruggedness",
+        description = "How much a cell differs from its eight neighbours, in metres.",
+        extend("x-input" = "elevation")
+    )]
+    Tri {
+        #[serde(default)]
+        #[schemars(title = "Formula")]
+        algorithm: RuggednessAlgorithm,
+    },
+    #[schemars(
+        title = "Topographic position",
+        description = "The height of a cell above the mean of its eight neighbours, in metres.",
+        extend("x-input" = "elevation")
+    )]
+    Tpi,
+    #[schemars(
+        title = "Roughness",
+        description = "The largest height difference between a cell and its eight neighbours, in metres.",
+        extend("x-input" = "elevation")
+    )]
+    Roughness,
+    #[schemars(
+        title = "Curvature down the slope",
+        description = "How the slope changes downhill, in 1/m. Water speeds up where it is positive and slows down where it is negative.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    ProfileCurvature,
+    #[schemars(
+        title = "Curvature across the slope",
+        description = "How the slope bends sideways, in 1/m. Water spreads where it is positive and gathers where it is negative.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    TangentialCurvature,
+    #[schemars(
+        title = "Landforms",
+        description = "One of ten landforms for each cell: 1 flat, 2 peak, 3 ridge, 4 shoulder, 5 spur, 6 slope, 7 hollow, 8 footslope, 9 valley, 10 pit. The search distance is the size of the landforms, 10 to 50 cells as a rule.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Geomorphon {
+        #[schemars(title = "Search distance", range(min = 1.0, max = 10000.0), extend("x-unit" = "m"))]
+        search_metres: f64,
+        #[serde(default = "default_flatness")]
+        #[schemars(title = "Steepest flat ground", range(min = 0.0, max = 45.0), extend("x-unit" = "°"))]
+        flatness_degrees: f64,
+    },
+    #[schemars(
+        title = "Visible ground",
+        description = "The ground an observer sees: 1 where it is visible, 0 where terrain hides it. Ground outside the area hides nothing.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Viewshed {
+        #[schemars(title = "Observer")]
+        observer: LonLat,
+        #[serde(default = "default_eye_height")]
+        #[schemars(title = "Eye height", range(min = 0.0, max = 1000.0), extend("x-unit" = "m"))]
+        height: f64,
+        #[schemars(title = "How far", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        radius: f64,
+    },
+    #[schemars(
+        title = "Sun on the ground",
+        description = "The energy of the sun on one clear day in Wh/m², or the hours of direct sun, with the shadows of the terrain. Terrain outside the area casts no shadow.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    SolarEnergy {
+        #[serde(default = "default_year")]
+        #[schemars(title = "Year", range(min = 1800, max = 2200))]
+        year: u16,
+        #[serde(default = "default_month")]
+        #[schemars(title = "Month", range(min = 1, max = 12))]
+        month: u8,
+        #[serde(default = "default_day")]
+        #[schemars(title = "Day", range(min = 1, max = 31))]
+        day: u8,
+        #[serde(default)]
+        #[schemars(title = "Result")]
+        output: SolarOutput,
+        #[serde(default = "default_linke_turbidity")]
+        #[schemars(
+            title = "Haze of the air (Linke turbidity)",
+            range(min = 1.0, max = 10.0)
+        )]
+        linke_turbidity: f64,
+        #[serde(default = "default_albedo")]
+        #[schemars(
+            title = "Share of light the ground reflects",
+            range(min = 0.0, max = 1.0)
+        )]
+        albedo: f64,
+    },
+    #[schemars(
+        title = "Flow direction",
+        description = "The direction water leaves each cell in: 1 east, 2 south-east, 4 south, 8 south-west, 16 west, 32 north-west, 64 north, 128 north-east.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    FlowDirection {
+        #[serde(default)]
+        #[schemars(title = "Depressions")]
+        depressions: DepressionRouting,
+    },
+    #[schemars(
+        title = "Contributing area",
+        description = "The ground that drains through each cell, in m². Water from outside the area is not counted.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    FlowAccumulation {
+        #[serde(default)]
+        #[schemars(title = "Depressions")]
+        depressions: DepressionRouting,
+        #[serde(default)]
+        #[schemars(title = "Lower neighbours the water goes to")]
+        partition: FlowPartition,
+    },
+    #[schemars(
+        title = "Drainage basins",
+        description = "A number for each basin that drains to one outlet at the edge of the area.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Watershed {
+        #[serde(default)]
+        #[schemars(title = "Depressions")]
+        depressions: DepressionRouting,
+    },
+    #[schemars(
+        title = "Stream order",
+        description = "Streams numbered after Strahler, 1 for those without a tributary. Water from outside the area is not counted.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    StreamOrder {
+        #[serde(default)]
+        #[schemars(title = "Depressions")]
+        depressions: DepressionRouting,
+        #[schemars(title = "Smallest catchment of a stream", range(min = 1.0), extend("x-unit" = "m²"))]
+        threshold: f64,
+    },
+    #[schemars(
+        title = "Height above the stream",
+        description = "How far each cell lies above the stream its water reaches, in metres. A river that rises by 2 m reaches the cells under 2.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    HeightAboveDrainage {
+        #[schemars(title = "Smallest catchment of a stream", range(min = 1.0), extend("x-unit" = "m²"))]
+        threshold: f64,
+    },
+    #[schemars(
+        title = "Flood depth",
+        description = "The depth of water at one level, in metres, where it is connected to a starting point in the water.",
+        extend("x-input" = "elevation")
+    )]
+    FloodDepth {
+        #[schemars(title = "Water level", range(min = -12000.0, max = 9000.0), extend("x-unit" = "m"))]
+        water_level: f64,
+        #[schemars(title = "Points in the water", length(min = 1, max = 100))]
+        starting_points: Vec<LonLat>,
+    },
+    #[schemars(
+        title = "Runoff of a storm",
+        description = "Steady rain on dry ground, in three bands: water depth in metres at the end, the flow that leaves each cell in m³/s, and the flow per metre of width in m²/s.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    Runoff {
+        #[schemars(title = "Rain", range(min = 0.1, max = 500.0), extend("x-unit" = "mm/h"))]
+        rainfall_mm_per_hour: f64,
+        #[serde(default)]
+        #[schemars(title = "Rain that seeps in", range(min = 0.0, max = 500.0), extend("x-unit" = "mm/h"))]
+        infiltration_mm_per_hour: f64,
+        #[schemars(title = "Length of the storm", range(min = 1.0, max = 1440.0), extend("x-unit" = "min"))]
+        duration_minutes: f64,
+        #[serde(default = "default_roughness")]
+        #[schemars(
+            title = "Roughness of the ground (Manning), 0.011 asphalt, 0.03 short grass, 0.1 brush",
+            range(min = 0.01, max = 1.0)
+        )]
+        roughness: f64,
+    },
+    #[schemars(
+        title = "Slope length and steepness",
+        description = "The LS factor of the soil loss equation RUSLE. Ground steeper than 60 percent has no value.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    LsFactor {
+        #[serde(default = "default_longest_slope_metres")]
+        #[schemars(title = "Longest slope", range(min = 1.0, max = 304.8), extend("x-unit" = "m"))]
+        longest_slope_metres: f64,
+    },
+    #[schemars(
+        title = "Walking time",
+        description = "The time a walker needs from the nearest start, in seconds. Cells without a height are barriers.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    WalkingTime {
+        #[schemars(title = "Starts", length(min = 1, max = 100))]
+        starts: Vec<LonLat>,
+    },
+    #[schemars(
+        title = "Travel cost",
+        description = "The cost of the cheapest way from the nearest start, for a raster with the cost of one metre in each cell. Cells without a value are barriers.",
+        extend("x-input" = "cost", "x-metres" = true)
+    )]
+    CumulativeCost {
+        #[schemars(title = "Starts", length(min = 1, max = 100))]
+        starts: Vec<LonLat>,
+    },
+    #[schemars(
+        title = "Neighbourhood statistics",
+        description = "The mean, median, lowest or highest value of the square around each cell.",
+        extend("x-input" = "raster")
+    )]
+    Focal {
+        #[serde(default = "default_statistic")]
+        #[schemars(title = "Statistic")]
+        op: FocalOpConfig,
+        #[serde(default = "default_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 50), extend("x-unit" = "cells"))]
+        radius: u32,
+    },
+    #[schemars(
+        title = "Weighted neighbourhood",
+        description = "The sum of a cell and its eight neighbours, each times its weight.",
+        extend("x-input" = "raster")
+    )]
+    Convolve {
+        #[serde(default)]
+        #[schemars(title = "Weight north-west")]
+        north_west: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight north")]
+        north: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight north-east")]
+        north_east: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight west")]
+        west: f32,
+        #[serde(default = "default_centre_weight")]
+        #[schemars(title = "Weight of the cell")]
+        centre: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight east")]
+        east: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight south-west")]
+        south_west: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight south")]
+        south: f32,
+        #[serde(default)]
+        #[schemars(title = "Weight south-east")]
+        south_east: f32,
+    },
+    #[schemars(
+        title = "Radar speckle filter",
+        description = "Takes the speckle out of a radar image. The looks are the independent pictures averaged in it, and fewer looks smooth more.",
+        extend("x-input" = "raster")
+    )]
+    Despeckle {
+        #[serde(default = "default_speckle_filter")]
+        #[schemars(title = "Filter")]
+        filter: SpeckleFilter,
+        #[serde(default = "default_speckle_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 15), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[serde(default = "default_looks")]
+        #[schemars(title = "Looks", range(min = 0.1, max = 1000.0))]
+        looks: f64,
+    },
+    #[schemars(
+        title = "Radar speckle filter, Frost",
+        description = "Takes the speckle out of a radar image with weights that fall with the distance. A larger falloff keeps more detail.",
+        extend("x-input" = "raster")
+    )]
+    DespeckleFrost {
+        #[serde(default = "default_speckle_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 15), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[serde(default = "default_frost_falloff")]
+        #[schemars(title = "Falloff", range(min = 0.001, max = 100.0))]
+        falloff: f64,
+    },
+    #[schemars(
+        title = "Smoothing that keeps edges",
+        description = "Moves each cell to the mean of the near cells with a similar value, so that fields and roofs become even and their edges stay.",
+        extend("x-input" = "raster")
+    )]
+    MeanShift {
+        #[serde(default = "default_mean_shift_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 10), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[schemars(title = "Largest difference of a similar value", range(min = 0.000001))]
+        range: f64,
+    },
+    #[schemars(
+        title = "Texture",
+        description = "Eight Haralick features of the values around each cell, one band each: energy, entropy, correlation, inverse difference moment, inertia, cluster shade, cluster prominence and Haralick correlation.",
+        extend("x-input" = "raster", "x-one-band" = true)
+    )]
+    Texture {
+        #[schemars(title = "Lowest value")]
+        min: f64,
+        #[schemars(title = "Highest value")]
+        max: f64,
+        #[serde(default = "default_bins")]
+        #[schemars(title = "Grey levels", range(min = 2, max = 64))]
+        bins: u16,
+        #[serde(default = "default_texture_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 15), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[serde(default = "default_offset")]
+        #[schemars(title = "Compared with the cell this many columns to the right", range(min = -15, max = 15), extend("x-unit" = "cells"))]
+        offset_columns: i32,
+        #[serde(default = "default_offset")]
+        #[schemars(title = "Compared with the cell this many rows down", range(min = -15, max = 15), extend("x-unit" = "cells"))]
+        offset_rows: i32,
+    },
+    #[schemars(
+        title = "Fill gaps",
+        description = "Fills cells without a value from the nearest cells around them. Gaps wider than the search stay open in the middle.",
+        extend("x-input" = "raster", "x-one-band" = true)
+    )]
+    FillNodata {
+        #[serde(default = "default_fill_maximum_distance")]
+        #[schemars(title = "Longest search", range(min = 1.0, max = 500.0), extend("x-unit" = "cells"))]
+        maximum_distance: f64,
+        #[serde(default)]
+        #[schemars(
+            title = "Times the filled cells are smoothed",
+            range(min = 0, max = 20)
+        )]
+        smoothing_iterations: u32,
+    },
+    #[schemars(
+        title = "Band math",
+        description = "One band from a formula over the raster's bands, b0 for the first, such as (b1 - b0) / (b1 + b0).",
+        extend("x-input" = "raster")
+    )]
+    Bandmath {
+        #[schemars(title = "Formula", length(min = 1, max = 500))]
+        expr: String,
+    },
+    #[schemars(
+        title = "Add or multiply",
+        description = "The same number added to every value of every band, or multiplied with it.",
+        extend("x-input" = "raster")
+    )]
+    ApplyConstant {
+        #[schemars(title = "Operation")]
+        op: ConstantOp,
+        #[schemars(title = "Number")]
+        constant: f64,
+    },
+    #[schemars(
+        title = "Square root, absolute value or logarithm",
+        description = "One function applied to every value of every band. The logarithm is the natural one.",
+        extend("x-input" = "raster")
+    )]
+    ApplyFunction {
+        #[schemars(title = "Function")]
+        function: CellFunction,
+    },
+    #[schemars(
+        title = "Number format",
+        description = "The same values stored in another number format. Whole number formats round, and values outside their range become the nearest one inside.",
+        extend("x-input" = "raster")
+    )]
+    Cast {
+        #[schemars(title = "Format")]
+        dtype: NumberFormat,
+        #[serde(default)]
+        #[schemars(with = "f64", title = "Number for no value, whole number formats only")]
+        nodata: Option<f64>,
+    },
+    #[schemars(
+        title = "Keep good cells",
+        description = "Keeps the cells whose quality band has one of the listed values, such as clear ground in a satellite image, and empties the others.",
+        extend("x-input" = "raster")
+    )]
+    Mask {
+        #[schemars(title = "Quality band, 0 for the first", range(min = 0, max = 1000))]
+        band: usize,
+        #[schemars(title = "Values to keep", length(min = 1, max = 256))]
+        valid_values: Vec<CellValue>,
+    },
+    #[schemars(
+        title = "Reclassify",
+        description = "A new value for each range of values. Cells in no range have no value.",
+        extend("x-input" = "raster")
+    )]
+    Reclassify {
+        #[schemars(title = "Classes", length(min = 1, max = 256))]
+        classes: Vec<ClassRange>,
+    },
+    #[schemars(
+        title = "Principal components",
+        description = "The bands combined into fewer bands that differ most from each other, the one with the largest differences first.",
+        extend("x-input" = "raster")
+    )]
+    Pca {
+        #[serde(default = "default_components")]
+        #[schemars(title = "Bands of the result", range(min = 1, max = 16))]
+        components: u16,
+    },
+    #[schemars(
+        title = "Groups of similar cells",
+        description = "Sorts the cells into groups with similar values in all bands, numbered from 0. The numbers have no order.",
+        extend("x-input" = "raster")
+    )]
+    Kmeans {
+        #[serde(default = "default_clusters")]
+        #[schemars(title = "Groups", range(min = 2, max = 50))]
+        clusters: u16,
+    },
+    #[schemars(
+        title = "Remove small patches",
+        description = "Gives each patch of one class that is smaller than the limit the class of its largest neighbour.",
+        extend("x-input" = "classes", "x-one-band" = true)
+    )]
+    Sieve {
+        #[serde(default = "default_smallest_patch")]
+        #[schemars(title = "Smallest patch that stays", range(min = 2, max = 1000000), extend("x-unit" = "cells"))]
+        threshold: u32,
+        #[serde(default = "default_touching_cells")]
+        #[schemars(title = "Cells of a patch touch at")]
+        connectedness: TouchingCells,
+    },
+    #[schemars(
+        title = "Distance to a class",
+        description = "How far each cell is from the nearest cell with one of the listed values, in metres.",
+        extend("x-input" = "classes", "x-metres" = true)
+    )]
+    Proximity {
+        #[schemars(title = "Values to measure from", length(min = 1, max = 256))]
+        values: Vec<CellValue>,
+        #[serde(default)]
+        #[schemars(with = "f64", title = "Longest distance, all when empty", range(min = 0.001), extend("x-unit" = "m"))]
+        maximum_distance: Option<f64>,
+    },
+}
+
+fn default_azimuth() -> f64 {
+    315.0
+}
+
+fn default_altitude() -> f64 {
+    45.0
+}
+
+fn default_statistic() -> FocalOpConfig {
+    FocalOpConfig::Mean
+}
+
+fn default_radius() -> u32 {
+    1
+}
+
+fn default_flatness() -> f64 {
+    // r.geomorphon's flat
+    1.0
+}
+
+fn default_eye_height() -> f64 {
+    2.0
+}
+
+fn default_year() -> u16 {
+    2026
+}
+
+fn default_month() -> u8 {
+    6
+}
+
+fn default_day() -> u8 {
+    21
+}
+
+fn default_roughness() -> f64 {
+    0.03
+}
+
+fn default_centre_weight() -> f32 {
+    1.0
+}
+
+fn default_speckle_filter() -> SpeckleFilter {
+    SpeckleFilter::Lee
+}
+
+fn default_speckle_radius() -> u32 {
+    2
+}
+
+fn default_looks() -> f64 {
+    1.0
+}
+
+fn default_frost_falloff() -> f64 {
+    // the deramp of otb's Despeckle
+    0.1
+}
+
+fn default_mean_shift_radius() -> u32 {
+    5
+}
+
+fn default_bins() -> u16 {
+    8
+}
+
+fn default_texture_radius() -> u32 {
+    2
+}
+
+fn default_offset() -> i32 {
+    1
+}
+
+fn default_components() -> u16 {
+    1
+}
+
+fn default_clusters() -> u16 {
+    5
+}
+
+fn default_smallest_patch() -> u32 {
+    10
+}
+
+fn default_touching_cells() -> TouchingCells {
+    TouchingCells::Sides
+}
+
+// ops that read the whole raster once before they compute
+#[derive(Debug, Clone, Copy)]
+pub(super) enum TrainedOp {
+    PrincipalComponents { components: usize },
+    KMeans { clusters: usize },
+}
+
+pub(super) enum ChainOp {
+    Layer(Box<OpConfig>),
+    Trained(TrainedOp),
+}
+
+impl PublishedOp {
+    pub(super) fn chain_op(self, raster_bands: u16) -> ChainOp {
+        let listed = |values: Vec<CellValue>| values.iter().map(|listed| listed.value).collect();
+        ChainOp::Layer(Box::new(match self {
+            PublishedOp::Slope => OpConfig::Slope,
+            PublishedOp::Aspect => OpConfig::Aspect,
+            PublishedOp::Hillshade { azimuth, altitude } => {
+                OpConfig::Hillshade { azimuth, altitude }
+            }
+            PublishedOp::Tri { algorithm } => OpConfig::Ruggedness { algorithm },
+            PublishedOp::Tpi => OpConfig::TopographicPosition,
+            PublishedOp::Roughness => OpConfig::Roughness,
+            PublishedOp::ProfileCurvature => OpConfig::ProfileCurvature,
+            PublishedOp::TangentialCurvature => OpConfig::TangentialCurvature,
+            PublishedOp::Geomorphon {
+                search_metres,
+                flatness_degrees,
+            } => OpConfig::Geomorphon {
+                search_metres,
+                flatness_degrees,
+            },
+            PublishedOp::Viewshed {
+                observer,
+                height,
+                radius,
+            } => OpConfig::Viewshed {
+                observer,
+                height,
+                radius,
+            },
+            PublishedOp::SolarEnergy {
+                year,
+                month,
+                day,
+                output,
+                linke_turbidity,
+                albedo,
+            } => OpConfig::SolarEnergy {
+                date: format!("{year:04}-{month:02}-{day:02}"),
+                linke_turbidity,
+                albedo,
+                output,
+            },
+            PublishedOp::FlowDirection { depressions } => OpConfig::FlowDirection { depressions },
+            PublishedOp::FlowAccumulation {
+                depressions,
+                partition,
+            } => OpConfig::FlowAccumulation {
+                depressions,
+                partition,
+            },
+            PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
+            PublishedOp::StreamOrder {
+                depressions,
+                threshold,
+            } => OpConfig::StreamOrder {
+                depressions,
+                threshold,
+            },
+            PublishedOp::HeightAboveDrainage { threshold } => {
+                OpConfig::HeightAboveDrainage { threshold }
+            }
+            PublishedOp::FloodDepth {
+                water_level,
+                starting_points,
+            } => OpConfig::FloodDepth {
+                water_level,
+                starting_points,
+            },
+            PublishedOp::Runoff {
+                rainfall_mm_per_hour,
+                infiltration_mm_per_hour,
+                duration_minutes,
+                roughness,
+            } => OpConfig::Runoff {
+                rainfall_mm_per_hour,
+                infiltration_mm_per_hour,
+                duration_minutes,
+                roughness,
+            },
+            PublishedOp::LsFactor {
+                longest_slope_metres,
+            } => OpConfig::LsFactor {
+                longest_slope_metres,
+            },
+            PublishedOp::WalkingTime { starts } => OpConfig::WalkingTime { starts },
+            PublishedOp::CumulativeCost { starts } => OpConfig::CumulativeCost { starts },
+            PublishedOp::Focal { op, radius } => OpConfig::Focal { op, radius },
+            PublishedOp::Convolve {
+                north_west,
+                north,
+                north_east,
+                west,
+                centre,
+                east,
+                south_west,
+                south,
+                south_east,
+            } => OpConfig::Convolve {
+                kernel: [
+                    [north_west, north, north_east],
+                    [west, centre, east],
+                    [south_west, south, south_east],
+                ],
+                scales: vec![1.0; usize::from(raster_bands)],
+                offsets: vec![0.0; usize::from(raster_bands)],
+            },
+            PublishedOp::Despeckle {
+                filter,
+                radius,
+                looks,
+            } => OpConfig::Despeckle(match filter {
+                SpeckleFilter::Lee => DespeckleConfig::Lee { radius, looks },
+                SpeckleFilter::Kuan => DespeckleConfig::Kuan { radius, looks },
+                SpeckleFilter::GammaMap => DespeckleConfig::GammaMap { radius, looks },
+            }),
+            PublishedOp::DespeckleFrost { radius, falloff } => {
+                OpConfig::Despeckle(DespeckleConfig::Frost {
+                    radius,
+                    deramp: falloff,
+                })
+            }
+            PublishedOp::MeanShift { radius, range } => OpConfig::MeanShift { radius, range },
+            PublishedOp::Texture {
+                min,
+                max,
+                bins,
+                radius,
+                offset_columns,
+                offset_rows,
+            } => OpConfig::Texture {
+                min,
+                max,
+                bins,
+                radius,
+                offset: [offset_columns, offset_rows],
+            },
+            PublishedOp::FillNodata {
+                maximum_distance,
+                smoothing_iterations,
+            } => OpConfig::FillNodata {
+                maximum_distance,
+                smoothing_iterations,
+            },
+            // only png tiles use the range of a bandmath
+            PublishedOp::Bandmath { expr } => OpConfig::Bandmath {
+                expr,
+                min: 0.0,
+                max: 1.0,
+            },
+            PublishedOp::ApplyConstant { op, constant } => OpConfig::Unary {
+                op: match op {
+                    ConstantOp::Add => UnaryOpConfig::Add(constant),
+                    ConstantOp::Multiply => UnaryOpConfig::Multiply(constant),
+                },
+            },
+            PublishedOp::ApplyFunction { function } => OpConfig::Unary {
+                op: match function {
+                    CellFunction::Sqrt => UnaryOpConfig::Sqrt,
+                    CellFunction::Abs => UnaryOpConfig::Abs,
+                    CellFunction::Log => UnaryOpConfig::Log,
+                },
+            },
+            PublishedOp::Cast { dtype, nodata } => OpConfig::Cast {
+                dtype: dtype.name().to_string(),
+                nodata,
+            },
+            PublishedOp::Mask { band, valid_values } => OpConfig::Mask {
+                band,
+                valid_values: listed(valid_values),
+            },
+            PublishedOp::Reclassify { classes } => OpConfig::Reclassify { classes },
+            PublishedOp::Pca { components } => {
+                return ChainOp::Trained(TrainedOp::PrincipalComponents {
+                    components: usize::from(components),
+                });
+            }
+            PublishedOp::Kmeans { clusters } => {
+                return ChainOp::Trained(TrainedOp::KMeans {
+                    clusters: usize::from(clusters),
+                });
+            }
+            PublishedOp::Sieve {
+                threshold,
+                connectedness,
+            } => OpConfig::Sieve {
+                threshold,
+                connectedness: match connectedness {
+                    TouchingCells::Sides => ConnectednessConfig::Four,
+                    TouchingCells::SidesAndCorners => ConnectednessConfig::Eight,
+                },
+            },
+            PublishedOp::Proximity {
+                values,
+                maximum_distance,
+            } => OpConfig::Proximity {
+                values: listed(values),
+                distance_units: DistanceUnitsConfig::Georeferenced,
+                maximum_distance,
+                nodata: f64::NAN,
+                use_input_nodata: true,
+                fixed_buffer_value: None,
+            },
+        }))
+    }
+
+    // the number format an op reads, when it does not read every one
+    pub(super) fn format_read(&self, stored: Dtype) -> Option<NumberFormat> {
+        let is_float = matches!(stored, Dtype::F32 | Dtype::F64);
+        match self {
+            PublishedOp::Sieve { .. } | PublishedOp::Proximity { .. } if is_float => {
+                Some(NumberFormat::I32)
+            }
+            PublishedOp::FillNodata { .. } if !is_float => Some(NumberFormat::F32),
+            PublishedOp::Mask { .. } if !stored.marks_absent_cells() => Some(NumberFormat::F64),
+            _ => None,
+        }
+    }
+
+    // for an op that computes its whole area at once
+    pub(super) fn bands_of_region(&self) -> Option<u16> {
+        match self {
+            PublishedOp::Runoff { .. } => Some(3),
+            PublishedOp::Viewshed { .. }
+            | PublishedOp::SolarEnergy { .. }
+            | PublishedOp::FlowDirection { .. }
+            | PublishedOp::FlowAccumulation { .. }
+            | PublishedOp::Watershed { .. }
+            | PublishedOp::StreamOrder { .. }
+            | PublishedOp::HeightAboveDrainage { .. }
+            | PublishedOp::FloodDepth { .. }
+            | PublishedOp::LsFactor { .. }
+            | PublishedOp::WalkingTime { .. }
+            | PublishedOp::CumulativeCost { .. }
+            | PublishedOp::Sieve { .. }
+            | PublishedOp::Proximity { .. } => Some(1),
+            _ => None,
+        }
+    }
+}
+
+pub fn published_ops() -> Vec<Value> {
+    let generator = SchemaSettings::draft2020_12()
+        .with(|settings| settings.inline_subschemas = true)
+        .into_generator();
+    let mut schema = generator.into_root_schema_for::<PublishedOp>().to_value();
+    let Value::Array(variants) = schema["oneOf"].take() else {
+        unreachable!("schemars writes a tagged enum as oneOf")
+    };
+    variants
+        .into_iter()
+        // an op without x-input stays private
+        .filter(|variant| variant["x-input"].is_string())
+        .map(|mut variant| {
+            let mut settings: Map<String, Value> =
+                serde_json::from_value(variant["properties"].take())
+                    .expect("schemars writes properties as an object");
+            let kind = settings
+                .remove("kind")
+                .expect("every variant has the kind tag")["const"]
+                .take();
+            for setting in settings.values_mut() {
+                // schemars writes the default of an absent option as null
+                if let Value::Object(setting) = setting
+                    && setting.get("default") == Some(&Value::Null)
+                {
+                    setting.remove("default");
+                }
+            }
+            let required: Vec<&Value> = variant["required"]
+                .as_array()
+                .expect("every variant requires its kind")
+                .iter()
+                .filter(|name| *name != "kind")
+                .collect();
+            json!({
+                "kind": kind,
+                "title": variant["title"],
+                "description": variant["description"],
+                "x-input": variant["x-input"],
+                "x-one-band": variant["x-one-band"] == true || variant["x-input"] != "raster",
+                "x-metres": variant["x-metres"] == true,
+                "properties": settings,
+                "required": required,
+            })
+        })
+        .collect()
+}
+
+pub fn works_on_single_cells(op: &Value) -> bool {
+    const KINDS: [&str; 8] = [
+        "apply_constant",
+        "apply_function",
+        "bandmath",
+        "cast",
+        "kmeans",
+        "mask",
+        "pca",
+        "reclassify",
+    ];
+    op["kind"]
+        .as_str()
+        .is_some_and(|kind| KINDS.contains(&kind))
+}
+
+fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String> {
+    let (size, lowest, highest, unit) = match value {
+        Value::Number(number) => (number.as_f64(), "minimum", "maximum", ""),
+        Value::String(text) => (
+            Some(text.chars().count() as f64),
+            "minLength",
+            "maxLength",
+            " characters",
+        ),
+        Value::Array(entries) => {
+            for entry in entries {
+                check_limits(name, entry, &limits["items"])?;
+            }
+            (
+                Some(entries.len() as f64),
+                "minItems",
+                "maxItems",
+                " entries",
+            )
+        }
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                check_limits(field, value, &limits["properties"][field])?;
+            }
+            return Ok(());
+        }
+        Value::Null | Value::Bool(_) => return Ok(()),
+    };
+    let Some(size) = size else {
+        return Err(format!("{name} is not a number this server can read"));
+    };
+    if let Some(lowest) = limits[lowest].as_f64()
+        && size < lowest
+    {
+        return Err(format!("{name} is {size}{unit}, the least is {lowest}"));
+    }
+    if let Some(highest) = limits[highest].as_f64()
+        && size > highest
+    {
+        return Err(format!("{name} is {size}{unit}, the most is {highest}"));
+    }
+    Ok(())
+}
+
+fn published_op(settings: &Value) -> Result<Value, String> {
+    let kind = settings["kind"]
+        .as_str()
+        .ok_or("the op has no kind, such as {\"kind\": \"slope\"}")?;
+    let mut published = published_ops();
+    match published.iter().position(|entry| entry["kind"] == kind) {
+        Some(index) => Ok(published.swap_remove(index)),
+        None => {
+            let kinds: Vec<&str> = published
+                .iter()
+                .filter_map(|e| e["kind"].as_str())
+                .collect();
+            Err(format!(
+                "no op is named {kind}, the ops are {}",
+                kinds.join(", ")
+            ))
+        }
+    }
+}
+
+fn value_kind(entry: &Value) -> ValueKind {
+    match entry["x-input"] == "classes" {
+        true => ValueKind::Categorical,
+        false => ValueKind::Continuous,
+    }
+}
+
+// the kind of values a source of the op's raster has to be opened with
+pub fn value_kind_of_input(op: &Value) -> Result<ValueKind, String> {
+    published_op(op).map(|entry| value_kind(&entry))
+}
+
+pub(super) struct ReadOp {
+    pub(super) op: PublishedOp,
+    pub(super) reads_elevation: bool,
+    pub(super) value_kind: ValueKind,
+    pub(super) reads_one_band: bool,
+    pub(super) measures_ground: bool,
+}
+
+pub(super) fn read_op(settings: &Value) -> Result<ReadOp, String> {
+    let entry = published_op(settings)?;
+    let kind = settings["kind"].as_str().expect("published_op reads it");
+    // serde accepts unknown fields on the unit variants of a tagged enum
+    let unknown = settings.as_object().and_then(|fields| {
+        fields
+            .keys()
+            .find(|name| *name != "kind" && entry["properties"].get(name.as_str()).is_none())
+    });
+    if let Some(unknown) = unknown {
+        return Err(format!("{kind} has no setting {unknown}"));
+    }
+    check_limits(kind, settings, &entry).map_err(|reason| format!("{kind}: {reason}"))?;
+    let op: PublishedOp =
+        serde_json::from_value(settings.clone()).map_err(|error| format!("{kind}: {error}"))?;
+    if let PublishedOp::Reclassify { classes } = &op
+        && let Some(empty) = classes.iter().find(|class| class.min >= class.max)
+    {
+        return Err(format!(
+            "reclassify: no value is in the class from {} to {}",
+            empty.min, empty.max
+        ));
+    }
+    Ok(ReadOp {
+        op,
+        reads_elevation: entry["x-input"] == "elevation",
+        value_kind: value_kind(&entry),
+        reads_one_band: entry["x-one-band"] == true,
+        measures_ground: entry["x-metres"] == true,
+    })
+}
