@@ -10,6 +10,9 @@
 - `image_periods` computes trends over years, unusual years, one day with its gaps filled and growing seasons, and reads Sentinel-1 radar. An image without https files is left out, where it made the whole search fail
 - The op `trend` of a layer and of `raster_op` gives the change per year and its significance, from a raster with one band for each date
 - Raster ops `land_cover` maps classes from example places, `class_accuracy` compares a class map with check places and leaves out the examples it was made from, and `objects` cuts an image into areas with the mean and spread of each band
+- A `dimap` or `til` product that names a file by an absolute path is refused. It could read files outside its directory
+- `rpc` over a DEM whose vertical CRS is in feet adds the geoid in metres. It was added in feet
+- In the crate, `RawScene` describes a sensor product from its headers, and `SceneGrid` replaces `resolution` in `SensorSceneOptions`. A scene without overviews is read in parts at coarse levels
 - Random forests grow in parallel in our code, 100 times faster than with smartcore. `classifier` and `segment --labels` use them, so a map made again differs a little from one made before
 
 ## 2026-12-27
