@@ -64,6 +64,7 @@ pub mod proximity;
 mod range_doppler;
 mod raster_file;
 pub mod raster_vector;
+pub mod raw_scene;
 mod reflectance;
 pub mod remote;
 pub mod reproject;

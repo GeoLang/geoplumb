@@ -54,7 +54,7 @@ use geoplumb::elements::curvature::{Curvature, CurvatureBand};
 use geoplumb::elements::geomorphon::Geomorphon;
 use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
 use geoplumb::elements::sensor_ortho::{
-    SceneProduct, SensorOrtho, SensorSceneOptions, SensorSource,
+    SceneGrid, SceneProduct, SensorOrtho, SensorSceneOptions, SensorSource,
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
@@ -1263,7 +1263,9 @@ fn add_source_node(
                 Some(crs) => Crs::parse(crs).map_err(|e| e.to_string())?,
                 None => Crs::wgs84(),
             },
-            resolution: ortho.resolution,
+            grid: ortho
+                .resolution
+                .map_or(SceneGrid::Suggested, SceneGrid::Resolution),
         };
         let crs = options.crs.clone();
         let node = add_sensor_scene(graph, options, ortho, files)

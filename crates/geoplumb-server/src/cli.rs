@@ -7,7 +7,7 @@ use std::sync::Arc;
 use geoplumb::caps::{ValueKind, format_label};
 use geoplumb::elements::cog::open_local_tiff;
 use geoplumb::elements::rpc::rpc_coefficients;
-use geoplumb::elements::sensor_ortho::{SceneProduct, SensorSceneOptions, SensorSource};
+use geoplumb::elements::sensor_ortho::{SceneGrid, SceneProduct, SensorSceneOptions, SensorSource};
 use geoplumb::elements::sentinel1::{
     Backscatter, ProductLocation, Sentinel1Bands, Sentinel1Product, Sentinel1Scene,
 };
@@ -712,7 +712,7 @@ fn wgs84_scene_source(product: SceneProduct) -> Result<SensorSource, String> {
         continuous_kernel: Kernel::Bilinear,
         toa_reflectance: false,
         crs: Crs::wgs84(),
-        resolution: None,
+        grid: SceneGrid::Suggested,
     };
     // gdalwarp -rpc with no -t_srs and no RPC_HEIGHT warps to EPSG:4326
     SensorSource::open(options, None).map_err(|e| e.to_string())

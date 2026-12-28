@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use futures::executor::block_on;
 use geoplumb::caps::ValueKind;
 use geoplumb::element::Source;
-use geoplumb::elements::sensor_ortho::{SceneProduct, SensorSceneOptions, SensorSource};
+use geoplumb::elements::sensor_ortho::{SceneGrid, SceneProduct, SensorSceneOptions, SensorSource};
 use geoplumb::elements::sentinel1::{
     Backscatter, Polarisation, ProductLocation, Sentinel1Bands, Sentinel1Scene,
 };
@@ -111,7 +111,7 @@ fn open(location: ProductLocation, resolution: Option<f64>) -> geoplumb::Result<
         continuous_kernel: Kernel::Bilinear,
         toa_reflectance: false,
         crs: Crs::from_epsg(32631).unwrap(),
-        resolution,
+        grid: resolution.map_or(SceneGrid::Suggested, SceneGrid::Resolution),
     };
     SensorSource::open(options, Some(700.0))
 }

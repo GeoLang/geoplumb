@@ -8,7 +8,7 @@ use projicio_core::Coord3d;
 use projicio_core::iso19111;
 use terrano_core::{Nodata, Raster, TypedBand};
 
-use crate::bands::{RasterBands, narrowed_raster};
+use crate::bands::{PixelOffset, RasterBands, mosaicked, narrowed_raster};
 use crate::caps::{
     BandDtypes, BandKinds, CapsPattern, CapsSet, Constraint, Crs, Dtype, FieldMask, RasterPattern,
     ResRange, SetField, ValueKind,
@@ -74,6 +74,16 @@ pub(crate) trait SensorGeometry: Send + Sync {
     fn identity(&self) -> String;
 
     fn scene_point(&self) -> (f64, f64);
+
+    fn lowest_and_highest_ground(&self) -> (f64, f64);
+
+    fn full_size_model(&self, heights: &SensorHeights) -> Result<Box<dyn SensorModel>> {
+        let full_size = LevelRatio {
+            column: 1.0,
+            row: 1.0,
+        };
+        self.level_model(full_size, heights)
+    }
 
     fn level_model(
         &self,
@@ -148,7 +158,16 @@ pub struct SensorSceneOptions {
     pub continuous_kernel: Kernel,
     pub toa_reflectance: bool,
     pub crs: Crs,
-    pub resolution: Option<f64>,
+    pub grid: SceneGrid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SceneGrid {
+    // the grid of gdalwarp without -tr
+    Suggested,
+    Resolution(f64),
+    // a suggested grid starts from the edges of the scene, and the terrain can end inside it
+    Within { extent: Bbox, resolution: f64 },
 }
 
 struct SensorScene {
@@ -183,18 +202,18 @@ pub(crate) struct OpenedScene {
     pub(crate) dem_near_output_resolution: bool,
 }
 
-fn open_scene(options: &SensorSceneOptions) -> Result<OpenedScene> {
-    match &options.product {
+pub(crate) fn open_scene(product: &SceneProduct, toa_reflectance: bool) -> Result<OpenedScene> {
+    match product {
         SceneProduct::GeoTiff(path) => {
             let (reader, _) = open_local_tiff(path)?;
             let coefficients = rpc_coefficients(path, &reader)?.ok_or_else(|| {
                 in_file(
                     path,
-                    "has no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
+                    "has no RPC numbers: no .RPB, no _rpc.txt and no RPCCoefficientTag".to_string(),
                 )
             })?;
             Ok(OpenedScene {
-                radiometry: match options.toa_reflectance {
+                radiometry: match toa_reflectance {
                     true => Some(Box::new(digital_globe_reflectance_scales(
                         path,
                         reader.levels()[0].samples,
@@ -208,8 +227,8 @@ fn open_scene(options: &SensorSceneOptions) -> Result<OpenedScene> {
                 dem_near_output_resolution: false,
             })
         }
-        SceneProduct::Dimap(path) => dimap_scene(path, options.toa_reflectance),
-        SceneProduct::Til(path) => til_scene(path, options.toa_reflectance),
+        SceneProduct::Dimap(path) => dimap_scene(path, toa_reflectance),
+        SceneProduct::Til(path) => til_scene(path, toa_reflectance),
         SceneProduct::Sentinel1(scene) => sentinel1_scene(scene),
     }
 }
@@ -351,18 +370,22 @@ impl SensorScene {
             output_to_wgs84: &output_to_wgs84,
         };
         let suggested =
-            suggested_warp_output(&image_pixels, base.width as f64, base.height as f64)?;
-        let (origin, base_resolution, extent) = match options.resolution {
-            Some(resolution) => (
-                (0.0, 0.0),
-                resolution,
-                target_aligned(&suggested.extent, resolution),
-            ),
-            None => (
-                (suggested.extent.min_x, suggested.extent.max_y),
-                suggested.resolution,
-                suggested.extent,
-            ),
+            || suggested_warp_output(&image_pixels, base.width as f64, base.height as f64);
+        let aligned = |extent: Bbox, resolution: f64| {
+            let extent = target_aligned(&extent, resolution);
+            ((0.0, 0.0), resolution, extent)
+        };
+        let (origin, base_resolution, extent) = match options.grid {
+            SceneGrid::Within { extent, resolution } => aligned(extent, resolution),
+            SceneGrid::Resolution(resolution) => aligned(suggested()?.extent, resolution),
+            SceneGrid::Suggested => {
+                let suggested = suggested()?;
+                (
+                    (suggested.extent.min_x, suggested.extent.max_y),
+                    suggested.resolution,
+                    suggested.extent,
+                )
+            }
         };
         let grid = GridSpec {
             origin_x: origin.0,
@@ -591,8 +614,7 @@ impl SensorScene {
     ) -> Result<RasterChunk> {
         let output_level = self.grid.snap_level_below_base(out.resolution);
         let warp = &whole_scene_warps[(output_level - MIN_LEVEL) as usize];
-        let level = warp.overview_level;
-        let model = self.level_models[level].as_ref();
+        let model = self.level_models[warp.overview_level].as_ref();
         let resolution = out.resolution;
         let columns = (out.bbox.width() / resolution).round() as usize;
         let rows = (out.bbox.height() / resolution).round() as usize;
@@ -604,13 +626,69 @@ impl SensorScene {
                 .collect();
             centres.extend(self.row_image_pixels(model, &points, heights)?);
         }
-        let scene_level = self.image.levels()[level];
+        let cells = OutputCells {
+            centres,
+            columns,
+            rows,
+        };
+        Ok(RasterChunk {
+            bands: RasterBands::new(self.resampled(&cells, warp, resolution)?)?,
+            bbox: out.bbox,
+            resolution,
+            crs: self.crs.clone(),
+        })
+    }
+
+    fn resampled(
+        &self,
+        cells: &OutputCells,
+        warp: &WholeSceneWarp,
+        resolution: f64,
+    ) -> Result<Vec<TypedBand>> {
+        // the 4 bytes of a sample and the 8 of its f64 come to 24 MiB for each window read at once
+        const MOST_SAMPLES_READ_AT_ONCE: usize = 1 << 21;
+        let scene_level = self.image.levels()[warp.overview_level];
         let (scale_x, scale_y) = warp.kernel_scale;
         let window = SceneWindow::covering(
-            &centres,
+            &cells.centres,
             self.continuous_kernel.reach(scale_x.min(scale_y)) + 1.0,
             (scene_level.width, scene_level.height),
         );
+        let samples = window.columns * window.rows * usize::from(self.bands);
+        if samples <= MOST_SAMPLES_READ_AT_ONCE || cells.columns.max(cells.rows) == 1 {
+            return self.resampled_from(&window, cells, warp, resolution);
+        }
+        // a scene without overviews has 32 pixels along the side of a cell of the coarsest overview
+        let parts = cells
+            .halves()
+            .into_iter()
+            .map(|(part, offset)| Ok((self.resampled(&part, warp, resolution)?, offset)))
+            .collect::<Result<Vec<_>>>()?;
+        (0..usize::from(self.bands))
+            .map(|band| {
+                let placed: Vec<(&TypedBand, PixelOffset)> = parts
+                    .iter()
+                    .map(|(bands, offset)| (&bands[band], *offset))
+                    .collect();
+                mosaicked(&placed, cells.columns, cells.rows, resolution)
+            })
+            .collect()
+    }
+
+    fn resampled_from(
+        &self,
+        window: &SceneWindow,
+        cells: &OutputCells,
+        warp: &WholeSceneWarp,
+        resolution: f64,
+    ) -> Result<Vec<TypedBand>> {
+        let level = warp.overview_level;
+        let scene_level = self.image.levels()[level];
+        let OutputCells {
+            centres,
+            columns,
+            rows,
+        } = cells;
         let scene_bands = self.image.read_window(
             level,
             (window.first_column, window.first_row),
@@ -630,14 +708,14 @@ impl SensorScene {
         let scene_bands = match &self.radiometry {
             Some(radiometry) => radiometry.calibrated(
                 &scene_bands,
-                &window,
+                window,
                 LevelRatio::between(&scene_level, &self.image.levels()[0]),
             )?,
             None => scene_bands,
         };
         // resampled_bands calls this at pixel centres only when it is given the kernel scale
         let to_input_pixel = |column: f64, row: f64| {
-            centres[row as usize * columns + column as usize].map(|(pixel, line)| {
+            centres[row as usize * *columns + column as usize].map(|(pixel, line)| {
                 (
                     pixel - window.first_column as f64,
                     line - window.first_row as f64,
@@ -655,7 +733,7 @@ impl SensorScene {
                 resampled_bands(
                     resampling,
                     std::slice::from_ref(band),
-                    (columns, rows),
+                    (*columns, *rows),
                     resolution,
                     || warp.kernel_scale,
                     to_input_pixel,
@@ -663,18 +741,61 @@ impl SensorScene {
             })
             .collect::<Result<_>>()?;
         let bands = bands.into_iter().flatten().collect();
-        let bands = match shared_nodata {
+        match shared_nodata {
             Some(nodata) if self.radiometry.is_none() => {
-                narrowed_with_partial_nodata(bands, self.dtype, nodata)?
+                narrowed_with_partial_nodata(bands, self.dtype, nodata)
             }
-            _ => bands,
+            _ => Ok(bands),
+        }
+    }
+}
+
+struct OutputCells {
+    // the image pixel under the middle of each cell
+    centres: Vec<Option<(f64, f64)>>,
+    columns: usize,
+    rows: usize,
+}
+
+impl OutputCells {
+    fn halves(&self) -> [(OutputCells, PixelOffset); 2] {
+        let is_wide = self.columns >= self.rows;
+        let half = self.columns.max(self.rows) / 2;
+        match is_wide {
+            true => [
+                self.part((0, 0), (half, self.rows)),
+                self.part((half, 0), (self.columns - half, self.rows)),
+            ],
+            false => [
+                self.part((0, 0), (self.columns, half)),
+                self.part((0, half), (self.columns, self.rows - half)),
+            ],
+        }
+    }
+
+    fn part(
+        &self,
+        (first_column, first_row): (usize, usize),
+        (columns, rows): (usize, usize),
+    ) -> (OutputCells, PixelOffset) {
+        let centres = self
+            .centres
+            .chunks_exact(self.columns)
+            .skip(first_row)
+            .take(rows)
+            .flat_map(|row| &row[first_column..first_column + columns])
+            .copied()
+            .collect();
+        let part = OutputCells {
+            centres,
+            columns,
+            rows,
         };
-        Ok(RasterChunk {
-            bands: RasterBands::new(bands)?,
-            bbox: out.bbox,
-            resolution,
-            crs: self.crs.clone(),
-        })
+        let offset = PixelOffset {
+            col: first_column as isize,
+            row: first_row as isize,
+        };
+        (part, offset)
     }
 }
 
@@ -719,7 +840,7 @@ pub struct SensorSource {
 
 impl SensorSource {
     pub fn open(options: SensorSceneOptions, height: Option<f64>) -> Result<SensorSource> {
-        let opened = open_scene(&options)?;
+        let opened = open_scene(&options.product, options.toa_reflectance)?;
         // gdal's RPC transformer takes the product's HEIGHT_DEFAULT when given no height and no DEM, else 0
         let height = height.or(opened.center_height).unwrap_or(0.0);
         let heights = SensorHeights::Constant(height);
@@ -778,12 +899,14 @@ impl Source for SensorSource {
 
 struct CoarserDems {
     cells_per_unit: f64,
+    // the levels finer than the output that are still read
+    levels_below_output: f64,
     levels: Vec<Dem>,
 }
 
 impl CoarserDems {
     fn level_at(&self, resolution: f64) -> i8 {
-        let level = (self.cells_per_unit * resolution).log2().floor();
+        let level = (self.cells_per_unit * resolution).log2().floor() - self.levels_below_output;
         level.clamp(0.0, f64::from(MAX_LEVEL)) as i8
     }
 }
@@ -807,7 +930,7 @@ impl SensorOrtho {
         dem_crs: &iso19111::Crs,
         dem_options: DemOptions,
     ) -> Result<SensorOrtho> {
-        let opened = open_scene(&options)?;
+        let opened = open_scene(&options.product, options.toa_reflectance)?;
         let dem = Dem::new(
             DemGrid::of_source(dem_source)?,
             dem_crs,
@@ -820,20 +943,34 @@ impl SensorOrtho {
             cells: &cells,
         };
         let dem_near_output_resolution = opened.dem_near_output_resolution;
+        let (lowest, highest) = opened.geometry.lowest_and_highest_ground();
+        let is_within = matches!(options.grid, SceneGrid::Within { .. });
         let scene = SensorScene::new(options, opened, &heights)?;
-        let coarser_dems = match dem_near_output_resolution {
-            true => Some(CoarserDems {
-                cells_per_unit: scene.dem_cells_per_unit(&dem)?,
-                levels: (1..=MAX_LEVEL)
-                    .map(|level| dem.at_level(&dem_source.grid(), level))
-                    .collect(),
-            }),
-            false => None,
+        let levels_below_output = match (dem_near_output_resolution, is_within) {
+            (true, _) => Some(0.0),
+            // gdal reads every cell, and a coarse overview over a laser scan has hundreds of millions of them under a chunk
+            (false, true) => Some(1.0),
+            (false, false) => None,
         };
-        let whole_scene_warps = match &coarser_dems {
-            None => scene.whole_scene_warps(&heights)?,
+        let coarser_dems = levels_below_output
+            .map(|levels_below_output| {
+                Ok::<_, Error>(CoarserDems {
+                    cells_per_unit: scene.dem_cells_per_unit(&dem)?,
+                    levels_below_output,
+                    levels: (1..=MAX_LEVEL)
+                        .map(|level| dem.at_level(&dem_source.grid(), level))
+                        .collect(),
+                })
+            })
+            .transpose()?;
+        let whole_scene_warps = match (dem_near_output_resolution, is_within) {
             // the scales are means over the scene, and its DEM has tens of millions of cells under a sentinel-1 slice
-            Some(_) => scene.whole_scene_warps(&SensorHeights::Constant(0.0))?,
+            (true, _) => scene.whole_scene_warps(&SensorHeights::Constant(0.0))?,
+            (false, true) => {
+                let middle = SensorHeights::Constant((lowest + highest) / 2.0);
+                scene.whole_scene_warps(&middle)?
+            }
+            (false, false) => scene.whole_scene_warps(&heights)?,
         };
         Ok(SensorOrtho {
             whole_scene_warps,

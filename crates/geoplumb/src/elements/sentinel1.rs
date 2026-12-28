@@ -868,7 +868,7 @@ mod tests {
     use crate::elements::RasterSrc;
     use crate::elements::sensor_heights::{DemInterpolation, DemOptions, SensorHeights};
     use crate::elements::sensor_ortho::{
-        SceneProduct, SensorGeometry, SensorOrtho, SensorSceneOptions, SensorSource,
+        SceneGrid, SceneProduct, SensorGeometry, SensorOrtho, SensorSceneOptions, SensorSource,
     };
     use crate::resample::Kernel;
     use crate::window::{Bbox, WindowReq};
@@ -1085,7 +1085,7 @@ mod tests {
             continuous_kernel: Kernel::Bilinear,
             toa_reflectance: false,
             crs: Crs::from_epsg(32631).unwrap(),
-            resolution: None,
+            grid: SceneGrid::Suggested,
         }
     }
 

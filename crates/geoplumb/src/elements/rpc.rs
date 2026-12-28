@@ -537,6 +537,11 @@ impl SensorGeometry for RpcCoefficients {
         (self.longitude_offset, self.latitude_offset)
     }
 
+    fn lowest_and_highest_ground(&self) -> (f64, f64) {
+        let (middle, half) = (self.height_offset, self.height_scale.abs());
+        (middle - half, middle + half)
+    }
+
     fn level_model(
         &self,
         ratio: LevelRatio,
@@ -865,6 +870,7 @@ mod tests {
     use super::*;
     use crate::caps::Crs;
     use crate::caps::ValueKind;
+    use crate::chunk::Chunk;
     use crate::element::{Source, Transform};
     use crate::elements::RasterSrc;
     use crate::elements::reproject::suggested_warp_output;
@@ -872,7 +878,7 @@ mod tests {
         Dem, DemCells, DemGrid, DemInterpolation, DemOptions, DemWindow, SourceDemCells,
     };
     use crate::elements::sensor_ortho::{
-        SceneProduct, SensorImagePixels, SensorOrtho, SensorSceneOptions, SensorSource,
+        SceneGrid, SceneProduct, SensorImagePixels, SensorOrtho, SensorSceneOptions, SensorSource,
     };
     use crate::resample::Kernel;
     use crate::window::{Bbox, WindowReq};
@@ -881,7 +887,7 @@ mod tests {
     use projicio_core::iso19111::authority_factory::create_coordinate_reference_system;
     use std::ops::Range;
     use std::sync::Arc;
-    use terrano_core::{BandedRaster, Raster};
+    use terrano_core::{BandedRaster, CogParams, Raster, TypedBand};
 
     const MD_DG_RPB: &str = include_str!("../../tests/rpc_fixture/md_dg.RPB");
 
@@ -1226,7 +1232,7 @@ mod tests {
                 continuous_kernel,
                 toa_reflectance: false,
                 crs: Crs::parse(warp["crs"].as_str().unwrap()).unwrap(),
-                resolution: None,
+                grid: SceneGrid::Suggested,
             };
             let chunk = match warp["dem"].as_str() {
                 None => {
@@ -1293,6 +1299,166 @@ mod tests {
     }
 
     #[test]
+    fn a_large_window_of_a_scene_without_overviews_has_the_cells_of_small_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.tif");
+        let (columns, rows) = (1700, 1624);
+        let band = |shift: usize| {
+            let values = (0..columns * rows)
+                .map(|index| ((index % columns * 3 + index / columns * 5 + shift) % 251) as f64)
+                .collect();
+            Raster::from_vec(columns, rows, values, 1.0, f64::NAN).unwrap()
+        };
+        let image = BandedRaster::new(vec![band(1), band(90)]).unwrap();
+        let params = CogParams {
+            overview_levels: 0,
+            ..CogParams::default()
+        };
+        let mut file = File::create(&scene).unwrap();
+        terrano_core::write_cog_bands(&image, &params, &mut file).unwrap();
+        fs::write(directory.path().join("scene.RPB"), MD_DG_RPB).unwrap();
+        let options = SensorSceneOptions {
+            product: SceneProduct::GeoTiff(scene),
+            value_kinds: ValueKind::Continuous.into(),
+            nodata: Some(0.0),
+            continuous_kernel: Kernel::Cubic,
+            toa_reflectance: false,
+            crs: Crs::wgs84(),
+            grid: SceneGrid::Suggested,
+        };
+        let source = SensorSource::open(options, Some(100.0)).unwrap();
+        assert_eq!(source.image().levels().len(), 1);
+        let (grid, extent) = (source.grid(), source.extent().unwrap());
+        let resolution = grid.base_resolution * 256.0;
+        let window = |column: usize, row: usize, side: usize| WindowReq {
+            bbox: Bbox::new(
+                extent.min_x + column as f64 * resolution,
+                extent.max_y - (row + side) as f64 * resolution,
+                extent.min_x + (column + side) as f64 * resolution,
+                extent.max_y - row as f64 * resolution,
+            ),
+            resolution,
+            time: None,
+        };
+        let values = |window: WindowReq| -> Vec<Vec<f64>> {
+            let chunk = block_on(source.read(&window)).unwrap();
+            let bands = chunk.into_raster().unwrap().bands;
+            let values = |band: &TypedBand| band.to_raster().unwrap().data().to_vec();
+            bands.bands().iter().map(values).collect()
+        };
+        const SIDE: usize = 6;
+        let whole = values(window(0, 0, SIDE));
+        for (index, (first, second)) in whole[0].iter().zip(&whole[1]).enumerate() {
+            let cell = values(window(index % SIDE, index / SIDE, 1));
+            // the place of a pixel in its window is rounded in the last bit
+            for (found, expected) in [(*first, cell[0][0]), (*second, cell[1][0])] {
+                let is_same =
+                    (found - expected).abs() < 1e-9 || found.is_nan() && expected.is_nan();
+                assert!(is_same, "{index}: {found} {expected}");
+            }
+        }
+        assert!(whole[0].iter().any(|value| *value > 0.0));
+    }
+
+    #[test]
+    fn a_scene_larger_than_its_terrain_has_values_where_the_terrain_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.tif");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rpc_fixture");
+        fs::copy(fixtures.join("rpc_scene.tif"), &scene).unwrap();
+        fs::write(directory.path().join("scene.RPB"), MD_DG_RPB).unwrap();
+        let options = |grid: SceneGrid| SensorSceneOptions {
+            product: SceneProduct::GeoTiff(scene.clone()),
+            value_kinds: ValueKind::Categorical.into(),
+            nodata: Some(0.0),
+            continuous_kernel: Kernel::Bilinear,
+            toa_reflectance: false,
+            crs: Crs::wgs84(),
+            grid,
+        };
+        const CELL: f64 = 0.001;
+        const HEIGHT: f64 = 100.0;
+        let heights = Raster::from_vec(20, 20, vec![HEIGHT; 400], CELL, f64::NAN).unwrap();
+        let (west, north) = (12.56, 41.89);
+        let terrain: Arc<dyn Source> = Arc::new(RasterSrc::new(
+            BandedRaster::new(vec![heights]).unwrap(),
+            west,
+            north,
+            Crs::wgs84(),
+            ValueKind::Continuous,
+        ));
+        let over_terrain = |grid: SceneGrid| {
+            let dem_crs = create_coordinate_reference_system(4979).unwrap();
+            let dem_options = DemOptions {
+                interpolation: DemInterpolation::Bilinear,
+                missing_value: None,
+                height: 0.0,
+                height_scale: 1.0,
+            };
+            SensorOrtho::open(options(grid), terrain.as_ref(), &dem_crs, dem_options)
+        };
+        let extent = Bbox::new(west, north - 20.0 * CELL, west + 20.0 * CELL, north);
+        let resolution = CELL / 50.0;
+        let grid = SceneGrid::Within { extent, resolution };
+        let ortho = over_terrain(grid).unwrap();
+        // a chunk reads at most 4 cells of the terrain along a pixel
+        for (pixel, terrain_cell) in [
+            (1.0, CELL),
+            (3.9, CELL),
+            (4.1, 2.0 * CELL),
+            (64.5, 32.0 * CELL),
+        ] {
+            let coarse = WindowReq {
+                bbox: extent,
+                resolution: pixel * CELL,
+                time: None,
+            };
+            let read = ortho.plan(&coarse).unwrap().resolution;
+            assert!((read - terrain_cell).abs() < 1e-9, "{pixel}: {read}");
+        }
+        let covered = ortho.output_grid(&terrain.grid(), None).unwrap().1.unwrap();
+        for (found, expected) in [
+            (covered.min_x, extent.min_x),
+            (covered.min_y, extent.min_y),
+            (covered.max_x, extent.max_x),
+            (covered.max_y, extent.max_y),
+        ] {
+            assert!((found - expected).abs() < 1.01 * resolution, "{covered:?}");
+        }
+        let level = SensorSource::open(options(grid), Some(HEIGHT)).unwrap();
+        // the east half of the window is past the terrain
+        let edge = west + 20.0 * CELL;
+        let out = WindowReq {
+            bbox: Bbox::new(edge - CELL, 41.8791, edge + CELL, 41.8791 + CELL),
+            resolution,
+            time: None,
+        };
+        let pulled = block_on(terrain.read(&ortho.plan(&out).unwrap())).unwrap();
+        let values = |chunk: Chunk| {
+            let bands = chunk.into_raster().unwrap().bands;
+            bands.band(0).unwrap().to_raster().unwrap().into_owned()
+        };
+        let found = values(ortho.compute(&out, &pulled).unwrap());
+        let expected = values(block_on(level.read(&out)).unwrap());
+        let columns = (out.bbox.width() / out.resolution).round() as usize;
+        let mut compared = 0;
+        for (index, (found, expected)) in found.data().iter().zip(expected.data()).enumerate() {
+            // the scene has pixels of 0, its nodata value
+            let expected = match index % columns < columns / 2 {
+                true => *expected,
+                false => f64::NAN,
+            };
+            assert_eq!(
+                found.to_bits(),
+                expected.to_bits(),
+                "{index}: {found} {expected}"
+            );
+            compared += usize::from(!expected.is_nan());
+        }
+        assert!(compared > columns, "{compared}");
+    }
+
+    #[test]
     fn a_scene_across_180_degrees_reads_the_dem_beside_it() {
         let directory = tempfile::tempdir().unwrap();
         let scene = directory.path().join("scene.tif");
@@ -1316,7 +1482,7 @@ mod tests {
             continuous_kernel: Kernel::Bilinear,
             toa_reflectance: false,
             crs: Crs::from_epsg(32660).unwrap(),
-            resolution: None,
+            grid: SceneGrid::Suggested,
         };
         let source = SensorSource::open(options(), Some(100.0)).unwrap();
         let ortho = SensorOrtho::open(
@@ -1382,7 +1548,7 @@ mod tests {
                 continuous_kernel,
                 toa_reflectance: false,
                 crs: Crs::wgs84(),
-                resolution: None,
+                grid: SceneGrid::Suggested,
             };
             let source = SensorSource::open(file, Some(0.0)).unwrap();
             // rpc_scene.tif's last overview is at 9
@@ -1458,7 +1624,7 @@ mod tests {
                 continuous_kernel: Kernel::Bilinear,
                 toa_reflectance: false,
                 crs: Crs::wgs84(),
-                resolution: None,
+                grid: SceneGrid::Suggested,
             };
             SensorSource::open(file, Some(0.0)).unwrap().identity()
         };

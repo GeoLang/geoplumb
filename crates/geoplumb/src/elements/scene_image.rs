@@ -22,6 +22,8 @@ trait PixelReader: Send + Sync {
 
     fn dtype(&self, nodata: Option<f64>) -> Result<Dtype>;
 
+    fn block(&self) -> LevelSize;
+
     fn read_window(
         &self,
         level: usize,
@@ -56,6 +58,14 @@ impl<R: RangeRead + Send + Sync> PixelReader for CogReader<R> {
 
     fn dtype(&self, nodata: Option<f64>) -> Result<Dtype> {
         cog_dtype(self, nodata)
+    }
+
+    fn block(&self) -> LevelSize {
+        let base = &CogReader::levels(self)[0];
+        LevelSize {
+            width: base.tile_width,
+            height: base.tile_height,
+        }
     }
 
     fn read_window(
@@ -94,6 +104,14 @@ impl PixelReader for Jp2Tile {
 
     fn dtype(&self, nodata: Option<f64>) -> Result<Dtype> {
         Dtype::from_format(self.format(), nodata)
+    }
+
+    fn block(&self) -> LevelSize {
+        // excalibur decodes only the code-blocks of a window
+        LevelSize {
+            width: 64,
+            height: 64,
+        }
     }
 
     fn read_window(
@@ -349,6 +367,15 @@ impl SceneImage {
 
     pub fn sample_format(&self) -> SampleFormat {
         self.tiles[0].file.pixels.sample_format()
+    }
+
+    // the most pixels of one file that are decoded together
+    pub fn largest_block(&self) -> LevelSize {
+        self.tiles
+            .iter()
+            .map(|tile| tile.file.pixels.block())
+            .max_by_key(|block| block.width * block.height)
+            .expect("an image has a tile")
     }
 
     pub(crate) fn masked(&self) -> bool {

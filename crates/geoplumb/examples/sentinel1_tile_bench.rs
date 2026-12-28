@@ -7,7 +7,7 @@ use geoplumb::caps::ValueKind;
 use geoplumb::element::{Source, Transform};
 use geoplumb::elements::VrtSrc;
 use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
-use geoplumb::elements::sensor_ortho::{SceneProduct, SensorOrtho, SensorSceneOptions};
+use geoplumb::elements::sensor_ortho::{SceneGrid, SceneProduct, SensorOrtho, SensorSceneOptions};
 use geoplumb::elements::sentinel1::{
     Backscatter, Polarisation, ProductLocation, Sentinel1Bands, Sentinel1Scene,
 };
@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         continuous_kernel: Kernel::Bilinear,
         toa_reflectance: false,
         crs: Crs::parse(crs)?,
-        resolution: None,
+        grid: SceneGrid::Suggested,
     };
     let options = DemOptions {
         interpolation: DemInterpolation::Bilinear,

@@ -455,6 +455,14 @@ impl SensorGeometry for Arc<RangeDopplerGeometry> {
         (middle.longitude, middle.latitude)
     }
 
+    fn lowest_and_highest_ground(&self) -> (f64, f64) {
+        let heights = || self.annotation.grid.iter().map(|point| point.height);
+        (
+            heights().fold(f64::INFINITY, f64::min),
+            heights().fold(f64::NEG_INFINITY, f64::max),
+        )
+    }
+
     fn level_model(
         &self,
         ratio: LevelRatio,
