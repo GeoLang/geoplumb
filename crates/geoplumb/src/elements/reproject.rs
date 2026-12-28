@@ -88,7 +88,7 @@ fn crs_transform(from: &Crs, to: &Crs) -> Result<CrsTransform> {
 }
 
 pub fn projected_envelope(from: &Crs, to: &Crs, bbox: &Bbox) -> Result<Bbox> {
-    envelope(&crs_transform(from, to)?, bbox, 0.0)
+    envelope_with_interior(from, &crs_transform(from, to)?, bbox)
 }
 
 enum ReprojectedKind {
@@ -325,6 +325,37 @@ fn envelope(t: &impl PointTransform, b: &Bbox, edge_inset: f64) -> Result<Bbox> 
         )));
     }
     Ok(with_sides_of_jumps(t, &edges, grid.envelope))
+}
+
+fn largest_steps_between_samples(t: &impl PointTransform, edges: &[Vec<Coord3d>; 4]) -> (f64, f64) {
+    edges
+        .iter()
+        .flat_map(|edge| edge.windows(2))
+        .filter_map(|pair| Some((converted(t, pair[0])?, converted(t, pair[1])?)))
+        .fold((0.0, 0.0), |(across, up), (start, end)| {
+            (
+                (start.0 - end.0).abs().max(across),
+                (start.1 - end.1).abs().max(up),
+            )
+        })
+}
+
+fn envelope_with_interior(from: &Crs, forward: &impl PointTransform, b: &Bbox) -> Result<Bbox> {
+    let of_edges = envelope(forward, b, 0.0)?;
+    if !from.is_geographic()? {
+        return Ok(of_edges);
+    }
+    // transverse mercator sends the equator 90 degrees from its central meridian to infinity, so a globe reaches far past its projected edges
+    let of_interior = transformed_samples(forward, &grid_samples(b, 0.0)).envelope;
+    let (across, up) = largest_steps_between_samples(forward, &edges(b));
+    let edges_enclose_interior = of_interior.min_x >= of_edges.min_x - across
+        && of_interior.max_x <= of_edges.max_x + across
+        && of_interior.min_y >= of_edges.min_y - up
+        && of_interior.max_y <= of_edges.max_y + up;
+    Ok(match edges_enclose_interior {
+        true => of_edges,
+        false => of_edges.union(&of_interior),
+    })
 }
 
 fn projected_poles(from: &Crs, forward: &impl PointTransform) -> Result<Vec<ProjectedPole>> {
@@ -571,7 +602,9 @@ impl Transform for Reproject {
         let configured = self.configured();
         let projected_extent = || {
             input_extent
-                .map(|extent| envelope(&configured.forward, &extent, 0.0))
+                .map(|extent| {
+                    envelope_with_interior(&configured.from, &configured.forward, &extent)
+                })
                 .transpose()
         };
         if let Some(anchor) = self.output_anchor {
@@ -671,7 +704,8 @@ impl Transform for Reproject {
 
     fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {
         // dirty boxes come with no cell size in the input crs, so the grid samples their edges twice
-        match envelope(&self.configured().forward, dirty, 0.0) {
+        let configured = self.configured();
+        match envelope_with_interior(&configured.from, &configured.forward, dirty) {
             Ok(envelope) => DirtyArea::Bbox(envelope.expand(2.0 * resolution)),
             Err(_) => DirtyArea::All,
         }

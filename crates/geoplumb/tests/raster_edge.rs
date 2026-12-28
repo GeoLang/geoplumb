@@ -769,3 +769,95 @@ async fn a_window_across_180_degrees_reads_only_the_cells_of_the_raster() {
         );
     }
 }
+
+fn globe_source(value: f64) -> CogSrc<&'static [u8]> {
+    const COLUMNS: usize = 360;
+    const ROWS: usize = 180;
+    let raster =
+        Raster::from_vec(COLUMNS, ROWS, vec![value; COLUMNS * ROWS], 1.0, f64::NAN).unwrap();
+    let params = CogParams {
+        geo_keys: Crs::wgs84().geo_keys().unwrap().unwrap(),
+        origin_x: -180.0,
+        origin_y: 90.0,
+        pixel_width: 1.0,
+        pixel_height: 1.0,
+        format: SampleFormat::F32,
+        nodata: None,
+        ..CogParams::default()
+    };
+    let mut file = Vec::new();
+    write_cog(&raster, &params, &mut file).unwrap();
+    CogSrc::open(&*file.leak(), ValueKind::Continuous, None).unwrap()
+}
+
+#[tokio::test]
+async fn a_globe_covers_every_utm_zone() {
+    // epsg's utm zones are 166021.44 to 833978.56 m east on the equator, and their corners are 9329005.18 m north at 84 degrees and 1116915.04 m at 80 south
+    for zone in 1..=60 {
+        for (code, south, north) in [
+            (32600 + zone, 0.0, 9_329_005.18),
+            (32700 + zone, 1_116_915.04, 10_000_000.0),
+        ] {
+            let mut graph = Graph::new();
+            let globe = graph.add_source(Box::new(globe_source(500.0)));
+            let crs = Crs::from_epsg(code).unwrap();
+            let utm = Reproject::onto_grid(crs, 500_000.0, 5_000_000.0, 1000.0, None);
+            let utm = graph.add_transform(globe, Box::new(utm));
+            let engine = Engine::new(graph, 64 << 20).unwrap();
+            let bounds = engine.data_bounds(utm).unwrap();
+            assert!(
+                bounds.min_x <= 166_021.44
+                    && bounds.max_x >= 833_978.56
+                    && bounds.min_y <= south
+                    && bounds.max_y >= north,
+                "{code}: {bounds:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn slope_of_a_level_globe_is_zero_on_both_sides_of_a_utm_zone() {
+    let mut graph = Graph::new();
+    let globe = graph.add_source(Box::new(globe_source(500.0)));
+    let onto = Reproject::onto_grid(utm_32n(), 372_000.0, 5_328_000.0, 1000.0, None);
+    let utm = graph.add_transform(globe, Box::new(onto));
+    let slope = graph.add_transform(utm, Box::new(Slope::default()));
+    let engine = Engine::new(graph, 64 << 20).unwrap();
+    // the middle of the zone, x 500000, is the middle of the window
+    let window = Bbox::new(372_000.0, 5_072_000.0, 628_000.0, 5_328_000.0);
+    let request = WindowReq {
+        bbox: window,
+        resolution: 1000.0,
+        time: None,
+    };
+    let chunk = engine.pull(slope, request).await.unwrap();
+    let band = chunk.raster().unwrap().bands.band(0).unwrap();
+    let slopes = band.to_raster().unwrap();
+    assert_eq!(slopes.data().len(), 65536);
+    let level = slopes
+        .data()
+        .iter()
+        .filter(|slope| slope.abs() < 1e-6)
+        .count();
+    assert_eq!(level, 65536);
+}
+
+#[tokio::test]
+async fn a_globe_in_web_mercator_ends_at_180_degrees() {
+    let mut graph = Graph::new();
+    let globe = graph.add_source(Box::new(globe_source(500.0)));
+    let mercator = graph.add_transform(globe, Box::new(Reproject::new(Crs::web_mercator())));
+    let engine = Engine::new(graph, 64 << 20).unwrap();
+    let bounds = engine.data_bounds(mercator).unwrap();
+    // half the equator of a sphere with a radius of 6378137 m
+    let half = std::f64::consts::PI * 6_378_137.0;
+    for (edge, expected) in [
+        (bounds.min_x, -half),
+        (bounds.min_y, -half),
+        (bounds.max_x, half),
+        (bounds.max_y, half),
+    ] {
+        assert!((edge - expected).abs() < 0.01, "{bounds:?}");
+    }
+}
