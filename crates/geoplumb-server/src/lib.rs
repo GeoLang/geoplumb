@@ -18,6 +18,7 @@ mod classifier;
 pub mod cli;
 pub mod config;
 mod export;
+pub mod image_periods;
 pub mod info;
 mod kmeans;
 mod mvt;

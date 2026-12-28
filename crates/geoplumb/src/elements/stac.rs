@@ -39,7 +39,7 @@ use crate::resample::resampled_from_grid;
 use crate::window::{Bbox, GridSpec, TimeInterval, WindowReq};
 use futures::future::BoxFuture;
 use projicio_core::Coord3d;
-use terrano_core::{CogReader, GapFill, GeoTiffMetadata, SunPosition};
+use terrano_core::{CogReader, GapFill, GeoTiffMetadata, RangeRead, SunPosition};
 
 /// lon/lat side of one search block. two degrees keeps a glo-30 block
 /// (one item per degree square) far under the default page limit
@@ -478,13 +478,13 @@ impl Item {
 /// what reading an item off the anchor crs needs: its own crs, and the
 /// anchor-to-item transform that both plans the region to read and
 /// inverse-maps the output pixel centers into it
-struct Reprojection {
+pub(crate) struct Reprojection {
     crs: Crs,
     from_anchor: projicio_core::Transform,
 }
 
 impl Reprojection {
-    fn new(anchor: &Crs, crs: Crs) -> Result<Reprojection> {
+    pub(crate) fn new(anchor: &Crs, crs: Crs) -> Result<Reprojection> {
         let from_anchor =
             projicio_core::Transform::new(&anchor.transform_input(), &crs.transform_input())
                 .map_err(|e| Error::Projection(e.to_string()))?;
@@ -1384,7 +1384,11 @@ impl Inner {
     }
 }
 
-fn on_asset_grid(reader: &CogReader<RemoteRange>, meta: &GeoTiffMetadata, req: &WindowReq) -> bool {
+pub(crate) fn on_asset_grid<R: RangeRead>(
+    reader: &CogReader<R>,
+    meta: &GeoTiffMetadata,
+    req: &WindowReq,
+) -> bool {
     let (origin_x, origin_y) = (meta.origin_x, meta.origin_y);
     // read_chunk rounds the window's top left corner onto the pixel grid of the level it reads
     let level_resolution = reader.levels()[reader.select_level(req.resolution)].pixel_width;
@@ -1394,8 +1398,8 @@ fn on_asset_grid(reader: &CogReader<RemoteRange>, meta: &GeoTiffMetadata, req: &
         && (aligned.max_y - req.bbox.max_y).abs() <= tolerance
 }
 
-fn read_resampled(
-    reader: &CogReader<RemoteRange>,
+pub(crate) fn read_resampled<R: RangeRead>(
+    reader: &CogReader<R>,
     req: &WindowReq,
     crs: Crs,
     value_kinds: &BandKinds,
@@ -1414,8 +1418,8 @@ fn read_resampled(
 /// onto the window. the read has to sit on the item grid, `read_chunk`
 /// rounds the window onto it and the warp samples what comes back, so an
 /// off-grid window would misregister by up to half a pixel
-fn read_warped(
-    reader: &CogReader<RemoteRange>,
+pub(crate) fn read_warped<R: RangeRead>(
+    reader: &CogReader<R>,
     req: &WindowReq,
     reprojection: &Reprojection,
     anchor: &Crs,
@@ -2020,7 +2024,7 @@ const MAX_PERCENT: f64 = 100.0;
 /// no item had a value at stays nodata, count included. only median and
 /// percentile reach this from a pull, the folding reducers keep their arm
 /// as the reference `fold_matches_the_stack_reduction` pins them against
-fn reduce_values(vals: &mut [f64], op: Composite) -> f64 {
+pub fn reduce_values(vals: &mut [f64], op: Composite) -> f64 {
     if vals.is_empty() {
         return f64::NAN;
     }

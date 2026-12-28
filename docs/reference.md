@@ -999,6 +999,17 @@ The border of the area is the edge of the ground for an op that computes its are
 
 `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
+### Satellite images of a period
+
+`geoplumb_server::image_periods` computes the statistic of an index or band over the images of a period, or the difference of two periods, for a service that takes requests from its users. It makes no request itself: the service sends the searches and downloads the files, which tiletopia does in a job.
+
+1. `ImageSearch::new` checks an `ImagePeriodRequest` against the service's `ImageCollections`. `first_url` is the STAC search of a period, and `read_page` reads its answer and refuses a next page or a file at an address the collection does not cover.
+2. `ImageSearch::found` leaves out cloudy images and joins the files of one overpass. `FoundPeriods::planned` takes the first bytes of the files of `sample()` and gives a `PeriodPlan` with the grid, the estimated download and the memory. It refuses what is over the `ImagePeriodLimits` of memory, download and time, with the finest cell size that fits.
+3. `PeriodPlan::files` and `blocks` are the files and the byte ranges to download. A file with only those ranges in their places is enough.
+4. `write_result` computes the index of each image on the grid, then the statistic of each cell, and writes a float32 COG.
+
+`image_measures.json` has each index with its formula, bands and source, and `image_collections.json` the two built-in collections. A collection has the STAC `api` and `collection`, `cell_size_metres`, the asset of each of `bands`, and `clear_cells`: an `asset` with the `values` of clear cells, or with the `bits_not_set` in them. `offset_already_applied` names an item property that is true where the cells already have the offset of `raster:bands`. `token` has the `url` of a token service and the `storage_host` its tokens open.
+
 ## Build
 
 ```sh

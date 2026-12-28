@@ -412,6 +412,10 @@ impl BandMath {
     pub fn bands_read(&self) -> usize {
         self.bands
     }
+
+    pub fn value(&self, bands: &[f64]) -> f64 {
+        eval(&self.root, bands)
+    }
 }
 
 impl Transform for BandMath {

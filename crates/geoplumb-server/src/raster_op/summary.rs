@@ -261,7 +261,7 @@ pub(super) fn summary_of_classes(
     Ok(areas.summary(op))
 }
 
-pub(super) fn summary_of_values(file: File, bands: u16) -> Result<RasterOpSummary, String> {
+pub(crate) fn summary_of_values(file: File, bands: u16) -> Result<RasterOpSummary, String> {
     let mut running: Vec<RunningValues> = (0..bands)
         .map(|_| RunningValues {
             lowest: f64::INFINITY,

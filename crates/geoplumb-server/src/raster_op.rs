@@ -1,7 +1,7 @@
-mod cost;
+pub(crate) mod cost;
 mod features;
 mod published;
-mod summary;
+pub(crate) mod summary;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -83,7 +83,7 @@ impl WorkGrid {
 // a transverse mercator stretches distances by 3.5 % 15 degrees from its middle
 const WIDEST_UTM_AREA_DEGREES: f64 = 30.0;
 
-fn utm_crs(area_in_degrees: &Bbox) -> Result<Crs, String> {
+pub(crate) fn utm_crs(area_in_degrees: &Bbox) -> Result<Crs, String> {
     let Bbox {
         min_x: west,
         min_y: south,
@@ -115,7 +115,7 @@ fn measures_metres(crs: &Crs) -> Result<bool, String> {
 // a side that is a whole number of cells can come out a hair above it
 const PART_OF_A_CELL: f64 = 1e-6;
 
-fn grid_over(area: &Bbox, cell_size: f64) -> ExportGrid {
+pub(crate) fn grid_over(area: &Bbox, cell_size: f64) -> ExportGrid {
     let cells = |length: f64| (length / cell_size - PART_OF_A_CELL).ceil().max(1.0) as usize;
     ExportGrid {
         origin_x: area.min_x,
@@ -323,19 +323,24 @@ impl OpenedRaster {
 
 const FINEST_CELL_SIZE_METRES: f64 = 0.001;
 
+pub(crate) fn check_region([west, south, east, north]: [f64; 4]) -> Result<(), String> {
+    let is_region = -180.0 <= west
+        && west < east
+        && east <= 180.0
+        && -90.0 <= south
+        && south < north
+        && north <= 90.0;
+    match is_region {
+        true => Ok(()),
+        false => Err(format!(
+            "region [{west}, {south}, {east}, {north}] is not west, south, east and north in degrees"
+        )),
+    }
+}
+
 fn check_request(request: &RasterOpRequest) -> Result<(), String> {
-    if let Some([west, south, east, north]) = request.region {
-        let is_region = -180.0 <= west
-            && west < east
-            && east <= 180.0
-            && -90.0 <= south
-            && south < north
-            && north <= 90.0;
-        if !is_region {
-            return Err(format!(
-                "region [{west}, {south}, {east}, {north}] is not west, south, east and north in degrees"
-            ));
-        }
+    if let Some(region) = request.region {
+        check_region(region)?;
     }
     for (name, value) in [
         ("cell_size", request.cell_size_metres),
@@ -756,7 +761,7 @@ fn largest_radius(grid: &ExportGrid, cost: &RunCost<'_>, limits: RasterOpLimits)
     })
 }
 
-fn seconds_or_minutes(seconds: f64) -> String {
+pub(crate) fn seconds_or_minutes(seconds: f64) -> String {
     let (count, unit) = match seconds.ceil() {
         seconds if seconds == 60.0 || seconds >= 120.0 => ((seconds / 60.0).ceil(), "minute"),
         seconds => (seconds, "second"),

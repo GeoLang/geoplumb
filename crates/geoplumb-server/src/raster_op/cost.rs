@@ -430,7 +430,7 @@ pub(super) struct RunCost<'a> {
     pub(super) latitude: Option<f64>,
 }
 
-pub(super) fn processors() -> f64 {
+pub(crate) fn processors() -> f64 {
     std::thread::available_parallelism().map_or(1, |count| count.get()) as f64
 }
 

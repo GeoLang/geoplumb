@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 use crate::graph::NodeId;
 use crate::resample::resample_to_grid;
 use crate::window::{Bbox, TimeInterval, WindowReq};
+use serde::{Deserialize, Serialize};
 
 pub const COG_TILE_PX: usize = 512;
 // gdal's GTiff driver writes 256 px tiles under TILED=YES
@@ -44,7 +45,7 @@ impl TiffOptions {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ExportGrid {
     pub origin_x: f64,
     pub origin_y: f64,
