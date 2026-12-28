@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use geoplumb::chunk::VectorChunk;
 use geoplumb::elements::project_geometry;
 use geoplumb::export::{COG_TILE_PX, ExportGrid};
@@ -12,8 +10,6 @@ use super::published::PublishedOp;
 // lines and outlines of noise have no limit but these, and joining them takes 350 and 650 bytes a point
 pub(super) const MOST_CONTOUR_POINTS: f64 = 5e5;
 pub(super) const MOST_OUTLINE_POINTS: f64 = 3e5;
-// of one processor
-pub(super) const MOST_LINKING_SECONDS: f64 = 4.0;
 
 fn strips(grid: &ExportGrid) -> impl Iterator<Item = WindowReq> {
     (0..grid.rows).step_by(COG_TILE_PX).map(|first_row| {
@@ -30,80 +26,20 @@ fn strips(grid: &ExportGrid) -> impl Iterator<Item = WindowReq> {
     })
 }
 
-struct ContourSteps {
-    // how many lines are below each cell, NaN without a height
-    steps: Vec<f64>,
-    width: usize,
-}
-
-impl ContourSteps {
-    fn new(heights: &Raster, interval: f64, base: f64) -> ContourSteps {
-        let step = |&height: &f64| match heights.is_nodata(height) {
-            true => f64::NAN,
-            false => ((height - base) / interval).floor(),
-        };
-        ContourSteps {
-            steps: heights.data().iter().map(step).collect(),
-            width: heights.width(),
-        }
-    }
-
-    // a line has a point at each side between two cell centres that it crosses
-    fn points(&self) -> f64 {
-        // f64::max gives the other number for NaN
-        let crossed =
-            |index: usize, other: usize| (self.steps[index] - self.steps[other]).abs().max(0.0);
-        (0..self.steps.len())
-            .map(|index| {
-                let has_right = (index + 1) % self.width > 0;
-                let has_below = index + self.width < self.steps.len();
-                let across = if has_right {
-                    crossed(index, index + 1)
-                } else {
-                    0.0
-                };
-                let down = if has_below {
-                    crossed(index, index + self.width)
-                } else {
-                    0.0
-                };
-                across + down
-            })
-            .sum()
-    }
-
-    fn add_segments(&self, first_row: usize, chunk_px: usize, segments: &mut SegmentCounts) {
-        for index in self.width..self.steps.len() {
-            let column = index % self.width;
-            if column == 0 {
-                continue;
-            }
-            let corners = [index, index - 1, index - self.width, index - self.width - 1]
-                .map(|corner| self.steps[corner]);
-            if corners.iter().any(|step| step.is_nan()) {
-                continue;
-            }
-            let lowest = corners.iter().copied().fold(f64::INFINITY, f64::min);
-            let highest = corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let chunk = (
-                (first_row + index / self.width) / chunk_px,
-                column / chunk_px,
-            );
-            for level in lowest as i64..highest as i64 {
-                *segments.entry((chunk, level)).or_default() += 1.0;
-            }
-        }
-    }
-}
-
-// by chunk and by level
-type SegmentCounts = HashMap<((usize, usize), i64), f64>;
-
-fn linking_seconds(segments: &SegmentCounts) -> f64 {
-    // terrano's contours looks for the next piece of a line among all pieces of its level: 0.26 for each pair
-    const NANOSECONDS_PER_PAIR: f64 = 0.4;
-    let pairs: f64 = segments.values().map(|count| count * count).sum();
-    pairs * NANOSECONDS_PER_PAIR * 1e-9
+// a line has a point at each side between two cell centres that it crosses
+fn points_of_contours(heights: &Raster, interval: f64, base: f64) -> f64 {
+    let lines_below = |&height: &f64| match heights.is_nodata(height) {
+        true => f64::NAN,
+        false => ((height - base) / interval).floor(),
+    };
+    let steps: Vec<f64> = heights.data().iter().map(lines_below).collect();
+    let width = heights.width();
+    // f64::max gives the other number for NaN
+    let crossed = |index: usize, other: usize| (steps[index] - steps[other]).abs().max(0.0);
+    let across = (0..steps.len()).filter(|index| (index + 1) % width > 0);
+    let down = 0..steps.len() - width;
+    across.map(|index| crossed(index, index + 1)).sum::<f64>()
+        + down.map(|index| crossed(index, index + width)).sum::<f64>()
 }
 
 // an outline has a point where the four cells around a corner are not two and two side by side
@@ -138,23 +74,13 @@ async fn check_contours(
     interval: f64,
     base: f64,
 ) -> Result<(), String> {
-    let chunk_px = raster.caps(node).raster().chunk_px as usize;
     let mut points = 0.0;
-    let mut segments = SegmentCounts::new();
-    for (index, strip) in strips(grid).enumerate() {
-        let steps = ContourSteps::new(&raster_strip(raster, node, strip).await?, interval, base);
-        points += steps.points();
+    for strip in strips(grid) {
+        points += points_of_contours(&raster_strip(raster, node, strip).await?, interval, base);
         if points > MOST_CONTOUR_POINTS {
             return Err(format!(
                 "the lines have more than {MOST_CONTOUR_POINTS} points, which is the most: choose a larger height between two lines, a larger cell size or a smaller region"
             ));
-        }
-        steps.add_segments(index * COG_TILE_PX, chunk_px, &mut segments);
-        if linking_seconds(&segments) > MOST_LINKING_SECONDS {
-            return Err(
-                "the ground is too rough for lines at this height between them: smooth it with focal first, or choose a larger height or cell size"
-                    .into(),
-            );
         }
     }
     Ok(())

@@ -944,9 +944,9 @@ async fn too_many_contour_points_are_refused_before_the_lines_are_made() {
         // the multiplier of splitmix64 leaves no pattern in the high bits
         ((cell.wrapping_mul(cell).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) % 1000) as f64
     });
-    let lines = |interval: f64| request(json!({ "kind": "contours", "interval": interval }));
+    let lines = request(json!({ "kind": "contours", "interval": 1 }));
     let output = directory.path().join("lines.geojson");
-    let run = RasterOpRun::open(Arc::clone(&rough), &lines(1.0), PLENTY)
+    let run = RasterOpRun::open(Arc::clone(&rough), &lines, PLENTY)
         .map_err(|refusal| refusal.to_string())
         .unwrap();
     let error = run.write(&output).await.unwrap_err();
@@ -957,12 +957,6 @@ async fn too_many_contour_points_are_refused_before_the_lines_are_made() {
     assert!(!output.exists());
     let smooth = json!({ "kind": "contours", "interval": 1200.0, "base": 500.0 });
     summarised(&rough, &request(smooth), &output).await;
-
-    let run = RasterOpRun::open(Arc::clone(&rough), &lines(200.0), PLENTY)
-        .map_err(|refusal| refusal.to_string())
-        .unwrap();
-    let error = run.write(&output).await.unwrap_err();
-    assert!(error.contains("smooth it with focal"), "{error}");
 }
 
 #[tokio::test]

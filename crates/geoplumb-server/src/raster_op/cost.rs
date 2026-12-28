@@ -5,7 +5,7 @@ use geoplumb::elements::{DepressionRouting, FlowPartition};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 
-use super::features::{MOST_CONTOUR_POINTS, MOST_LINKING_SECONDS, MOST_OUTLINE_POINTS};
+use super::features::{MOST_CONTOUR_POINTS, MOST_OUTLINE_POINTS};
 use super::published::PublishedOp;
 use crate::config::FocalOpConfig;
 
@@ -368,11 +368,7 @@ struct FeatureCost {
     seconds: f64,
 }
 
-fn cost_of_features(
-    op: &PublishedOp,
-    grid: &ExportGrid,
-    chunks_at_once: f64,
-) -> Option<FeatureCost> {
+fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> {
     let cells = grid.cols as f64 * grid.rows as f64;
     let of_points = |bytes: f64, nanoseconds: f64, points: f64| {
         Some(FeatureCost {
@@ -382,8 +378,9 @@ fn cost_of_features(
     };
     match op {
         PublishedOp::Contours { .. } => Some(FeatureCost {
-            bytes: MOST_CONTOUR_POINTS * 370.0,
-            seconds: MOST_CONTOUR_POINTS * 4000.0 * 1e-9 + MOST_LINKING_SECONDS / chunks_at_once,
+            // half a million points on noise took 291 MiB on 1000 columns, 351 on 5000 and 373 on 12000
+            bytes: MOST_CONTOUR_POINTS * 370.0 + grid.cols as f64 * 11.0 * 1024.0,
+            seconds: MOST_CONTOUR_POINTS * 2500.0 * 1e-9,
         }),
         // no more corners than cells
         PublishedOp::Polygonize => of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells)),
@@ -525,9 +522,7 @@ impl RunCost<'_> {
 
     pub(super) fn memory_bytes(&self, grid: &ExportGrid) -> u64 {
         let large_reads = self.bytes_of_the_largest_reads(grid) * f64::from(self.raster_bands);
-        let features = self
-            .cost_of_features(grid)
-            .map_or(0.0, |features| features.bytes);
+        let features = cost_of_features(self.op, grid).map_or(0.0, |features| features.bytes);
         (self.bytes_without_large_reads(grid)
             + large_reads
             + self.bytes_of_far_windows(grid)
@@ -629,17 +624,11 @@ impl RunCost<'_> {
             + self.seconds_once(grid)
     }
 
-    fn cost_of_features(&self, grid: &ExportGrid) -> Option<FeatureCost> {
-        let chunks = |cells: usize| (cells as f64 / f64::from(self.chunk_px)).ceil();
-        let chunks_at_once = (chunks(grid.cols) * chunks(grid.rows).min(2.0)).min(processors());
-        cost_of_features(self.op, grid, chunks_at_once)
-    }
-
     fn seconds_once(&self, grid: &ExportGrid) -> f64 {
         // the summary reads the values back on one processor
         const NANOSECONDS_PER_VALUE_READ_BACK: f64 = 24.0;
         let cells = grid.cols as f64 * grid.rows as f64;
-        let result = match self.cost_of_features(grid) {
+        let result = match cost_of_features(self.op, grid) {
             Some(features) => features.seconds,
             None => cells * f64::from(self.result_bands) * NANOSECONDS_PER_VALUE_READ_BACK * 1e-9,
         };
