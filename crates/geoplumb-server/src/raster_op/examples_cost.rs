@@ -49,6 +49,8 @@ pub(super) fn bytes_of_examples_op(op: &PublishedOp, grid: &ExportGrid, raster_b
     match op {
         // 100 trees of 30000 cells, and the values of the cells
         PublishedOp::LandCover { .. } => (50.0 + raster_bands) * MEBIBYTE,
+        // 9000 areas over a map of 7000 x 7000 cells took 180 MiB with all else
+        PublishedOp::ClassAccuracy { .. } => 50.0 * MEBIBYTE,
         PublishedOp::Objects { radius, .. } => {
             // 860000 points of 21000 objects took 360 MiB with all else
             const BYTES_PER_POINT: f64 = 300.0;
