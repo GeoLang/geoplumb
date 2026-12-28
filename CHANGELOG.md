@@ -7,6 +7,8 @@
 - Raster ops read a second raster, an outline or shapes with a number: `height_change` between two surveys with cut, fill and net volume, `combine`, `clip_to_outline`, `mosaic`, `stack_bands`, `rasterize`, `class_statistics`, `pansharpen` and `topographic_correction`. New with one raster: `reproject`, `remove_depressions` and `most_common_class`. `focal` has `sum`, `range` and the standard deviation, in square or round windows
 - `geoplumb run --crs` with a CRS of heights alone says that an output takes a horizontal CRS, also when the PROJ grids are installed
 - The memory estimate of `raster_op` counts a band that is only read at most as high as a computed one. On many processors it was higher, so `bandmath` on a few bands of a file with many was refused too early
+- `image_periods` computes trends over years, unusual years, one day with its gaps filled and growing seasons, and reads Sentinel-1 radar. An image without https files is left out, where it made the whole search fail
+- The op `trend` of a layer and of `raster_op` gives the change per year and its significance, from a raster with one band for each date
 
 ## 2026-12-27
 
