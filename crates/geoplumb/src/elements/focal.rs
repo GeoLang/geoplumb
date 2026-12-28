@@ -1,4 +1,4 @@
-//! focal statistics over a square window, per band. the upstream plan widens
+//! focal statistics over a square or round window, per band. the upstream plan widens
 //! the window by the radius, compute runs terrano's focal_stats over the
 //! wider input and crops the halo back off, which is what keeps chunk
 //! borders seam-free. the widened request is already on the node's pixel
@@ -19,6 +19,11 @@ pub enum FocalOp {
     Median,
     Min,
     Max,
+    Sum,
+    StandardDeviation,
+    Range,
+    // the smaller of two values that are equally common
+    Majority,
 }
 
 impl From<FocalOp> for FocalStat {
@@ -28,17 +33,22 @@ impl From<FocalOp> for FocalStat {
             FocalOp::Median => FocalStat::Median,
             FocalOp::Min => FocalStat::Min,
             FocalOp::Max => FocalStat::Max,
+            FocalOp::Sum => FocalStat::Sum,
+            FocalOp::StandardDeviation => FocalStat::Std,
+            FocalOp::Range => FocalStat::Range,
+            FocalOp::Majority => FocalStat::Majority,
         }
     }
 }
 
-/// one statistic per output pixel over the square window of side
-/// `2 * radius + 1` centred on it, every band independently, band count
+/// one statistic per output pixel over the window of `2 * radius + 1` cells
+/// across centred on it, every band independently, band count
 /// unchanged. a nodata neighbour drops out of the statistic, a nodata centre
 /// stays nodata, and nodata is NaN in and out
 pub struct Focal {
     pub op: FocalOp,
     pub radius: u32,
+    shape: Neighborhood,
     data_bounds: Option<Bbox>,
 }
 
@@ -47,8 +57,13 @@ impl Focal {
         Focal {
             op,
             radius,
+            shape: Neighborhood::Square,
             data_bounds: None,
         }
+    }
+
+    pub fn with_shape(self, shape: Neighborhood) -> Focal {
+        Focal { shape, ..self }
     }
 
     fn halo(&self, resolution: f64) -> f64 {
@@ -58,13 +73,19 @@ impl Focal {
 
 impl Transform for Focal {
     fn identity(&self) -> String {
-        format!("Focal op={:?} radius={}", self.op, self.radius)
+        format!(
+            "Focal op={:?} radius={} shape={:?}",
+            self.op, self.radius, self.shape
+        )
     }
 
     fn constraint(&self) -> Constraint {
         Constraint::pinned_value_kind_and_dtype(
             CapsSet::any_raster(),
-            ValueKind::Continuous,
+            match self.op {
+                FocalOp::Majority => ValueKind::Categorical,
+                _ => ValueKind::Continuous,
+            },
             Dtype::F64,
         )
     }
@@ -89,7 +110,7 @@ impl Transform for Focal {
                 Ok(focal_stats(
                     &*input.band_within(band, self.data_bounds)?,
                     self.radius as usize,
-                    Neighborhood::Square,
+                    self.shape,
                     self.op.into(),
                 ))
             })

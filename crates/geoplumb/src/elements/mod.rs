@@ -10,6 +10,7 @@ pub mod clip_raster;
 pub mod cog;
 pub mod color_relief;
 pub mod copc;
+mod corrected_dem;
 mod csv_reader;
 #[cfg(feature = "cuda")]
 pub mod cuda;
@@ -124,6 +125,7 @@ pub use clip_raster::ClipRaster;
 pub use cog::CogSrc;
 pub use color_relief::ColorRelief;
 pub use copc::{CopcRemoteRange, CopcSrc};
+pub use corrected_dem::CorrectedDem;
 pub use csv_reader::read_csv;
 pub use dxf::{DxfDrawing, read_dxf};
 pub use esrijson::{

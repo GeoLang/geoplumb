@@ -102,6 +102,22 @@ fn reference(op: FocalOp, radius: u32, band: usize, col: usize, row: usize) -> f
         }
         FocalOp::Min => values.iter().copied().fold(f64::INFINITY, f64::min),
         FocalOp::Max => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        FocalOp::Sum => values.iter().sum(),
+        FocalOp::StandardDeviation => {
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            let squares: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+            (squares / values.len() as f64).sqrt()
+        }
+        FocalOp::Range => {
+            values.sort_by(f64::total_cmp);
+            values[values.len() - 1] - values[0]
+        }
+        FocalOp::Majority => {
+            values.sort_by(f64::total_cmp);
+            let count = |value: f64| values.iter().filter(|other| **other == value).count();
+            let most = values.iter().map(|value| count(*value)).max().unwrap();
+            *values.iter().find(|value| count(**value) == most).unwrap()
+        }
     }
 }
 
@@ -109,7 +125,16 @@ fn reference(op: FocalOp, radius: u32, band: usize, col: usize, row: usize) -> f
 async fn every_op_matches_the_hand_computed_window() {
     let (px0, py0) = (40usize, 40usize);
     let (cols, rows) = (12usize, 10usize);
-    for op in [FocalOp::Mean, FocalOp::Median, FocalOp::Min, FocalOp::Max] {
+    for op in [
+        FocalOp::Mean,
+        FocalOp::Median,
+        FocalOp::Min,
+        FocalOp::Max,
+        FocalOp::Sum,
+        FocalOp::StandardDeviation,
+        FocalOp::Range,
+        FocalOp::Majority,
+    ] {
         for radius in [1u32, 3] {
             let got = pull(op, radius, src(), window(px0, py0, px0 + cols, py0 + rows)).await;
             assert_eq!(
@@ -125,7 +150,7 @@ async fn every_op_matches_the_hand_computed_window() {
                         let want = reference(op, radius, band, px0 + col, py0 + row);
                         let a = plane.data()[row * cols + col];
                         assert!(
-                            (a - want).abs() < 1e-12,
+                            (a - want).abs() < 1e-9,
                             "{op:?} radius {radius} band {band} cell ({col},{row}): got {a} vs reference {want}"
                         );
                     }

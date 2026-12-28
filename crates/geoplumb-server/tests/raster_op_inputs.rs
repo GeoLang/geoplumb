@@ -96,6 +96,19 @@ impl Files {
         self
     }
 
+    fn write_classes(
+        mut self,
+        name: &str,
+        placed: &Placed,
+        code: &dyn Fn(usize, usize) -> f64,
+    ) -> Files {
+        let path = self.directory.path().join(format!("{name}.tif"));
+        write_bands(&path, placed, &[code]);
+        let source = CogSrc::open_file(&path, ValueKind::Categorical, None).unwrap();
+        self.opened.insert(name.to_string(), Arc::new(source));
+        self
+    }
+
     fn open(
         &self,
         input: &str,
@@ -520,4 +533,139 @@ fn an_outline_that_is_no_outline_is_refused() {
         .map(|index| (index as f64 / 1e3, 1.0))
         .collect();
     assert!(refused(json!([[ring(&long)]])).contains("the most is 100000"));
+}
+
+#[tokio::test]
+async fn windows_have_seven_statistics_and_two_shapes() {
+    let square_numbers = |column: usize, row: usize| ((column * column + row) % 97) as f64;
+    let files = Files::new().write("first", &SITE, &[&square_numbers]);
+    let (column, row, radius) = (150usize, 100usize, 2usize);
+    for shape in ["square", "circle"] {
+        let mut values: Vec<f64> = (0..25)
+            .map(|index| (index % 5, index / 5))
+            .filter(|&(x, y): &(usize, usize)| {
+                let distance = x.abs_diff(radius).pow(2) + y.abs_diff(radius).pow(2);
+                shape == "square" || distance <= radius * radius
+            })
+            .map(|(x, y)| square_numbers(column + x - radius, row + y - radius))
+            .collect();
+        assert_eq!(values.len(), if shape == "square" { 25 } else { 13 });
+        values.sort_by(f64::total_cmp);
+        let (count, sum) = (values.len() as f64, values.iter().sum::<f64>());
+        let squares: f64 = values.iter().map(|v| (v - sum / count).powi(2)).sum();
+        for (statistic, expected) in [
+            ("mean", sum / count),
+            ("median", values[values.len() / 2]),
+            ("min", values[0]),
+            ("max", values[values.len() - 1]),
+            ("sum", sum),
+            ("range", values[values.len() - 1] - values[0]),
+            ("standard_deviation", (squares / count).sqrt()),
+        ] {
+            let op = json!({ "kind": "focal", "op": statistic, "radius": radius, "shape": shape });
+            let (result, _) = files.run("first", op).await;
+            assert_close(result.get(row, column).unwrap(), expected, 1e-9);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_lone_cell_gets_the_most_common_class_around_it() {
+    let classes = |column: usize, row: usize| match (column, row) {
+        (50, 50) => 7.0,
+        (0..150, _) => 1.0,
+        _ => 4.0,
+    };
+    let files = Files::new().write_classes("classes", &SITE, &classes);
+    let op = json!({ "kind": "most_common_class", "radius": 1 });
+    let (result, summary) = files.run("classes", op).await;
+    assert_eq!(result.get(50, 50).unwrap(), 1.0);
+    let areas = [1.0, 4.0].map(|value| json!({ "value": value, "square_metres": 3e6 }));
+    assert_eq!(summary_of(&summary)["areas"], json!(areas));
+}
+
+#[tokio::test]
+async fn a_dammed_valley_is_filled_or_cut_open() {
+    // a slope to the east with a dam 5 m high in column 100, open at no side
+    let valley = |column: usize, row: usize| {
+        let wall = (row as f64 - 100.0).abs();
+        let dam = if column == 100 { 5.0 } else { 0.0 };
+        500.0 - 0.25 * column as f64 + wall + dam
+    };
+    let files = Files::new().write("dem", &SITE, &[&valley]);
+    let corrected = |method: &str| json!({ "kind": "remove_depressions", "method": method });
+    let (filled, _) = files.run("dem", corrected("fill")).await;
+    let (cut, _) = files.run("dem", corrected("breach")).await;
+    // the dam is at 480 on the valley floor, and the ground behind it at 475.25
+    assert_close(filled.get(100, 99).unwrap(), 480.0, 0.01);
+    assert_close(filled.get(100, 100).unwrap(), 480.0, 0.01);
+    // a cut starts at the lowest cell above the hollow, 475.5 here
+    assert_close(cut.get(100, 99).unwrap(), 475.5, 0.01);
+    assert_close(cut.get(100, 100).unwrap(), 475.5, 0.01);
+    for (dem, name) in [(&filled, "filled"), (&cut, "cut")] {
+        let height = |row: usize, column: usize| dem.get(row, column).unwrap();
+        for row in 1..SITE.rows - 1 {
+            for column in 1..SITE.columns - 1 {
+                let around = (0..9).filter(|index| *index != 4);
+                let has_an_outflow = around
+                    .map(|index| height(row + index / 3 - 1, column + index % 3 - 1))
+                    .any(|lower| lower < height(row, column));
+                assert!(has_an_outflow, "{name} {row} {column}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_raster_gets_another_coordinate_system_and_cell_size() {
+    let files = Files::new().write("dem", &SITE, &[&ground]).write_classes(
+        "classes",
+        &SITE,
+        &|column, _| if column < 150 { 1.0 } else { 40.0 },
+    );
+    let into = |epsg: u32, cell_size: f64, resampling: &str| json!({ "kind": "reproject", "epsg": epsg, "cell_size": cell_size, "resampling": resampling });
+    let run = files.open("dem", &request(into(4326, 0.0001, "bilinear")), PLENTY);
+    let run = run.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let (grid, crs) = (*run.grid(), run.crs().epsg());
+    assert_eq!((crs, grid.pixel_size), (Some(4326), 0.0001));
+    let (degrees, _) = files.run("dem", into(4326, 0.0001, "bilinear")).await;
+    let to_utm = Transform::new("EPSG:4326", "EPSG:32632").unwrap();
+    for (row, column) in [(60, 40), (90, 200), (120, 350)] {
+        let longitude = grid.origin_x + (column as f64 + 0.5) * grid.pixel_size;
+        let latitude = grid.origin_y - (row as f64 + 0.5) * grid.pixel_size;
+        let place = to_utm.convert(Coord3d::new(longitude, latitude, 0.0));
+        let place = place.unwrap();
+        let expected =
+            500.0 + 0.25 * ((place.x - WEST) / 10.0 - 0.5) + 0.5 * ((NORTH - place.y) / 10.0 - 0.5);
+        assert_close(degrees.get(row, column).unwrap(), expected, 0.001);
+    }
+
+    let (coarse, _) = files.run("dem", into(32632, 20.0, "average")).await;
+    assert_eq!((coarse.width(), coarse.height()), (150, 100));
+    let of_four = [(74, 34), (75, 34), (74, 35), (75, 35)].map(|(c, r)| ground(c, r));
+    assert_close(
+        coarse.get(17, 37).unwrap(),
+        of_four.iter().sum::<f64>() / 4.0,
+        1e-4,
+    );
+
+    let (codes, summary) = files.run("classes", into(32632, 40.0, "most_common")).await;
+    assert_eq!(codes.width(), 75);
+    let found: Vec<f64> = summary_of(&summary)["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|area| area["value"].as_f64().unwrap())
+        .collect();
+    assert_eq!(found, [1.0, 40.0]);
+
+    let refused = |op: Value| files.refusal("dem", op);
+    assert!(refused(json!({ "kind": "reproject", "epsg": 5773 })).contains("no horizontal crs"));
+    assert!(refused(json!({ "kind": "reproject", "epsg": 1 })).contains("1"));
+    let in_metres = RasterOpRequest {
+        cell_size_metres: Some(5.0),
+        ..request(into(4326, 0.0001, "bilinear"))
+    };
+    let refusal = files.open("dem", &in_metres, PLENTY).err().unwrap();
+    assert!(refusal.to_string().contains("in its settings"));
 }

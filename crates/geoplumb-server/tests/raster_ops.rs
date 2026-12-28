@@ -200,6 +200,7 @@ fn example_settings(entry: &Value) -> Value {
             "max" => json!(700),
             "band" => json!(0),
             "op" => json!("add"),
+            "epsg" => json!(32632),
             "other" | "earlier" => json!("dem"),
             "outline" => {
                 let corners = [(10.0, 10.0), (290.0, 10.0), (150.0, 290.0), (10.0, 10.0)];
@@ -837,7 +838,8 @@ fn a_refusal_names_the_conversion_only_when_the_converted_file_fits() {
 fn every_op_over_its_time_is_refused_with_a_cell_size_that_fits() {
     let directory = tempfile::tempdir().unwrap();
     let inputs = Inputs::new(directory.path());
-    for entry in published_ops() {
+    let with_a_cell_size = |entry: &Value| entry["x-sets-cells"] == false;
+    for entry in published_ops().into_iter().filter(with_a_cell_size) {
         let opened = |request: &RasterOpRequest, time: Duration| {
             let limits = RasterOpLimits { time, ..PLENTY };
             RasterOpRun::open(inputs.of_request(&entry, request), request, limits)

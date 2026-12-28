@@ -28,6 +28,7 @@ pub struct Reproject {
     to: Crs,
     output_anchor: Option<GridAnchor>,
     resampling: Option<GridResampling>,
+    input_cells_per_pixel: f64,
     configured: Option<ConfiguredReprojection>,
 }
 
@@ -150,6 +151,7 @@ impl Reproject {
             to,
             output_anchor: None,
             resampling: None,
+            input_cells_per_pixel: 1.0,
             configured: None,
         }
     }
@@ -169,6 +171,25 @@ impl Reproject {
             }),
             resampling,
             ..Reproject::new(to)
+        }
+    }
+
+    // an average or the most common value of one input cell is that cell
+    pub fn reading_cells_per_pixel(self, input_cells_per_pixel: f64) -> Self {
+        Reproject {
+            input_cells_per_pixel,
+            ..self
+        }
+    }
+
+    // overviews of the output are for drawing, and would read every input cell again
+    fn input_resolution(&self, out: &WindowReq, resolution: f64) -> f64 {
+        let is_base = self
+            .output_anchor
+            .is_some_and(|anchor| out.resolution <= anchor.base_resolution * (1.0 + 1e-9));
+        match is_base {
+            true => resolution / self.input_cells_per_pixel,
+            false => resolution,
         }
     }
 
@@ -542,7 +563,12 @@ impl Transform for Reproject {
     fn identity(&self) -> String {
         let resampling = self
             .resampling
-            .map(|resampling| format!(" resampling={resampling:?}"))
+            .map(|resampling| {
+                format!(
+                    " resampling={resampling:?} cells_per_pixel={:?}",
+                    self.input_cells_per_pixel
+                )
+            })
             .unwrap_or_default();
         let proj_grids = self.proj_grids();
         match self.output_anchor {
@@ -699,7 +725,7 @@ impl Transform for Reproject {
         {
             bbox = bbox.clamped_to(&bounds.expand(margin_cells * resolution), resolution);
         }
-        Ok(out.with_window(bbox, resolution))
+        Ok(out.with_window(bbox, self.input_resolution(out, resolution)))
     }
 
     fn spread(&self, dirty: &Bbox, resolution: f64) -> DirtyArea {

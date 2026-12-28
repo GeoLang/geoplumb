@@ -1,6 +1,10 @@
-use geoplumb::elements::{BandMath, ClipRaster, Combine};
+use geoplumb::elements::{
+    BandMath, ClipRaster, Combine, CorrectedDem, DepressionRouting, Focal, FocalOp,
+};
 use geoplumb::{Bbox, Graph, NodeId};
-use terrano_core::BinaryOp;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use terrano_core::{BinaryOp, Neighborhood};
 
 use super::OpenedRaster;
 use super::cost::{Kernel, LevelCells};
@@ -10,9 +14,54 @@ use super::other_rasters::{
 use super::published::PublishedOp;
 use super::shapes::Outline;
 use crate::config::{BinaryOpConfig, WorkAreaConfig};
+use crate::region_bbox;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WindowStatistic {
+    Mean,
+    Median,
+    Min,
+    Max,
+    Sum,
+    Range,
+    StandardDeviation,
+}
+
+impl From<WindowStatistic> for FocalOp {
+    fn from(statistic: WindowStatistic) -> FocalOp {
+        match statistic {
+            WindowStatistic::Mean => FocalOp::Mean,
+            WindowStatistic::Median => FocalOp::Median,
+            WindowStatistic::Min => FocalOp::Min,
+            WindowStatistic::Max => FocalOp::Max,
+            WindowStatistic::Sum => FocalOp::Sum,
+            WindowStatistic::Range => FocalOp::Range,
+            WindowStatistic::StandardDeviation => FocalOp::StandardDeviation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WindowShape {
+    #[default]
+    Square,
+    Circle,
+}
 
 // ops that a layer file has in another form or not at all
 pub(super) enum GraphOp {
+    // the raster on its work grid is the result
+    WorkGridOnly,
+    Focal {
+        statistic: FocalOp,
+        radius: u32,
+        shape: WindowShape,
+    },
+    RemoveDepressions {
+        method: DepressionRouting,
+    },
     Combine {
         other: RasterId,
         op: BinaryOpConfig,
@@ -41,6 +90,9 @@ impl GraphOp {
         others: &OtherRasters,
     ) -> Result<Bbox, String> {
         match self {
+            GraphOp::WorkGridOnly | GraphOp::Focal { .. } | GraphOp::RemoveDepressions { .. } => {
+                Ok(raster.extent)
+            }
             GraphOp::Combine { other: id, .. } | GraphOp::HeightChange { earlier: id, .. } => {
                 let other = others.get(id);
                 check_bands(raster, other)?;
@@ -65,6 +117,24 @@ impl GraphOp {
             work_area,
         } = *inputs;
         Ok(match self {
+            GraphOp::WorkGridOnly => first,
+            GraphOp::Focal {
+                statistic,
+                radius,
+                shape,
+            } => {
+                let shape = match shape {
+                    WindowShape::Square => Neighborhood::Square,
+                    WindowShape::Circle => Neighborhood::Circle,
+                };
+                let focal = Focal::new(*statistic, *radius).with_shape(shape);
+                graph.add_transform(first, Box::new(focal))
+            }
+            GraphOp::RemoveDepressions { method } => {
+                let region = region_bbox(work_area.region);
+                let corrected = CorrectedDem::new(work_area.crs.0.clone(), region, *method);
+                graph.add_transform(first, Box::new(corrected))
+            }
             GraphOp::Combine { other, op } => {
                 let other = others.get(other)?.add_to(graph, work_area);
                 graph.add_fanin(&[first, other], Box::new(Combine::new((*op).into())))

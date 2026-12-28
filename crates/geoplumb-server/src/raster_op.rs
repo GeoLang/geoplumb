@@ -18,8 +18,11 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use geoplumb::caps::{BandDtypes, BandKinds, Constraint, ValueKind};
 use geoplumb::element::CellsHeldByRead;
-use geoplumb::elements::{BandMath, Reproject, projected_envelope, write_rfc7946_layer};
+use geoplumb::elements::{
+    BandMath, GridResampling, Reproject, projected_envelope, write_rfc7946_layer,
+};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
+use geoplumb::resample::Resampling;
 use geoplumb::window::{GridSpec, WindowReq};
 use geoplumb::{Bbox, Caps, CapsSet, Chunk, Crs, Engine, Graph, NodeId, Source};
 use serde::{Deserialize, Serialize};
@@ -27,11 +30,11 @@ use serde_json::Value;
 use terrano_core::SampleFormat;
 
 use crate::config::{CrsConfig, OpConfig, UnaryOpConfig, WorkAreaConfig, default_max_samples};
-use crate::export::{MAX_EXPORT_VALUES, stored_values};
+use crate::export::{MAX_EXPORT_VALUES, refuse_vertical_part, stored_values};
 use crate::kmeans::{KMeansTraining, train_kmeans_classifier};
 use crate::pca::train_pca;
 use crate::training::TrainingChain;
-use crate::{ChainFiles, OpChain, add_ops, add_work_area};
+use crate::{ChainFiles, OpChain, add_ops, add_work_area, region_bbox};
 use base_cells::without_overviews_at;
 use cost::{FileLayout, Regridding, RunCost};
 use features::{check_features, features_of, in_lonlat};
@@ -83,6 +86,8 @@ struct WorkGrid {
     grid: ExportGrid,
     is_the_rasters: bool,
     raster_cell_size: f64,
+    // that of the value kind when none is chosen
+    resampling: Option<Resampling>,
 }
 
 impl WorkGrid {
@@ -319,6 +324,7 @@ impl OpenedRaster {
                 },
                 is_the_rasters: chosen.is_none(),
                 raster_cell_size: own.base_resolution,
+                resampling: None,
             });
         }
         let utm = utm_crs(&self.area_in_degrees(request)?)?;
@@ -396,7 +402,17 @@ impl OpenedRaster {
             grid: grid_over(&area, cell_size),
             is_the_rasters: false,
             raster_cell_size,
+            resampling: None,
         })
+    }
+}
+
+fn crs_of_raster_file(epsg: u32) -> Result<Crs, String> {
+    let crs = Crs::from_epsg(epsg).map_err(|e| e.to_string())?;
+    refuse_vertical_part(&crs.transform_input())?;
+    match crs.geo_keys() {
+        Ok(Some(_)) => Ok(crs),
+        _ => Err(format!("a GeoTIFF has no place for EPSG:{epsg}")),
     }
 }
 
@@ -442,6 +458,8 @@ fn check_request(request: &RasterOpRequest) -> Result<(), String> {
 }
 
 const FEWEST_CELLS: usize = 3;
+// a side, so an average or a most common class is that of 16 cells or more, and of all cells up to a cell four times as large
+const CELLS_PER_RESAMPLED_PIXEL: f64 = 4.0;
 const CACHE_BYTES: usize = 64 << 20;
 
 fn bands_of_formula(expression: &str, raster_bands: u16) -> Result<u16, String> {
@@ -485,6 +503,7 @@ struct PreparedRaster {
     source: Arc<dyn Source>,
     work_area: WorkAreaConfig,
     is_the_rasters: bool,
+    resampling: Option<Resampling>,
     ops: Vec<OpConfig>,
     others: PreparedOthers,
 }
@@ -514,6 +533,7 @@ impl PreparedRaster {
             source: Arc::clone(&work.source),
             work_area: work.work_area(),
             is_the_rasters: work.is_the_rasters,
+            resampling: work.resampling,
             ops,
             others,
         }
@@ -526,9 +546,25 @@ impl PreparedRaster {
 
     fn add_to(&self, graph: &mut Graph, last_op: Option<OpConfig>) -> Result<NodeId, String> {
         let node = graph.add_shared_source(Arc::clone(&self.source));
-        let node = match self.is_the_rasters {
-            true => node,
-            false => add_work_area(graph, node, &self.work_area),
+        let node = match (self.is_the_rasters, self.resampling) {
+            (true, _) => node,
+            (false, None) => add_work_area(graph, node, &self.work_area),
+            (false, Some(method)) => {
+                let [min_x, _, _, max_y] = self.work_area.region;
+                let resampling = GridResampling {
+                    method,
+                    scale_extent: region_bbox(self.work_area.region),
+                };
+                let onto_grid = Reproject::onto_grid(
+                    self.work_area.crs.0.clone(),
+                    min_x,
+                    max_y,
+                    self.work_area.resolution,
+                    Some(resampling),
+                )
+                .reading_cells_per_pixel(CELLS_PER_RESAMPLED_PIXEL);
+                graph.add_transform(node, Box::new(onto_grid))
+            }
         };
         let ops: Vec<OpConfig> = self.ops.iter().cloned().chain(last_op).collect();
         let chain = OpChain::Published {
@@ -627,7 +663,23 @@ impl RasterOpRun {
             raster.extent = graph_op.extent(&raster, &others)?;
         }
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
-        let mut work = raster.work_grid(request, needs_metres)?;
+        let mut work = match &op.op {
+            _ if op.sets_cells && request.cell_size_metres.is_some() => {
+                return Err(RasterOpRefusal::Invalid(
+                    "the op has cells of its own, so leave cell_size out of the request: reproject takes one in its settings"
+                        .to_string(),
+                ));
+            }
+            PublishedOp::Reproject {
+                epsg,
+                cell_size,
+                resampling,
+            } => WorkGrid {
+                resampling: Some((*resampling).into()),
+                ..raster.grid_in(crs_of_raster_file(*epsg)?, request, *cell_size)?
+            },
+            _ => raster.work_grid(request, needs_metres)?,
+        };
         // rasters are compared cell by cell, so none may lie off its place
         let compares_places = matches!(chain_op, ChainOp::Graph(_));
         if compares_places {
@@ -720,10 +772,17 @@ impl RasterOpRun {
                 _ => None,
             },
             others: &reads_of_others,
+            cells_per_pixel: match work.resampling {
+                Some(_) => CELLS_PER_RESAMPLED_PIXEL,
+                None => 1.0,
+            },
         };
         if !limits.fit(&cost, &work.grid) {
             // utm covers neither the poles nor a wide raster, which then have no cell size in metres
-            let in_metres = raster.work_grid(request, true).ok();
+            let in_metres = match op.sets_cells {
+                true => None,
+                false => raster.work_grid(request, true).ok(),
+            };
             let finest = in_metres.as_ref().and_then(|in_metres| {
                 let others = PreparedOthers::new(&others, in_metres).ok()?;
                 let source_at = |cell_size: f64| match compares_places {
@@ -872,13 +931,21 @@ fn finest_cell_size(in_metres: &WorkGrid, fits: impl Fn(f64, &ExportGrid) -> boo
         .map(|(cell_size, _)| cell_size)
 }
 
+fn radius_of(op: &mut PublishedOp) -> Option<&mut u32> {
+    match op {
+        PublishedOp::Focal { radius, .. } | PublishedOp::MostCommonClass { radius, .. } => {
+            Some(radius)
+        }
+        _ => None,
+    }
+}
+
 fn largest_radius(grid: &ExportGrid, cost: &RunCost<'_>, limits: RasterOpLimits) -> Option<u32> {
-    let PublishedOp::Focal { op, radius } = *cost.op else {
-        return None;
-    };
-    (1..radius).rev().find(|&radius| {
-        let op = &PublishedOp::Focal { op, radius };
-        limits.fit(&RunCost { op, ..*cost }, grid)
+    let mut op = cost.op.clone();
+    let asked = *radius_of(&mut op)?;
+    (1..asked).rev().find(|&radius| {
+        *radius_of(&mut op).expect("the op has a radius") = radius;
+        limits.fit(&RunCost { op: &op, ..*cost }, grid)
     })
 }
 

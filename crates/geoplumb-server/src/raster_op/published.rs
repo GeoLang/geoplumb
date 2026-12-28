@@ -1,18 +1,21 @@
 use geoplumb::caps::{Dtype, ValueKind};
-use geoplumb::elements::{DepressionRouting, FlowPartition, RuggednessAlgorithm, SolarOutput};
+use geoplumb::elements::{
+    DepressionRouting, FlowPartition, FocalOp, RuggednessAlgorithm, SolarOutput,
+};
+use geoplumb::resample::{Footprint, Kernel, Resampling};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::graph_ops::GraphOp;
+use super::graph_ops::{GraphOp, WindowShape, WindowStatistic};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::Outline;
 use crate::config::{
-    BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig,
-    FocalOpConfig, LonLat, OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo,
-    default_fill_maximum_distance, default_linke_turbidity, default_longest_slope_metres,
+    BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
+    OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
+    default_linke_turbidity, default_longest_slope_metres,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +76,29 @@ impl NumberFormat {
             NumberFormat::I32 => "i32",
             NumberFormat::F32 => "f32",
             NumberFormat::F64 => "f64",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CellResampling {
+    Nearest,
+    #[default]
+    Bilinear,
+    Cubic,
+    Average,
+    MostCommon,
+}
+
+impl From<CellResampling> for Resampling {
+    fn from(resampling: CellResampling) -> Resampling {
+        match resampling {
+            CellResampling::Nearest => Resampling::Nearest,
+            CellResampling::Bilinear => Resampling::Kernel(Kernel::Bilinear),
+            CellResampling::Cubic => Resampling::Kernel(Kernel::Cubic),
+            CellResampling::Average => Resampling::Footprint(Footprint::Average),
+            CellResampling::MostCommon => Resampling::Footprint(Footprint::Mode),
         }
     }
 }
@@ -229,6 +255,16 @@ pub(super) enum PublishedOp {
         partition: FlowPartition,
     },
     #[schemars(
+        title = "Remove depressions",
+        description = "The heights without the hollows that hold water back, for other flood software. Fill raises a hollow to its lowest rim, breach cuts a channel through what dams it.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    RemoveDepressions {
+        #[serde(default)]
+        #[schemars(title = "Method")]
+        method: DepressionRouting,
+    },
+    #[schemars(
         title = "Drainage basins",
         description = "A number for each basin that drains to one outlet at the edge of the area.",
         extend("x-input" = "elevation", "x-metres" = true)
@@ -378,16 +414,19 @@ pub(super) enum PublishedOp {
     },
     #[schemars(
         title = "Neighbourhood statistics",
-        description = "The mean, median, lowest or highest value of the square around each cell.",
+        description = "The mean, median, lowest or highest value of the cells around each cell, their sum, the range from the lowest to the highest, or the standard deviation.",
         extend("x-input" = "raster")
     )]
     Focal {
         #[serde(default = "default_statistic")]
         #[schemars(title = "Statistic")]
-        op: FocalOpConfig,
+        op: WindowStatistic,
         #[serde(default = "default_radius")]
         #[schemars(title = "Radius", range(min = 1, max = 50), extend("x-unit" = "cells"))]
         radius: u32,
+        #[serde(default)]
+        #[schemars(title = "Shape")]
+        shape: WindowShape,
     },
     #[schemars(
         title = "Weighted neighbourhood",
@@ -598,6 +637,19 @@ pub(super) enum PublishedOp {
         connectedness: TouchingCells,
     },
     #[schemars(
+        title = "Most common class nearby",
+        description = "Gives each cell the class that most cells around it have, which cleans a map of land cover. Two classes with as many cells give the lower number.",
+        extend("x-input" = "classes", "x-one-band" = true)
+    )]
+    MostCommonClass {
+        #[serde(default = "default_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 50), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[serde(default)]
+        #[schemars(title = "Shape")]
+        shape: WindowShape,
+    },
+    #[schemars(
         title = "Distance to a class",
         description = "How far each cell is from the nearest cell with one of the listed values, in metres.",
         extend("x-input" = "classes", "x-metres" = true)
@@ -639,6 +691,25 @@ pub(super) enum PublishedOp {
         extend("x-input" = "classes", "x-output" = "features")
     )]
     Polygonize,
+    #[schemars(
+        title = "Change the coordinate system",
+        description = "The raster in another coordinate system, with a cell size of your choice. For classes such as land cover take nearest or most common, which keep the codes.",
+        extend("x-input" = "raster", "x-sets-cells" = true)
+    )]
+    Reproject {
+        #[schemars(title = "EPSG code", range(min = 1, max = 999999))]
+        epsg: u32,
+        #[serde(default)]
+        #[schemars(
+            with = "f64",
+            title = "Cell size, in the unit of the system",
+            range(min = 0.000000001)
+        )]
+        cell_size: Option<f64>,
+        #[serde(default)]
+        #[schemars(title = "Resampling")]
+        resampling: CellResampling,
+    },
     #[schemars(
         title = "Combine two rasters",
         description = "Adds, subtracts, multiplies or divides two rasters cell by cell, or takes the lower or higher value. The result has the cells of the first raster where both have a value.",
@@ -684,8 +755,8 @@ fn default_altitude() -> f64 {
     45.0
 }
 
-fn default_statistic() -> FocalOpConfig {
-    FocalOpConfig::Mean
+fn default_statistic() -> WindowStatistic {
+    WindowStatistic::Mean
 }
 
 fn default_radius() -> u32 {
@@ -838,6 +909,9 @@ impl PublishedOp {
                 depressions,
                 partition,
             },
+            PublishedOp::RemoveDepressions { method } => {
+                return ChainOp::Graph(GraphOp::RemoveDepressions { method });
+            }
             PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
             PublishedOp::BasinReport {
                 outlet,
@@ -915,7 +989,20 @@ impl PublishedOp {
                 destination,
                 minimize: TravelCostConfig::Cost,
             },
-            PublishedOp::Focal { op, radius } => OpConfig::Focal { op, radius },
+            PublishedOp::Focal { op, radius, shape } => {
+                return ChainOp::Graph(GraphOp::Focal {
+                    statistic: op.into(),
+                    radius,
+                    shape,
+                });
+            }
+            PublishedOp::MostCommonClass { radius, shape } => {
+                return ChainOp::Graph(GraphOp::Focal {
+                    statistic: FocalOp::Majority,
+                    radius,
+                    shape,
+                });
+            }
             PublishedOp::Convolve {
                 north_west,
                 north,
@@ -1032,6 +1119,7 @@ impl PublishedOp {
                 fixed_buffer_value: None,
             },
             PublishedOp::Polygonize => OpConfig::Polygonize,
+            PublishedOp::Reproject { .. } => return ChainOp::Graph(GraphOp::WorkGridOnly),
             PublishedOp::Combine { other, op } => {
                 return ChainOp::Graph(GraphOp::Combine { other, op });
             }
@@ -1114,6 +1202,7 @@ impl PublishedOp {
             | PublishedOp::FlowDirection { .. }
             | PublishedOp::FlowAccumulation { .. }
             | PublishedOp::Watershed { .. }
+            | PublishedOp::RemoveDepressions { .. }
             | PublishedOp::StreamOrder { .. }
             | PublishedOp::BasinReport { .. }
             | PublishedOp::HeightAboveDrainage { .. }
@@ -1176,6 +1265,7 @@ pub fn published_ops() -> Vec<Value> {
                 "x-one-band": variant["x-one-band"] == true || variant["x-input"] != "raster",
                 "x-metres": variant["x-metres"] == true,
                 "x-output": output,
+                "x-sets-cells": variant["x-sets-cells"] == true,
                 "properties": settings,
                 "required": required,
             })
@@ -1275,9 +1365,19 @@ pub(super) fn value_kind_of_values(values: &Value) -> ValueKind {
     }
 }
 
+fn value_kind_read(op: &Value, entry: &Value) -> ValueKind {
+    // overviews of codes have averages of them
+    let keeps_codes = op["kind"] == "reproject"
+        && ["nearest", "most_common"].contains(&op["resampling"].as_str().unwrap_or_default());
+    match keeps_codes {
+        true => ValueKind::Categorical,
+        false => value_kind_of_values(&entry["x-input"]),
+    }
+}
+
 // the kind of values a source of the op's raster has to be opened with
 pub fn value_kind_of_input(op: &Value) -> Result<ValueKind, String> {
-    published_op(op).map(|entry| value_kind_of_values(&entry["x-input"]))
+    published_op(op).map(|entry| value_kind_read(op, &entry))
 }
 
 pub(super) struct ReadOp {
@@ -1286,6 +1386,7 @@ pub(super) struct ReadOp {
     pub(super) value_kind: ValueKind,
     pub(super) reads_one_band: bool,
     pub(super) measures_ground: bool,
+    pub(super) sets_cells: bool,
 }
 
 pub(super) fn read_op(settings: &Value) -> Result<ReadOp, String> {
@@ -1314,8 +1415,9 @@ pub(super) fn read_op(settings: &Value) -> Result<ReadOp, String> {
     Ok(ReadOp {
         op,
         reads_elevation: entry["x-input"] == "elevation",
-        value_kind: value_kind_of_values(&entry["x-input"]),
+        value_kind: value_kind_read(settings, &entry),
         reads_one_band: entry["x-one-band"] == true,
         measures_ground: entry["x-metres"] == true,
+        sets_cells: entry["x-sets-cells"] == true,
     })
 }
