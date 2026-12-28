@@ -90,7 +90,7 @@ async fn labelled_pixels_are_counted_across_chunks_without_nodata() {
     );
     assert_eq!(matrix.pixels_outside_reference_classes(), 21);
 
-    let measures = matrix.measures();
+    let measures = matrix.measures(&matrix.reference_classes());
     let class = |class, precision, recall, f_score| ClassMeasures {
         class,
         precision,

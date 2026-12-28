@@ -47,13 +47,13 @@ pub async fn region_sample(
             .iter()
             .zip(valid.values_by_pixel.chunks_exact(bands))
         {
-            sample.offer(&grid, tile, *pixel, values);
+            sample.offer(&grid, tile, *pixel, || values.to_vec());
         }
         Ok(())
     })
     .await?;
     Ok(RegionSample {
-        values: sample.into_values(),
+        values: sample.into_kept().flatten().collect(),
         bands,
         resolution: grid.base_resolution,
     })

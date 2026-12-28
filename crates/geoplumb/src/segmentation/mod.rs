@@ -18,7 +18,10 @@ use crate::export::ExportGrid;
 use crate::graph::NodeId;
 use crate::window::{Bbox, TimeInterval};
 
-pub use classes::{SegmentClasses, classified_segments};
+pub use classes::{
+    LabelOfSegment, LabelledSegments, SegmentClasses, SegmentOfTwoClasses, classified_segments,
+    classify_segments, labelled_segments, samples_of_segments,
+};
 use part_file::PartFile;
 use parts::{Edge, Similarity, TileSearch, tile_parts};
 pub use raster::{segment_class_source, segment_number_source};
@@ -34,6 +37,8 @@ pub struct SegmentationParameters {
     pub range: f64,
     pub min_size: u32,
     pub tile_pixels: usize,
+    // before small segments are merged, which memory grows with
+    pub most_segments: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -309,6 +314,7 @@ pub async fn segments(
         similarity,
         tiles,
         extent,
+        widest_read: tokio::sync::Mutex::new(()),
     });
     let part_file = PartFile::new(part_file, tiles);
     let in_flight = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
@@ -326,11 +332,10 @@ pub async fn segments(
         let parts = parts?;
         let parts_before = part_sums.rows() - 1;
         let parts_after = parts_before + parts.sums.rows() - 1;
-        if parts_after >= u32::MAX as usize {
-            return Err(segmentation_error(format!(
-                "more than {} segments before small ones are merged, take a wider range",
-                u32::MAX
-            )));
+        if parts_after >= parameters.most_segments as usize {
+            return Err(Error::TooManySegments {
+                most: parameters.most_segments,
+            });
         }
         part_sums.resize(parts_after + 1);
         for part in 1..parts.sums.rows() {

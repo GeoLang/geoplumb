@@ -1,6 +1,6 @@
 use geoplumb::Crs;
 use geoplumb::classifier::{
-    ForestClassifier, OutOfBagAccuracy, TRAINING_CLASS_CODES, train_forest, training_samples,
+    ForestClassifier, TRAINING_CLASS_CODES, TrainingAccuracy, train_forest, training_samples,
 };
 use geoplumb::elements::{GpkgSrc, geojson_crs, read_csv, read_shapefile};
 use geoplumb::labels::labels_from_features;
@@ -65,7 +65,7 @@ pub(crate) fn read_label_layer(layer: &LayerConfig) -> Result<(FeatureCollection
     read_labels(source)
 }
 
-pub(crate) fn class_accuracies(out_of_bag: &OutOfBagAccuracy, samples: &str) -> String {
+pub(crate) fn class_accuracies(out_of_bag: &TrainingAccuracy, samples: &str) -> String {
     let per_class: Vec<String> = out_of_bag
         .per_class
         .iter()
@@ -79,14 +79,21 @@ pub(crate) fn class_accuracies(out_of_bag: &OutOfBagAccuracy, samples: &str) -> 
     per_class.join(", ")
 }
 
-fn accuracy_report(out_of_bag: &OutOfBagAccuracy, polygon_labels: bool) -> String {
+pub(crate) fn overall_accuracy(out_of_bag: &TrainingAccuracy) -> String {
+    match out_of_bag.overall {
+        Some(accuracy) => format!("{accuracy:.3}"),
+        None => "unknown".to_string(),
+    }
+}
+
+fn accuracy_report(out_of_bag: &TrainingAccuracy, polygon_labels: bool) -> String {
     let caveat = match polygon_labels {
         true => ", optimistic for polygon labels whose pixels resemble their neighbours",
         false => "",
     };
     format!(
-        "classifier out-of-bag accuracy {:.3}{caveat}: {}",
-        out_of_bag.overall,
+        "classifier out-of-bag accuracy {}{caveat}: {}",
+        overall_accuracy(out_of_bag),
         class_accuracies(out_of_bag, "pixels")
     )
 }

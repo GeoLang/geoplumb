@@ -80,7 +80,7 @@ seed = 0
 - `property` holds integer class codes from 0 to 254. Anything else fails
   the layer, naming the feature. 255 is the output's nodata.
 - A class with no usable pixel fails the layer, with its feature count.
-- smartcore 0.7's random forest, with `trees` and `seed` exposed and the
+- A random forest in `forest.rs`, with `trees` and `seed` exposed and the
   rest at scikit-learn's defaults. Not behind a cargo feature.
 - Out-of-bag accuracy, overall and per class, goes to stderr at load. It
   reads high for polygon labels, whose pixels resemble their neighbours.

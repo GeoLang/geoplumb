@@ -44,7 +44,7 @@ fn report_text(matrix: &ConfusionMatrix) -> String {
             })
         }))
     }));
-    let measures = matrix.measures();
+    let measures = matrix.measures(&reference_classes);
     lines.extend(measures.per_class.iter().map(|measures| {
         format!(
             "class {}: precision {}, recall {}, f-score {}",

@@ -13,7 +13,7 @@ use crate::graph::NodeId;
 use crate::window::{Bbox, ChunkKey, TimeInterval, WindowReq};
 use crate::zonal::zone_labels;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Label {
     pub geometry: FeatureGeometry,
     pub class: i32,
@@ -67,49 +67,75 @@ pub fn labels_from_features(
     Ok(labels)
 }
 
+// the index of the label on each pixel, the last one where several lie
+pub(crate) type LabelOfPixel = Vec<Option<usize>>;
+
+pub(crate) struct PlacedLabels<'a> {
+    labels: &'a [Label],
+    envelopes: Vec<Bbox>,
+}
+
+impl PlacedLabels<'_> {
+    pub(crate) fn new(labels: &[Label], resolution: f64) -> PlacedLabels<'_> {
+        let envelopes = labels
+            .iter()
+            .map(|label| {
+                let envelope = geometry_envelope(&label.geometry);
+                Bbox::new(
+                    envelope.min_x,
+                    envelope.min_y,
+                    envelope.max_x,
+                    envelope.max_y,
+                )
+                .expand(resolution)
+            })
+            .collect();
+        PlacedLabels { labels, envelopes }
+    }
+
+    pub(crate) fn over(&self, tile: &RasterChunk) -> LabelOfPixel {
+        let shapes: Vec<(FeatureGeometry, f64)> = self
+            .labels
+            .iter()
+            .zip(&self.envelopes)
+            .enumerate()
+            .filter(|(_, (_, envelope))| envelope.intersects(&tile.bbox))
+            .map(|(index, (label, _))| (label.geometry.clone(), index as f64))
+            .collect();
+        zone_labels(&shapes, tile)
+            .into_iter()
+            .map(|index| (!index.is_nan()).then_some(index as usize))
+            .collect()
+    }
+}
+
 pub(crate) async fn for_each_labelled_chunk(
     engine: &Engine,
     node: NodeId,
     labels: &[Label],
     time: Option<TimeInterval>,
-    mut per_chunk: impl FnMut(&RasterChunk, Vec<f64>) -> Result<()>,
+    mut per_chunk: impl FnMut(&RasterChunk, LabelOfPixel) -> Result<()>,
 ) -> Result<()> {
     let grid = *engine.grid(node);
     let resolution = grid.base_resolution;
-    let envelopes: Vec<Bbox> = labels
-        .iter()
-        .map(|label| {
-            let envelope = geometry_envelope(&label.geometry);
-            Bbox::new(
-                envelope.min_x,
-                envelope.min_y,
-                envelope.max_x,
-                envelope.max_y,
-            )
-            .expand(resolution)
-        })
-        .collect();
-    let keys: BTreeSet<ChunkKey> = envelopes
+    let placed = PlacedLabels::new(labels, resolution);
+    let keys: BTreeSet<ChunkKey> = placed
+        .envelopes
         .iter()
         .flat_map(|envelope| grid.cover(envelope, 0))
         .collect();
     for key in keys {
         let bbox = grid.chunk_bbox(key);
-        let shapes: Vec<(FeatureGeometry, f64)> = labels
-            .iter()
-            .zip(&envelopes)
-            .filter(|(_, envelope)| envelope.intersects(&bbox))
-            .map(|(label, _)| (label.geometry.clone(), f64::from(label.class)))
-            .collect();
         let request = WindowReq {
             bbox,
             resolution,
             time,
         };
         let chunk = engine.pull(node, request).await?;
-        let tile = chunk.raster()?.cropped_to_extent(engine.data_bounds(node));
+        let bounds = engine.data_bounds(node).or(engine.extent(node));
+        let tile = chunk.raster()?.cropped_to_extent(bounds);
         if tile.width() > 0 && tile.height() > 0 {
-            per_chunk(&tile, zone_labels(&shapes, &tile))?;
+            per_chunk(&tile, placed.over(&tile))?;
         }
     }
     Ok(())

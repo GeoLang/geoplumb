@@ -24,6 +24,7 @@ const PARAMETERS: SegmentationParameters = SegmentationParameters {
     range: 20.0,
     min_size: 1,
     tile_pixels: 512,
+    most_segments: u32::MAX,
 };
 
 fn image(value: &dyn Fn(usize, usize) -> f64) -> Box<dyn Source> {
@@ -189,6 +190,25 @@ async fn small_segments_join_the_neighbour_with_the_closest_mean() {
     assert_eq!(merged.pixels(1), left_pixels);
     let left_sum = (left_pixels - 4) as f64 * 100.0 + 4.0 * 125.0;
     assert!((merged.means(1)[0] - left_sum / left_pixels as f64).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn more_segments_than_the_most_are_an_error() {
+    let checkers = |column: usize, row: usize| 100.0 * ((column + row) % 2) as f64;
+    let (engine, node) = engine_of(image(&checkers));
+    let parameters = SegmentationParameters {
+        most_segments: 1000,
+        ..PARAMETERS
+    };
+    let part_file = tempfile::tempfile().unwrap();
+    let cut = segments(&engine, node, None, parameters, part_file).await;
+    let Err(error) = cut else {
+        panic!("{} pixels are {} segments", WIDTH * HEIGHT, WIDTH * HEIGHT);
+    };
+    assert!(
+        matches!(error, geoplumb::Error::TooManySegments { most: 1000 }),
+        "{error}"
+    );
 }
 
 fn squares(column: usize, row: usize) -> f64 {

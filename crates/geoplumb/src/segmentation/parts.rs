@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::{DisjointSets, PixelSums, PixelWindow, SegmentationParameters, TileEdge, Tiles};
 use crate::chunk::RasterChunk;
 use crate::elements::MeanShift;
-use crate::elements::mean_shift::{BandValues, Neighbours};
+use crate::elements::mean_shift::{BandValues, Neighbours, Reach};
 use crate::engine::{Engine, offload};
 use crate::error::Result;
 use crate::graph::NodeId;
@@ -77,29 +77,21 @@ impl Similarity {
     }
 }
 
-fn tile_modes(
-    mean_shift: &MeanShift,
-    image: &BandValues,
-    window: PixelWindow,
-    (first_column, first_row): (usize, usize),
-    neighbours: &mut Neighbours,
-) -> Vec<f32> {
-    let bands = image.bands.len();
-    let mut modes = Vec::with_capacity(window.width * window.height * (bands + 2));
-    for pixel in 0..window.width * window.height {
-        let column = window.column + pixel % window.width;
-        let row = window.row + pixel / window.width;
-        match mean_shift.mode(image, (column - first_column, row - first_row), neighbours) {
-            Some(mode) => {
-                modes.extend(mode.values.iter().map(|&value| value as f32));
-                // otb compares how far the pixels moved, not where they ended
-                modes.push((mode.position[0] - column as f64) as f32);
-                modes.push((mode.position[1] - row as f64) as f32);
-            }
-            None => modes.extend(std::iter::repeat_n(f32::NAN, bands + 2)),
+// where the search from each pixel ended, filled over reads with wider and wider margins
+pub(super) struct TileModes {
+    modes: Vec<f32>,
+    // pixels whose search went past the cells read so far
+    unfinished: Vec<usize>,
+}
+
+impl TileModes {
+    fn new(window: PixelWindow, bands: usize) -> TileModes {
+        let pixels = window.width * window.height;
+        TileModes {
+            modes: vec![f32::NAN; pixels * (bands + 2)],
+            unfinished: (0..pixels).collect(),
         }
     }
-    modes
 }
 
 fn connected_parts(
@@ -174,40 +166,54 @@ pub(super) struct TileSearch {
     pub(super) similarity: Similarity,
     pub(super) tiles: Tiles,
     pub(super) extent: Bbox,
+    // 100 radii around a tile of 6 bands are 100 MB at a radius of 5
+    pub(super) widest_read: tokio::sync::Mutex<()>,
 }
 
 impl TileSearch {
-    fn parts_within_margin(
+    fn search(
         &self,
         chunk: &RasterChunk,
         window: PixelWindow,
         margin: usize,
-    ) -> Result<Option<TileParts>> {
+        found: &mut TileModes,
+    ) -> Result<()> {
         let first_column = window.column.saturating_sub(margin);
         let first_row = window.row.saturating_sub(margin);
         let image = BandValues::new(chunk, Some(self.extent))?;
-        let mut neighbours = Neighbours::default();
-        let modes = tile_modes(
-            &self.mean_shift,
-            &image,
-            window,
-            (first_column, first_row),
-            &mut neighbours,
-        );
         let (columns, rows) = (self.tiles.image.cols as i64, self.tiles.image.rows as i64);
         let end_column = (first_column + chunk.width()) as i64;
         let end_row = (first_row + chunk.height()) as i64;
-        let read_past_the_margin = neighbours.reach.is_some_and(|reach| {
+        let is_past_the_margin = |reach: Reach| {
             reach.first_column.max(0) < first_column as i64
                 || reach.first_row.max(0) < first_row as i64
                 || reach.end_column.min(columns) > end_column
                 || reach.end_row.min(rows) > end_row
-        });
-        if read_past_the_margin {
-            return Ok(None);
+        };
+        let mode_length = self.similarity.mode_length();
+        let mut neighbours = Neighbours::default();
+        for pixel in std::mem::take(&mut found.unfinished) {
+            let column = window.column + pixel % window.width;
+            let row = window.row + pixel / window.width;
+            neighbours.reach = None;
+            let place = (column - first_column, row - first_row);
+            let Some(mode) = self.mean_shift.mode(&image, place, &mut neighbours) else {
+                continue;
+            };
+            if neighbours.reach.is_some_and(is_past_the_margin) {
+                found.unfinished.push(pixel);
+                continue;
+            }
+            let found = &mut found.modes[pixel * mode_length..(pixel + 1) * mode_length];
+            let (values, moved) = found.split_at_mut(image.bands.len());
+            for (found, value) in values.iter_mut().zip(&mode.values) {
+                *found = *value as f32;
+            }
+            // otb compares how far the pixels moved, not where they ended
+            moved[0] = (mode.position[0] - column as f64) as f32;
+            moved[1] = (mode.position[1] - row as f64) as f32;
         }
-        let parts = connected_parts(chunk, &self.tiles, window, &modes, &self.similarity)?;
-        Ok(Some(parts))
+        Ok(())
     }
 }
 
@@ -219,7 +225,9 @@ pub(super) async fn tile_parts(
     window: PixelWindow,
 ) -> Result<TileParts> {
     let farthest = search.mean_shift.farthest_reach();
-    let mut margin = (NARROW_MARGIN_RADII * search.mean_shift.radius).min(farthest);
+    let narrow = (NARROW_MARGIN_RADII * search.mean_shift.radius).min(farthest);
+    let mut margin = narrow;
+    let mut found = TileModes::new(window, search.similarity.bands);
     loop {
         let bbox = search.tiles.bbox(window, margin as usize);
         let request = WindowReq {
@@ -227,17 +235,32 @@ pub(super) async fn tile_parts(
             resolution: search.tiles.image.pixel_size,
             time,
         };
+        let _alone = match margin == farthest && margin > narrow {
+            true => Some(search.widest_read.lock().await),
+            false => None,
+        };
         let chunk = engine
             .pull(node, request)
             .await?
             .into_raster()?
             .crop_to(&bbox);
         let searching = Arc::clone(search);
-        let parts =
-            offload(move || searching.parts_within_margin(&chunk, window, margin as usize)).await?;
+        let (searched, parts) = offload(move || -> Result<_> {
+            searching.search(&chunk, window, margin as usize, &mut found)?;
+            let TileSearch {
+                tiles, similarity, ..
+            } = &*searching;
+            let parts = found
+                .unfinished
+                .is_empty()
+                .then(|| connected_parts(&chunk, tiles, window, &found.modes, similarity));
+            Ok((found, parts.transpose()?))
+        })
+        .await?;
         if let Some(parts) = parts {
             return Ok(parts);
         }
+        found = searched;
         assert!(
             margin < farthest,
             "a search reads at most {farthest} pixels away"

@@ -15,7 +15,7 @@ use geoplumb::{Caps, Engine, Graph, VectorFeature, WindowReq};
 use serde_json::Value;
 use topoi_core::geojson::FeatureGeometry;
 
-use crate::classifier::{class_accuracies, read_label_layer};
+use crate::classifier::{class_accuracies, overall_accuracy, read_label_layer};
 use crate::cli::read_layer_file;
 use crate::config::default_trees;
 use crate::output::{
@@ -175,6 +175,7 @@ pub async fn write_segments(
         range: query.range,
         min_size: query.min_size,
         tile_pixels: TILE_PIXELS,
+        most_segments: u32::MAX,
     };
     let segments = segments(&engine, node, time, parameters, part_file)
         .await
@@ -228,9 +229,9 @@ pub async fn write_segments(
     let count = segments.count();
     Ok(match classes {
         Some(classes) => format!(
-            "{count} segments, {} with labels, out-of-bag accuracy {:.3}: {}",
+            "{count} segments, {} with labels, out-of-bag accuracy {}: {}",
             classes.labelled_segments,
-            classes.out_of_bag.overall,
+            overall_accuracy(&classes.out_of_bag),
             class_accuracies(&classes.out_of_bag, "segments")
         ),
         None => format!("{count} segments"),

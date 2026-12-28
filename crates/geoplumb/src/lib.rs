@@ -19,6 +19,7 @@ pub mod encode;
 pub mod engine;
 pub mod error;
 pub mod export;
+mod forest;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod graph;

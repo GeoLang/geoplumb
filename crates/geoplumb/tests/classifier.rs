@@ -1,4 +1,7 @@
-use geoplumb::classifier::{TRAINING_CLASS_CODES, TrainingSamples, train_forest, training_samples};
+use geoplumb::classifier::{
+    TRAINING_CLASS_CODES, TrainingSamples, accuracy_on_held_out_labels, train_forest,
+    training_samples,
+};
 use geoplumb::elements::{RasterSrc, Reproject};
 use geoplumb::labels::{Label, labels_from_features};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, RasterChunk, WindowReq};
@@ -151,6 +154,44 @@ async fn pulls_coarser_than_twice_the_training_resolution_are_nodata() {
     let classes = classify(4.0).await;
     let band = classes.bands.band(0).unwrap().to_raster().unwrap();
     assert!(band.data().iter().all(|value| band.is_nodata(*value)));
+}
+
+#[test]
+fn an_accuracy_on_held_out_labels_is_not_that_of_the_pixels_beside_them() {
+    // each label has a brightness of its own, between two of the other class
+    const LABELS: usize = 10;
+    const PIXELS: usize = 40;
+    let samples = TrainingSamples {
+        values: (0..LABELS * PIXELS)
+            .map(|pixel| 100.0 * (pixel / PIXELS) as f64 + (pixel % 7) as f64)
+            .collect(),
+        classes: (0..LABELS * PIXELS)
+            .map(|pixel| (pixel / PIXELS % 2) as u8)
+            .collect(),
+        labels: (0..LABELS * PIXELS).map(|pixel| pixel / PIXELS).collect(),
+        bands: 1,
+        resolution: 1.0,
+    };
+    let held_out = accuracy_on_held_out_labels(&samples, 50, 0).unwrap();
+    // the first label beside the third and the last beside the eighth
+    assert_eq!(held_out.overall, Some(0.2));
+    let trained = train_forest(samples, 50, 0).unwrap();
+    assert_eq!(trained.out_of_bag.overall, Some(1.0));
+}
+
+#[test]
+fn a_label_without_another_of_its_class_is_not_held_out() {
+    let samples = TrainingSamples {
+        values: vec![1.0, 2.0, 1.0, 2.0, 9.0, 8.0],
+        classes: vec![3, 3, 3, 3, 5, 5],
+        labels: vec![0, 0, 1, 1, 2, 2],
+        bands: 1,
+        resolution: 1.0,
+    };
+    let held_out = accuracy_on_held_out_labels(&samples, 20, 0).unwrap();
+    let classes: Vec<u8> = held_out.per_class.iter().map(|of| of.class).collect();
+    assert_eq!(classes, [3]);
+    assert_eq!(held_out.per_class[0].samples, 4);
 }
 
 #[tokio::test]

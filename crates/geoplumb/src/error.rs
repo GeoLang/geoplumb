@@ -36,6 +36,8 @@ pub enum Error {
     KMeans(String),
     #[error("segmentation: {0}")]
     Segmentation(String),
+    #[error("more than {most} segments before small ones are merged, take a wider range")]
+    TooManySegments { most: u32 },
     #[error("write failed: {0}")]
     Write(String),
     #[error("compute failed at node {node:?}: {detail}")]

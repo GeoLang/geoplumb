@@ -1,10 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-use smartcore::ensemble::random_forest_classifier::{
-    RandomForestClassifier, RandomForestClassifierParameters,
-};
-use smartcore::linalg::basic::matrix::DenseMatrix;
 use terrano_core::Raster;
 
 use crate::bands::{RasterBands, narrowed_raster};
@@ -17,13 +13,12 @@ use crate::element::Transform;
 use crate::elements::tensor::CLASS_DTYPE;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::forest::{Forest, ForestSamples, GrownForest};
 use crate::graph::NodeId;
 use crate::labels::{Label, for_each_labelled_chunk};
 use crate::spill::Fnv1a;
 use crate::training::PixelSample;
 use crate::window::WindowReq;
-
-type Forest = RandomForestClassifier<f64, u8, DenseMatrix<f64>, Vec<u8>>;
 
 fn classifier_error(message: impl std::fmt::Display) -> Error {
     Error::Classifier(message.to_string())
@@ -34,8 +29,76 @@ pub const TRAINING_CLASS_CODES: RangeInclusive<i32> = 0..=254;
 pub struct TrainingSamples {
     pub values: Vec<f64>,
     pub classes: Vec<u8>,
+    // the index of the label over each sample
+    pub labels: Vec<usize>,
     pub bands: usize,
     pub resolution: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PixelsUnderLabel {
+    pub with_values: u64,
+    pub without_values: u64,
+}
+
+pub struct LabelledSamples {
+    pub samples: TrainingSamples,
+    // for each label
+    pub pixels: Vec<PixelsUnderLabel>,
+}
+
+pub async fn labelled_samples(
+    engine: &Engine,
+    node: NodeId,
+    labels: &[Label],
+    max_samples_per_class: usize,
+    seed: u64,
+) -> Result<LabelledSamples> {
+    let grid = *engine.grid(node);
+    let mut kept: BTreeMap<u8, PixelSample<(usize, Vec<f64>)>> = BTreeMap::new();
+    let mut pixels = vec![PixelsUnderLabel::default(); labels.len()];
+    let mut bands = 0;
+    for_each_labelled_chunk(engine, node, labels, None, |tile, mut label_of_pixel| {
+        bands = tile.bands.band_count();
+        let valid = tile.valid_pixels()?;
+        for (pixel, values) in valid
+            .pixels
+            .iter()
+            .zip(valid.values_by_pixel.chunks_exact(bands))
+        {
+            let Some(label) = label_of_pixel[*pixel].take() else {
+                continue;
+            };
+            pixels[label].with_values += 1;
+            let class = labels[label].class;
+            let class = u8::try_from(class).map_err(|_| {
+                classifier_error(format!("class {class} is not a class code from 0 to 254"))
+            })?;
+            kept.entry(class)
+                .or_insert_with(|| PixelSample::new(max_samples_per_class, seed))
+                .offer(&grid, tile, *pixel, || (label, values.to_vec()));
+        }
+        for label in label_of_pixel.into_iter().flatten() {
+            pixels[label].without_values += 1;
+        }
+        Ok(())
+    })
+    .await?;
+    let mut samples = TrainingSamples {
+        values: Vec::new(),
+        classes: Vec::new(),
+        labels: Vec::new(),
+        bands,
+        resolution: grid.base_resolution,
+    };
+    for (class, sample) in kept {
+        for (label, values) in sample.into_kept() {
+            samples.classes.push(class);
+            samples.labels.push(label);
+            samples.values.extend(values);
+        }
+    }
+    Ok(LabelledSamples { samples, pixels })
 }
 
 pub async fn training_samples(
@@ -45,55 +108,22 @@ pub async fn training_samples(
     max_samples_per_class: usize,
     seed: u64,
 ) -> Result<TrainingSamples> {
-    let grid = *engine.grid(node);
-    let resolution = grid.base_resolution;
-    let mut kept: BTreeMap<i32, PixelSample> = BTreeMap::new();
-    let mut bands = 0;
-    for_each_labelled_chunk(engine, node, labels, None, |tile, pixel_classes| {
-        bands = tile.bands.band_count();
-        let valid = tile.valid_pixels()?;
-        for (pixel, values) in valid
-            .pixels
-            .iter()
-            .zip(valid.values_by_pixel.chunks_exact(bands))
-        {
-            let class = pixel_classes[*pixel];
-            if class.is_nan() {
-                continue;
-            }
-            kept.entry(class as i32)
-                .or_insert_with(|| PixelSample::new(max_samples_per_class, seed))
-                .offer(&grid, tile, *pixel, values);
-        }
-        Ok(())
-    })
-    .await?;
-    let mut features_per_class: BTreeMap<i32, usize> = BTreeMap::new();
-    for label in labels {
-        *features_per_class.entry(label.class).or_default() += 1;
-    }
-    for (class, features) in &features_per_class {
-        if !kept.contains_key(class) {
+    let LabelledSamples { samples, pixels } =
+        labelled_samples(engine, node, labels, max_samples_per_class, seed).await?;
+    let classes: BTreeSet<i32> = labels.iter().map(|label| label.class).collect();
+    for class in classes {
+        let of_class = labels.iter().zip(&pixels);
+        let of_class = of_class.filter(|(label, _)| label.class == class);
+        let (features, with_values) = of_class.fold((0, 0), |(features, sum), (_, pixels)| {
+            (features + 1, sum + pixels.with_values)
+        });
+        if with_values == 0 {
             return Err(classifier_error(format!(
                 "class {class}: {features} features, 0 pixels with image values"
             )));
         }
     }
-    let mut values = Vec::new();
-    let mut classes = Vec::new();
-    for (class, sample) in kept {
-        let class = u8::try_from(class).map_err(|_| {
-            classifier_error(format!("class {class} is not a class code from 0 to 254"))
-        })?;
-        classes.extend(std::iter::repeat_n(class, sample.len()));
-        values.extend(sample.into_values());
-    }
-    Ok(TrainingSamples {
-        values,
-        classes,
-        bands,
-        resolution,
-    })
+    Ok(samples)
 }
 
 pub struct ClassAccuracy {
@@ -102,26 +132,32 @@ pub struct ClassAccuracy {
     pub accuracy: f64,
 }
 
-pub struct OutOfBagAccuracy {
-    pub overall: f64,
+pub struct TrainingAccuracy {
+    // none when no sample was classified by trees grown without it
+    pub overall: Option<f64>,
+    // without the classes that have no such sample
     pub per_class: Vec<ClassAccuracy>,
 }
 
 pub struct TrainedForest {
     pub classifier: ForestClassifier,
-    pub out_of_bag: OutOfBagAccuracy,
+    pub out_of_bag: TrainingAccuracy,
 }
 
-fn out_of_bag_accuracy(classes: &[u8], predicted: &[u8]) -> OutOfBagAccuracy {
+fn training_accuracy(classes: &[u8], predicted: &[Option<u8>]) -> TrainingAccuracy {
     let mut tallies: BTreeMap<u8, (usize, usize)> = BTreeMap::new();
     for (class, prediction) in classes.iter().zip(predicted) {
+        let Some(prediction) = prediction else {
+            continue;
+        };
         let (samples, correct) = tallies.entry(*class).or_default();
         *samples += 1;
         *correct += usize::from(class == prediction);
     }
+    let predicted: usize = tallies.values().map(|(samples, _)| samples).sum();
     let correct: usize = tallies.values().map(|(_, correct)| correct).sum();
-    OutOfBagAccuracy {
-        overall: correct as f64 / classes.len() as f64,
+    TrainingAccuracy {
+        overall: (predicted > 0).then_some(correct as f64 / predicted as f64),
         per_class: tallies
             .into_iter()
             .map(|(class, (samples, correct))| ClassAccuracy {
@@ -133,24 +169,33 @@ fn out_of_bag_accuracy(classes: &[u8], predicted: &[u8]) -> OutOfBagAccuracy {
     }
 }
 
+fn check_classes(samples: &TrainingSamples) -> Result<()> {
+    let Some(first) = samples.classes.first() else {
+        return Err(classifier_error("no sample to train on"));
+    };
+    if samples.classes.iter().all(|class| class == first) {
+        return Err(classifier_error(format!(
+            "every sample has class {first}, and a classifier needs two classes"
+        )));
+    }
+    Ok(())
+}
+
 pub fn train_forest(samples: TrainingSamples, trees: u16, seed: u64) -> Result<TrainedForest> {
+    check_classes(&samples)?;
     let mut digest = Fnv1a::new();
     for value in &samples.values {
         digest.update(&value.to_le_bytes());
     }
     digest.update(&samples.classes);
-    let matrix = DenseMatrix::new(samples.classes.len(), samples.bands, samples.values, false)
-        .map_err(classifier_error)?;
-    let parameters = RandomForestClassifierParameters {
-        n_trees: trees,
-        seed,
-        keep_samples: true,
-        ..RandomForestClassifierParameters::default()
+    let of_forest = ForestSamples {
+        values: &samples.values,
+        classes: &samples.classes,
+        bands: samples.bands,
     };
-    let forest = Forest::fit(&matrix, &samples.classes, parameters).map_err(classifier_error)?;
-    let predicted = forest.predict_oob(&matrix).map_err(classifier_error)?;
+    let GrownForest { forest, out_of_bag } = Forest::grow(&of_forest, usize::from(trees), seed);
     Ok(TrainedForest {
-        out_of_bag: out_of_bag_accuracy(&samples.classes, &predicted),
+        out_of_bag: training_accuracy(&samples.classes, &out_of_bag),
         classifier: ForestClassifier {
             forest,
             bands: samples.bands,
@@ -160,6 +205,56 @@ pub fn train_forest(samples: TrainingSamples, trees: u16, seed: u64) -> Result<T
             training_digest: digest.finish(),
         },
     })
+}
+
+// pixels under one label are alike, so each label is classified by a forest grown without it
+pub fn accuracy_on_held_out_labels(
+    samples: &TrainingSamples,
+    trees: u16,
+    seed: u64,
+) -> Result<TrainingAccuracy> {
+    const PARTS: usize = 5;
+    check_classes(samples)?;
+    let mut labels_of_class: BTreeMap<u8, BTreeSet<usize>> = BTreeMap::new();
+    for (class, label) in samples.classes.iter().zip(&samples.labels) {
+        labels_of_class.entry(*class).or_default().insert(*label);
+    }
+    let part_of_label: BTreeMap<usize, usize> = labels_of_class
+        .into_values()
+        .filter(|labels| labels.len() > 1)
+        .flat_map(|labels| labels.into_iter().zip((0..PARTS).cycle()))
+        .collect();
+    let mut predicted = vec![None; samples.classes.len()];
+    for part in 0..PARTS {
+        let is_held_out =
+            |sample: &usize| part_of_label.get(&samples.labels[*sample]) == Some(&part);
+        let (held_out, grown_on): (Vec<usize>, Vec<usize>) =
+            (0..samples.classes.len()).partition(is_held_out);
+        if held_out.is_empty() {
+            continue;
+        }
+        let values = |of: &[usize]| -> Vec<f64> {
+            let values = of.iter().flat_map(|sample| {
+                &samples.values[sample * samples.bands..(sample + 1) * samples.bands]
+            });
+            values.copied().collect()
+        };
+        let classes: Vec<u8> = grown_on.iter().map(|&of| samples.classes[of]).collect();
+        let grown = Forest::grow(
+            &ForestSamples {
+                values: &values(&grown_on),
+                classes: &classes,
+                bands: samples.bands,
+            },
+            usize::from(trees),
+            seed,
+        );
+        let classes = grown.forest.classes_of(&values(&held_out));
+        for (sample, class) in held_out.into_iter().zip(classes) {
+            predicted[sample] = Some(class);
+        }
+    }
+    Ok(training_accuracy(&samples.classes, &predicted))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -173,10 +268,16 @@ pub struct ForestClassifier {
 }
 
 impl ForestClassifier {
-    pub(crate) fn predict(&self, values: Vec<f64>) -> Result<Vec<u8>> {
-        let matrix = DenseMatrix::new(values.len() / self.bands, self.bands, values, false)
-            .map_err(classifier_error)?;
-        self.forest.predict(&matrix).map_err(classifier_error)
+    pub(crate) fn predict(&self, values: &[f64]) -> Vec<u8> {
+        self.forest.classes_of(values)
+    }
+
+    // an image for an overview has larger cells than those of the training
+    pub fn at_every_resolution(self) -> ForestClassifier {
+        ForestClassifier {
+            resolution: f64::INFINITY,
+            ..self
+        }
     }
 }
 
@@ -248,6 +349,8 @@ impl Transform for ForestClassifier {
     }
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
-        classified(out, input, self.resolution, |values| self.predict(values))
+        classified(out, input, self.resolution, |values| {
+            Ok(self.predict(&values))
+        })
     }
 }

@@ -8,39 +8,39 @@ use crate::random::cell_hash;
 use crate::spill::{Fnv1a, running_build};
 use crate::window::GridSpec;
 
-struct Candidate {
+struct Candidate<Kept> {
     priority: u64,
-    values: Vec<f64>,
+    kept: Kept,
 }
 
-impl PartialEq for Candidate {
-    fn eq(&self, other: &Candidate) -> bool {
+impl<Kept> PartialEq for Candidate<Kept> {
+    fn eq(&self, other: &Self) -> bool {
         self.priority == other.priority
     }
 }
 
-impl Eq for Candidate {}
+impl<Kept> Eq for Candidate<Kept> {}
 
-impl PartialOrd for Candidate {
-    fn partial_cmp(&self, other: &Candidate) -> Option<Ordering> {
+impl<Kept> PartialOrd for Candidate<Kept> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Candidate {
-    fn cmp(&self, other: &Candidate) -> Ordering {
+impl<Kept> Ord for Candidate<Kept> {
+    fn cmp(&self, other: &Self) -> Ordering {
         self.priority.cmp(&other.priority)
     }
 }
 
-pub(crate) struct PixelSample {
+pub(crate) struct PixelSample<Kept> {
     max_samples: usize,
     seed: u64,
-    kept: BinaryHeap<Candidate>,
+    kept: BinaryHeap<Candidate<Kept>>,
 }
 
-impl PixelSample {
-    pub(crate) fn new(max_samples: usize, seed: u64) -> PixelSample {
+impl<Kept> PixelSample<Kept> {
+    pub(crate) fn new(max_samples: usize, seed: u64) -> PixelSample<Kept> {
         PixelSample {
             max_samples,
             seed,
@@ -53,7 +53,7 @@ impl PixelSample {
         grid: &GridSpec,
         tile: &RasterChunk,
         pixel: usize,
-        values: &[f64],
+        kept: impl FnOnce() -> Kept,
     ) {
         let first_column = ((tile.bbox.min_x - grid.origin_x) / tile.resolution).round() as i64;
         let first_row = ((grid.origin_y - tile.bbox.max_y) / tile.resolution).round() as i64;
@@ -70,20 +70,13 @@ impl PixelSample {
         }
         self.kept.push(Candidate {
             priority,
-            values: values.to_vec(),
+            kept: kept(),
         });
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.kept.len()
-    }
-
-    pub(crate) fn into_values(self) -> Vec<f64> {
-        self.kept
-            .into_sorted_vec()
-            .into_iter()
-            .flat_map(|candidate| candidate.values)
-            .collect()
+    pub(crate) fn into_kept(self) -> impl Iterator<Item = Kept> {
+        let sorted = self.kept.into_sorted_vec().into_iter();
+        sorted.map(|candidate| candidate.kept)
     }
 }
 
