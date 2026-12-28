@@ -285,16 +285,21 @@ pub(crate) fn parse_bbox(text: &str) -> Result<Bbox, String> {
     Ok(Bbox::new(min_x, min_y, max_x, max_y))
 }
 
-pub(crate) fn refuse_vertical_part(text: &str) -> Result<(), String> {
+fn crs_with_a_horizontal_part(text: &str) -> Result<iso19111::Crs, String> {
     let written = Crs::parse_projicio(text).map_err(|error| error.to_string())?;
     if matches!(
         written,
         iso19111::Crs::Vertical(_) | iso19111::Crs::DerivedVertical(_)
     ) {
         return Err(format!(
-            "crs {text:?} has heights and no horizontal crs, a raster output takes a horizontal crs"
+            "crs {text:?} has heights and no horizontal crs, an output takes a horizontal crs"
         ));
     }
+    Ok(written)
+}
+
+pub(crate) fn refuse_vertical_part(text: &str) -> Result<(), String> {
+    let written = crs_with_a_horizontal_part(text)?;
     if matches!(written, iso19111::Crs::Compound(_)) {
         return Err(format!(
             "crs {text:?} has a vertical part, and geoplumb shifts no raster values to a vertical datum, \
@@ -306,6 +311,7 @@ pub(crate) fn refuse_vertical_part(text: &str) -> Result<(), String> {
 
 fn parse_crs(text: &str, layer_crs: &Crs) -> Result<Crs, String> {
     let crs = Crs::parse(text).map_err(|error| error.to_string())?;
+    crs_with_a_horizontal_part(text)?;
     Transform::new(&layer_crs.transform_input(), &crs.transform_input())
         .map_err(|error| format!("projicio cannot convert {layer_crs} to {crs}: {error}"))?;
     Ok(crs)

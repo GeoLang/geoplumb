@@ -689,10 +689,10 @@ impl RunCost<'_> {
         // peaks of 1 band on 2000 to 16000 columns with 4 to 16 processors were 60 to 95 % of the sum
         const BYTES_WITHOUT_BANDS: f64 = 112.0 * MEBIBYTE;
         const BYTES_OF_THE_PROGRAM: f64 = 60.0 * MEBIBYTE;
-        // bandmath over 12 to 40 bands with 5 processors took up to 23 MiB for each band it did not compute
-        let bytes_per_band_only_read = 5.0 * MEBIBYTE * processors();
-        let computed = f64::from(self.bands_computed);
         let bytes_per_band_computed = bytes_per_band(grid);
+        // bandmath over 12 to 40 bands with 5 processors took up to 23 MiB for each band it did not compute
+        let bytes_per_band_only_read = (5.0 * MEBIBYTE * processors()).min(bytes_per_band_computed);
+        let computed = f64::from(self.bands_computed);
         // the 8 bands of texture over one band took 13 MiB each on 1000 columns and 38 on 5000
         let bytes_per_band_added = 12.0 * MEBIBYTE + 9.0 * 1024.0 * columns;
         let added = (f64::from(self.result_bands) - computed).max(0.0);
