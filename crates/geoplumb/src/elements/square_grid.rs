@@ -206,13 +206,7 @@ impl SquareGridSrc {
         let window = footprint.expand(reach * factor);
         let window = match self.cells.source.data_bounds() {
             None => window,
-            // a window off the cells still asks for one cell, which holds no data for it
-            Some(bounds) => Bbox::new(
-                window.min_x.clamp(bounds.min_x, bounds.max_x - 1.0),
-                window.min_y.clamp(bounds.min_y, bounds.max_y - 1.0),
-                window.max_x.clamp(bounds.min_x + 1.0, bounds.max_x),
-                window.max_y.clamp(bounds.min_y + 1.0, bounds.max_y),
-            ),
+            Some(bounds) => window.clamped_to(&bounds, 1.0),
         };
         Bbox::new(
             (window.min_x / factor).floor() * factor,

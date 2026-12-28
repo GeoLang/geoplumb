@@ -1,4 +1,7 @@
-use geoplumb::caps::{Constraint, ValueKind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use geoplumb::caps::{CapsPattern, CapsSet, Constraint, FieldMask, RasterPattern, ValueKind};
 use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
@@ -576,5 +579,193 @@ async fn ops_keep_the_data_a_source_has_past_its_extent() {
         .await;
         let whole = pulled(Box::new(floats())).await;
         assert_same(&past_extent, &whole, 0.0, name);
+    }
+}
+
+struct CountsCells {
+    cells: Arc<AtomicUsize>,
+}
+
+impl Transform for CountsCells {
+    fn constraint(&self) -> Constraint {
+        Constraint::Derived {
+            input: CapsSet::any_raster(),
+            passthrough: FieldMask::ALL,
+            output: CapsPattern::Raster(RasterPattern::default()),
+        }
+    }
+
+    fn identity(&self) -> String {
+        "CountsCells".into()
+    }
+
+    fn plan(&self, out: &WindowReq) -> geoplumb::Result<WindowReq> {
+        Ok(*out)
+    }
+
+    fn compute(&self, _out: &WindowReq, input: &Chunk) -> geoplumb::Result<Chunk> {
+        let raster = input.raster()?;
+        let cells = raster.width() * raster.height();
+        self.cells.fetch_add(cells, Ordering::Relaxed);
+        Ok(input.clone())
+    }
+}
+
+struct Placement {
+    crs: Crs,
+    west: f64,
+    north: f64,
+    cell_size: f64,
+}
+
+const PLACED_SIDE: usize = 400;
+
+fn placed_source(placement: &Placement) -> CogSrc<&'static [u8]> {
+    let values = (0..PLACED_SIDE * PLACED_SIDE)
+        .map(|index| (index % PLACED_SIDE + index / PLACED_SIDE) as f64)
+        .collect();
+    let raster = Raster::from_vec(
+        PLACED_SIDE,
+        PLACED_SIDE,
+        values,
+        placement.cell_size,
+        f64::NAN,
+    )
+    .unwrap();
+    let params = CogParams {
+        geo_keys: placement.crs.geo_keys().unwrap().unwrap(),
+        origin_x: placement.west,
+        origin_y: placement.north,
+        pixel_width: placement.cell_size,
+        pixel_height: placement.cell_size,
+        format: SampleFormat::F32,
+        nodata: None,
+        ..CogParams::default()
+    };
+    let mut file = Vec::new();
+    write_cog(&raster, &params, &mut file).unwrap();
+    CogSrc::open(&*file.leak(), ValueKind::Continuous, None).unwrap()
+}
+
+struct Pulled {
+    values: Vec<f64>,
+    cells_read: usize,
+}
+
+async fn reprojected(source: Box<dyn Source>, to: &Crs, window: WindowReq) -> Pulled {
+    let cells = Arc::new(AtomicUsize::new(0));
+    let mut graph = Graph::new();
+    let input = graph.add_source(source);
+    let counted = CountsCells {
+        cells: Arc::clone(&cells),
+    };
+    let counted = graph.add_transform(input, Box::new(counted));
+    let onto = Reproject::onto_grid(
+        to.clone(),
+        window.bbox.min_x,
+        window.bbox.max_y,
+        window.resolution,
+        None,
+    );
+    let node = graph.add_transform(counted, Box::new(onto));
+    let engine = Engine::new(graph, 64 << 20).unwrap();
+    let chunk = engine.pull(node, window).await.unwrap();
+    let band = chunk.raster().unwrap().bands.band(0).unwrap();
+    Pulled {
+        values: band.to_raster().unwrap().data().to_vec(),
+        cells_read: cells.load(Ordering::Relaxed),
+    }
+}
+
+#[tokio::test]
+async fn a_window_across_180_degrees_reads_only_the_cells_of_the_raster() {
+    let epsg = |code: u32| Crs::from_epsg(code).unwrap();
+    let degrees = |west: f64| Placement {
+        crs: Crs::wgs84(),
+        west,
+        north: -16.0,
+        cell_size: 0.01,
+    };
+    let metres = |crs: Crs, west: f64| Placement {
+        crs,
+        west,
+        north: 8_200_000.0,
+        cell_size: 250.0,
+    };
+    // 180 degrees is at 820 km in zone 60 south and at 180 km in zone 1 south at these latitudes
+    let square = |west: f64, north: f64, cell_size: f64| WindowReq {
+        bbox: Bbox::new(
+            west,
+            north - 256.0 * cell_size,
+            west + 256.0 * cell_size,
+            north,
+        ),
+        resolution: cell_size,
+        time: None,
+    };
+    let tile = |x: u32| {
+        let tile = geoplumb::tile::XyzTile { z: 6, x, y: 34 };
+        WindowReq {
+            bbox: tile.bbox(),
+            resolution: tile.resolution(),
+            time: None,
+        }
+    };
+    let cases = [
+        (
+            "west of 180 into zone 60",
+            degrees(179.0),
+            epsg(32760),
+            square(780_000.0, 8_200_000.0, 1000.0),
+        ),
+        (
+            "east of 180 into zone 1",
+            degrees(-180.0),
+            epsg(32701),
+            square(150_000.0, 8_200_000.0, 1000.0),
+        ),
+        (
+            "zone 60 into the last web mercator tile",
+            metres(epsg(32760), 770_000.0),
+            Crs::web_mercator(),
+            tile(63),
+        ),
+        (
+            "zone 1 into the first web mercator tile",
+            metres(epsg(32701), 130_000.0),
+            Crs::web_mercator(),
+            tile(0),
+        ),
+        (
+            "zone 60 into degrees",
+            metres(epsg(32760), 770_000.0),
+            Crs::wgs84(),
+            square(179.0, -16.0, 0.01),
+        ),
+    ];
+    for (name, placement, to, window) in cases {
+        let bounded = placed_source(&placement);
+        let unbounded = ReadsPastItsExtent {
+            extent: bounded.extent(),
+            floats: placed_source(&placement),
+        };
+        let bounded = reprojected(Box::new(bounded), &to, window).await;
+        let unbounded = reprojected(Box::new(unbounded), &to, window).await;
+        assert!(
+            bounded.values.iter().any(|value| value.is_finite()),
+            "{name}"
+        );
+        for (value, expected) in bounded.values.iter().zip(&unbounded.values) {
+            assert!(
+                value == expected || (value.is_nan() && expected.is_nan()),
+                "{name}: {value}, {expected}"
+            );
+        }
+        // the chunks of 256 cells that 404 columns and rows touch
+        assert!(
+            bounded.cells_read <= 3 * 2 * 256 * 256,
+            "{name}: {} cells",
+            bounded.cells_read
+        );
     }
 }

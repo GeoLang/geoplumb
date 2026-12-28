@@ -57,6 +57,16 @@ impl Bbox {
         (out.width() > 0.0 && out.height() > 0.0).then_some(out)
     }
 
+    pub(crate) fn clamped_to(&self, bounds: &Bbox, cell_size: f64) -> Bbox {
+        // windows off the bounds become one cell at their edge, which has no data for them
+        Bbox {
+            min_x: self.min_x.clamp(bounds.min_x, bounds.max_x - cell_size),
+            min_y: self.min_y.clamp(bounds.min_y, bounds.max_y - cell_size),
+            max_x: self.max_x.clamp(bounds.min_x + cell_size, bounds.max_x),
+            max_y: self.max_y.clamp(bounds.min_y + cell_size, bounds.max_y),
+        }
+    }
+
     pub fn intersects(&self, other: &Bbox) -> bool {
         self.min_x < other.max_x
             && other.min_x < self.max_x

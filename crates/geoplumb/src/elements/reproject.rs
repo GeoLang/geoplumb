@@ -660,6 +660,12 @@ impl Transform for Reproject {
                 bbox.max_y = bbox.max_y.max(pole.latitude);
             }
         }
+        // longitudes jump at 180 degrees, so the envelope of a window across it reaches around the earth
+        if let (ReprojectedKind::Raster { .. }, Some(bounds)) =
+            (&configured.kind, configured.data_bounds)
+        {
+            bbox = bbox.clamped_to(&bounds.expand(margin_cells * resolution), resolution);
+        }
         Ok(out.with_window(bbox, resolution))
     }
 
