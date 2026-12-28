@@ -220,6 +220,8 @@ pub use mask::QualityMask;
 pub mod flood_depth;
 pub mod focal;
 pub use focal::{Focal, FocalOp};
+pub mod decibels;
+pub use decibels::Decibels;
 pub mod despeckle;
 pub use despeckle::Despeckle;
 pub mod curvature;
