@@ -9,6 +9,8 @@
 - The memory estimate of `raster_op` counts a band that is only read at most as high as a computed one. On many processors it was higher, so `bandmath` on a few bands of a file with many was refused too early
 - `image_periods` computes trends over years, unusual years, one day with its gaps filled and growing seasons, and reads Sentinel-1 radar. An image without https files is left out, where it made the whole search fail
 - The op `trend` of a layer and of `raster_op` gives the change per year and its significance, from a raster with one band for each date
+- Raster ops `land_cover` maps classes from example places, `class_accuracy` compares a class map with check places and leaves out the examples it was made from, and `objects` cuts an image into areas with the mean and spread of each band
+- Random forests grow in parallel in our code, 100 times faster than with smartcore. `classifier` and `segment --labels` use them, so a map made again differs a little from one made before
 
 ## 2026-12-27
 
