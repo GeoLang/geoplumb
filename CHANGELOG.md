@@ -13,6 +13,7 @@
 - A `dimap` or `til` product that names a file by an absolute path is refused. It could read files outside its directory
 - `rpc` over a DEM whose vertical CRS is in feet adds the geoid in metres. It was added in feet
 - In the crate, `RawScene` describes a sensor product from its headers, and `SceneGrid` replaces `resolution` in `SensorSceneOptions`. A scene without overviews is read in parts at coarse levels
+- In the crate, `Decibels` turns the power of every band into decibels, with a lowest value, and `RawScene` describes a Sentinel-1 product. A product that is no GRD is refused by its type, also an SLC with several subswaths
 - Random forests grow in parallel in our code, 100 times faster than with smartcore. `classifier` and `segment --labels` use them, so a map made again differs a little from one made before
 
 ## 2026-12-27
