@@ -756,6 +756,27 @@ async fn viewshed_hides_what_the_wall_hides_pulled_whole_or_chunked() {
     );
 }
 
+#[tokio::test]
+async fn a_viewshed_over_a_dem_in_degrees_ends_at_the_horizon() {
+    let cell = 0.01;
+    let sea = source(cell, 24, 3, ValueKind::Continuous, |_, _| 0.0);
+    let observer = Observer {
+        x: ORIGIN_X + 0.5 * cell,
+        y: ORIGIN_Y - 1.5 * cell,
+        height: 10.0,
+    };
+    let viewshed = Viewshed::new(observer, 20.5 * cell);
+    let (engine, node) = engine_over(sea, None, Box::new(viewshed));
+    let row = window(cell, 0, 1, 20, 2);
+    let chunk = pull(&engine, node, row, cell).await.into_raster().unwrap();
+    let band = chunk.bands.band(0).unwrap().to_raster().unwrap();
+    // the horizon of an eye at 10 m is 12.2 km away and a cell is 1.1 km wide
+    let expected: Vec<f64> = (0..20)
+        .map(|column| if column <= 11 { 1.0 } else { 0.0 })
+        .collect();
+    assert_eq!(band.data(), expected);
+}
+
 #[test]
 fn a_dirty_cell_in_the_viewshed_disc_dirties_the_whole_disc() {
     let mut g = Graph::new();

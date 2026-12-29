@@ -15,6 +15,7 @@
 - In the crate, `RawScene` describes a sensor product from its headers, and `SceneGrid` replaces `resolution` in `SensorSceneOptions`. A scene without overviews is read in parts at coarse levels
 - In the crate, `Decibels` turns the power of every band into decibels, with a lowest value, and `RawScene` describes a Sentinel-1 product. A product that is no GRD is refused by its type, also an SLC with several subswaths
 - Random forests grow in parallel in our code, 100 times faster than with smartcore. `classifier` and `segment --labels` use them, so a map made again differs a little from one made before
+- `viewshed` lowers the ground by the curvature of the earth, less 1/7 for refraction, as `gdal_viewshed` does. Ground past the horizon was visible. It takes a CRS that is geographic or projected
 
 ## 2026-12-27
 

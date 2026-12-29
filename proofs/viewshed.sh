@@ -3,7 +3,7 @@
 # copernicus glo-30 warped to utm 32n at 30 m around an observer at 7.65 e 46.645 n,
 # a viewshed layer written by geoplumb run over the 10 km disc, then checked: the four quadrant exports put together equal the whole disc
 # export bit for bit, and at least 95% of the cells inside the disc agree with
-# gdal_viewshed run with no curvature correction, cells within 1.5 cells of the
+# gdal_viewshed with its default curvature and refraction, cells within 1.5 cells of the
 # radius left out since the two tools round the disc edge differently
 set -uo pipefail
 
@@ -67,7 +67,7 @@ export_bbox south-east "$mid_x,$min_y,$max_x,$mid_y"
 export_bbox north-west "$min_x,$mid_y,$mid_x,$max_y"
 export_bbox north-east "$mid_x,$mid_y,$max_x,$max_y"
 
-gdal_viewshed -q -ox "$x" -oy "$y" -oz $height -tz 0 -md $radius -cc 0 -vv 1 -iv 0 -ov 2 "$work/dem.tif" "$work/gdal-full.tif" || { echo "FAIL: gdal_viewshed"; exit 1; }
+gdal_viewshed -q -ox "$x" -oy "$y" -oz $height -tz 0 -md $radius -vv 1 -iv 0 -ov 2 "$work/dem.tif" "$work/gdal-full.tif" || { echo "FAIL: gdal_viewshed"; exit 1; }
 gdal_translate -q -projwin "$min_x" "$max_y" "$max_x" "$min_y" "$work/gdal-full.tif" "$work/gdal.tif" || { echo "FAIL: gdal_translate"; exit 1; }
 
 python3 -I - "$work" "$x" "$y" "$min_x" "$max_y" $radius "$mid_x" "$mid_y" <<'EOF'
@@ -137,7 +137,7 @@ else:
         failures.append("the visible share is not between 5% and 95%, so agreement says little")
     quadrants = "differ from" if any("quadrant" in failure for failure in failures) else "equal"
     print(f"RESULT copernicus glo-30 in EPSG:32632 at 30 m, 10 km disc: quadrant exports {quadrants} the whole export, "
-          f"{agree} of {total} in-disc cells ({100 * share:.3f}%) agree with gdal_viewshed -cc 0, "
+          f"{agree} of {total} in-disc cells ({100 * share:.3f}%) agree with gdal_viewshed, "
           f"{100 * visible_ours / total if total else 0.0:.1f}% visible {'PASS' if not failures else 'FAIL'}")
 
 for failure in failures:

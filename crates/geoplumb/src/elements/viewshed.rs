@@ -103,12 +103,20 @@ impl Transform for Viewshed {
 
     fn compute(&self, out: &WindowReq, input: &Chunk) -> Result<Chunk> {
         let input = input.raster()?;
-        let dem = input.band_within(0, self.data_bounds)?;
+        let mut dem = input.band_within(0, self.data_bounds)?.into_owned();
+        let metres_per_unit = input.crs.metres_per_unit()?;
+        dem.cell_size = input.resolution * metres_per_unit;
         let columns = (out.bbox.width() / out.resolution).round() as usize;
         let rows = (out.bbox.height() / out.resolution).round() as usize;
         let column = ((self.observer.x - input.bbox.min_x) / input.resolution).floor() as usize;
         let row = ((input.bbox.max_y - self.observer.y) / input.resolution).floor() as usize;
-        let seen = viewshed(&dem, row, column, self.observer.height, self.radius);
+        let seen = viewshed(
+            &dem,
+            row,
+            column,
+            self.observer.height,
+            self.radius * metres_per_unit,
+        );
         let disc = RasterChunk {
             bands: RasterBands::new(vec![narrowed_raster(VIEWSHED_DTYPE, &seen)?])?,
             bbox: input.bbox,
