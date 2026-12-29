@@ -1088,7 +1088,7 @@ The first three bands have to be red, green and blue with 8 bits, in cells of 0.
 
 `BuildingsPlan::new` checks the photo and the request without the model, and has the grid, the memory and the time. It takes the sample format of the file beside the source, since a source can give 8 bit cells as floats. `open` loads the model, which takes 98 MB on the disk, and gives the `BuildingsRun`.
 
-`write` takes a directory for the parts beside the output. A part is 14 by 14 windows of the model, 1.6 km², and its mask is a file with one bit for each cell, written under another name first. A run that was stopped and is started again with the same photo, request and directory computes only the missing parts. `parts()` and `finished_parts(directory)` give the progress. The outlines are made once from all parts, so a building across two parts is whole, and are simplified by 1 m.
+`write` takes a directory for the parts beside the output. A part is 14 by 14 windows of the model, 1.6 km², and its mask is a file with one bit for each cell, written under another name first. A run that was stopped and is started again with the same photo, request and directory computes only the missing parts. `parts()` and `finished_parts(directory)` give the progress. The outlines are made once from all parts, so a building across two parts is whole. They are simplified by 1 m, or by less where edges cross.
 
 On four processors of an ARM server 1 km² took 30 s and 646 MiB, and the outlines of 25 km² of a dense town 17 s and 579 MiB.
 

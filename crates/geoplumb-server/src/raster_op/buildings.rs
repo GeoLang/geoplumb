@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use terrano_core::{Raster, SampleFormat, polygonize};
 use topoi_core::geojson::FeatureGeometry;
-use topoi_core::{Coord, Polygon, Ring, simplify, union};
+use topoi_core::{Coord, Polygon, Ring, simplify, union, validate};
 
 use super::features::in_lonlat;
 use super::published::{check_limits, entries_of};
@@ -38,7 +38,7 @@ const BUILDING_CLASS: f64 = 0.0;
 const CELLS_DROPPED_AT_EDGES: u32 = 32;
 
 // on 1 km² of Gouda 1 m found the same buildings as 0.2 m with a fifth of the points, 1.5 m found fewer
-const OUTLINE_TOLERANCE_METRES: f64 = 1.0;
+const OUTLINE_TOLERANCES_METRES: [f64; 3] = [1.0, 0.5, 0.25];
 
 const PART_WINDOWS: usize = 14;
 const BLOCK_WINDOWS: usize = 7;
@@ -460,6 +460,14 @@ fn outlines_of(mask: &BuildingMask, block: &Tile, part_grid: &ExportGrid) -> Vec
         .collect()
 }
 
+fn simplified(polygon: &Polygon, tolerance: f64) -> FeatureGeometry {
+    let simplified = |ring: &Ring| Ring::new(simplify(ring.coords(), tolerance));
+    FeatureGeometry::Polygon(Polygon::new(
+        simplified(polygon.exterior()),
+        polygon.interiors().iter().map(simplified).collect(),
+    ))
+}
+
 struct Buildings {
     smallest_square_metres: f64,
     features: Vec<VectorFeature>,
@@ -482,16 +490,58 @@ impl Buildings {
         if square_metres < self.smallest_square_metres {
             return;
         }
-        let simplified = |ring: &Ring| Ring::new(simplify(ring.coords(), OUTLINE_TOLERANCE_METRES));
-        let polygon = Polygon::new(
-            simplified(filled.exterior()),
-            filled.interiors().iter().map(simplified).collect(),
-        );
+        let outline = OUTLINE_TOLERANCES_METRES
+            .iter()
+            .map(|&tolerance| simplified(&filled, tolerance))
+            // topoi's simplify can make the edges of a ring cross
+            .find(|simplified| validate(simplified).is_empty())
+            .unwrap_or(FeatureGeometry::Polygon(filled));
         self.square_metres += square_metres;
         self.features.push(VectorFeature {
             id: self.features.len() as u64 + 1,
-            geometry: FeatureGeometry::Polygon(polygon),
+            geometry: outline,
             properties: HashMap::from([("square_metres".to_string(), json!(square_metres))]),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outline_that_reaches_into_its_own_dent_does_not_cross_itself() {
+        let corners = [
+            (0.0, 0.0),
+            (12.0, 0.0),
+            (12.0, 4.0),
+            // a dent of 0.8 m, with the tip of the part above in it
+            (6.6, 4.0),
+            (6.6, 3.2),
+            (5.6, 3.2),
+            (5.6, 4.0),
+            (2.0, 4.0),
+            (2.0, 8.0),
+            (6.0, 8.0),
+            (6.0, 3.6),
+            (6.2, 3.6),
+            (6.2, 8.0),
+            (12.0, 8.0),
+            (12.0, 10.0),
+            (0.0, 10.0),
+        ];
+        let outline = Polygon::from_coords(&corners.map(|(x, y)| Coord::new(x, y)));
+        assert!(!validate(&simplified(&outline, OUTLINE_TOLERANCES_METRES[0])).is_empty());
+
+        let mut buildings = Buildings {
+            smallest_square_metres: 50.0,
+            features: Vec::new(),
+            square_metres: 0.0,
+        };
+        buildings.add(&outline);
+        let [building] = buildings.features.as_slice() else {
+            panic!("{:?}", buildings.features);
+        };
+        assert_eq!(validate(&building.geometry), []);
     }
 }
