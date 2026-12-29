@@ -197,3 +197,18 @@ save_graph(
         numpy_helper.from_array(np.array([1], np.int64), "axes"),
     ],
 )
+
+# class 0 where the three normalized channels add up to more than 0.1
+BUILDING_SIZE = 96
+save_graph(
+    "bright_buildings",
+    [tensor("image", [1, 3, BUILDING_SIZE, BUILDING_SIZE])],
+    [tensor("logits", [1, 2, BUILDING_SIZE, BUILDING_SIZE])],
+    [helper.make_node("Conv", ["image", "weights", "bias"], ["logits"])],
+    [
+        numpy_helper.from_array(
+            np.array([[1, 1, 1], [-1, -1, -1]], np.float32).reshape(2, 3, 1, 1), "weights"
+        ),
+        numpy_helper.from_array(np.array([-0.1, 0.1], np.float32), "bias"),
+    ],
+)

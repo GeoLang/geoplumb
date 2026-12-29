@@ -93,6 +93,7 @@ fn config(name: &str, halo: u32, overlap: u32, provider: Provider) -> OnnxModelC
         overlap,
         resolution: CELL,
         head: ModelHead::Raster { output_name: None },
+        most_sessions: None,
     }
 }
 

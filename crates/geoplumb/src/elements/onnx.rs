@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 #[cfg(feature = "cuda")]
 use std::sync::Arc;
@@ -103,6 +104,8 @@ pub struct OnnxModelConfig {
     pub overlap: u32,
     pub resolution: f64,
     pub head: ModelHead,
+    // one for every four processors when there is none
+    pub most_sessions: Option<NonZeroUsize>,
 }
 
 struct ModelInput {
@@ -245,6 +248,9 @@ impl OnnxModel {
             #[cfg(feature = "cuda")]
             Provider::Cuda(_) => 1,
         };
+        let capacity = config
+            .most_sessions
+            .map_or(capacity, |most| capacity.min(most.get()));
         let first = open_session(&environment, &config, threads_per_session)?;
         let shape = model_shape(&first, &config.head)?;
         let input_channels = shape.input_channels();
@@ -329,6 +335,12 @@ impl OnnxModel {
             shape,
             threads_per_session,
         })
+    }
+
+    // a side of what one run of the model gives
+    pub fn window_px(&self) -> usize {
+        let output_px = self.shape.output_size();
+        output_px - 2 * self.config.halo as usize * output_px / self.shape.input_size
     }
 
     fn domain(&self) -> Domain {

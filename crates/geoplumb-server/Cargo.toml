@@ -55,3 +55,7 @@ shapefile = "0.9"
 copc-writer.workspace = true
 copc-core.workspace = true
 tower = { version = "0.5", features = ["util"] }
+
+[[example]]
+name = "find_buildings"
+required-features = ["onnx"]

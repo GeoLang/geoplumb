@@ -1080,6 +1080,22 @@ The border of the area is the edge of the ground for an op that computes its are
 
 `report` is the summary of `basin_report` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
+### Buildings of an aerial photo
+
+`BuildingsPlan` and `BuildingsRun`, with the feature `onnx`, run the op `find_buildings`: polygons of the buildings in a photo, each with its `square_metres`. It is not in `published_ops()`, since it needs the model `panoptes-buildings-v2.onnx` of panoptes' release [`weights-buildings-v2`](https://github.com/GeoLang/panoptes/releases/tag/weights-buildings-v2). `find_buildings_op()` is its entry for a list of ops. The model is FLAIR-INC by IGN under Etalab 2.0, which asks for the source and the date to be named, and the summary has both.
+
+The first three bands have to be red, green and blue with 8 bits, in cells of 0.3 m or less. The photo is averaged to cells of 0.2 m, in its own CRS when that is in metres and else in UTM. The area is at most 25 km². `smallest_square_metres`, 50 when it is not set and at least 10, leaves out smaller results and fills smaller holes.
+
+`BuildingsPlan::new` checks the photo and the request without the model, and has the grid, the memory and the time. It takes the sample format of the file beside the source, since a source can give 8 bit cells as floats. `open` loads the model, which takes 98 MB on the disk, and gives the `BuildingsRun`.
+
+`write` takes a directory for the parts beside the output. A part is 14 by 14 windows of the model, 1.6 km², and its mask is a file with one bit for each cell, written under another name first. A run that was stopped and is started again with the same photo, request and directory computes only the missing parts. `parts()` and `finished_parts(directory)` give the progress. The outlines are made once from all parts, so a building across two parts is whole, and are simplified by 1 m.
+
+On four processors of an ARM server 1 km² took 30 s and 646 MiB, and the outlines of 25 km² of a dense town 17 s and 579 MiB.
+
+```json
+{"kind": "buildings", "count": 326, "square_metres": 370340.9, "notes": ["A draft to correct by hand: …", "Model: FLAIR-INC by IGN, 9 August 2024, Etalab Open Licence 2.0."]}
+```
+
 ### Satellite images of a period
 
 `geoplumb_server::image_periods` computes the statistic of an index or band over the images of a period, the difference of two periods, the trend over years, how unusual a year is, one day with its clouds filled, or the growing season, for a service that takes requests from its users. It makes no request itself: the service sends the searches and downloads the files, which tiletopia does in a job.

@@ -1459,10 +1459,14 @@ impl PublishedOp {
 }
 
 pub fn published_ops() -> Vec<Value> {
+    entries_of::<PublishedOp>()
+}
+
+pub(super) fn entries_of<Ops: JsonSchema>() -> Vec<Value> {
     let generator = SchemaSettings::draft2020_12()
         .with(|settings| settings.inline_subschemas = true)
         .into_generator();
-    let mut schema = generator.into_root_schema_for::<PublishedOp>().to_value();
+    let mut schema = generator.into_root_schema_for::<Ops>().to_value();
     let Value::Array(variants) = schema["oneOf"].take() else {
         unreachable!("schemars writes a tagged enum as oneOf")
     };
@@ -1541,7 +1545,7 @@ pub fn works_on_single_cells(op: &Value) -> bool {
         .is_some_and(|kind| KINDS.contains(&kind))
 }
 
-fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String> {
+pub(super) fn check_limits(name: &str, value: &Value, limits: &Value) -> Result<(), String> {
     let (size, lowest, highest, unit) = match value {
         Value::Number(number) => (number.as_f64(), "minimum", "maximum", ""),
         Value::String(text) => (

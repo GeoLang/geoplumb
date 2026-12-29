@@ -1,4 +1,6 @@
 mod base_cells;
+#[cfg(feature = "onnx")]
+mod buildings;
 mod class_shapes;
 mod class_statistics;
 pub(crate) mod cost;
@@ -44,6 +46,8 @@ use crate::topographic_correction::{TopographicTraining, train_topographic_corre
 use crate::training::TrainingChain;
 use crate::{ChainFiles, OpChain, add_ops, add_work_area, region_bbox};
 use base_cells::without_overviews_at;
+#[cfg(feature = "onnx")]
+pub use buildings::{BuildingsPlan, BuildingsRun, find_buildings_op};
 pub use class_shapes::ClassName;
 pub use class_statistics::StatisticsOfClass;
 use class_statistics::{ClassStatistic, painted, statistics_by_class};

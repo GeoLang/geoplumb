@@ -39,6 +39,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `basin-report.sh` | `basin_report` above five points against `r.water.outlet`, `r.lfp`, `r.slope.aspect` and numpy along geoplumb's flow directions, and against `r.watershed`'s basins. `curve_number_runoff` on ESA WorldCover against numpy. Needs GRASS 8.4 with the add-on r.lfp |
 | `flood-depth.sh` | `flood_depth` against `r.lake`, and `height_above_drainage` against heights traced along geoplumb's flow directions and along `r.watershed`'s. Needs GRASS 8.4 |
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
+| `find-buildings.sh` | `find_buildings` on 2 km² of SWISSIMAGE, killed after its first part and started again, against ONNX Runtime in Python, with its memory. Needs the example `find_buildings`, onnxruntime and numpy |
 | `least-cost.sh` | `cumulative_cost`, `walking_time` and `least_cost_path` against GRASS's `r.cost -k`, `r.walk -k` and `r.path` on 1000 by 1000 cells of the Alps, and rivers of nodata one and two cells thick. Needs GRASS 8.4 |
 | `drainage.sh` | `flow_direction` and `flow_accumulation` with `depressions = "breach"` and `partition = "multiple"` against GRASS 8.4's `r.watershed`, and `breach` against `fill` on the Alps with walls of at most 15 m across the valleys at five sets of sites and on a noisy plain with a known channel |
 | `solar.sh` | `solar_energy` energy and sun hours on 21 June and 21 December against GRASS `r.sun` with terrain shadows, and with the reflected light `r.sun` leaves out added to it. Needs GRASS 8.4 |

@@ -40,6 +40,11 @@ pub enum RasterOpSummary {
         areas: Vec<ClassArea>,
         training: Option<TrainingReport>,
     },
+    Buildings {
+        count: usize,
+        square_metres: f64,
+        notes: Vec<String>,
+    },
     // a band without any value is null
     Values {
         bands: Vec<Option<BandValues>>,

@@ -389,6 +389,7 @@ fn add_onnx(
         overlap: onnx.overlap,
         resolution: onnx.resolution,
         head,
+        most_sessions: None,
     })
     .map_err(|e| e.to_string())?;
     let to_raster: Option<Box<dyn geoplumb::Transform>> = match onnx.output {
