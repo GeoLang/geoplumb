@@ -1543,7 +1543,7 @@ async fn a_basin_report_needs_a_stream_near_its_point_and_both_numbers_of_a_stor
     let error = run.write(&output).await.unwrap_err();
     assert!(error.contains("no stream is within 100 m"), "{error}");
     let (values, _) =
-        reported(summarised(&dem, &on_the_side(json!({ "snap_metres": 200 })), &output).await);
+        reported(summarised(&dem, &on_the_side(json!({ "snap_metres": 210 })), &output).await);
     assert_reported(&values, &[("From the point to the outlet", 200.0)]);
     assert!(!values.contains_key("Runoff volume"));
     let half_a_storm = refusal(&dem, &on_the_side(json!({ "storm_depth_mm": 50 })));
