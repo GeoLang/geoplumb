@@ -6,64 +6,27 @@ use crate::elements::hydrology::check_region;
 use crate::elements::raster_vector::one_band;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
-use terrano_core::Raster;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Connectedness {
-    Four,
-    Eight,
-}
+use terrano_core::{Connectedness, NO_PATCH, PatchLabels, Raster, label_patches};
 
 struct Polygons {
-    labels: Vec<Option<usize>>,
-    values: Vec<f64>,
+    labels: PatchLabels,
     sizes: Vec<u64>,
 }
 
-fn label_polygons(raster: &Raster, connectedness: Connectedness) -> Polygons {
-    let (width, height) = (raster.width() as isize, raster.height() as isize);
-    let data = raster.data();
-    let sides: &[(isize, isize)] = &[(-1, 0), (1, 0), (0, -1), (0, 1)];
-    let diagonals: &[(isize, isize)] = &[(-1, -1), (-1, 1), (1, -1), (1, 1)];
-    let neighbours: Vec<(isize, isize)> = match connectedness {
-        Connectedness::Four => sides.to_vec(),
-        Connectedness::Eight => [sides, diagonals].concat(),
-    };
-    let mut polygons = Polygons {
-        labels: vec![None; data.len()],
-        values: Vec::new(),
-        sizes: Vec::new(),
-    };
-    let mut stack = Vec::new();
-    for start in 0..data.len() {
-        if polygons.labels[start].is_some() || raster.is_nodata(data[start]) {
-            continue;
+impl Polygons {
+    fn new(raster: &Raster, connectedness: Connectedness) -> Polygons {
+        let labels = label_patches(raster, connectedness);
+        let mut sizes = vec![0; labels.values.len()];
+        for &patch in labels.patches.iter().filter(|patch| **patch != NO_PATCH) {
+            sizes[patch as usize] += 1;
         }
-        let label = polygons.values.len();
-        let value = data[start];
-        polygons.values.push(value);
-        polygons.sizes.push(0);
-        polygons.labels[start] = Some(label);
-        stack.push(start);
-        while let Some(index) = stack.pop() {
-            polygons.sizes[label] += 1;
-            let (row, column) = ((index as isize) / width, (index as isize) % width);
-            for (row_step, column_step) in &neighbours {
-                let (neighbour_row, neighbour_column) = (row + row_step, column + column_step);
-                let inside =
-                    (0..height).contains(&neighbour_row) && (0..width).contains(&neighbour_column);
-                if !inside {
-                    continue;
-                }
-                let neighbour = (neighbour_row * width + neighbour_column) as usize;
-                if polygons.labels[neighbour].is_none() && data[neighbour] == value {
-                    polygons.labels[neighbour] = Some(label);
-                    stack.push(neighbour);
-                }
-            }
-        }
+        Polygons { labels, sizes }
     }
-    polygons
+
+    fn at(&self, index: usize) -> Option<usize> {
+        let patch = self.labels.patches[index];
+        (patch != NO_PATCH).then_some(patch as usize)
+    }
 }
 
 fn largest_neighbours(
@@ -71,7 +34,6 @@ fn largest_neighbours(
     width: usize,
     connectedness: Connectedness,
 ) -> Vec<Option<usize>> {
-    let labels = &polygons.labels;
     let mut largest = vec![None; polygons.sizes.len()];
     let mut compare = |first: Option<usize>, second: Option<usize>| {
         let (Some(first), Some(second)) = (first, second) else {
@@ -90,19 +52,20 @@ fn largest_neighbours(
         }
     };
     let diagonal = connectedness == Connectedness::Eight;
-    for (index, &this) in labels.iter().enumerate() {
+    for index in 0..polygons.labels.patches.len() {
+        let this = polygons.at(index);
         let (row, column) = (index / width, index % width);
         if row > 0 {
-            compare(this, labels[index - width]);
+            compare(this, polygons.at(index - width));
             if diagonal && column > 0 {
-                compare(this, labels[index - width - 1]);
+                compare(this, polygons.at(index - width - 1));
             }
             if diagonal && column + 1 < width {
-                compare(this, labels[index - width + 1]);
+                compare(this, polygons.at(index - width + 1));
             }
         }
         if column > 0 {
-            compare(this, labels[index - 1]);
+            compare(this, polygons.at(index - 1));
         }
     }
     largest
@@ -116,7 +79,7 @@ enum Merge {
 }
 
 fn gdal_sieve(raster: &Raster, threshold: u32, connectedness: Connectedness) -> Vec<f64> {
-    let polygons = label_polygons(raster, connectedness);
+    let polygons = Polygons::new(raster, connectedness);
     let largest = largest_neighbours(&polygons, raster.width(), connectedness);
     let large = |polygon: usize| polygons.sizes[polygon] >= u64::from(threshold);
     let mut merges: Vec<Merge> = (0..polygons.sizes.len())
@@ -161,12 +124,14 @@ fn gdal_sieve(raster: &Raster, threshold: u32, connectedness: Connectedness) -> 
     raster
         .data()
         .iter()
-        .zip(&polygons.labels)
-        .map(|(&value, label)| match label.map(|label| merges[label]) {
-            Some(Merge::Into(target)) => polygons.values[target],
-            _ if raster.is_nodata(value) => f64::NAN,
-            _ => value,
-        })
+        .enumerate()
+        .map(
+            |(index, &value)| match polygons.at(index).map(|polygon| merges[polygon]) {
+                Some(Merge::Into(target)) => polygons.labels.values[target],
+                _ if raster.is_nodata(value) => f64::NAN,
+                _ => value,
+            },
+        )
         .collect()
 }
 

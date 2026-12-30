@@ -260,7 +260,7 @@ fn example_settings(entry: &Value) -> Value {
             "function" => json!("sqrt"),
             "dtype" => json!("f64"),
             "valid_values" => json!([{ "value": 500 }]),
-            "values" => json!([{ "value": 3 }]),
+            "values" | "forest_classes" => json!([{ "value": 3 }]),
             "outlet" | "start" => json!(cell_of_utm_32(150.0, 150.0)),
             "smallest_square_metres" => json!(10_000),
             "storm_depth_mm" => json!(50),

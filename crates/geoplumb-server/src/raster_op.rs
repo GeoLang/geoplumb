@@ -12,6 +12,7 @@ mod graph_ops;
 mod joins;
 mod land_cover;
 mod other_rasters;
+mod patches;
 mod published;
 mod report;
 mod shapes;
@@ -31,7 +32,8 @@ use futures::future::BoxFuture;
 use geoplumb::caps::{BandDtypes, BandKinds, Constraint, ValueKind};
 use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::{
-    BandMath, BandTrend, GridResampling, Reproject, projected_envelope, write_rfc7946_layer,
+    BandMath, BandTrend, GridResampling, MOST_PATCH_POINTS, PatchSettings, Reproject,
+    projected_envelope, write_rfc7946_layer,
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, TiffOptions, write_geotiff};
 use geoplumb::resample::Resampling;
@@ -41,7 +43,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terrano_core::SampleFormat;
 
-use crate::config::{CrsConfig, OpConfig, UnaryOpConfig, WorkAreaConfig, default_max_samples};
+use crate::config::{
+    ConnectednessConfig, CrsConfig, OpConfig, UnaryOpConfig, WorkAreaConfig, default_max_samples,
+};
 use crate::export::{MAX_EXPORT_VALUES, refuse_vertical_part, stored_values};
 use crate::kmeans::{KMeansTraining, train_kmeans_classifier};
 use crate::pca::train_pca;
@@ -61,6 +65,7 @@ use from_examples::{ExamplesOp, ExamplesRun, FoundFeatures, MappedClasses};
 use graph_ops::{GraphOp, GraphOpInputs};
 pub use other_rasters::{KnownClasses, NeededRaster, OpRasters, OtherSource, other_rasters_of_op};
 use other_rasters::{OtherRasters, PreparedOthers};
+use patches::reported_patches;
 use published::{ChainOp, OpAfterReading, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
@@ -1157,10 +1162,27 @@ impl RasterOpRun {
 
     async fn write_features(self, output: &Path) -> Result<RasterOpSummary, String> {
         let raster = self.prepared.solved()?;
-        check_features(&self.op, &raster.engine, raster.node, &self.grid).await?;
-        drop(raster);
-        let without_fuel = self.classes_without_fuel().await?;
-        let mut features = features_of(&self.chain.engine, self.chain.node, &self.grid).await?;
+        let (mut features, report) = match self.op {
+            PublishedOp::Patches {
+                connectedness,
+                smallest_drawn_square_metres,
+            } => {
+                let settings = PatchSettings {
+                    connectedness: ConnectednessConfig::from(connectedness).into(),
+                    smallest_drawn_square_metres,
+                    most_points: MOST_PATCH_POINTS,
+                };
+                let name = |value: f64| name_of_class(&self.op, &self.known, value);
+                let found = reported_patches(raster, &self.crs, &self.grid, settings, name).await?;
+                (found.features, Some(found.report))
+            }
+            _ => {
+                check_features(&self.op, &raster.engine, raster.node, &self.grid).await?;
+                drop(raster);
+                let SolvedChain { engine, node } = &self.chain;
+                (features_of(engine, *node, &self.grid).await?, None)
+            }
+        };
         for feature in &mut features {
             let value = feature.properties.get("value").and_then(Value::as_f64);
             if let Some(name) = value.and_then(|value| name_of_class(&self.op, &self.known, value))
@@ -1168,18 +1190,23 @@ impl RasterOpRun {
                 feature.properties.insert("name".to_string(), name.into());
             }
         }
-        let summary = match self.op {
-            PublishedOp::BasinReport { .. } => report::report_of_basin(&features),
-            PublishedOp::StreamLines { .. } => report::report_of_streams(&features),
-            PublishedOp::RaindropPath { .. } => report::report_of_raindrop(&features),
-            PublishedOp::BestAreas {
-                total_square_metres,
-                ..
-            } => suitability::report_of_best_areas(&features, total_square_metres),
-            PublishedOp::WaterHollows { .. } => report::report_of_hollows(&features),
-            PublishedOp::HorizonReport { .. } => report::report_of_horizon(&features),
-            PublishedOp::FirePath { conditions, .. } => {
-                report::report_of_fire_path(&features, &conditions, without_fuel, &self.crs)?
+        let summary = match (report, &self.op) {
+            (Some(report), _) => report,
+            (None, PublishedOp::BasinReport { .. }) => report::report_of_basin(&features),
+            (None, PublishedOp::StreamLines { .. }) => report::report_of_streams(&features),
+            (None, PublishedOp::RaindropPath { .. }) => report::report_of_raindrop(&features),
+            (
+                None,
+                PublishedOp::BestAreas {
+                    total_square_metres,
+                    ..
+                },
+            ) => suitability::report_of_best_areas(&features, *total_square_metres),
+            (None, PublishedOp::WaterHollows { .. }) => report::report_of_hollows(&features),
+            (None, PublishedOp::HorizonReport { .. }) => report::report_of_horizon(&features),
+            (None, PublishedOp::FirePath { conditions, .. }) => {
+                let without_fuel = self.classes_without_fuel().await?;
+                report::report_of_fire_path(&features, conditions, without_fuel, &self.crs)?
             }
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
@@ -1253,6 +1280,8 @@ fn radius_of(op: &mut PublishedOp) -> Option<&mut u32> {
     match op {
         PublishedOp::Focal { radius, .. }
         | PublishedOp::MostCommonClass { radius, .. }
+        | PublishedOp::ClassDiversity { radius, .. }
+        | PublishedOp::ForestFragmentation { radius, .. }
         | PublishedOp::Objects { radius, .. } => Some(radius),
         _ => None,
     }

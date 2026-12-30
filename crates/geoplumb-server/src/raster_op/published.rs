@@ -16,7 +16,7 @@ use super::RasterOpResult;
 use super::class_shapes::ClassShapes;
 use super::class_statistics::ClassStatistic;
 use super::from_examples::ExamplesOp;
-use super::graph_ops::{GraphOp, WindowShape, WindowStatistic};
+use super::graph_ops::{DiversityMeasure, GraphOp, WindowShape, WindowStatistic};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::{Outline, ValuedShapes};
@@ -62,6 +62,15 @@ pub(super) enum CellFunction {
 pub(super) enum TouchingCells {
     Sides,
     SidesAndCorners,
+}
+
+impl From<TouchingCells> for ConnectednessConfig {
+    fn from(touching: TouchingCells) -> ConnectednessConfig {
+        match touching {
+            TouchingCells::Sides => ConnectednessConfig::Four,
+            TouchingCells::SidesAndCorners => ConnectednessConfig::Eight,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -1054,6 +1063,50 @@ pub(super) enum PublishedOp {
     )]
     Polygonize,
     #[schemars(
+        title = "Patches of land cover",
+        description = "How broken up a map of classes is. The map has each patch with its size, its shape and the distance to the nearest patch of its class. The report has the number and size of the patches, the length of their edges and the diversity, for the whole map and for each class. A map with too many corners to draw gives the report alone. Land cover with cells of 10 m has a map up to about 20 by 20 km.",
+        extend("x-input" = "classes", "x-one-band" = true, "x-metres" = true, "x-output" = "features")
+    )]
+    Patches {
+        #[serde(default = "default_touching_cells")]
+        #[schemars(title = "Cells of a patch touch at")]
+        connectedness: TouchingCells,
+        #[serde(default)]
+        #[schemars(title = "Smallest patch on the map, which leaves out corners. The report has all", range(min = 0.0, max = 1e12), extend("x-unit" = "m²"))]
+        smallest_drawn_square_metres: f64,
+    },
+    #[schemars(
+        title = "Breakup of forest",
+        description = "How whole the forest is around each forest cell: 1 interior, 2 perforated by holes, 3 at an edge, 4 transitional, with 40 to 60 percent of forest around it, 5 a patch, with less than that, 6 undetermined. Other cells have no value. A larger radius finds less interior. Set a cell size in metres for a raster in degrees, or the window is higher than it is wide.",
+        extend("x-input" = "classes", "x-one-band" = true)
+    )]
+    ForestFragmentation {
+        #[schemars(
+            title = "Classes that are forest, 10 for ESA WorldCover",
+            length(min = 1, max = 256)
+        )]
+        forest_classes: Vec<CellValue>,
+        #[serde(default = "default_forest_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 50), extend("x-unit" = "cells"))]
+        radius: u32,
+    },
+    #[schemars(
+        title = "Diversity of classes nearby",
+        description = "How mixed the classes around each cell are. Shannon and Simpson are 0 for one class and grow with their number and with even shares. Pielou goes up to 1 for even shares, whatever the number, and is 0 for one class. Richness is the number of classes. Set a cell size in metres for a raster in degrees, or the window is higher than it is wide.",
+        extend("x-input" = "classes", "x-one-band" = true)
+    )]
+    ClassDiversity {
+        #[serde(default)]
+        #[schemars(title = "Measure")]
+        measure: DiversityMeasure,
+        #[serde(default = "default_diversity_radius")]
+        #[schemars(title = "Radius", range(min = 1, max = 50), extend("x-unit" = "cells"))]
+        radius: u32,
+        #[serde(default)]
+        #[schemars(title = "Window")]
+        shape: WindowShape,
+    },
+    #[schemars(
         title = "Change the coordinate system",
         description = "The raster in another coordinate system, with a cell size of your choice. For classes such as land cover take nearest or most common, which keep the codes.",
         extend("x-input" = "raster", "x-sets-cells" = true)
@@ -1208,6 +1261,15 @@ fn default_statistic() -> WindowStatistic {
 
 fn default_radius() -> u32 {
     1
+}
+
+fn default_forest_radius() -> u32 {
+    // riitters and others 2000 take 9 x 9 cells
+    4
+}
+
+fn default_diversity_radius() -> u32 {
+    5
 }
 
 fn default_flatness() -> f64 {
@@ -1620,6 +1682,24 @@ impl PublishedOp {
                     shape,
                 });
             }
+            PublishedOp::ClassDiversity {
+                measure,
+                radius,
+                shape,
+            } => {
+                return ChainOp::Graph(GraphOp::Focal {
+                    statistic: measure.into(),
+                    radius,
+                    shape,
+                });
+            }
+            PublishedOp::ForestFragmentation {
+                forest_classes,
+                radius,
+            } => OpConfig::ForestFragmentation {
+                forest_classes: listed(forest_classes),
+                radius,
+            },
             PublishedOp::Convolve {
                 north_west,
                 north,
@@ -1759,10 +1839,7 @@ impl PublishedOp {
                 connectedness,
             } => OpConfig::Sieve {
                 threshold,
-                connectedness: match connectedness {
-                    TouchingCells::Sides => ConnectednessConfig::Four,
-                    TouchingCells::SidesAndCorners => ConnectednessConfig::Eight,
-                },
+                connectedness: connectedness.into(),
             },
             PublishedOp::Proximity {
                 values,
@@ -1776,6 +1853,13 @@ impl PublishedOp {
                 fixed_buffer_value: None,
             },
             PublishedOp::Polygonize => OpConfig::Polygonize,
+            PublishedOp::Patches {
+                connectedness,
+                smallest_drawn_square_metres,
+            } => OpConfig::Patches {
+                connectedness: connectedness.into(),
+                smallest_drawn_square_metres,
+            },
             PublishedOp::Reproject { .. } => return ChainOp::Graph(GraphOp::WorkGridOnly),
             PublishedOp::Combine { other, op } => {
                 return ChainOp::Graph(GraphOp::Combine { other, op });
@@ -1848,7 +1932,11 @@ impl PublishedOp {
                 Some(NumberFormat::I32)
             }
             PublishedOp::FillNodata { .. } if !is_float => Some(NumberFormat::F32),
-            PublishedOp::Mask { .. } | PublishedOp::ClipToOutline { .. }
+            PublishedOp::Mask { .. }
+            | PublishedOp::ClipToOutline { .. }
+            | PublishedOp::Patches { .. }
+            | PublishedOp::ForestFragmentation { .. }
+            | PublishedOp::ClassDiversity { .. }
                 if !stored.marks_absent_cells() =>
             {
                 Some(NumberFormat::F64)
@@ -1881,6 +1969,14 @@ impl PublishedOp {
                 (4.0, "flat"),
                 (5.0, "lower slope"),
                 (6.0, "valley"),
+            ],
+            PublishedOp::ForestFragmentation { .. } => &[
+                (1.0, "interior"),
+                (2.0, "perforated"),
+                (3.0, "edge"),
+                (4.0, "transitional"),
+                (5.0, "patch"),
+                (6.0, "undetermined"),
             ],
             PublishedOp::FlowDirection { .. } => &[
                 (0.0, "out of the area"),
@@ -1934,6 +2030,7 @@ impl PublishedOp {
             PublishedOp::Sieve { .. }
                 | PublishedOp::MostCommonClass { .. }
                 | PublishedOp::Polygonize
+                | PublishedOp::Patches { .. }
                 | PublishedOp::Reproject { .. }
         )
     }

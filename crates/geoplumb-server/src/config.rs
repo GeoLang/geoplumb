@@ -854,6 +854,11 @@ pub enum OpConfig {
         /// the window is the square of side `2 * radius + 1` cells
         radius: u32,
     },
+    // the window is `2 * radius + 1` cells a side
+    ForestFragmentation {
+        forest_classes: Vec<f64>,
+        radius: u32,
+    },
     Despeckle(DespeckleConfig),
     // r.slope.aspect pcurvature and tcurvature, and r.param.scale profc with a distance
     ProfileCurvature {
@@ -1143,6 +1148,13 @@ pub enum OpConfig {
         #[serde(default)]
         connectedness: ConnectednessConfig,
     },
+    // the area in square metres
+    Patches {
+        #[serde(default)]
+        connectedness: ConnectednessConfig,
+        #[serde(default)]
+        smallest_drawn_square_metres: f64,
+    },
     // gdal_proximity -values, -distunits, -maxdist, -nodata, -use_input_nodata and -fixed-buf-val
     Proximity {
         #[serde(default)]
@@ -1304,7 +1316,7 @@ impl TryFrom<u8> for ConnectednessConfig {
         match neighbours {
             4 => Ok(ConnectednessConfig::Four),
             8 => Ok(ConnectednessConfig::Eight),
-            other => Err(format!("sieve connectedness is 4 or 8, got {other}")),
+            other => Err(format!("connectedness is 4 or 8, got {other}")),
         }
     }
 }
@@ -1342,6 +1354,11 @@ pub enum FocalOpConfig {
     Median,
     Min,
     Max,
+    // the diversity of the classes in the window
+    Richness,
+    Shannon,
+    Simpson,
+    Pielou,
 }
 
 /// the per-cell operation a `unary` op applies. `add` and `multiply` take
@@ -1449,6 +1466,10 @@ impl From<FocalOpConfig> for FocalOp {
             FocalOpConfig::Median => FocalOp::Median,
             FocalOpConfig::Min => FocalOp::Min,
             FocalOpConfig::Max => FocalOp::Max,
+            FocalOpConfig::Richness => FocalOp::Richness,
+            FocalOpConfig::Shannon => FocalOp::Shannon,
+            FocalOpConfig::Simpson => FocalOp::Simpson,
+            FocalOpConfig::Pielou => FocalOp::Pielou,
         }
     }
 }
@@ -2345,6 +2366,7 @@ impl LayerConfig {
                 OpConfig::Suitability(_) => Some(SUITABILITY_GRAY),
                 OpConfig::Contours { .. }
                 | OpConfig::Polygonize
+                | OpConfig::Patches { .. }
                 | OpConfig::BasinReport { .. }
                 | OpConfig::StreamLines { .. }
                 | OpConfig::StreamBasins { .. }
@@ -2382,6 +2404,7 @@ impl LayerConfig {
                 | OpConfig::FireSpreadRate { .. }
                 | OpConfig::FireArrivalTime { .. }
                 | OpConfig::Geomorphon { .. }
+                | OpConfig::ForestFragmentation { .. }
                 | OpConfig::SlopePosition { .. }
                 | OpConfig::LargestDeviation { .. }
                 | OpConfig::HeightPercentile { .. }

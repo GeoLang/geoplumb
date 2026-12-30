@@ -67,19 +67,20 @@ use geoplumb::elements::{
     Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, BestAreas, BestAreasGoal, Cast,
     ClassBand, ClassValues, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
     CurveNumberRunoff, DesignStorm, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc,
-    FloodDepth, FlowAccumulation, FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade,
-    HollowDepth, HollowSearch, HorizonReport, HorizonReportSettings, IdwGrid, LasSrc,
-    LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic,
-    NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
-    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
-    RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SmoothTerrain, SolarEnergy,
-    SolarEnergyOfPeriod, StacSrc, StoredRaster, StreamBasins, StreamLines, StreamOrder,
-    StreamSettings, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand,
-    Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter,
-    VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, WaterHollows, Watershed,
-    WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs,
-    read_dxf, read_esrijson, read_esrijson_url,
+    FloodDepth, FlowAccumulation, FlowDirection, Focal, ForestFragmentation, GpkgSrc,
+    HeightAboveDrainage, Hillshade, HollowDepth, HollowSearch, HorizonReport,
+    HorizonReportSettings, IdwGrid, LasSrc, LeastCostPath, LeastCostSearch, LiveSource, LsFactor,
+    MOST_PATCH_POINTS, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer,
+    OpenedSource, Pansharpen, PatchSettings, Patches, Polygonize, PostgisLayer, PostgisRasterSrc,
+    PostgisSrc, Proximity, ProximityOptions, QualityMask, RaindropPath, RaindropSettings,
+    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff,
+    Sentinel2Src, Sieve, Slope, SmoothTerrain, SolarEnergy, SolarEnergyOfPeriod, StacSrc,
+    StoredRaster, StreamBasins, StreamLines, StreamOrder, StreamSettings, SunIncidence,
+    SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
+    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, WaterHollows, Watershed, WcsCoverage,
+    WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
+    read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -876,6 +877,13 @@ fn add_ops(
             OpConfig::TangentialCurvature { distance_metres } => {
                 add_curvature(graph, node, Curvature::Tangential, *distance_metres)
             }
+            OpConfig::ForestFragmentation {
+                forest_classes,
+                radius,
+            } => {
+                let element = ForestFragmentation::new(forest_classes.clone(), *radius);
+                graph.add_transform(node, Box::new(element))
+            }
             OpConfig::Geomorphon {
                 search_metres,
                 flatness_degrees,
@@ -1352,6 +1360,18 @@ fn add_ops(
                 node,
                 Box::new(Sieve::new(*threshold, (*connectedness).into(), region)),
             ),
+            OpConfig::Patches {
+                connectedness,
+                smallest_drawn_square_metres,
+            } => {
+                let settings = PatchSettings {
+                    connectedness: (*connectedness).into(),
+                    smallest_drawn_square_metres: *smallest_drawn_square_metres,
+                    most_points: MOST_PATCH_POINTS,
+                };
+                let element = Patches::new(crs.clone(), region_of("patches")?, settings);
+                graph.add_transform(node, Box::new(element))
+            }
             OpConfig::Proximity {
                 values,
                 distance_units,
@@ -2443,6 +2463,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::SeveralDates { .. }
         | geoplumb::Error::RunoffTooLong { .. }
         | geoplumb::Error::SolarPeriodTooLarge { .. }
+        | geoplumb::Error::TooManyPatchPoints { .. }
+        | geoplumb::Error::TooManyPatches { .. }
         | geoplumb::Error::SunPosition(_)
         | geoplumb::Error::Weather(_)
         | geoplumb::Error::Reflectance(_)

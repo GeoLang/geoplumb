@@ -139,6 +139,14 @@ pub enum Error {
     },
     #[error("horizon: {0}")]
     NoHorizon(String),
+    #[error(
+        "the outlines of the patches have more than {most} points, which is the most for a map: take a smaller area or larger cells, or draw only larger patches"
+    )]
+    TooManyPatchPoints { most: f64 },
+    #[error(
+        "the raster has {found} patches, and the most is {most}: remove small ones with sieve first, or take a smaller area or larger cells"
+    )]
+    TooManyPatches { found: usize, most: usize },
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

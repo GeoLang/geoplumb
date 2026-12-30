@@ -24,6 +24,11 @@ pub enum FocalOp {
     Range,
     // the smaller of two values that are equally common
     Majority,
+    // of the classes in the window, as terrano's ClassDiversity
+    Richness,
+    Shannon,
+    Simpson,
+    Pielou,
 }
 
 impl From<FocalOp> for FocalStat {
@@ -37,6 +42,10 @@ impl From<FocalOp> for FocalStat {
             FocalOp::StandardDeviation => FocalStat::Std,
             FocalOp::Range => FocalStat::Range,
             FocalOp::Majority => FocalStat::Majority,
+            FocalOp::Richness => FocalStat::Richness,
+            FocalOp::Shannon => FocalStat::Shannon,
+            FocalOp::Simpson => FocalStat::Simpson,
+            FocalOp::Pielou => FocalStat::Pielou,
         }
     }
 }

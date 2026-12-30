@@ -5,8 +5,8 @@ use geoplumb::caps::Dtype;
 use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::stac::days_from_civil;
 use geoplumb::elements::{
-    DepressionRouting, FlowPartition, MOST_OUTLINE_POINTS, MOST_STREAM_BASIN_CORNERS,
-    MOST_STREAM_POINTS,
+    DepressionRouting, FlowPartition, MOST_OUTLINE_POINTS, MOST_PATCH_POINTS, MOST_PATCHES,
+    MOST_STREAM_BASIN_CORNERS, MOST_STREAM_POINTS,
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
@@ -188,6 +188,14 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             let side = 2.0 * f64::from(*radius) + 1.0;
             level.by_windows(*radius, *shape, 60.0 + 8.0 * side)
         }
+        PublishedOp::ClassDiversity { radius, shape, .. } => {
+            let side = 2.0 * f64::from(*radius) + 1.0;
+            level.by_windows(*radius, *shape, 700.0 + 10.0 * side)
+        }
+        PublishedOp::ForestFragmentation { radius, .. } => {
+            let computed = level.cells_with_margin(f64::from(*radius));
+            level.by_chunks(computed * 120.0, 90.0)
+        }
         PublishedOp::Convolve { .. } => level.per_value(60.0, 260.0),
         PublishedOp::Bandmath { expr } => level.per_value(30.0 + 3.0 * expr.len() as f64, 170.0),
         PublishedOp::WaterMap(settings) | PublishedOp::WaterAreas(settings) => {
@@ -319,6 +327,11 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         ),
         PublishedOp::Contours { .. } => level.per_value(200.0, 0.0),
         PublishedOp::Polygonize => level.per_value(200.0, 0.0),
+        PublishedOp::Patches { .. } => level.as_a_region(RegionKernel {
+            nanoseconds: 550.0,
+            bytes: BYTES_TO_NUMBER_PATCHES,
+            encode: 0.0,
+        }),
         PublishedOp::Viewshed { radius, .. } => {
             // each cell costs its distance to the observer, and least where near ground hides it
             let longest_ray = (radius / level.cell_size).min(level.longest_side * SQRT_2);
@@ -568,6 +581,12 @@ fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Opti
             bytes_per_chunk_cell: 150.0,
             bytes_per_margin_cell: 150.0,
         }),
+        // 6000 x 6000 cells took 26 MiB more at radius 5 than bytes_without_large_reads, and 88 at 50
+        PublishedOp::ClassDiversity { radius, .. } => Some(FarWindow {
+            margin_cells: f64::from(*radius),
+            bytes_per_chunk_cell: 130.0,
+            bytes_per_margin_cell: 270.0,
+        }),
         PublishedOp::MeanShift { radius, .. } => Some(FarWindow {
             // up to 100 steps of the radius
             margin_cells: 100.0 * f64::from(*radius) + 1.0,
@@ -585,6 +604,8 @@ fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Opti
         _ => None,
     }
 }
+
+const BYTES_TO_NUMBER_PATCHES: f64 = 40.0;
 
 // features are merged as a whole, and contours and outlines have a limit on their points
 struct FeatureCost {
@@ -634,6 +655,18 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
         // hollows of one cell have two features for 4 points and took 1550 bytes a point
         PublishedOp::WaterHollows { .. } => {
             of_points(1700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells))
+        }
+        PublishedOp::Patches { .. } => {
+            const BYTES_OF_A_PATCH: f64 = 65.0;
+            const BYTES_OF_A_POINT: f64 = 1100.0;
+            const BYTES_FREE_BEFORE_OUTLINES: f64 = BYTES_TO_NUMBER_PATCHES - 4.0;
+            // a corner where four sides meet counts as two points
+            let points = (2.0 * cells).min(MOST_PATCH_POINTS);
+            let outlines = points * BYTES_OF_A_POINT - cells * BYTES_FREE_BEFORE_OUTLINES;
+            Some(FeatureCost {
+                bytes: cells.min(MOST_PATCHES as f64) * BYTES_OF_A_PATCH + outlines.max(0.0),
+                seconds: points * 12_000.0 * 1e-9,
+            })
         }
         // bytes_of_examples_op has their bytes, since the image is cut before
         PublishedOp::Objects { .. } => of_points(0.0, 2000.0, MOST_OBJECT_POINTS.min(cells)),

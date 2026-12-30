@@ -112,6 +112,20 @@ fn reference(op: FocalOp, radius: u32, band: usize, col: usize, row: usize) -> f
             values.sort_by(f64::total_cmp);
             values[values.len() - 1] - values[0]
         }
+        FocalOp::Richness | FocalOp::Shannon | FocalOp::Simpson | FocalOp::Pielou => {
+            values.sort_by(f64::total_cmp);
+            let shares: Vec<f64> = values
+                .chunk_by(|a, b| a == b)
+                .map(|class| class.len() as f64 / values.len() as f64)
+                .collect();
+            let shannon: f64 = shares.iter().map(|share| -share * share.ln()).sum();
+            match op {
+                FocalOp::Richness => shares.len() as f64,
+                FocalOp::Shannon => shannon,
+                FocalOp::Simpson => 1.0 - shares.iter().map(|share| share * share).sum::<f64>(),
+                _ => shannon / (shares.len() as f64).ln(),
+            }
+        }
         FocalOp::Majority => {
             values.sort_by(f64::total_cmp);
             let count = |value: f64| values.iter().filter(|other| **other == value).count();
@@ -134,6 +148,10 @@ async fn every_op_matches_the_hand_computed_window() {
         FocalOp::StandardDeviation,
         FocalOp::Range,
         FocalOp::Majority,
+        FocalOp::Richness,
+        FocalOp::Shannon,
+        FocalOp::Simpson,
+        FocalOp::Pielou,
     ] {
         for radius in [1u32, 3] {
             let got = pull(op, radius, src(), window(px0, py0, px0 + cols, py0 + rows)).await;

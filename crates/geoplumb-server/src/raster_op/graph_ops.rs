@@ -52,6 +52,27 @@ impl From<WindowStatistic> for FocalOp {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+pub(super) enum DiversityMeasure {
+    #[default]
+    Shannon,
+    Simpson,
+    Pielou,
+    Richness,
+}
+
+impl From<DiversityMeasure> for FocalOp {
+    fn from(measure: DiversityMeasure) -> FocalOp {
+        match measure {
+            DiversityMeasure::Shannon => FocalOp::Shannon,
+            DiversityMeasure::Simpson => FocalOp::Simpson,
+            DiversityMeasure::Pielou => FocalOp::Pielou,
+            DiversityMeasure::Richness => FocalOp::Richness,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum WindowShape {
     #[default]
     Square,

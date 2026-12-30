@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use geoplumb::elements::sieve::Connectedness;
-use geoplumb::elements::{BandMath, MOST_OUTLINE_POINTS, Polygonize, Sieve};
+use geoplumb::elements::{BandMath, Connectedness, MOST_OUTLINE_POINTS, Polygonize, Sieve};
 use geoplumb::export::ExportGrid;
 use geoplumb::two_groups::{SplitCells, at_threshold, split_at_the_gap, split_water_from_land};
 use geoplumb::{Crs, Engine, Error, Graph, NodeId, VectorFeature};
