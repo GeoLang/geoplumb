@@ -200,7 +200,8 @@ fn example_settings(entry: &Value) -> Value {
             "classes" if entry["kind"] == "class_statistics" => json!("classes"),
             "dates" => json!("2020, 2021, 2022, 2023, 2024"),
             "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
-            "search_metres" => json!(100),
+            "search_metres" | "distance_metres" | "smallest_distance_metres" => json!(100),
+            "largest_distance_metres" => json!(400),
             "observer" => json!(cell_of_utm_32(150.0, 150.0)),
             // leaves the corners of the raster without a value
             "radius" => json!(1000),

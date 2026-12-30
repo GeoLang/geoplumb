@@ -58,6 +58,7 @@ use geoplumb::elements::sensor_ortho::{
     SceneGrid, SceneProduct, SensorOrtho, SensorSceneOptions, SensorSource,
 };
 use geoplumb::elements::stac::format_rfc3339;
+use geoplumb::elements::terrain_position::{TerrainPosition, TerrainPositionBands};
 use geoplumb::elements::{
     Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, BestAreas, BestAreasGoal, Cast,
     ClassBand, ClassValues, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
@@ -507,6 +508,29 @@ fn region_bbox([min_x, min_y, max_x, max_y]: [f64; 4]) -> Bbox {
     Bbox::new(min_x, min_y, max_x, max_y)
 }
 
+fn add_curvature(
+    graph: &mut Graph,
+    node: NodeId,
+    curvature: Curvature,
+    distance_metres: Option<f64>,
+) -> NodeId {
+    let band = CurvatureBand::new(curvature);
+    let band = match distance_metres {
+        Some(distance) => band.within_distance(distance),
+        None => band,
+    };
+    graph.add_transform(node, Box::new(band))
+}
+
+fn add_terrain_position(
+    graph: &mut Graph,
+    node: NodeId,
+    position: TerrainPosition,
+) -> Result<NodeId, String> {
+    let bands = TerrainPositionBands::new(position).map_err(|e| e.to_string())?;
+    Ok(graph.add_transform(node, Box::new(bands)))
+}
+
 fn add_trained<Element: geoplumb::Transform + 'static>(
     graph: &mut Graph,
     node: NodeId,
@@ -803,11 +827,11 @@ fn add_ops(
                 let despeckle = Despeckle::new(filter, radius).map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(despeckle))
             }
-            OpConfig::ProfileCurvature => {
-                graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Profile)))
+            OpConfig::ProfileCurvature { distance_metres } => {
+                add_curvature(graph, node, Curvature::Profile, *distance_metres)
             }
-            OpConfig::TangentialCurvature => {
-                graph.add_transform(node, Box::new(CurvatureBand::new(Curvature::Tangential)))
+            OpConfig::TangentialCurvature { distance_metres } => {
+                add_curvature(graph, node, Curvature::Tangential, *distance_metres)
             }
             OpConfig::Geomorphon {
                 search_metres,
@@ -825,6 +849,35 @@ fn add_ops(
                     .map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(smooth_terrain))
             }
+            OpConfig::SlopePosition {
+                distance_metres,
+                flatness_degrees,
+            } => add_terrain_position(
+                graph,
+                node,
+                TerrainPosition::SlopePosition {
+                    distance_metres: *distance_metres,
+                    flatness_degrees: *flatness_degrees,
+                },
+            )?,
+            OpConfig::LargestDeviation {
+                smallest_distance_metres,
+                largest_distance_metres,
+            } => add_terrain_position(
+                graph,
+                node,
+                TerrainPosition::LargestDeviation {
+                    smallest_distance_metres: *smallest_distance_metres,
+                    largest_distance_metres: *largest_distance_metres,
+                },
+            )?,
+            OpConfig::HeightPercentile { distance_metres } => add_terrain_position(
+                graph,
+                node,
+                TerrainPosition::HeightPercentile {
+                    distance_metres: *distance_metres,
+                },
+            )?,
             OpConfig::MeanShift { radius, range } => {
                 let mean_shift = MeanShift::new(*radius, *range).map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(mean_shift))

@@ -8,7 +8,8 @@ use geoplumb::elements::{
     HeightAboveDrainage, Hillshade, LandslideRain, LeastCostSearch, LsFactor, MeanShift, Mosaic,
     Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SmoothTerrain,
     SmoothingStrength, SolarEnergy, SolarOutput, StreamOrder, SunIncidence, TerrainIndex,
-    TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed, WetnessIndex,
+    TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost, Viewshed,
+    Watershed, WetnessIndex,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -112,6 +113,10 @@ async fn transformed(format: SampleFormat, element: Box<dyn Transform>) -> Vec<f
     values(&engine, node, extent()).await
 }
 
+fn position_bands(position: TerrainPosition) -> TerrainPositionBands {
+    TerrainPositionBands::new(position).unwrap()
+}
+
 fn assert_same(byte: &[f64], float: &[f64], tolerance: f64, name: &str) {
     assert_eq!(byte.len(), float.len());
     for (index, (byte, float)) in byte.iter().zip(float).enumerate() {
@@ -128,7 +133,7 @@ fn assert_same(byte: &[f64], float: &[f64], tolerance: f64, name: &str) {
 async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
     let index_band = |index| Box::new(TerrainIndexBand::new(index)) as Box<dyn Transform>;
     type Build = fn() -> Box<dyn Transform>;
-    let ops: [(&str, Build); 9] = [
+    let ops: [(&str, Build); 13] = [
         ("focal", || Box::new(Focal::new(FocalOp::Mean, 2))),
         ("slope", || Box::new(Slope::default())),
         ("aspect", || Box::new(Aspect::default())),
@@ -136,11 +141,31 @@ async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
         ("curvature", || {
             Box::new(CurvatureBand::new(Curvature::Tangential))
         }),
+        ("curvature within a distance", || {
+            Box::new(CurvatureBand::new(Curvature::Tangential).within_distance(30.0))
+        }),
         ("geomorphon", || {
             Box::new(Geomorphon::new(45.0, 1.0).unwrap())
         }),
         ("smooth_terrain", || {
             Box::new(SmoothTerrain::new(SmoothingStrength::Strong, 5.0).unwrap())
+        }),
+        ("slope_position", || {
+            Box::new(position_bands(TerrainPosition::SlopePosition {
+                distance_metres: 45.0,
+                flatness_degrees: 5.0,
+            }))
+        }),
+        ("largest_deviation", || {
+            Box::new(position_bands(TerrainPosition::LargestDeviation {
+                smallest_distance_metres: 10.0,
+                largest_distance_metres: 60.0,
+            }))
+        }),
+        ("height_percentile", || {
+            Box::new(position_bands(TerrainPosition::HeightPercentile {
+                distance_metres: 30.0,
+            }))
         }),
         ("mean_shift", || Box::new(MeanShift::new(2, 10.0).unwrap())),
         ("texture", || {

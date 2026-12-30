@@ -89,6 +89,7 @@ pub(super) async fn summary_of_smoothing(
                 ReportValue::new("Highest height", heights.highest, "m"),
             ],
             notes,
+            shown: None,
         }),
         _ => Ok(RasterOpSummary::Values {
             bands: vec![summary],

@@ -85,9 +85,10 @@ pub enum Error {
         water_level: f64,
     },
     #[error(
-        "geomorphon search_metres = {search_metres} is over {cap} cells at this resolution, the longest search that fits is {longest_search_metres} m"
+        "{setting} = {search_metres} is over {cap} cells at this resolution, the longest search that fits is {longest_search_metres} m"
     )]
     SearchTooLong {
+        setting: &'static str,
         search_metres: f64,
         cap: u32,
         longest_search_metres: f64,

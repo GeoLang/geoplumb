@@ -392,6 +392,16 @@ impl Engine {
         self.nodes[node.0].area.data_bounds
     }
 
+    pub fn planned_inputs(&self, node: NodeId, out: &WindowReq) -> Result<Vec<WindowReq>> {
+        match &self.nodes[node.0].elem {
+            RtElem::Source(_) => Ok(Vec::new()),
+            RtElem::Transform { element, .. } => element.plan_windows(out),
+            RtElem::Fanin { parents, element } => {
+                Ok((0..parents.len()).map(|k| element.plan(out, k)).collect())
+            }
+        }
+    }
+
     pub fn palette(&self, node: NodeId) -> Option<&[[u16; 3]]> {
         self.nodes[node.0].palette.as_deref()
     }

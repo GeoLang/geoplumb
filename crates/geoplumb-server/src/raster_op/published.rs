@@ -24,6 +24,7 @@ use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
     default_largest_height_change, default_linke_turbidity, default_longest_slope_metres,
+    default_slope_position_flatness,
 };
 use crate::config::{
     default_cohesion_kilopascals, default_conductivity_metres_per_day,
@@ -181,16 +182,24 @@ pub(super) enum PublishedOp {
     Roughness,
     #[schemars(
         title = "Curvature down the slope",
-        description = "How the slope changes downhill, in 1/m. Water speeds up where it is positive and slows down where it is negative.",
+        description = "How the slope changes downhill, in 1/m. Water speeds up where it is positive and slows down where it is negative. A longer distance leaves out small bumps and the noise of a scan.",
         extend("x-input" = "elevation", "x-metres" = true)
     )]
-    ProfileCurvature,
+    ProfileCurvature {
+        #[serde(default)]
+        #[schemars(with = "f64", title = "How far around, the eight neighbours when empty", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        distance_metres: Option<f64>,
+    },
     #[schemars(
         title = "Curvature across the slope",
-        description = "How the slope bends sideways, in 1/m. Water spreads where it is positive and gathers where it is negative.",
+        description = "How the slope bends sideways, in 1/m. Water spreads where it is positive and gathers where it is negative. A longer distance leaves out small bumps and the noise of a scan.",
         extend("x-input" = "elevation", "x-metres" = true)
     )]
-    TangentialCurvature,
+    TangentialCurvature {
+        #[serde(default)]
+        #[schemars(with = "f64", title = "How far around, the eight neighbours when empty", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        distance_metres: Option<f64>,
+    },
     #[schemars(
         title = "Landforms",
         description = "One of ten landforms for each cell: 1 flat, 2 peak, 3 ridge, 4 shoulder, 5 spur, 6 slope, 7 hollow, 8 footslope, 9 valley, 10 pit. The search distance is the size of the landforms, 10 to 50 cells as a rule.",
@@ -202,6 +211,38 @@ pub(super) enum PublishedOp {
         #[serde(default = "default_flatness")]
         #[schemars(title = "Steepest flat ground", range(min = 0.0, max = 45.0), extend("x-unit" = "°"))]
         flatness_degrees: f64,
+    },
+    #[schemars(
+        title = "Ridges, slopes and valleys",
+        description = "Where each cell lies on its slope: 1 ridge, 2 upper slope, 3 middle slope, 4 flat, 5 lower slope, 6 valley. The height is compared with the ground around it. A short distance finds small ridges and ditches, a long one finds mountains and wide valleys.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    SlopePosition {
+        #[schemars(title = "How far around", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        distance_metres: f64,
+        #[serde(default = "default_slope_position_flatness")]
+        #[schemars(title = "Steepest flat ground", range(min = 0.0, max = 45.0), extend("x-unit" = "°"))]
+        flatness_degrees: f64,
+    },
+    #[schemars(
+        title = "Height against the surroundings",
+        description = "How much a cell stands out from the ground around it, looked for at every distance from the shortest to the longest. The first band is above 0 on ridges and hills and below 0 in valleys and hollows, and 1 is the usual height difference around the cell. The second band is the distance in metres where the cell stands out most, which is the size of its hill or valley.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    LargestDeviation {
+        #[schemars(title = "Shortest distance", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        smallest_distance_metres: f64,
+        #[schemars(title = "Longest distance", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        largest_distance_metres: f64,
+    },
+    #[schemars(
+        title = "Share of lower ground nearby",
+        description = "How much of the ground around each cell is lower than the cell, in percent. Hilltops are near 100, valley floors near 0. A few wrong heights change it little.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    HeightPercentile {
+        #[schemars(title = "How far around", range(min = 1.0, max = 50000.0), extend("x-unit" = "m"))]
+        distance_metres: f64,
     },
     #[schemars(
         title = "Visible ground",
@@ -1137,8 +1178,12 @@ impl PublishedOp {
             PublishedOp::Tri { algorithm } => OpConfig::Ruggedness { algorithm },
             PublishedOp::Tpi => OpConfig::TopographicPosition,
             PublishedOp::Roughness => OpConfig::Roughness,
-            PublishedOp::ProfileCurvature => OpConfig::ProfileCurvature,
-            PublishedOp::TangentialCurvature => OpConfig::TangentialCurvature,
+            PublishedOp::ProfileCurvature { distance_metres } => {
+                OpConfig::ProfileCurvature { distance_metres }
+            }
+            PublishedOp::TangentialCurvature { distance_metres } => {
+                OpConfig::TangentialCurvature { distance_metres }
+            }
             PublishedOp::Geomorphon {
                 search_metres,
                 flatness_degrees,
@@ -1146,6 +1191,23 @@ impl PublishedOp {
                 search_metres,
                 flatness_degrees,
             },
+            PublishedOp::SlopePosition {
+                distance_metres,
+                flatness_degrees,
+            } => OpConfig::SlopePosition {
+                distance_metres,
+                flatness_degrees,
+            },
+            PublishedOp::LargestDeviation {
+                smallest_distance_metres,
+                largest_distance_metres,
+            } => OpConfig::LargestDeviation {
+                smallest_distance_metres,
+                largest_distance_metres,
+            },
+            PublishedOp::HeightPercentile { distance_metres } => {
+                OpConfig::HeightPercentile { distance_metres }
+            }
             PublishedOp::Viewshed {
                 observer,
                 height,
@@ -1537,6 +1599,14 @@ impl PublishedOp {
                 (9.0, "valley"),
                 (10.0, "pit"),
             ],
+            PublishedOp::SlopePosition { .. } => &[
+                (1.0, "ridge"),
+                (2.0, "upper slope"),
+                (3.0, "middle slope"),
+                (4.0, "flat"),
+                (5.0, "lower slope"),
+                (6.0, "valley"),
+            ],
             PublishedOp::FlowDirection { .. } => &[
                 (0.0, "out of the area"),
                 (1.0, "east"),
@@ -1563,6 +1633,10 @@ impl PublishedOp {
                     "State: 1 slides even when dry, 2 slides in rain, 3 never slides",
                 ],
                 first_band_drawn_as: FirstBandDrawnAs::Values,
+            }),
+            PublishedOp::LargestDeviation { .. } => Some(ShownBands {
+                band_names: vec!["Height against the surroundings", "Distance in metres"],
+                first_band_drawn_as: FirstBandDrawnAs::FallAndRise,
             }),
             _ => None,
         }

@@ -95,6 +95,7 @@ impl Transform for Geomorphon {
         let longest_search_metres = f64::from(LONGEST_SEARCH_CELLS) * cell.x.min(cell.y);
         if self.search_metres > longest_search_metres {
             return Err(Error::SearchTooLong {
+                setting: "geomorphon search_metres",
                 search_metres: self.search_metres,
                 cap: LONGEST_SEARCH_CELLS,
                 longest_search_metres,

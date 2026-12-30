@@ -829,6 +829,17 @@ impl RasterOpRun {
             geoplumb::Error::InvalidGraph(reason) => reason,
             error => error.to_string(),
         })?;
+        let whole = WindowReq {
+            bbox: work.grid.bbox(),
+            resolution: work.grid.pixel_size,
+            time: None,
+        };
+        // write pulls the overviews first, whose larger cells allow a longer search
+        if let Err(error @ geoplumb::Error::SearchTooLong { .. }) =
+            engine.planned_inputs(node, &whole)
+        {
+            return Err(RasterOpRefusal::Invalid(error.to_string()));
+        }
         let (chunk_px, result) = match (engine.caps(node), untrained) {
             (Caps::Raster(caps), Some(then)) => (caps.chunk_px, then.result()),
             (Caps::Raster(caps), None) => (

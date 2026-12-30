@@ -2,6 +2,8 @@
 
 ## 2026-12-30
 
+- The ops `slope_position`, `largest_deviation` and `height_percentile` say where a cell lies in the ground around it, and `profile_curvature` and `tangential_curvature` take a `distance_metres`
+- A raster op whose search is over 1000 cells is refused before it starts, `geomorphon` too
 - The op `smooth_terrain` takes the noise out of a DEM and keeps its edges, with a strength and a largest change of a height. As a raster op it has a note for cells over 2.5 m, and when many cells moved by the largest change
 - The raster op `mean_shift` has the title "Smooth an image, keep edges"
 - The ops `suitability`, a map from 0 to 1 of several rasters with weights or pairwise comparisons and ground that is ruled out, and `best_areas`, the best connected areas of a raster as ranked polygons, by a score limit or a total area

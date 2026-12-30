@@ -143,6 +143,9 @@ fn least_cost(nanoseconds: f64) -> RegionKernel {
     }
 }
 
+const SUMMED_AREA_NANOSECONDS_PER_CELL: f64 = 40.0;
+const RANKING_NANOSECONDS_PER_CELL: f64 = 150.0;
+
 pub(crate) const TREND_NANOSECONDS_PER_CELL: f64 = 400.0;
 pub(crate) const TREND_NANOSECONDS_PER_PAIR: f64 = 12.0;
 
@@ -155,9 +158,14 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::Tri { .. } => level.per_value(35.0, 150.0),
         PublishedOp::Tpi => level.per_value(35.0, 120.0),
         PublishedOp::Roughness => level.per_value(35.0, 130.0),
-        PublishedOp::ProfileCurvature | PublishedOp::TangentialCurvature => {
-            level.per_value(120.0, 300.0)
-        }
+        PublishedOp::ProfileCurvature { distance_metres }
+        | PublishedOp::TangentialCurvature { distance_metres } => match distance_metres {
+            Some(distance) => {
+                let computed = level.cells_with_margin(distance / level.cell_size);
+                level.by_chunks(level.cells * 250.0 + computed * 100.0, 300.0)
+            }
+            None => level.per_value(120.0, 300.0),
+        },
         PublishedOp::Focal { op, radius, shape } => {
             let side = 2.0 * f64::from(*radius) + 1.0;
             let of_window = match op {
@@ -196,6 +204,41 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             level.by_chunks(
                 level.cells_with_margin(search) * (120.0 + 9.0 * search),
                 60.0,
+            )
+        }
+        PublishedOp::SlopePosition {
+            distance_metres, ..
+        } => {
+            let reach = distance_metres / level.cell_size;
+            level.by_chunks(
+                level.cells * 150.0
+                    + level.cells_with_margin(reach) * SUMMED_AREA_NANOSECONDS_PER_CELL,
+                60.0,
+            )
+        }
+        PublishedOp::LargestDeviation {
+            smallest_distance_metres,
+            largest_distance_metres,
+        } => {
+            let smallest = (smallest_distance_metres / level.cell_size).max(1.0);
+            let largest = (largest_distance_metres / level.cell_size).max(smallest);
+            // each window is a tenth or one cell larger than the one before
+            let windows = 1.0
+                + (largest.min(10.0) - smallest.min(10.0))
+                + (largest.max(10.0) / smallest.max(10.0)).ln() / 1.09f64.ln();
+            level.by_chunks(
+                level.cells * (100.0 + 45.0 * windows)
+                    + level.cells_with_margin(largest) * SUMMED_AREA_NANOSECONDS_PER_CELL,
+                260.0,
+            )
+        }
+        PublishedOp::HeightPercentile { distance_metres } => {
+            let reach = distance_metres / level.cell_size;
+            // 3000 x 3000 cells took 1600 at a reach of 100 cells, 12200 at 500 and 36900 at 990
+            level.by_chunks(
+                level.cells * (100.0 + (25.0 + 0.04 * reach) * reach)
+                    + level.cells_with_margin(reach) * RANKING_NANOSECONDS_PER_CELL,
+                260.0,
             )
         }
         PublishedOp::Despeckle { radius, .. } | PublishedOp::DespeckleFrost { radius, .. } => {
@@ -418,6 +461,28 @@ fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Opti
             margin_cells: SMOOTH_TERRAIN_REACH_CELLS as f64,
             bytes_per_chunk_cell: 116.0,
             bytes_per_margin_cell: 116.0,
+        }),
+        PublishedOp::SlopePosition {
+            distance_metres, ..
+        }
+        | PublishedOp::HeightPercentile { distance_metres }
+        | PublishedOp::LargestDeviation {
+            largest_distance_metres: distance_metres,
+            ..
+        } => Some(FarWindow {
+            margin_cells: distance_metres / cell_size,
+            bytes_per_chunk_cell: 80.0,
+            bytes_per_margin_cell: 80.0,
+        }),
+        PublishedOp::ProfileCurvature {
+            distance_metres: Some(distance),
+        }
+        | PublishedOp::TangentialCurvature {
+            distance_metres: Some(distance),
+        } => Some(FarWindow {
+            margin_cells: distance / cell_size,
+            bytes_per_chunk_cell: 150.0,
+            bytes_per_margin_cell: 150.0,
         }),
         PublishedOp::MeanShift { radius, .. } => Some(FarWindow {
             // up to 100 steps of the radius

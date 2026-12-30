@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::ops::Range;
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 use std::sync::Arc;
 
@@ -16,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::gpu::GpuContext;
 use crate::window::Bbox;
 use nubis_core::{Point3, PointCloud};
-use terrano_core::{Raster, TypedBand};
+use terrano_core::{CellBlock, Raster, TypedBand};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
@@ -710,15 +709,10 @@ pub(crate) struct ValidPixels {
     pub(crate) values_by_pixel: Vec<f64>,
 }
 
-struct CellWindow {
-    columns: Range<usize>,
-    rows: Range<usize>,
-}
-
 pub(crate) struct CellsWithin<'a> {
     cells: F64Cells<'a>,
     bands: &'a RasterBands,
-    inside: CellWindow,
+    inside: CellBlock,
 }
 
 impl CellsWithin<'_> {
@@ -747,7 +741,7 @@ impl CellsWithin<'_> {
 }
 
 impl RasterChunk {
-    fn cells_overlapping(&self, extent: &Bbox) -> CellWindow {
+    pub(crate) fn cells_overlapping(&self, extent: &Bbox) -> CellBlock {
         let overlapping = |low: f64, high: f64, cells: usize| {
             // edges a rounding error past a cell edge do not reach the next cell
             const EDGE_TOLERANCE_CELLS: f64 = 1e-6;
@@ -759,7 +753,7 @@ impl RasterChunk {
                 .max(0.0) as usize;
             first.min(cells)..end.min(cells).max(first.min(cells))
         };
-        CellWindow {
+        CellBlock {
             columns: overlapping(
                 extent.min_x - self.bbox.min_x,
                 extent.max_x - self.bbox.min_x,
@@ -789,7 +783,7 @@ impl RasterChunk {
             bands: &self.bands,
             inside: match extent {
                 Some(extent) => self.cells_overlapping(&extent),
-                None => CellWindow {
+                None => CellBlock {
                     columns: 0..self.width(),
                     rows: 0..self.height(),
                 },
@@ -821,7 +815,7 @@ impl RasterChunk {
         let Some(extent) = extent else {
             return Cow::Borrowed(self);
         };
-        let CellWindow { columns, rows } = self.cells_overlapping(&extent);
+        let CellBlock { columns, rows } = self.cells_overlapping(&extent);
         if columns.len() == self.width() && rows.len() == self.height() {
             return Cow::Borrowed(self);
         }

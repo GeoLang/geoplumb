@@ -11,7 +11,7 @@ use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, DirtyArea, WindowReq};
 use projicio_core::iso19111;
-use terrano_core::{Raster, SampleGrid, TypedBand};
+use terrano_core::{CellSpacing, Raster, SampleGrid, TypedBand};
 
 pub(crate) const HALO_CELLS: f64 = 1.0;
 
@@ -61,6 +61,13 @@ impl Hillshade {
 }
 
 impl GroundMetres {
+    pub(crate) fn cell_spacing(&self, resolution: f64) -> CellSpacing {
+        CellSpacing {
+            x: resolution * self.per_x_unit,
+            y: resolution * self.per_y_unit,
+        }
+    }
+
     pub fn of(crs: &Crs, extent: Option<Bbox>) -> Result<GroundMetres> {
         let definition = crs.projicio()?;
         let horizontal = match &definition {

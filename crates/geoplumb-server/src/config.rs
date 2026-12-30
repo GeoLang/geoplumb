@@ -831,9 +831,15 @@ pub enum OpConfig {
         radius: u32,
     },
     Despeckle(DespeckleConfig),
-    // r.slope.aspect pcurvature and tcurvature
-    ProfileCurvature,
-    TangentialCurvature,
+    // r.slope.aspect pcurvature and tcurvature, and r.param.scale profc with a distance
+    ProfileCurvature {
+        #[serde(default)]
+        distance_metres: Option<f64>,
+    },
+    TangentialCurvature {
+        #[serde(default)]
+        distance_metres: Option<f64>,
+    },
     // r.geomorphon -m with its search and flat
     Geomorphon {
         search_metres: f64,
@@ -845,6 +851,21 @@ pub enum OpConfig {
         strength: SmoothingStrength,
         #[serde(default = "default_largest_height_change")]
         largest_change_metres: f64,
+    },
+    // the six slope positions of weiss 2001 from the deviation in one window
+    SlopePosition {
+        distance_metres: f64,
+        #[serde(default = "default_slope_position_flatness")]
+        flatness_degrees: f64,
+    },
+    // two bands, the deviation from the mean height farthest from 0 and the distance it was found at
+    LargestDeviation {
+        smallest_distance_metres: f64,
+        largest_distance_metres: f64,
+    },
+    // the percent of the window that is lower
+    HeightPercentile {
+        distance_metres: f64,
     },
     // otb's MeanShiftSmoothing, `radius` in pixels and `range` in the units of the bands
     MeanShift {
@@ -1317,6 +1338,11 @@ pub(crate) fn default_cohesion_kilopascals() -> f64 {
 pub(crate) fn default_linke_turbidity() -> f64 {
     // r.sun documents a turbidity of 3 and an albedo of 0.2
     3.0
+}
+
+pub(crate) fn default_slope_position_flatness() -> f64 {
+    // weiss 2001
+    5.0
 }
 
 pub(crate) fn default_albedo() -> f64 {
@@ -2260,8 +2286,11 @@ impl LayerConfig {
                 | OpConfig::CumulativeCost { .. }
                 | OpConfig::WalkingTime { .. }
                 | OpConfig::Geomorphon { .. }
-                | OpConfig::ProfileCurvature
-                | OpConfig::TangentialCurvature
+                | OpConfig::SlopePosition { .. }
+                | OpConfig::LargestDeviation { .. }
+                | OpConfig::HeightPercentile { .. }
+                | OpConfig::ProfileCurvature { .. }
+                | OpConfig::TangentialCurvature { .. }
                 | OpConfig::LsFactor { .. }
                 | OpConfig::WetnessIndex
                 | OpConfig::LandslideRain { .. }
