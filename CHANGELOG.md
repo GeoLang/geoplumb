@@ -2,6 +2,7 @@
 
 ## 2026-12-30
 
+- The ops `horizon_report`, the height of the horizon around a point in 360 directions, when the sun comes over the terrain and goes behind it on a date, and its hours in each month, and `solar_energy_of_period`, the clear sky energy from one date to another in kWh/m²
 - The ops `water_hollows`, the outline, area, volume, depth and water level of each hollow that holds water with the point where it spills over, and `hollow_depth`, a raster of the depth of that water. The report of `water_hollows` says when gaps in the heights empty hollows, and has a point for each gap
 - The raster ops `water_map` and `water_areas` find open water in a satellite image or a water index, as a map and as polygons with their area. The limit is found from the image, and an image without water is refused. `automatic_threshold` splits any band in low and high. `water_map` and `automatic_threshold` are ops of a layer file too
 - `tasseled_cap` gives the brightness, greenness and wetness of a Landsat or Sentinel-2 image

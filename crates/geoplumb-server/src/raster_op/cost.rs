@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use geoplumb::caps::Dtype;
 use geoplumb::element::CellsHeldByRead;
+use geoplumb::elements::stac::days_from_civil;
 use geoplumb::elements::{
     DepressionRouting, FlowPartition, MOST_OUTLINE_POINTS, MOST_STREAM_BASIN_CORNERS,
     MOST_STREAM_POINTS,
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
-use terrano_core::SMOOTH_TERRAIN_REACH_CELLS;
+use terrano_core::{MOST_SUNS_OF_A_PERIOD, SMOOTH_TERRAIN_REACH_CELLS};
 
 use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseconds_of_training};
 use super::features::MOST_CONTOUR_POINTS;
@@ -148,6 +149,14 @@ const RANKING_NANOSECONDS_PER_CELL: f64 = 150.0;
 
 pub(crate) const TREND_NANOSECONDS_PER_CELL: f64 = 400.0;
 pub(crate) const TREND_NANOSECONDS_PER_PAIR: f64 = 12.0;
+
+fn nanoseconds_per_step_of_the_sun(level: &LevelCells) -> f64 {
+    // the sunbeam of a step crosses more terrain when the sun is low: 170 to 220 on 1000 to 3000 cells a side at 47 degrees north, 260 and 340 on 1000 and 2000 at 72
+    220.0 + 0.11 * level.longest_side
+}
+
+// terrano follows the sun in steps of 5 minutes
+const STEPS_OF_24_HOURS: f64 = 288.0;
 
 // measured on 5 cores of an ARM server with terrain, noise and photos of 1000 to 16000 cells a side, which took a tenth to nine tenths of these
 fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
@@ -320,17 +329,58 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             })
         }
         PublishedOp::SolarEnergy { month, day, .. } => {
-            // the sunbeam of a step crosses more terrain when the sun is low: 170 to 220 on 1000 to 3000 cells a side at 47 degrees north, 260 and 340 on 1000 and 2000 at 72
-            let nanoseconds_per_step = 220.0 + 0.11 * level.longest_side;
-            // terrano's daily_sun takes steps of 5 minutes
-            const STEPS_OF_24_HOURS: f64 = 288.0;
+            let nanoseconds_per_step = nanoseconds_per_step_of_the_sun(level);
             let latitude = level.latitude.expect("open sets it for this op");
-            let daylight = share_of_daylight(latitude, *month, *day);
+            let daylight = share_of_daylight(latitude, day_of_year(*month, *day));
             level.on_all_processors(RegionKernel {
                 nanoseconds: 2000.0 + daylight * STEPS_OF_24_HOURS * nanoseconds_per_step,
                 bytes: 58.0,
                 encode: 260.0,
             })
+        }
+        PublishedOp::SolarEnergyOfPeriod {
+            first_year,
+            first_month,
+            first_day,
+            last_year,
+            last_month,
+            last_day,
+            ..
+        } => {
+            let latitude = level.latitude.expect("open sets it for this op");
+            let day_number = |year: u16, month: u8, day: u8| {
+                days_from_civil(i64::from(year), i64::from(month), i64::from(day))
+            };
+            let days = day_number(*last_year, *last_month, *last_day)
+                - day_number(*first_year, *first_month, *first_day)
+                + 1;
+            let suns = days.min(MOST_SUNS_OF_A_PERIOD as i64);
+            let days_per_sun = days as f64 / suns as f64;
+            let first_sun = day_of_year(*first_month, *first_day) + (days_per_sun - 1.0) / 2.0;
+            let daylight: f64 = (0..suns)
+                .map(|sun| share_of_daylight(latitude, first_sun + sun as f64 * days_per_sun))
+                .sum();
+            let steps = daylight * STEPS_OF_24_HOURS;
+            level.on_all_processors(RegionKernel {
+                nanoseconds: 2000.0 + steps * nanoseconds_per_step_of_the_sun(level),
+                bytes: 58.0,
+                encode: 260.0,
+            })
+        }
+        PublishedOp::HorizonReport { .. } => {
+            // terrano's horizon halves the height 32 times in each of 360 directions
+            const SUNBEAMS: f64 = 366.0 * STEPS_OF_24_HOURS + 360.0 * 32.0;
+            let nanoseconds_per_sunbeam = 300.0 + 3.0 * level.longest_side;
+            let of_cells = level.as_a_region(RegionKernel {
+                nanoseconds: 30.0,
+                // 4 million cells took 149 MiB
+                bytes: 36.0,
+                encode: 0.0,
+            });
+            Kernel {
+                nanoseconds: of_cells.nanoseconds + SUNBEAMS * nanoseconds_per_sunbeam,
+                ..of_cells
+            }
         }
         PublishedOp::FlowDirection { depressions } => {
             level.as_a_region(drainage(*depressions, 0.0))
@@ -437,8 +487,11 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
     }
 }
 
-fn share_of_daylight(latitude: f64, month: u8, day: u8) -> f64 {
-    let day_of_year = f64::from(month - 1) * 30.4 + f64::from(day);
+fn day_of_year(month: u8, day: u8) -> f64 {
+    f64::from(month - 1) * 30.4 + f64::from(day)
+}
+
+fn share_of_daylight(latitude: f64, day_of_year: f64) -> f64 {
     // cooper's formula for the declination of the sun
     let declination = 23.45f64.to_radians() * (TAU * (284.0 + day_of_year) / 365.0).sin();
     let cos_sunset = -latitude.to_radians().tan() * declination.tan();

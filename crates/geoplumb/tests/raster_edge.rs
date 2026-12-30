@@ -5,11 +5,12 @@ use geoplumb::caps::{CapsPattern, CapsSet, Constraint, FieldMask, RasterPattern,
 use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
-    HeightAboveDrainage, Hillshade, HollowDepth, HollowSearch, LandslideRain, LeastCostSearch,
-    LsFactor, MeanShift, Mosaic, Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff,
-    Slope, SmoothTerrain, SmoothingStrength, SolarEnergy, SolarOutput, StreamOrder, SunIncidence,
-    TerrainIndex, TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost,
-    Viewshed, Watershed, WetnessIndex,
+    HeightAboveDrainage, Hillshade, HollowDepth, HollowSearch, HorizonReport,
+    HorizonReportSettings, LandslideRain, LeastCostSearch, LsFactor, MeanShift, Mosaic, Observer,
+    Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SmoothTerrain, SmoothingStrength,
+    SolarEnergy, SolarEnergyOfPeriod, SolarOutput, StreamOrder, SunIncidence, TerrainIndex,
+    TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost, Viewshed,
+    Watershed, WetnessIndex,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -339,7 +340,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 14] = [
+    let elements: [(&str, Build); 15] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -403,6 +404,14 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
             };
             Box::new(LandslideRain::new(utm_32n(), region, soil))
         }),
+        ("solar_energy_of_period", |region, _| {
+            let sky = ClearSky {
+                linke_turbidity: 3.0,
+                albedo: 0.2,
+            };
+            let dates = "2026-06-20".into()..="2026-06-21".into();
+            Box::new(SolarEnergyOfPeriod::new(utm_32n(), region, dates, sky))
+        }),
         ("solar_energy", |region, _| {
             let sky = ClearSky {
                 linke_turbidity: 3.0,
@@ -441,6 +450,36 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_horizon_ends_with_the_cells_of_a_byte_raster() {
+    let around = extent().expand(10.0 * CELL);
+    let [byte, float] = FORMATS.map(|format| async move {
+        let mut graph = Graph::new();
+        let kind = ValueKind::Continuous;
+        let input = graph.add_source(Box::new(source(format, 0, SIDE, pattern, kind)));
+        let report = HorizonReport::new(HorizonReportSettings {
+            crs: utm_32n(),
+            region: around,
+            point: Coord::new(WEST + 20.5 * CELL, NORTH - 20.5 * CELL),
+            date: "2026-06-21".into(),
+        });
+        let node = graph.add_transform(input, Box::new(report));
+        let engine = Engine::new(graph, 64 << 20).unwrap();
+        let request = WindowReq {
+            bbox: around,
+            resolution: CELL,
+            time: None,
+        };
+        let chunk = engine.pull(node, request).await.unwrap();
+        chunk.vector().unwrap().features[0].properties.clone()
+    });
+    let (byte, float) = (byte.await, float.await);
+    // 19 cells from the middle of cell 20 to that of cell 39
+    let end = byte["heights_end_metres"].as_f64().unwrap();
+    assert!((end - 190.0).abs() < 1.0, "{end}");
+    assert_eq!(byte, float);
 }
 
 const TILTED_COLUMNS: usize = 200;

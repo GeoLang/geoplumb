@@ -121,7 +121,7 @@ async fn run(
     run.write(output).await
 }
 
-fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<&'static str>) {
+fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<String>) {
     let RasterOpSummary::Report { values, notes, .. } = summary else {
         panic!("{summary:?} is not a report");
     };

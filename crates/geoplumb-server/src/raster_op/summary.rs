@@ -74,10 +74,23 @@ pub enum RasterOpSummary {
     },
     Report {
         values: Vec<ReportValue>,
-        notes: Vec<&'static str>,
+        notes: Vec<String>,
         #[serde(flatten)]
         shown: Option<ShownBands>,
     },
+}
+
+impl RasterOpSummary {
+    pub(super) fn report<Note: Into<String>>(
+        values: Vec<ReportValue>,
+        notes: Vec<Note>,
+    ) -> RasterOpSummary {
+        RasterOpSummary::Report {
+            values,
+            notes: notes.into_iter().map(Into::into).collect(),
+            shown: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

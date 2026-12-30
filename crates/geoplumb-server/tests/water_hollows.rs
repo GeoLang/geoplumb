@@ -80,7 +80,7 @@ async fn run(dem: &Path, op: Value, output: &Path) -> RasterOpSummary {
     opened(dem, op, None).write(output).await.unwrap()
 }
 
-fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<&'static str>) {
+fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<String>) {
     let RasterOpSummary::Report { values, notes, .. } = summary else {
         panic!("{summary:?}");
     };

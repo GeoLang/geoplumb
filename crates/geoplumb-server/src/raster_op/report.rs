@@ -99,11 +99,148 @@ pub(super) fn report_of_basin(features: &[VectorFeature]) -> RasterOpSummary {
             notes.push("The NRCS lag method is for basins up to 49 km².");
         }
     }
-    RasterOpSummary::Report {
-        values,
-        notes,
-        shown: None,
+    RasterOpSummary::report(values, notes)
+}
+
+const COMPASS_POINTS: [&str; 8] = [
+    "north",
+    "north-east",
+    "east",
+    "south-east",
+    "south",
+    "south-west",
+    "west",
+    "north-west",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn note_on_the_sun(date: &str, periods: &[Value]) -> String {
+    let minute = |time: &Value| {
+        let time = time.as_str().expect("a time as text");
+        time[.."2026-12-21T08:12".len()].replace('T', " ")
+    };
+    let periods: Vec<String> = periods
+        .iter()
+        .map(|period| format!("from {} to {}", minute(&period[0]), minute(&period[1])))
+        .collect();
+    if periods.is_empty() {
+        return format!("On {date} no direct sun reaches the point.");
     }
+    format!(
+        "On {date} the sun reaches the point {}, in UTC.",
+        periods.join(", and ")
+    )
+}
+
+const HIGHER_MOUNTAINS: &str =
+    "If there are higher mountains around, choose an area that has them in it.";
+
+pub(super) fn report_of_horizon(features: &[VectorFeature]) -> RasterOpSummary {
+    let point = &features.first().expect("the point is a feature").properties;
+    let number = |property: &str| point[property].as_f64().expect("a number");
+    let numbers = |property: &str| -> Vec<f64> {
+        let list = point[property].as_array().expect("a list");
+        list.iter()
+            .map(|value| value.as_f64().expect("a number"))
+            .collect()
+    };
+    let date = point["date"].as_str().expect("a date");
+    let year = &date[.."2026".len()];
+    let horizon = numbers("horizon_degrees");
+    let months = numbers("sun_hours_by_month");
+    let in_the_open: f64 = numbers("sun_hours_by_month_above_level_horizon")
+        .iter()
+        .sum();
+
+    let mut values = vec![
+        ReportValue::new(format!("Sun on {date}"), number("sun_hours"), "h"),
+        ReportValue::new(
+            format!("Sun on {date} with a level horizon"),
+            number("sun_hours_above_level_horizon"),
+            "h",
+        ),
+        ReportValue::new(format!("Sun in {year}"), months.iter().sum(), "h"),
+        ReportValue::new(
+            format!("Sun in {year} with a level horizon"),
+            in_the_open,
+            "h",
+        ),
+    ];
+    let by_month = MONTHS.iter().zip(&months);
+    values.extend(
+        by_month.map(|(month, hours)| ReportValue::new(format!("Sun in {month}"), *hours, "h")),
+    );
+    let degrees_apart = horizon.len() / COMPASS_POINTS.len();
+    let by_direction = COMPASS_POINTS
+        .iter()
+        .zip(horizon.iter().step_by(degrees_apart));
+    values.extend(by_direction.map(|(direction, height)| {
+        ReportValue::new(format!("Horizon in the {direction}"), *height, "°")
+    }));
+    let (highest_azimuth, highest) = horizon
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .expect("the horizon has directions");
+    values.push(ReportValue::new(
+        format!("Highest horizon, {highest_azimuth}° from north"),
+        *highest,
+        "°",
+    ));
+    let end = number("heights_end_metres");
+    values.push(ReportValue::new(
+        "From the point to the end of the heights",
+        end,
+        "m",
+    ));
+
+    let kilometres = |metres: f64| format!("{:.1} km", metres / 1000.0);
+    let highest_cell = number("highest_height");
+    let end = format!(
+        "The heights end {} from the point, {}° from north, and at least as far away elsewhere.",
+        kilometres(end),
+        point["heights_end_azimuth"]
+    );
+    let open_directions = &point["open_directions"];
+    let mut notes = vec![note_on_the_sun(
+        date,
+        point["sun_periods"].as_array().expect("a list of periods"),
+    )];
+    if open_directions == 0 {
+        notes.push(format!(
+            "{end} A mountain outside them changes this result only if it is higher than the highest cell, {highest_cell:.0} m. {HIGHER_MOUNTAINS}"
+        ));
+    } else {
+        let reach = number("metres_to_hide_the_highest");
+        values.push(ReportValue::new(
+            "How far from the point the heights should reach",
+            reach,
+            "m",
+        ));
+        notes.push(format!(
+            "{end} Ground outside them hides nothing here. In {open_directions} of {} directions a mountain there as high as the highest cell, {highest_cell:.0} m, could stand above this horizon, and the point then has less sun than this. Run it again on an area that reaches {} from the point to rule that out. {HIGHER_MOUNTAINS}",
+            horizon.len(),
+            kilometres(reach)
+        ));
+    }
+    if point["crosses_gap"] == true {
+        notes.push("The heights have gaps around the point, and a gap hides nothing.".into());
+    }
+    notes.push("The sky counts as clear, and trees and buildings count only where the heights include them. The times are those of the middle of the sun without the bending of light in the air, so with a level horizon it is seen some minutes longer, and near the polar night up to two hours.".into());
+    RasterOpSummary::report(values, notes)
 }
 
 pub(super) fn report_of_streams(pieces: &[VectorFeature]) -> RasterOpSummary {
@@ -130,11 +267,7 @@ pub(super) fn report_of_streams(pieces: &[VectorFeature]) -> RasterOpSummary {
             "No stream here has a catchment that large. Choose a smaller one, or a larger area.",
         ),
     }
-    RasterOpSummary::Report {
-        values,
-        notes,
-        shown: None,
-    }
+    RasterOpSummary::report(values, notes)
 }
 
 pub(super) fn report_of_raindrop(path: &[VectorFeature]) -> RasterOpSummary {
@@ -159,15 +292,14 @@ pub(super) fn report_of_raindrop(path: &[VectorFeature]) -> RasterOpSummary {
     if path["fall_metres"].as_f64() < Some(0.0) {
         notes.push("The path ends higher than it starts, because it leaves a hollow. Water does this only when the hollow is full or has a way out that the heights do not show.");
     }
-    RasterOpSummary::Report {
-        values: vec![
+    RasterOpSummary::report(
+        vec![
             value("Length", "length_metres", 1.0, "m"),
             value("Fall", "fall_metres", 1.0, "m"),
             value("Mean slope", "slope", 100.0, "%"),
         ],
         notes,
-        shown: None,
-    }
+    )
 }
 
 struct LargerHollows {
@@ -282,11 +414,7 @@ pub(super) fn report_of_hollows(features: &[VectorFeature]) -> RasterOpSummary {
     }
     notes.push("Water leaves over the edge of the area, and over the edge of the heights where they end before it, so a hollow cut there is missing or too small. Run it on a larger area if one matters.");
     notes.push("Each hollow is full to the point where it spills over. Rain, seepage, pipes and culverts are not known, and a lake counts only with the water above the level it has in the heights.");
-    RasterOpSummary::Report {
-        values,
-        notes,
-        shown: None,
-    }
+    RasterOpSummary::report(values, notes)
 }
 
 pub(super) fn report_of_runoff(
@@ -339,11 +467,7 @@ pub(super) fn report_of_runoff(
         ));
         notes.push("Cells without a class, or with a class that is not in the table, have no runoff and are not in the volume.");
     }
-    Ok(RasterOpSummary::Report {
-        values,
-        notes,
-        shown: None,
-    })
+    Ok(RasterOpSummary::report(values, notes))
 }
 
 pub(super) fn report_of_landslides(

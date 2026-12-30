@@ -191,6 +191,11 @@ fn example_settings(entry: &Value) -> Value {
             settings["lines"] = json!([{ "band": 0, "worst": 300, "best": 700 }]);
             settings["weights"] = json!([{ "band": 0, "weight": 1 }]);
         }
+        // a year takes a debug build a minute
+        "solar_energy_of_period" => {
+            settings["last_month"] = json!(1);
+            settings["last_day"] = json!(1);
+        }
         _ => {}
     }
     for name in entry["required"].as_array().unwrap() {
@@ -202,7 +207,7 @@ fn example_settings(entry: &Value) -> Value {
             "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
             "search_metres" | "distance_metres" | "smallest_distance_metres" => json!(100),
             "largest_distance_metres" => json!(400),
-            "observer" => json!(cell_of_utm_32(150.0, 150.0)),
+            "observer" | "point" => json!(cell_of_utm_32(150.0, 150.0)),
             // leaves the corners of the raster without a value
             "radius" => json!(1000),
             "threshold" => json!(20000),
@@ -590,6 +595,10 @@ fn private_ops_and_bad_settings_are_refused() {
         (
             json!({ "kind": "solar_energy", "month": 2, "day": 30 }),
             "is not YYYY-MM-DD",
+        ),
+        (
+            json!({ "kind": "solar_energy_of_period", "last_year": 2025 }),
+            "ends on 2025-12-31, before it starts on 2026-01-01",
         ),
         (json!({ "kind": "pca", "components": 2 }), "has 1"),
         (
@@ -1590,7 +1599,7 @@ async fn a_distance_ends_at_its_longest_and_a_mask_empties_cells_of_a_photo() {
     assert_eq!(kept.data().iter().filter(|v| v.is_finite()).count(), SIDE);
 }
 
-fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<&'static str>) {
+fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<String>) {
     let RasterOpSummary::Report { values, notes, .. } = summary else {
         panic!("{summary:?}");
     };
@@ -1727,6 +1736,263 @@ async fn a_layer_with_a_basin_report_has_the_basin_of_the_op() {
     assert_eq!(of_op["square_metres"], 201.0 * 300.0 * 100.0);
     assert_eq!(of_layer["height_curve"], of_op["height_curve"]);
     assert_eq!(of_layer["flow_path_metres"], of_op["flow_path_metres"]);
+}
+
+#[tokio::test]
+async fn a_horizon_report_has_the_height_and_the_sun_of_a_wall_worked_out_by_hand() {
+    let directory = tempfile::tempdir().unwrap();
+    // a wall 100 m high from side to side, 50 rows or 500 m south of row 150
+    // terrano's sunbeam takes one height for each row or column, so a wall one cell thick has notches where it is oblique
+    let dem = utm_dem(directory.path(), |_, row| match row {
+        200 | 201 => 100.0,
+        _ => 0.0,
+    });
+    let output = directory.path().join("horizon.geojson");
+    let on = |month: u8| {
+        request(json!({
+            "kind": "horizon_report",
+            "point": cell_of_utm_32(150.0, 150.0),
+            "month": month,
+        }))
+    };
+    let (values, notes) = reported(summarised(&dem, &on(6), &output).await);
+    let degrees = |rise: f64| rise.atan().to_degrees();
+    // the grid is 1 degree off true north there, which moves a horizon at 45 degrees to the wall by 0.14
+    for (direction, expected, limit) in [
+        ("south", degrees(100.0 / 500.0), 0.03),
+        ("south-east", degrees(100.0 / 500.0 / 2f64.sqrt()), 0.2),
+        ("north", 0.0, 0.03),
+    ] {
+        let found = values[&format!("Horizon in the {direction}")];
+        assert!((found - expected).abs() < limit, "{direction}: {found}");
+    }
+    // the june sun stands 66 degrees high in the south, and rises and sets north of east and west
+    let june = [
+        values["Sun on 2026-06-21"],
+        values["Sun on 2026-06-21 with a level horizon"],
+    ];
+    assert!((june[0] - june[1]).abs() < 0.01 && (june[0] - 15.6).abs() < 0.2);
+    let months: f64 = [
+        "January", "February", "March", "April", "May", "June", "July", "August",
+    ]
+    .iter()
+    .chain(&["September", "October", "November", "December"])
+    .map(|month| values[&format!("Sun in {month}")])
+    .sum();
+    assert!((months / values["Sun in 2026"] - 1.0).abs() < 1e-9);
+    // a level horizon has the sun half of the year, 4380 h, and some more since the summer is longer than the winter
+    let level = values["Sun in 2026 with a level horizon"];
+    assert!((4380.0..4420.0).contains(&level), "{level}");
+
+    // the sun clears the wall where it rises 0.2 m for each metre toward the south, 45.54 degrees from noon
+    let (sun, december) = reported(summarised(&dem, &on(12), &output).await);
+    let hours = sun["Sun on 2026-12-21"];
+    assert!((hours - 6.07).abs() < 0.06, "{hours}");
+    assert!(december[0].starts_with("On 2026-12-21 the sun reaches the point from 2026-12-21 0"));
+    // the wall is 99.98 m above the point, and over a level horizon that hides at sqrt(2 * 6371 km * 100 m)
+    let reach = values["How far from the point the heights should reach"];
+    assert!((reach - 35_696.0).abs() < 10.0, "{reach}");
+    assert!((values["From the point to the end of the heights"] - 1490.0).abs() < 11.0);
+    assert!(notes[1].contains("reaches 35.7 km"), "{notes:?}");
+
+    let written: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    let [point] = written["features"].as_array().unwrap().as_slice() else {
+        panic!("{written}");
+    };
+    assert_eq!(point["geometry"]["type"], "Point");
+    let heights = point["properties"]["horizon_degrees"].as_array().unwrap();
+    assert_eq!(heights.len(), 360);
+    assert_eq!(heights[180], values["Horizon in the south"]);
+}
+
+#[tokio::test]
+async fn a_wall_on_high_ground_takes_its_part_of_a_month_and_closes_the_directions_it_fills() {
+    let directory = tempfile::tempdir().unwrap();
+    // a wall 40 m high from side to side, 200 m south of the point
+    let dem = utm_dem(directory.path(), |_, row| match row {
+        170 | 171 => 1040.0,
+        _ => 1000.0,
+    });
+    let output = directory.path().join("horizon.geojson");
+    let report = request(json!({
+        "kind": "horizon_report",
+        "point": cell_of_utm_32(150.0, 150.0),
+        "year": 2028,
+        "month": 12,
+    }));
+    let (values, notes) = reported(summarised(&dem, &report, &output).await);
+    // the wall rises 0.2 m a metre, 11.31 degrees, and hides the winter sun as the horizon that much further north does:
+    // the sum of 2 acos(-tan declination tan(46.94 + 11.31)) / 15 over the days, with the declinations of meeus chapter 25
+    // the 29 days of february 2028 have 9 hours more than the 28 of 2026
+    for (month, expected) in [("February", 265.4), ("December", 192.6)] {
+        let found = values[&format!("Sun in {month}")];
+        assert!((found / expected - 1.0).abs() < 0.01, "{month}: {found}");
+    }
+    let written: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    let point = &written["features"][0]["properties"];
+    let level = point["sun_hours_by_month_above_level_horizon"][11].as_f64();
+    assert!((level.unwrap() / 260.1 - 1.0).abs() < 0.01, "{level:?}");
+
+    // the wall fills 82.4 degrees on each side of south before the raster ends 1490 m east and west
+    let open = point["open_directions"].as_u64().unwrap();
+    assert!((192..=198).contains(&open), "{open}");
+    assert!(notes[1].contains(&format!("In {open} of 360 directions")));
+
+    let highest = |name: &&String| name.starts_with("Highest horizon");
+    let highest = values.keys().find(highest).unwrap();
+    assert!((values[highest] - 11.31).abs() < 0.03, "{highest}");
+    // square to the wall, on a grid turned by 1 degree
+    let azimuth: String = highest.chars().filter(char::is_ascii_digit).collect();
+    assert!((177..=183).contains(&azimuth.parse().unwrap()), "{highest}");
+    assert!(notes[0].ends_with("in UTC."), "{notes:?}");
+}
+
+#[tokio::test]
+async fn a_closed_horizon_still_advises_an_area_with_the_higher_mountains() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = utm_dem(directory.path(), |column, row| {
+        let cells = (column as f64 - 150.0).hypot(row as f64 - 150.0);
+        if (50.0..56.0).contains(&cells) {
+            100.0
+        } else {
+            0.0
+        }
+    });
+    let output = directory.path().join("horizon.geojson");
+    let point = cell_of_utm_32(150.0, 150.0);
+    let report = request(json!({ "kind": "horizon_report", "point": point }));
+    let (values, notes) = reported(summarised(&dem, &report, &output).await);
+    assert!(!values.contains_key("How far from the point the heights should reach"));
+    let advice = "If there are higher mountains around, choose an area that has them in it.";
+    assert!(notes[1].ends_with(advice), "{notes:?}");
+}
+
+#[test]
+fn the_time_of_a_period_grows_with_its_days_up_to_the_most_suns() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(directory.path(), &UTM_32);
+    let estimated = |op: Value| {
+        let request = RasterOpRequest {
+            cell_size_metres: Some(1.0),
+            ..request(op)
+        };
+        estimated_time(&source, &request).as_secs_f64()
+    };
+    let until = |last_year: u16, last_month: u8, last_day: u8| {
+        estimated(json!({
+            "kind": "solar_energy_of_period",
+            "first_month": 6,
+            "first_day": 21,
+            "last_year": last_year,
+            "last_month": last_month,
+            "last_day": last_day,
+        }))
+    };
+    let one_day = estimated(json!({ "kind": "solar_energy", "month": 6, "day": 21 }));
+    assert!((until(2026, 6, 21) / one_day - 1.0).abs() < 0.02);
+    let of_a_week = until(2026, 6, 27) / one_day;
+    assert!((5.0..7.1).contains(&of_a_week), "{of_a_week}");
+    // the days of a year are shorter on average than those of june
+    let of_a_year = until(2027, 6, 20) / one_day;
+    assert!((8.0..13.1).contains(&of_a_year), "{of_a_year}");
+}
+
+#[tokio::test]
+async fn a_horizon_report_needs_a_point_with_heights_around_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = utm_dem(directory.path(), |column, _| match column {
+        100 => f64::NAN,
+        _ => 0.0,
+    });
+    let output = directory.path().join("horizon.geojson");
+    let at = |column: f64| {
+        let point = cell_of_utm_32(column, 150.0);
+        request(json!({ "kind": "horizon_report", "point": point }))
+    };
+    for column in [0.0, 99.0, 100.0] {
+        let run = RasterOpRun::open(Arc::clone(&dem), &at(column), PLENTY)
+            .map_err(|refusal| refusal.to_string())
+            .unwrap();
+        let error = run.write(&output).await.unwrap_err();
+        assert!(error.contains("no height"), "{column}: {error}");
+    }
+    assert!(refusal(&dem, &at(-20.0)).contains("outside the area"));
+    let (values, notes) = reported(summarised(&dem, &at(50.0), &output).await);
+    assert!((values["Sun in 2026"] - values["Sun in 2026 with a level horizon"]).abs() < 0.5);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("a gap hides nothing"))
+    );
+}
+
+#[tokio::test]
+async fn a_layer_with_a_horizon_report_has_the_numbers_of_the_op() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = channel_dem(directory.path());
+    let point = cell_of_utm_32(140.0, 200.0);
+    let of_op = directory.path().join("op.geojson");
+    let report = request(json!({ "kind": "horizon_report", "point": point, "month": 12 }));
+    summarised(&dem, &report, &of_op).await;
+    let (x, y) = UTM_32.origin;
+    let side = SIDE as f64 * UTM_32.cell_size;
+    let edges = [x, y - side, x + side, y];
+    let layers = directory.path().join("layers.toml");
+    let text = format!(
+        "[[layer]]\nname = \"horizon\"\nsource = {{ kind = \"cog\", path = {:?} }}\n\
+         work_area = {{ crs = \"EPSG:32632\", region = {edges:?}, resolution = 10.0 }}\n\
+         [[layer.op]]\nkind = \"horizon_report\"\npoint = {point:?}\ndate = \"2026-12-21\"\n",
+        directory.path().join("plane.tif").display().to_string()
+    );
+    std::fs::write(&layers, text).unwrap();
+    let of_layer = directory.path().join("layer.geojson");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_geoplumb"))
+        .args(["run", layers.to_str().unwrap(), "horizon"])
+        .args(["--bbox", &edges.map(|edge| edge.to_string()).join(",")])
+        .args(["--crs", "EPSG:32632", "--resolution", "10"])
+        .args(["-o", of_layer.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let [of_op, of_layer] = [of_op, of_layer].map(|path| -> Value {
+        let written: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        written["features"][0]["properties"].clone()
+    });
+    // the sides of the channel rise 2 m a column of 10 m
+    let west = of_op["horizon_degrees"][270].as_f64().unwrap();
+    assert!((west - 0.2f64.atan().to_degrees()).abs() < 0.2, "{west}");
+    assert_eq!(of_layer["sun_periods"], of_op["sun_periods"]);
+    assert_eq!(of_layer["horizon_degrees"], of_op["horizon_degrees"]);
+}
+
+#[tokio::test]
+async fn the_energy_of_a_period_is_that_of_its_days() {
+    let directory = tempfile::tempdir().unwrap();
+    let dem = channel_dem(directory.path());
+    let output = directory.path().join("energy.tif");
+    let period = RasterOpRequest {
+        cell_size_metres: Some(50.0),
+        ..request(json!({
+            "kind": "solar_energy_of_period",
+            "first_month": 3,
+            "first_day": 30,
+            "last_month": 4,
+            "last_day": 2,
+        }))
+    };
+    let of_period = written(&dem, &period, &output).await;
+    let mut kilowatt_hours = 0.0;
+    for (month, day) in [(3, 30), (3, 31), (4, 1), (4, 2)] {
+        let of_day = RasterOpRequest {
+            op: json!({ "kind": "solar_energy", "month": month, "day": day }),
+            ..period.clone()
+        };
+        let energy = written(&dem, &of_day, &output).await;
+        kilowatt_hours += energy.get(30, 20).unwrap() / 1000.0;
+    }
+    let found = of_period.get(30, 20).unwrap();
+    assert!((found / kilowatt_hours - 1.0).abs() < 1e-6, "{found}");
+    assert!((15.0..40.0).contains(&found), "{found}");
 }
 
 fn world_cover(directory: &Path) -> Arc<dyn Source> {

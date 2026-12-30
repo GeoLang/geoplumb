@@ -894,7 +894,9 @@ impl RasterOpRun {
             },
             makes_features: result == RasterOpResult::Features,
             latitude: match op.op {
-                PublishedOp::SolarEnergy { .. } => Some(work.latitude()?),
+                PublishedOp::SolarEnergy { .. } | PublishedOp::SolarEnergyOfPeriod { .. } => {
+                    Some(work.latitude()?)
+                }
                 _ => None,
             },
             others: &reads_of_others,
@@ -1135,6 +1137,7 @@ impl RasterOpRun {
                 ..
             } => suitability::report_of_best_areas(&features, total_square_metres),
             PublishedOp::WaterHollows { .. } => report::report_of_hollows(&features),
+            PublishedOp::HorizonReport { .. } => report::report_of_horizon(&features),
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
         let features = in_lonlat(features, &self.crs)?;

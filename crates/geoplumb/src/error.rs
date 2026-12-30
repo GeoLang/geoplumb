@@ -113,6 +113,10 @@ pub enum Error {
         cell_metres: f64,
         longest_duration_minutes: f64,
     },
+    #[error(
+        "the solar energy of a period takes too long for a map tile of a region of {cells} cells, the most is {most}. geoplumb run has no such limit"
+    )]
+    SolarPeriodTooLarge { cells: u64, most: u64 },
     #[error("least cost search: {0}")]
     LeastCostInput(String),
     #[error("best areas: {0}")]
@@ -131,6 +135,8 @@ pub enum Error {
         most: f64,
         fitting_cubic_metres: Option<f64>,
     },
+    #[error("horizon: {0}")]
+    NoHorizon(String),
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

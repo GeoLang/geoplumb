@@ -291,6 +291,61 @@ pub(super) enum PublishedOp {
         albedo: f64,
     },
     #[schemars(
+        title = "Sun on the ground over a year or season",
+        description = "The energy of the sun from one date to another in kWh/m², under a sky that is always clear, with the shadows of the terrain. Clouds are not in it, so the real energy is lower. Terrain outside the area casts no shadow.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    SolarEnergyOfPeriod {
+        #[serde(default = "default_year")]
+        #[schemars(title = "Year of the first day", range(min = 1800, max = 2200))]
+        first_year: u16,
+        #[serde(default = "default_first_of_year")]
+        #[schemars(title = "Month of the first day", range(min = 1, max = 12))]
+        first_month: u8,
+        #[serde(default = "default_first_of_year")]
+        #[schemars(title = "First day", range(min = 1, max = 31))]
+        first_day: u8,
+        #[serde(default = "default_year")]
+        #[schemars(title = "Year of the last day", range(min = 1800, max = 2200))]
+        last_year: u16,
+        #[serde(default = "default_last_month")]
+        #[schemars(title = "Month of the last day", range(min = 1, max = 12))]
+        last_month: u8,
+        #[serde(default = "default_last_day")]
+        #[schemars(title = "Last day", range(min = 1, max = 31))]
+        last_day: u8,
+        #[serde(default = "default_linke_turbidity")]
+        #[schemars(
+            title = "Haze of the air (Linke turbidity)",
+            range(min = 1.0, max = 10.0)
+        )]
+        linke_turbidity: f64,
+        #[serde(default = "default_albedo")]
+        #[schemars(
+            title = "Share of light the ground reflects",
+            range(min = 0.0, max = 1.0)
+        )]
+        albedo: f64,
+    },
+    #[schemars(
+        title = "Horizon and sun at a point",
+        description = "How high the terrain stands around a point in each direction, when the sun comes up and goes down behind it on one date, and the hours of direct sun in each month of that year. Terrain outside the area hides nothing, and the report says how far the area should reach.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    HorizonReport {
+        #[schemars(title = "Point")]
+        point: LonLat,
+        #[serde(default = "default_year")]
+        #[schemars(title = "Year", range(min = 1800, max = 2200))]
+        year: u16,
+        #[serde(default = "default_month")]
+        #[schemars(title = "Month", range(min = 1, max = 12))]
+        month: u8,
+        #[serde(default = "default_day")]
+        #[schemars(title = "Day", range(min = 1, max = 31))]
+        day: u8,
+    },
+    #[schemars(
         title = "Flow direction",
         description = "The direction water leaves each cell in: 1 east, 2 south-east, 4 south, 8 south-west, 16 west, 32 north-west, 64 north, 128 north-east. It is 0 where water leaves the area.",
         extend("x-input" = "elevation", "x-metres" = true)
@@ -1134,6 +1189,18 @@ fn default_day() -> u8 {
     21
 }
 
+fn default_first_of_year() -> u8 {
+    1
+}
+
+fn default_last_month() -> u8 {
+    12
+}
+
+fn default_last_day() -> u8 {
+    31
+}
+
 fn default_roughness() -> f64 {
     0.03
 }
@@ -1308,6 +1375,30 @@ impl PublishedOp {
                 linke_turbidity,
                 albedo,
                 output,
+            },
+            PublishedOp::SolarEnergyOfPeriod {
+                first_year,
+                first_month,
+                first_day,
+                last_year,
+                last_month,
+                last_day,
+                linke_turbidity,
+                albedo,
+            } => OpConfig::SolarEnergyOfPeriod {
+                first_date: format!("{first_year:04}-{first_month:02}-{first_day:02}"),
+                last_date: format!("{last_year:04}-{last_month:02}-{last_day:02}"),
+                linke_turbidity,
+                albedo,
+            },
+            PublishedOp::HorizonReport {
+                point,
+                year,
+                month,
+                day,
+            } => OpConfig::HorizonReport {
+                point,
+                date: format!("{year:04}-{month:02}-{day:02}"),
             },
             PublishedOp::FlowDirection { depressions } => OpConfig::FlowDirection { depressions },
             PublishedOp::FlowAccumulation {
@@ -1792,6 +1883,7 @@ impl PublishedOp {
             }
             PublishedOp::Viewshed { .. }
             | PublishedOp::SolarEnergy { .. }
+            | PublishedOp::SolarEnergyOfPeriod { .. }
             | PublishedOp::FlowDirection { .. }
             | PublishedOp::FlowAccumulation { .. }
             | PublishedOp::Watershed { .. }
@@ -1804,6 +1896,7 @@ impl PublishedOp {
             | PublishedOp::BestAreas { .. }
             | PublishedOp::WaterHollows { .. }
             | PublishedOp::HollowDepth { .. }
+            | PublishedOp::HorizonReport { .. }
             | PublishedOp::HeightAboveDrainage { .. }
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }

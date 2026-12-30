@@ -67,12 +67,13 @@ use geoplumb::elements::{
     ClassBand, ClassValues, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
     CurveNumberRunoff, DesignStorm, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc,
     FloodDepth, FlowAccumulation, FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade,
-    HollowDepth, HollowSearch, IdwGrid, LasSrc, LeastCostPath, LeastCostSearch, LiveSource,
-    LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer,
-    OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
-    ProximityOptions, QualityMask, RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope,
-    SmoothTerrain, SolarEnergy, StacSrc, StoredRaster, StreamBasins, StreamLines, StreamOrder,
+    HollowDepth, HollowSearch, HorizonReport, HorizonReportSettings, IdwGrid, LasSrc,
+    LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic,
+    NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
+    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
+    RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
+    RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SmoothTerrain, SolarEnergy,
+    SolarEnergyOfPeriod, StacSrc, StoredRaster, StreamBasins, StreamLines, StreamOrder,
     StreamSettings, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand,
     Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter,
     VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, WaterHollows, Watershed,
@@ -1235,6 +1236,15 @@ fn add_ops(
                 let element = LandslideRain::new(crs.clone(), region_of("landslide_rain")?, soil);
                 graph.add_transform(node, Box::new(element))
             }
+            OpConfig::HorizonReport { point, date } => {
+                let settings = HorizonReportSettings {
+                    crs: crs.clone(),
+                    region: region_of("horizon_report")?,
+                    point: projected_point(crs, *point, "horizon_report point")?,
+                    date: date.clone(),
+                };
+                graph.add_transform(node, Box::new(HorizonReport::new(settings)))
+            }
             OpConfig::SolarEnergy {
                 date,
                 linke_turbidity,
@@ -1251,6 +1261,24 @@ fn add_ops(
                     date.clone(),
                     sky,
                     *output,
+                );
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::SolarEnergyOfPeriod {
+                first_date,
+                last_date,
+                linke_turbidity,
+                albedo,
+            } => {
+                let sky = ClearSky {
+                    linke_turbidity: *linke_turbidity,
+                    albedo: *albedo,
+                };
+                let element = SolarEnergyOfPeriod::new(
+                    crs.clone(),
+                    region_of("solar_energy_of_period")?,
+                    first_date.clone()..=last_date.clone(),
+                    sky,
                 );
                 graph.add_transform(node, Box::new(element))
             }
@@ -2374,10 +2402,12 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::SearchTooLong { .. }
         | geoplumb::Error::SeveralDates { .. }
         | geoplumb::Error::RunoffTooLong { .. }
+        | geoplumb::Error::SolarPeriodTooLarge { .. }
         | geoplumb::Error::SunPosition(_)
         | geoplumb::Error::Weather(_)
         | geoplumb::Error::Reflectance(_)
         | geoplumb::Error::LeastCostInput(_)
+        | geoplumb::Error::NoHorizon(_)
         | geoplumb::Error::NoStreamAtOutlet(_)
         | geoplumb::Error::StreamInput(_)
         | geoplumb::Error::NoBestAreas(_)

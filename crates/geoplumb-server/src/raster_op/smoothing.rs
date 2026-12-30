@@ -75,8 +75,8 @@ pub(super) async fn summary_of_smoothing(
         notes.push(MANY_AT_THE_LIMIT);
     }
     match summary {
-        Some(heights) if !notes.is_empty() => Ok(RasterOpSummary::Report {
-            values: vec![
+        Some(heights) if !notes.is_empty() => Ok(RasterOpSummary::report(
+            vec![
                 ReportValue::new("Area", square_metres, "m²"),
                 ReportValue::new("Size of a cell", grid.pixel_size, "m"),
                 ReportValue::new(
@@ -89,8 +89,7 @@ pub(super) async fn summary_of_smoothing(
                 ReportValue::new("Highest height", heights.highest, "m"),
             ],
             notes,
-            shown: None,
-        }),
+        )),
         _ => Ok(RasterOpSummary::Values {
             bands: vec![summary],
             shown: None,

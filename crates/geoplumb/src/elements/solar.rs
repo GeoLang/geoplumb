@@ -27,13 +27,13 @@ pub enum SolarOutput {
     SunHours,
 }
 
-fn days_since_2000(date: &str) -> Result<i64> {
+pub(crate) fn days_since_2000(date: &str) -> Result<i64> {
     let days = days_since_1970(date)?;
     let (year, _, _) = civil_from_days(days);
     // us naval observatory gives its solar coordinates for two centuries on each side of 2000
     if !(1800..=2200).contains(&year) {
         return Err(Error::InvalidGraph(format!(
-            "solar energy needs a date from 1800 to 2200, got {date}"
+            "the sun is followed from 1800 to 2200, and the date is {date}"
         )));
     }
     Ok(days - days_from_civil(2000, 1, 1))
@@ -54,6 +54,17 @@ impl EarthPositions {
             to_lonlat: transform(&crs.transform_input(), &Crs::wgs84().transform_input())?,
             to_geocentric: transform("EPSG:4979", "EPSG:4978")?,
         })
+    }
+
+    pub(crate) fn cell_of_grid(
+        &self,
+        bbox: &Bbox,
+        resolution: f64,
+        (row, column): (usize, usize),
+    ) -> Result<CellOnEarth> {
+        let x = bbox.min_x + (column as f64 + 0.5) * resolution;
+        let y = bbox.max_y - (row as f64 + 0.5) * resolution;
+        self.cell(x, y, resolution)
     }
 
     pub(crate) fn cell(&self, x: f64, y: f64, resolution: f64) -> Result<CellOnEarth> {
@@ -83,6 +94,25 @@ impl EarthPositions {
             to_next_row: offset_to(x, y - resolution)?,
         })
     }
+}
+
+pub(crate) fn check_sky(sky: &ClearSky) -> Result<()> {
+    let ClearSky {
+        linke_turbidity,
+        albedo,
+    } = sky;
+    // the ESRA diffuse polynomials turn negative at turbidities outside this range
+    if !(1.0..=10.0).contains(linke_turbidity) {
+        return Err(Error::InvalidGraph(format!(
+            "solar energy needs a linke turbidity from 1 to 10, got {linke_turbidity}"
+        )));
+    }
+    if !(0.0..=1.0).contains(albedo) {
+        return Err(Error::InvalidGraph(format!(
+            "solar energy needs an albedo from 0 to 1, got {albedo}"
+        )));
+    }
+    Ok(())
 }
 
 struct SunAndEarth {
@@ -134,21 +164,7 @@ impl Transform for SolarEnergy {
 
     fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         check_crs_and_region("solar energy", &self.crs, &self.region)?;
-        let ClearSky {
-            linke_turbidity,
-            albedo,
-        } = self.sky;
-        // the ESRA diffuse polynomials turn negative at turbidities outside this range
-        if !(1.0..=10.0).contains(&linke_turbidity) {
-            return Err(Error::InvalidGraph(format!(
-                "solar energy needs a linke turbidity from 1 to 10, got {linke_turbidity}"
-            )));
-        }
-        if !(0.0..=1.0).contains(&albedo) {
-            return Err(Error::InvalidGraph(format!(
-                "solar energy needs an albedo from 0 to 1, got {albedo}"
-            )));
-        }
+        check_sky(&self.sky)?;
         self.sun_and_earth = Some(SunAndEarth {
             days_since_2000: days_since_2000(&self.date)?,
             positions: EarthPositions::new(&self.crs)?,
@@ -177,9 +193,7 @@ impl Transform for SolarEnergy {
         let (bbox, resolution) = (input.bbox, input.resolution);
         let dem = input.band_within(0, self.data_bounds)?;
         let sun = daily_sun(&dem, *days_since_2000, self.sky, |row, column| {
-            let x = bbox.min_x + (column as f64 + 0.5) * resolution;
-            let y = bbox.max_y - (row as f64 + 0.5) * resolution;
-            positions.cell(x, y, resolution)
+            positions.cell_of_grid(&bbox, resolution, (row, column))
         })?;
         let band = match self.output {
             SolarOutput::Energy => sun.watt_hours_per_square_metre,

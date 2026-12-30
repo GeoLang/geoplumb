@@ -1,8 +1,13 @@
+use std::collections::HashSet;
+
 use geoplumb::caps::ValueKind;
-use geoplumb::elements::{RasterSrc, SolarEnergy, SolarOutput};
-use geoplumb::{Bbox, Chunk, Crs, Engine, Graph, WindowReq};
+use geoplumb::elements::{
+    HorizonReport, HorizonReportSettings, RasterSrc, SolarEnergy, SolarEnergyOfPeriod, SolarOutput,
+};
+use geoplumb::{Bbox, Chunk, Crs, Engine, Error, Graph, NodeId, Transform as _, WindowReq};
 use projicio_core::{Coord3d, Transform};
 use terrano_core::{BandedRaster, ClearSky, Raster};
+use topoi_core::Coord;
 
 const CELL: f64 = 30.0;
 const SIDE: usize = 41;
@@ -143,4 +148,83 @@ fn settings_the_model_has_no_answer_for_are_refused() {
     assert!(refusal(32632, DATE, turbidity(0.5)).contains("linke turbidity"));
     assert!(refusal(32632, DATE, turbidity(f64::NAN)).contains("linke turbidity"));
     assert!(refusal(32632, DATE, ClearSky { albedo: 1.5, ..SKY }).contains("albedo"));
+}
+
+fn a_day_on_level_ground(side: usize, nodata: f64) -> (Engine, NodeId, WindowReq) {
+    let level = Raster::from_vec(side, side, vec![0.0; side * side], CELL, nodata).unwrap();
+    let bands = BandedRaster::new(vec![level]).unwrap();
+    let crs = Crs::from_epsg(32632).unwrap();
+    let kind = ValueKind::Continuous;
+    let source = RasterSrc::new(bands, 400_000.0, 5_200_000.0, crs.clone(), kind);
+    let metres = side as f64 * CELL;
+    let region = Bbox::new(
+        400_000.0,
+        5_200_000.0 - metres,
+        400_000.0 + metres,
+        5_200_000.0,
+    );
+    let mut graph = Graph::new();
+    let input = graph.add_source(Box::new(source));
+    let dates = "2026-06-01".into()..="2026-06-01".into();
+    let element = SolarEnergyOfPeriod::new(crs, region, dates, SKY);
+    let node = graph.add_transform(input, Box::new(element));
+    let request = WindowReq {
+        bbox: region,
+        resolution: CELL,
+        time: None,
+    };
+    (Engine::new(graph, 64 << 20).unwrap(), node, request)
+}
+
+#[tokio::test]
+async fn a_cell_without_energy_keeps_the_nodata_value() {
+    let (engine, node, request) = a_day_on_level_ground(5, -9999.0);
+    let chunk = engine.pull(node, request).await.unwrap();
+    let band = chunk.raster().unwrap().bands.band(0).unwrap().to_raster();
+    let energy = band.unwrap();
+    let has_value = |row, column| !energy.is_nodata(energy.get(row, column).unwrap());
+    assert!(has_value(2, 2) && !has_value(0, 2), "{:?}", energy.data());
+}
+
+#[test]
+fn another_place_or_date_is_another_identity() {
+    let crs = || Crs::from_epsg(32632).unwrap();
+    let region = Bbox::new(400_000.0, 5_190_000.0, 410_000.0, 5_200_000.0);
+    let smaller = Bbox::new(400_000.0, 5_190_000.0, 405_000.0, 5_200_000.0);
+    let report = |region: Bbox, x: f64, date: &str| {
+        let settings = HorizonReportSettings {
+            crs: crs(),
+            region,
+            point: Coord::new(x, 5_195_000.0),
+            date: date.into(),
+        };
+        HorizonReport::new(settings).identity()
+    };
+    let period = |region: Bbox, first: &str, last: &str| {
+        SolarEnergyOfPeriod::new(crs(), region, first.into()..=last.into(), SKY).identity()
+    };
+    let identities = [
+        report(region, 402_000.0, DATE),
+        report(smaller, 402_000.0, DATE),
+        report(region, 403_000.0, DATE),
+        report(region, 402_000.0, "2027-06-21"),
+        period(region, "2026-01-01", "2026-12-31"),
+        period(smaller, "2026-01-01", "2026-12-31"),
+        period(region, "2026-02-01", "2026-12-31"),
+        period(region, "2026-01-01", "2027-12-31"),
+    ];
+    let different: HashSet<&String> = identities.iter().collect();
+    assert_eq!(different.len(), identities.len(), "{identities:?}");
+}
+
+#[tokio::test]
+async fn a_map_tile_of_a_period_over_a_large_region_is_refused() {
+    let (engine, node, request) = a_day_on_level_ground(40, f64::NAN);
+    engine.pull_for_tile(node, request).await.unwrap();
+    let (engine, node, request) = a_day_on_level_ground(300, f64::NAN);
+    let Err(Error::SolarPeriodTooLarge { cells, .. }) = engine.pull_for_tile(node, request).await
+    else {
+        panic!("a tile of 90000 cells was not refused");
+    };
+    assert_eq!(cells, 90_000);
 }

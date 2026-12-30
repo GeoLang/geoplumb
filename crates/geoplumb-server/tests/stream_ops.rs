@@ -70,7 +70,7 @@ fn opened(dem: &Path, op: Value, memory_bytes: u64) -> Result<RasterOpRun, Raste
 
 struct Reported {
     values: Vec<(String, f64)>,
-    notes: Vec<&'static str>,
+    notes: Vec<String>,
 }
 
 async fn reported(dem: &Path, op: Value, output: &Path) -> Reported {

@@ -366,11 +366,7 @@ fn report_of_water_map(areas: &ClassAreas, threshold: &Threshold) -> RasterOpSum
         ReportValue::new("Share of water", 100.0 * high / (low + high), "%"),
     ];
     values.extend(threshold.values(LOWEST_INDEX));
-    RasterOpSummary::Report {
-        values,
-        notes: notes_on_water(threshold, high > low),
-        shown: None,
-    }
+    RasterOpSummary::report(values, notes_on_water(threshold, high > low))
 }
 
 fn report_of_water_areas(areas: &[WaterArea], threshold: &Threshold) -> RasterOpSummary {
@@ -383,20 +379,12 @@ fn report_of_water_areas(areas: &[WaterArea], threshold: &Threshold) -> RasterOp
     values.extend(threshold.values(LOWEST_INDEX));
     let is_mostly_water =
         matches!(threshold, Threshold::Found(split) if split.high.cells > split.low.cells);
-    RasterOpSummary::Report {
-        values,
-        notes: notes_on_water(threshold, is_mostly_water),
-        shown: None,
-    }
+    RasterOpSummary::report(values, notes_on_water(threshold, is_mostly_water))
 }
 
 fn report_of_low_and_high(areas: &ClassAreas, threshold: &Threshold) -> RasterOpSummary {
     let mut values = threshold.values("Lowest value of the high group");
     values.push(ReportValue::new("Low group", areas.low, "m²"));
     values.push(ReportValue::new("High group", areas.high, "m²"));
-    RasterOpSummary::Report {
-        values,
-        notes: Vec::new(),
-        shown: None,
-    }
+    RasterOpSummary::report(values, Vec::<String>::new())
 }

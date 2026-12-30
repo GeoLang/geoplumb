@@ -1077,6 +1077,10 @@ pub enum OpConfig {
         #[serde(default = "default_conductivity_metres_per_day")]
         conductivity_metres_per_day: f64,
     },
+    HorizonReport {
+        point: LonLat,
+        date: String,
+    },
     // watt hours per square metre over one clear day, or its hours of direct sun
     SolarEnergy {
         date: String,
@@ -1086,6 +1090,15 @@ pub enum OpConfig {
         albedo: f64,
         #[serde(default)]
         output: SolarOutput,
+    },
+    // kilowatt hours per square metre over all days from the first date to the last
+    SolarEnergyOfPeriod {
+        first_date: String,
+        last_date: String,
+        #[serde(default = "default_linke_turbidity")]
+        linke_turbidity: f64,
+        #[serde(default = "default_albedo")]
+        albedo: f64,
     },
     Runoff {
         rainfall_mm_per_hour: f64,
@@ -2305,6 +2318,7 @@ impl LayerConfig {
                 | OpConfig::RaindropPath { .. }
                 | OpConfig::BestAreas { .. }
                 | OpConfig::WaterHollows { .. }
+                | OpConfig::HorizonReport { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
@@ -2341,6 +2355,7 @@ impl LayerConfig {
                 | OpConfig::WetnessIndex
                 | OpConfig::LandslideRain { .. }
                 | OpConfig::SolarEnergy { .. }
+                | OpConfig::SolarEnergyOfPeriod { .. }
                 | OpConfig::Runoff { .. }
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition

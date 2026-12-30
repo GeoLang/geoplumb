@@ -3838,13 +3838,21 @@ fn an_op_over_a_region_without_a_work_area_does_not_build() {
         ("wetness_index", ""),
         ("landslide_rain", ""),
         ("solar_energy", "date = \"2026-12-21\""),
+        (
+            "solar_energy_of_period",
+            "first_date = \"2026-01-01\"\nlast_date = \"2026-12-31\"",
+        ),
+        (
+            "horizon_report",
+            "point = [7.5, 46.8]\ndate = \"2026-12-21\"",
+        ),
         ("runoff", storm),
         ("cumulative_cost", &starts),
         ("walking_time", &starts),
         ("least_cost_path", &path),
     ] {
         let gray = match op {
-            "least_cost_path" => "",
+            "least_cost_path" | "horizon_report" => "",
             _ => "gray = { min = 0.0, max = 1.0 }",
         };
         let text = format!(
@@ -4593,6 +4601,36 @@ async fn flood_layers_serve_depths_and_heights_and_name_a_dry_point() {
         let error = Config::parse(&text.replace(gray, "")).expect_err(gray);
         assert!(error.contains("gray"), "{error}");
     }
+}
+
+#[tokio::test]
+async fn a_horizon_at_the_edge_of_the_region_answers_400_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let region = hydrology_region();
+    let to_degrees = projicio_core::Transform::new("EPSG:32632", "EPSG:4326").unwrap();
+    let edge = projicio_core::Coord3d::new(region[0] + 10.0, (region[1] + region[3]) / 2.0, 0.0);
+    let edge = to_degrees.convert(edge).unwrap();
+    let text = format!(
+        r#"
+[[layer]]
+name = "horizon"
+source = {{ kind = "cog", path = "{}" }}
+work_area = {{ crs = "EPSG:32632", region = {region:?}, resolution = 50.0 }}
+
+[[layer.op]]
+kind = "horizon_report"
+point = [{:?}, {:?}]
+date = "2026-12-21"
+"#,
+        write_dem(dir.path()),
+        edge.x,
+        edge.y
+    );
+    let (x, y) = hydrology_tile();
+    let (status, body) = get(&app(&text), &format!("/tiles/horizon/12/{x}/{y}.mvt")).await;
+    let message = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("has no height"), "{message}");
 }
 
 const RUNOFF: &str = r#"
