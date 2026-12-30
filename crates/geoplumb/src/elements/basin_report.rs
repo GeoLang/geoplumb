@@ -6,8 +6,8 @@ use crate::caps::{
 use crate::chunk::{Chunk, VectorChunk, VectorFeature, tile_contains};
 use crate::element::{InputArea, Transform};
 use crate::elements::hydrology::{
-    DepressionRouting, check_crs_and_region, check_ground_distances, check_stream_threshold,
-    drained_flow_directions,
+    DepressionRouting, cell_center, check_crs_and_region, check_ground_distances,
+    check_stream_threshold, drained_flow_directions,
 };
 use crate::elements::raster_vector::{class_outlines, raster_to_features};
 use crate::error::{Error, Result};
@@ -232,12 +232,7 @@ impl Transform for BasinReport {
         drop(dem);
         let properties = self.properties(&measured);
         let MeasuredBasin { basin, .. } = measured;
-        let center = |cell: &GridCell| {
-            Coord::new(
-                out.bbox.min_x + (cell.column as f64 + 0.5) * out.resolution,
-                out.bbox.max_y - (cell.row as f64 + 0.5) * out.resolution,
-            )
-        };
+        let center = |cell: &GridCell| cell_center(out, cell);
         let flow_path = VectorFeature {
             id: 2,
             geometry: FeatureGeometry::LineString(LineString::new(

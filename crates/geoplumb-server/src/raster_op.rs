@@ -805,7 +805,10 @@ impl RasterOpRun {
             }
             None => CACHE_BYTES,
         };
-        let engine = Engine::new(graph, cache_bytes).map_err(|e| e.to_string())?;
+        let engine = Engine::new(graph, cache_bytes).map_err(|error| match error {
+            geoplumb::Error::InvalidGraph(reason) => reason,
+            error => error.to_string(),
+        })?;
         let (chunk_px, result) = match (engine.caps(node), untrained) {
             (Caps::Raster(caps), Some(then)) => (caps.chunk_px, then.result()),
             (Caps::Raster(caps), None) => (
@@ -1031,6 +1034,8 @@ impl RasterOpRun {
         }
         let summary = match self.op {
             PublishedOp::BasinReport { .. } => report::report_of_basin(&features),
+            PublishedOp::StreamLines { .. } => report::report_of_streams(&features),
+            PublishedOp::RaindropPath { .. } => report::report_of_raindrop(&features),
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
         let features = in_lonlat(features, &self.crs)?;

@@ -87,6 +87,7 @@ mod square_grid;
 pub mod stac;
 mod stacked_bands;
 pub(crate) mod stored_grid;
+mod streams;
 mod sun_incidence;
 pub mod tensor;
 pub mod terrain;
@@ -188,6 +189,10 @@ pub use sqlite::{SqliteDatabase, is_sqlite};
 pub use square_grid::{SquareGridSrc, StoredRaster};
 pub use stac::{Composite, ItemMask, StacSearch, StacSrc};
 pub use stacked_bands::StackedBands;
+pub use streams::{
+    MOST_STREAM_BASIN_CORNERS, MOST_STREAM_POINTS, PathEnd, RaindropEnd, RaindropPath,
+    RaindropSettings, StreamBasins, StreamLines, StreamSettings,
+};
 pub use sun_incidence::{SunIncidence, SunIncidenceBand};
 pub use tensor::{ClassRule, TensorConv, ToClasses, ToRaster, ToTensor};
 pub use texture::Texture;

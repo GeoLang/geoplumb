@@ -1,8 +1,9 @@
 use std::fs::File;
 
+use geoplumb::elements::PathEnd;
 use geoplumb::export::ExportGrid;
 use geoplumb::{Crs, VectorFeature};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::summary::{RasterOpSummary, for_each_value, square_metres_of_a_cell_by_row};
@@ -98,6 +99,65 @@ pub(super) fn report_of_basin(features: &[VectorFeature]) -> RasterOpSummary {
         }
     }
     RasterOpSummary::Report { values, notes }
+}
+
+pub(super) fn report_of_streams(pieces: &[VectorFeature]) -> RasterOpSummary {
+    let number = |piece: &VectorFeature, property: &str| {
+        let value = piece.properties[property].as_f64();
+        value.expect("every piece has its numbers")
+    };
+    // the sum of no f64 is -0.0
+    let length = pieces
+        .iter()
+        .fold(0.0, |length, piece| length + number(piece, "length_metres"));
+    let mut values = vec![
+        ReportValue::new("Pieces of stream", pieces.len() as f64, ""),
+        ReportValue::new("Length of all streams", length, "m"),
+    ];
+    let order = |piece| number(piece, "strahler_order");
+    let mut notes = Vec::new();
+    match pieces.iter().map(order).max_by(f64::total_cmp) {
+        Some(highest) => {
+            values.push(ReportValue::new("Highest Strahler order", highest, ""));
+            notes.push("Water from outside the area is not counted, so a river that comes in from outside has too low an order and too small a catchment. Where streams meet in the last cell before the edge, the order they make together is not in the result.");
+        }
+        None => notes.push(
+            "No stream here has a catchment that large. Choose a smaller one, or a larger area.",
+        ),
+    }
+    RasterOpSummary::Report { values, notes }
+}
+
+pub(super) fn report_of_raindrop(path: &[VectorFeature]) -> RasterOpSummary {
+    let path = &path.first().expect("a raindrop has a path").properties;
+    let value = |name: &str, property: &str, factor: f64, unit: &'static str| {
+        let number = path[property].as_f64().expect("a path has its numbers");
+        ReportValue::new(name, number * factor, unit)
+    };
+    let end = PathEnd::deserialize(&path["ends"]).expect("a path has its end");
+    let note = match end {
+        PathEnd::Edge => {
+            "The path ends at the edge of the heights, and the water flows on from there. Run it again on a larger area to follow it further."
+        }
+        PathEnd::BesideNoHeight => {
+            "The path ends at the border of the heights or beside a gap in them, such as a lake that is left out."
+        }
+        PathEnd::Hollow => {
+            "The path ends in a hollow or on flat ground, where no neighbouring cell is lower."
+        }
+    };
+    let mut notes = vec![note];
+    if path["fall_metres"].as_f64() < Some(0.0) {
+        notes.push("The path ends higher than it starts, because it leaves a hollow. Water does this only when the hollow is full or has a way out that the heights do not show.");
+    }
+    RasterOpSummary::Report {
+        values: vec![
+            value("Length", "length_metres", 1.0, "m"),
+            value("Fall", "fall_metres", 1.0, "m"),
+            value("Mean slope", "slope", 100.0, "%"),
+        ],
+        notes,
+    }
 }
 
 pub(super) fn report_of_runoff(

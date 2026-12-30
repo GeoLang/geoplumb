@@ -34,6 +34,7 @@ A served layer file can name these:
 - Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
 - Image op: `topographic_correction`, which takes the shading of the terrain out of a satellite image with a DEM and the sun's angles. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
+- `stream_lines` gives the streams of a DEM as lines with their orders, length and fall, `stream_basins` the ground of each line as a polygon, and `raindrop_path` the way water takes from a point. See below.
 - `basin_report` gives the basin above a point as a polygon with its numbers, and its longest flow path as a line. `curve_number_runoff` and `class_values` read a raster of land cover classes. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
@@ -142,7 +143,7 @@ A `stac` source with `poll_seconds` serves scenes published while the server run
 
 A point in an op is `[longitude, latitude]` in degrees, such as `observer = [7.65, 46.64]`, whatever the CRS of the layer.
 
-Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `topographic_correction`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `ls_factor` or a hydrology op, since class numbers, burned values, corrected bands, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
+Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize`, `stream_lines`, `stream_basins`, `raindrop_path` or `least_cost_path`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `topographic_correction`, `cumulative_cost`, `walking_time`, `geomorphon`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `ls_factor` or a hydrology op, since class numbers, burned values, corrected bands, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
 
@@ -188,6 +189,36 @@ flatness_degrees = 1.0
 | 10 | pit | 24 40 92 |
 
 The hydrology ops except `flood_depth` need the layer's `work_area`, in a projected CRS. A CRS in longitude and latitude is refused at startup. The region is computed whole, once per zoom level, and every tile is cut out of that result, with nodata outside the region. The region border is the outlet, so flow from outside it is not counted and a basin crossing it is cut there. Flow crosses depressions and flats. `depressions = "breach"`, the default, cuts the path out of a depression that removes the least ground, depth times distance, so flow goes through a dam or a road embankment one to four cells from where the valley meets it as a rule, as through a culvert. Cuts have no depth limit, so a closed basin drains through a thin ridge when that is less ground than its spill point: the deepest cut on 900 square km of the Alps at 30 m is 47 m. `depressions = "fill"` raises a depression to the level it spills at, so flow behind an embankment goes to the lowest point of its crest. `breach` takes longer on very noisy terrain: cutting 2000 by 2000 cells of white noise took 6.2 s, where `fill` took 0.9 s, and 1000 by 1000 cells of the Alps took 0.11 s against 0.10 s. `flow_direction` gives ESRI D8 codes, 1 east, 2 south-east, 4 south and so on to 128 north-east, and 0 where no neighbour is lower. `flow_accumulation` gives the contributing area in CRS units squared, the cell included. With `partition = "multiple"` each cell's flow is split over all its lower neighbours in proportion to slope to the fifth power, which suits wetness on hillslopes, and without it all flow goes to the steepest one. The other ops always use the steepest one. `watershed` gives one label per outlet. `stream_order` takes `threshold`, an area in CRS units squared, and gives the Strahler order of the cells whose contributing area is at least that, with nodata elsewhere. `height_above_drainage` takes the same `threshold` but no `depressions`, and gives each cell's height above the stream cell its flow reaches (HAND), with nodata where the flow leaves the region first. Its streams are those of `stream_order` with `breach`. Heights are the DEM's, before any cut or fill, so ground below its stream is negative. The cells under a value `d` are the ones a river `d` above its bed reaches.  A tile or export at a zoom level where the region is over the engine's pixel cap answers 400 naming the finest resolution that fits. The cap grows with `GEOPLUMB_CACHE_BYTES`.
+
+`stream_lines`, `stream_basins` and `raindrop_path` take a DEM with heights in metres and a layer with a `work_area` like the other hydrology ops, in a projected CRS other than web mercator:
+
+```toml
+[[layer.op]]
+kind = "stream_lines"      # or "stream_basins"
+threshold = 500000.0       # the smallest catchment of a stream, in square metres
+```
+
+`stream_lines` follows `flow_direction` from cell centre to cell centre, with depressions breached, and has one line from each spring or junction to the next junction. Lines that meet have the same point there. Water from outside the region is not counted, so a river that comes in from outside has too low an order. Where two streams meet in the last cell before the edge, both lines end there and no line has the order of the two together. Each line has these properties:
+
+| Property | |
+|---|---|
+| `piece`, `flows_into` | the number of the line, also the feature id in tiles, and that of the line it flows into, `null` where it leaves the region. The numbers change with the threshold, the region and the cell size |
+| `strahler_order` | 1 at a spring, and one more where two streams of the same highest order meet |
+| `shreve_order` | the number of springs above the end of the line |
+| `horton_order` | the Strahler order of the main stream at its mouth, all the way up to its spring. Going up, the main stream is the one with the highest Strahler order at a junction, and among equals the one with the largest catchment |
+| `length_metres`, `fall_metres`, `slope` | between the ends of the line, the slope as fall over length. Heights are the DEM's, before any cut, so a line through an embankment can end higher than it starts |
+| `upstream_square_metres` | the ground that drains through the last cell before the junction |
+
+`stream_basins` with the same `threshold` gives the ground that drains into each line before it reaches another one, with the same `piece` and `flows_into` and its `square_metres`. Ground that leaves the region without reaching a line is in no basin, and neither is ground that drains straight into a last cell where two lines end. More than 500,000 points of lines or 1,000,000 corners of basins answer 400, before the lines or outlines are made: choose a larger `threshold`.
+
+```toml
+[[layer.op]]
+kind = "raindrop_path"
+start = [7.62, 46.55]      # longitude and latitude
+ends_at = "edge"           # or "first_hollow"
+```
+
+`raindrop_path` is one line from the cell of `start` with `length_metres`, `fall_metres` and `slope`. With `ends_at = "edge"`, the default, the path crosses depressions as `flow_direction` does and ends at the edge of the region or beside nodata. With `"first_hollow"` it follows the DEM as it is and ends in the first cell without a lower neighbour, which on an unrepaired DEM is a small hollow after a short way as a rule. A path that leaves a hollow can end higher than it starts, and `fall_metres` and `slope` are negative then. `ends` is `edge` at the edge of the region, `beside_no_height` at the border of the DEM inside the region or beside a gap in it, or `hollow`. A start on nodata, or in a cell the water does not leave, answers 400.
 
 `basin_report` takes a DEM with heights in metres and a layer with a `work_area` like the other hydrology ops, in a projected CRS other than web mercator:
 
@@ -1014,7 +1045,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path`, `height_change` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `class_statistics`, `pansharpen`, `topographic_correction` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
@@ -1062,11 +1093,11 @@ Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in 
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
-`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. `write` returns a `RasterOpSummary`, which serializes as one of:
+`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made, and `stream_lines` and `stream_basins` have the limits of the layer ops. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. `write` returns a `RasterOpSummary`, which serializes as one of:
 
 ```json
 {"kind": "classes", "areas": [{"value": 1.0, "name": "visible", "square_metres": 12000.0}], "other_square_metres": 0.0}
@@ -1078,7 +1109,7 @@ The border of the area is the edge of the ground for an op that computes its are
 {"kind": "class_statistics", "classes": [{"value": 10.0, "square_metres": 12000.0, "mean": 21.4, "lowest": 0.0, "highest": 61.2, "standard_deviation": 8.1, "sum": 256800.0}]}
 ```
 
-`report` is the summary of `basin_report` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`report` is the summary of `basin_report`, `stream_lines`, `raindrop_path` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ### Buildings of an aerial photo
 

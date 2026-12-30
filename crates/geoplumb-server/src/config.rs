@@ -15,9 +15,9 @@ use geoplumb::elements::sentinel1::{
 };
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
-    FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm,
-    SasTokenService, SearchEllipse, Sentinel2Band, SlopeUnit, SolarOutput, Spline, StacSearch,
-    TravelCost,
+    FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RaindropEnd,
+    RuggednessAlgorithm, SasTokenService, SearchEllipse, Sentinel2Band, SlopeUnit, SolarOutput,
+    Spline, StacSearch, TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use nubis_core::SplineSettings;
@@ -948,6 +948,18 @@ pub enum OpConfig {
     },
     HeightAboveDrainage {
         threshold: f64,
+    },
+    // `threshold` in square metres
+    StreamLines {
+        threshold: f64,
+    },
+    StreamBasins {
+        threshold: f64,
+    },
+    RaindropPath {
+        start: LonLat,
+        #[serde(default)]
+        ends_at: RaindropEnd,
     },
     // distances and areas in metres
     BasinReport {
@@ -2165,6 +2177,9 @@ impl LayerConfig {
                 OpConfig::Contours { .. }
                 | OpConfig::Polygonize
                 | OpConfig::BasinReport { .. }
+                | OpConfig::StreamLines { .. }
+                | OpConfig::StreamBasins { .. }
+                | OpConfig::RaindropPath { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }

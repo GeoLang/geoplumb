@@ -37,6 +37,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `raster-vector.sh` | `contours` against `gdal_contour` |
 | `polygonize.sh` | `polygonize` against GDAL's polygonize |
 | `basin-report.sh` | `basin_report` above five points against `r.water.outlet`, `r.lfp`, `r.slope.aspect` and numpy along geoplumb's flow directions, and against `r.watershed`'s basins. `curve_number_runoff` on ESA WorldCover against numpy. Needs GRASS 8.4 with the add-on r.lfp |
+| `streams.sh` | `stream_lines` against `r.stream.order` along geoplumb's flow directions and against `r.stream.extract`'s streams, `stream_basins` against `r.stream.basins` on the same directions and against `r.watershed`'s basins, and `raindrop_path` from twelve points against `r.path` and `r.drain`. Needs GRASS 8.4 with the add-ons r.stream.order and r.stream.basins |
 | `flood-depth.sh` | `flood_depth` against `r.lake`, and `height_above_drainage` against heights traced along geoplumb's flow directions and along `r.watershed`'s. Needs GRASS 8.4 |
 | `viewshed.sh` | `viewshed` against `gdal_viewshed` |
 | `find-buildings.sh` | `find_buildings` on 2 km² of SWISSIMAGE, killed after its first part and started again, against ONNX Runtime in Python, with its memory. Needs the example `find_buildings`, onnxruntime and numpy |

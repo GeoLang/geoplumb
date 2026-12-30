@@ -237,7 +237,7 @@ fn example_settings(entry: &Value) -> Value {
             "dtype" => json!("f64"),
             "valid_values" => json!([{ "value": 500 }]),
             "values" => json!([{ "value": 3 }]),
-            "outlet" => json!(cell_of_utm_32(150.0, 150.0)),
+            "outlet" | "start" => json!(cell_of_utm_32(150.0, 150.0)),
             "storm_depth_mm" => json!(50),
             "soil_group" => json!("B"),
             other => panic!("{} needs an example of {other}", entry["kind"]),

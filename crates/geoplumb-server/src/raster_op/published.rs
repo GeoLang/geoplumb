@@ -1,6 +1,7 @@
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::{
-    DepressionRouting, FlowPartition, FocalOp, RuggednessAlgorithm, SlopeUnit, SolarOutput,
+    DepressionRouting, FlowPartition, FocalOp, RaindropEnd, RuggednessAlgorithm, SlopeUnit,
+    SolarOutput,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use schemars::JsonSchema;
@@ -307,6 +308,36 @@ pub(super) enum PublishedOp {
             range(min = 1.0, max = 100.0)
         )]
         curve_number: Option<f64>,
+    },
+    #[schemars(
+        title = "Streams as lines",
+        description = "A line for each piece of stream between two junctions, with its Strahler, Shreve and Horton order, length, fall, slope, the ground that drains through its end, and the number of the piece it flows into. Water from outside the area is not counted.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    StreamLines {
+        #[schemars(title = "Smallest catchment of a stream", range(min = 1.0), extend("x-unit" = "m²"))]
+        threshold: f64,
+    },
+    #[schemars(
+        title = "Basins of the stream pieces",
+        description = "The ground that drains into each piece of stream between two junctions, as an area with the number the piece has in Streams as lines.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    StreamBasins {
+        #[schemars(title = "Smallest catchment of a stream", range(min = 1.0), extend("x-unit" = "m²"))]
+        threshold: f64,
+    },
+    #[schemars(
+        title = "Path of a raindrop",
+        description = "The way water takes downhill from a point, with its length and fall. It crosses hollows and ends at the edge of the area, or it ends in the first hollow or on flat ground.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    RaindropPath {
+        #[schemars(title = "Where the drop falls")]
+        start: LonLat,
+        #[serde(default)]
+        #[schemars(title = "Where the path ends")]
+        ends_at: RaindropEnd,
     },
     #[schemars(
         title = "Stream order",
@@ -1081,6 +1112,11 @@ impl PublishedOp {
                 return ChainOp::Graph(GraphOp::RemoveDepressions { method });
             }
             PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
+            PublishedOp::StreamLines { threshold } => OpConfig::StreamLines { threshold },
+            PublishedOp::StreamBasins { threshold } => OpConfig::StreamBasins { threshold },
+            PublishedOp::RaindropPath { start, ends_at } => {
+                OpConfig::RaindropPath { start, ends_at }
+            }
             PublishedOp::BasinReport {
                 outlet,
                 snap_metres,
@@ -1448,6 +1484,9 @@ impl PublishedOp {
             | PublishedOp::RemoveDepressions { .. }
             | PublishedOp::StreamOrder { .. }
             | PublishedOp::BasinReport { .. }
+            | PublishedOp::StreamLines { .. }
+            | PublishedOp::StreamBasins { .. }
+            | PublishedOp::RaindropPath { .. }
             | PublishedOp::HeightAboveDrainage { .. }
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }

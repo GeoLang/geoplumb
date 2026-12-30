@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use geoplumb::caps::Dtype;
 use geoplumb::element::CellsHeldByRead;
-use geoplumb::elements::{DepressionRouting, FlowPartition};
+use geoplumb::elements::{
+    DepressionRouting, FlowPartition, MOST_STREAM_BASIN_CORNERS, MOST_STREAM_POINTS,
+};
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 
@@ -283,7 +285,10 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::StreamOrder { depressions, .. } => {
             level.as_a_region(drainage(*depressions, 80.0))
         }
-        PublishedOp::BasinReport { .. } => {
+        PublishedOp::StreamLines { .. }
+        | PublishedOp::StreamBasins { .. }
+        | PublishedOp::RaindropPath { .. }
+        | PublishedOp::BasinReport { .. } => {
             level.as_a_region(drainage(DepressionRouting::Breach, 300.0))
         }
         PublishedOp::HeightAboveDrainage { .. } => {
@@ -423,6 +428,8 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
             seconds: points * nanoseconds * 1e-9,
         })
     };
+    // springs have catchments that do not overlap, and a network has less than two pieces for each spring
+    let most_stream_pieces = |threshold: f64| 2.0 * cells * grid.pixel_size.powi(2) / threshold;
     match op {
         PublishedOp::Contours { .. } => Some(FeatureCost {
             // half a million points on noise took 291 MiB on 1000 columns, 351 on 5000 and 373 on 12000
@@ -431,6 +438,25 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
         }),
         // no more corners than cells
         PublishedOp::Polygonize => of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells)),
+        PublishedOp::StreamLines { threshold } => {
+            // a junction is a point of each piece that has an end there
+            let points = (2.0 * cells).min(MOST_STREAM_POINTS as f64);
+            let pieces = most_stream_pieces(*threshold).min(points / 2.0);
+            // 486000 points of 270 pieces took 50 MiB, and those of 89000 pieces 560
+            Some(FeatureCost {
+                bytes: points * 150.0 + pieces * 8000.0,
+                seconds: (points * 2500.0 + pieces * 10000.0) * 1e-9,
+            })
+        }
+        PublishedOp::StreamBasins { threshold } => {
+            let corners = (4.0 * cells).min(MOST_STREAM_BASIN_CORNERS as f64);
+            let pieces = most_stream_pieces(*threshold).min(corners / 4.0);
+            // the outlines of 34000 basins took 180 MiB
+            Some(FeatureCost {
+                bytes: corners * 200.0 + pieces * 3500.0,
+                seconds: (corners * 4500.0 + pieces * 10000.0) * 1e-9,
+            })
+        }
         // bytes_of_examples_op has their bytes, since the image is cut before
         PublishedOp::Objects { .. } => of_points(0.0, 2000.0, MOST_OBJECT_POINTS.min(cells)),
         _ => None,

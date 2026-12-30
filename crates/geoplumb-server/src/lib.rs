@@ -64,9 +64,10 @@ use geoplumb::elements::{
     FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
     LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
     NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
-    PostgisSrc, Proximity, ProximityOptions, QualityMask, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SolarEnergy,
-    StacSrc, StoredRaster, StreamOrder, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex,
+    PostgisSrc, Proximity, ProximityOptions, QualityMask, RaindropPath, RaindropSettings,
+    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff,
+    Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc, StoredRaster, StreamBasins, StreamLines,
+    StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex,
     TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip,
     VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc,
     Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
@@ -586,6 +587,14 @@ fn class_values(values: &[ClassValue]) -> ClassValues {
     ClassValues::new(values.iter().map(|row| (row.class, row.value)).collect())
 }
 
+fn stream_settings(crs: &Crs, region: Bbox, threshold: f64) -> StreamSettings {
+    StreamSettings {
+        crs: crs.clone(),
+        region,
+        stream_square_metres: threshold,
+    }
+}
+
 fn least_cost_search(
     crs: &Crs,
     region: Bbox,
@@ -968,6 +977,23 @@ fn add_ops(
                     *threshold,
                 );
                 graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::StreamLines { threshold } => {
+                let settings = stream_settings(crs, region_of("stream_lines")?, *threshold);
+                graph.add_transform(node, Box::new(StreamLines::new(settings)))
+            }
+            OpConfig::StreamBasins { threshold } => {
+                let settings = stream_settings(crs, region_of("stream_basins")?, *threshold);
+                graph.add_transform(node, Box::new(StreamBasins::new(settings)))
+            }
+            OpConfig::RaindropPath { start, ends_at } => {
+                let settings = RaindropSettings {
+                    crs: crs.clone(),
+                    region: region_of("raindrop_path")?,
+                    start: projected_point(crs, *start, "raindrop_path start")?,
+                    ends_at: *ends_at,
+                };
+                graph.add_transform(node, Box::new(RaindropPath::new(settings)))
             }
             OpConfig::BasinReport {
                 outlet,
@@ -2196,7 +2222,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::RunoffTooLong { .. }
         | geoplumb::Error::SunPosition(_)
         | geoplumb::Error::LeastCostInput(_)
-        | geoplumb::Error::NoStreamAtOutlet(_) => StatusCode::BAD_REQUEST,
+        | geoplumb::Error::NoStreamAtOutlet(_)
+        | geoplumb::Error::StreamInput(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()

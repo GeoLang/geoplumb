@@ -2,6 +2,7 @@
 
 ## 2026-12-30
 
+- The ops `stream_lines`, streams as lines with their orders, length, fall, slope and catchment, `stream_basins`, the ground of each line, and `raindrop_path`, the way of water from a point to the edge of the area or into the first hollow
 - The op `slope` takes `unit = "percent"`, and `bandmath` has `sin`, `cos`, `tan`, `atan` and `floor`
 
 ## 2026-12-28

@@ -8,9 +8,10 @@ use crate::element::{InputArea, Transform};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
 use terrano_core::{
-    Raster, breach_depressions, fill_sinks, flow_accumulation, flow_direction,
+    GridCell, Raster, breach_depressions, fill_sinks, flow_accumulation, flow_direction,
     multiple_flow_accumulation, stream_order, watershed,
 };
+use topoi_core::Coord;
 
 #[derive(
     Debug,
@@ -64,6 +65,13 @@ pub(crate) fn check_ground_distances(element: &str, crs: &Crs) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+pub(crate) fn cell_center(out: &WindowReq, cell: &GridCell) -> Coord {
+    Coord::new(
+        out.bbox.min_x + (cell.column as f64 + 0.5) * out.resolution,
+        out.bbox.max_y - (cell.row as f64 + 0.5) * out.resolution,
+    )
 }
 
 pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {
