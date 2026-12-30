@@ -12,6 +12,7 @@ use topoi_core::{GridWindow, rasterize};
 
 pub struct ClipRaster {
     nodata: Option<f64>,
+    keeps_the_outside: bool,
     output_dtypes: Option<BandDtypes>,
 }
 
@@ -19,7 +20,15 @@ impl ClipRaster {
     pub fn new(nodata: Option<f64>) -> ClipRaster {
         ClipRaster {
             nodata,
+            keeps_the_outside: false,
             output_dtypes: None,
+        }
+    }
+
+    pub fn keeping_the_outside(self) -> ClipRaster {
+        ClipRaster {
+            keeps_the_outside: true,
+            ..self
         }
     }
 }
@@ -52,7 +61,10 @@ fn sentinel_members(nodata: f64) -> impl Iterator<Item = Constraint> {
 
 impl Fanin for ClipRaster {
     fn identity(&self) -> String {
-        format!("ClipRaster nodata={:?}", self.nodata)
+        format!(
+            "ClipRaster nodata={:?} keeps_the_outside={:?}",
+            self.nodata, self.keeps_the_outside
+        )
     }
 
     fn constraint(&self) -> Constraint {
@@ -145,7 +157,10 @@ impl Fanin for ClipRaster {
         let burned = rasterize(&polygons, &window);
         // topoi burns rows bottom-up, raster rows run top-down
         let keep: Vec<bool> = (0..cols * rows)
-            .map(|index| !burned[(rows - 1 - index / cols) * cols + index % cols].is_nan())
+            .map(|index| {
+                let is_outside = burned[(rows - 1 - index / cols) * cols + index % cols].is_nan();
+                is_outside == self.keeps_the_outside
+            })
             .collect();
         let output_dtypes = self.output_dtypes.as_ref().expect("configured");
         let bands = raster

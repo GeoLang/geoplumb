@@ -36,6 +36,7 @@ A served layer file can name these:
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
 - `stream_lines` gives the streams of a DEM as lines with their orders, length and fall, `stream_basins` the ground of each line as a polygon, and `raindrop_path` the way water takes from a point. See below.
 - `basin_report` gives the basin above a point as a polygon with its numbers, and its longest flow path as a line. `curve_number_runoff` and `class_values` read a raster of land cover classes. See below.
+- `suitability` scores the bands of a raster from 0 to 1 and gives their weighted mean, and `best_areas` turns such a map into ranked polygons. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
 - Soil loss op: `ls_factor`, the slope length and steepness factor of the soil loss equation RUSLE over a one-band DEM. See below.
@@ -257,6 +258,41 @@ curve_numbers = [{ class = 10, value = 60 }, { class = 40, value = 78 }]
 kind = "class_values"
 values = [{ class = 10, value = 0.1 }, { class = 40, value = 0.035 }]
 ```
+
+`suitability` gives one band, how suitable each cell is from 0 to 1: the mean of the scores of its bands by their weights. Bands of several files come from a `vrt` source of `gdalbuildvrt -separate`.
+
+```toml
+[[layer.op]]
+kind = "suitability"
+# b0 is the slope: 25 degrees and more score 0, 2 and less score 1
+lines = [{ band = 0, worst = 25.0, best = 2.0 }]
+# b1 is the distance to a road
+ranges = [{ band = 1, zero_below = 50.0, best_from = 200.0, best_to = 1000.0, zero_above = 5000.0 }]
+# b2 is land cover
+classes = [{ band = 2, class = 30.0, score = 1.0 }, { band = 2, class = 40.0, score = 0.6 }]
+weights = [{ band = 0, weight = 3.0 }, { band = 1, weight = 2.0 }, { band = 2, weight = 1.0 }]
+ruled_out = [{ band = 0, from = 30.0, to = 90.0 }, { band = 2, from = 80.0, to = 80.0 }]
+```
+
+- Each band has one score: a row of `lines`, a row of `ranges` or its rows in `classes`. The score is a straight line between the two values of a row, and 0 or 1 past them. With `zero_below` equal to `best_from` the score steps from 0 to 1.
+- `weights` has a row for each band with a score, in any unit, and they are divided by their sum. Or `comparisons` has a row for every two of them, `{ more_important = 0, less_important = 1, times = 3.0 }` with `times` from 1 for equal to 9, for 2 to 10 bands. The weights are then the main eigenvector of the table (Saaty 1980). Comparisons with a consistency ratio over 0.1 are refused. The message names the one that fits the others least. With three bands no single one can be found, so it gives for each comparison what the other two make of it, up to 9, the highest number that can be typed.
+- A cell with a value from `from` to `to`, both included, is nodata, whatever its other bands have. So is a cell that is nodata in any band of the tables, also in one that is in `ruled_out` alone, and one whose class is not in the table. A mask with a value inside a park and nothing outside therefore empties the map: give its outside a number that is not ruled out, such as 0, or make polygons of it with `polygonize` for `ruled_out_areas` of the raster op. The report of the raster op says so when such a raster has no value in most of the area.
+- A band with a table of `classes`, or with a single value ruled out (`from` equal to `to`), has the value kind `categorical`, since averages of codes are codes of other classes. A range of codes is not refused on a band of numbers, but there it misses cells at the edge of a class or takes in averages, so codes always go on a categorical band. A source with one `value_kind` for all bands can be `categorical` as a whole: its bands of numbers are then not smoothed between cells.
+
+`best_areas` gives the connected cells with high values of a one-band raster as polygons, over the whole `work_area`, whose CRS is projected and in ground distances.
+
+```toml
+[[layer.op]]
+kind = "best_areas"
+smallest_square_metres = 50000.0
+lowest_score = 0.8               # or total_square_metres = 2000000.0
+```
+
+- Every cell of an area has at least `lowest_score`. With `total_square_metres` the limit is the highest one at which the areas of at least `smallest_square_metres` add up to that total. They can be much larger together, since cells of one score come in at once and small patches count from the moment they are large enough. The report of the raster op has a note when they are over 1.1 times the total.
+- Cells that touch at a corner only are not connected. A hole stays a hole.
+- `lowest_score` is rounded to f32 for an f32 raster, so that 0.9 includes the cells written as 0.9.
+- The properties are `rank`, 1 for the highest mean, `mean_score`, `square_metres` and `score_limit`, the lowest score a cell may have. The ranking compares the means as f32, to about seven digits, and of areas with the same mean the larger one comes first.
+- A pull fails when no area is large enough, and when the outlines have over 300,000 corners.
 
 The least cost ops find the cheapest way from the nearest of one or more `starts`, points in degrees, to every cell of the layer's `work_area`, whose CRS is projected. Each zoom level computes the region again on its own cells, so a cost or a path differs a little between zoom levels. Export at the resolution of the source for the numbers to plan with.
 
@@ -1047,10 +1083,10 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 |---|---|
 | `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
-| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `class_statistics`, `pansharpen`, `topographic_correction` |
+| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file:
+They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
 
 | Op | Result |
 |---|---|
@@ -1062,6 +1098,7 @@ They compute what the ops of a layer file with the same name compute, with these
 | `reproject` | the raster in `epsg` with `cell_size` in its unit. `nearest` and `most_common` read and write codes |
 | `stack_bands` | the bands of up to 15 other rasters behind those of the first |
 | `mosaic` | up to 16 rasters as one, on the cells of the first. The first with a value is used |
+| `suitability` | as the op of a layer file, over the bands of the first raster, then those of `others`, then those of `class_rasters`, which are read as classes. The first raster is read as numbers, so a raster of classes that sets the cells is picked in both places. `ruled_out_areas` are polygons in which no cell has a score |
 | `rasterize` | the `value` of each shape, on the cells of the raster. A later shape lies over an earlier one |
 | `class_statistics` | the mean, lowest, highest, sum or standard deviation of the raster in each class of `classes`, at most 1000 classes |
 | `pansharpen` | the `colours` with the detail of the raster, the panchromatic band. Both are in one CRS |
@@ -1093,7 +1130,7 @@ Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in 
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
@@ -1109,7 +1146,7 @@ The border of the area is the edge of the ground for an op that computes its are
 {"kind": "class_statistics", "classes": [{"value": 10.0, "square_metres": 12000.0, "mean": 21.4, "lowest": 0.0, "highest": 61.2, "standard_deviation": 8.1, "sum": 256800.0}]}
 ```
 
-`report` is the summary of `basin_report`, `stream_lines`, `raindrop_path` and `curve_number_runoff`: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`report` is the summary of `basin_report`, `stream_lines`, `raindrop_path`, `curve_number_runoff`, `best_areas` and `suitability`, which has its weights and consistency ratio: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ### Buildings of an aerial photo
 

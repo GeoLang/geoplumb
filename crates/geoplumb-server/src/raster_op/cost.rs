@@ -4,13 +4,14 @@ use std::sync::Arc;
 use geoplumb::caps::Dtype;
 use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::{
-    DepressionRouting, FlowPartition, MOST_STREAM_BASIN_CORNERS, MOST_STREAM_POINTS,
+    DepressionRouting, FlowPartition, MOST_OUTLINE_POINTS, MOST_STREAM_BASIN_CORNERS,
+    MOST_STREAM_POINTS,
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 
 use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseconds_of_training};
-use super::features::{MOST_CONTOUR_POINTS, MOST_OUTLINE_POINTS};
+use super::features::MOST_CONTOUR_POINTS;
 use super::from_examples::MOST_OBJECT_POINTS;
 use super::graph_ops::{WindowShape, WindowStatistic, kernel_of_graph_op};
 use super::published::PublishedOp;
@@ -291,6 +292,11 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         | PublishedOp::BasinReport { .. } => {
             level.as_a_region(drainage(DepressionRouting::Breach, 300.0))
         }
+        PublishedOp::BestAreas { .. } => level.as_a_region(RegionKernel {
+            nanoseconds: 400.0,
+            bytes: 90.0,
+            encode: 0.0,
+        }),
         PublishedOp::HeightAboveDrainage { .. } => {
             level.as_a_region(drainage(DepressionRouting::Breach, 130.0))
         }
@@ -345,6 +351,7 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         | PublishedOp::HeightChange { .. }
         | PublishedOp::ClipToOutline { .. }
         | PublishedOp::StackBands { .. }
+        | PublishedOp::Suitability(_)
         | PublishedOp::Mosaic { .. }
         | PublishedOp::Rasterize { .. }
         | PublishedOp::ClassStatistics { .. }
@@ -437,7 +444,9 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
             seconds: MOST_CONTOUR_POINTS * 2500.0 * 1e-9,
         }),
         // no more corners than cells
-        PublishedOp::Polygonize => of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells)),
+        PublishedOp::Polygonize | PublishedOp::BestAreas { .. } => {
+            of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells))
+        }
         PublishedOp::StreamLines { threshold } => {
             // a junction is a point of each piece that has an end there
             let points = (2.0 * cells).min(MOST_STREAM_POINTS as f64);
@@ -667,6 +676,7 @@ impl RunCost<'_> {
         let corners = match self.op {
             PublishedOp::ClipToOutline { outline } => outline.0.corners(),
             PublishedOp::Rasterize { features } => features.0.corners(),
+            PublishedOp::Suitability(map) => map.corners(),
             PublishedOp::LandCover { examples } => examples.0.corners(),
             PublishedOp::ClassAccuracy { checks } => checks.0.corners(),
             _ => 0,

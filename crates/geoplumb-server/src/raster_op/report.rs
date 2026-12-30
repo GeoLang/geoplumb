@@ -16,7 +16,7 @@ pub struct ReportValue {
 }
 
 impl ReportValue {
-    fn new(name: impl Into<String>, value: f64, unit: &'static str) -> ReportValue {
+    pub(super) fn new(name: impl Into<String>, value: f64, unit: &'static str) -> ReportValue {
         ReportValue {
             name: name.into(),
             value,

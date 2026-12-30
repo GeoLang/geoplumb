@@ -16,6 +16,7 @@ mod published;
 mod report;
 mod shapes;
 mod sheets;
+mod suitability;
 pub(crate) mod summary;
 
 use std::fs::File;
@@ -61,6 +62,7 @@ use other_rasters::{OtherRasters, PreparedOthers};
 use published::{ChainOp, OpAfterReading, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
+use suitability::{GivenRasters, SuitabilityMap};
 pub use summary::{BandValues, ClassArea, FirstBandDrawnAs, RasterOpSummary, ShownBands};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -607,16 +609,33 @@ impl PreparedRaster {
         add_ops(graph, node, &self.work_area.crs.0, chain, Self::FILES)
     }
 
-    fn add_graph_op_to(&self, graph: &mut Graph, op: &GraphOp) -> Result<NodeId, String> {
-        let inputs = GraphOpInputs {
+    fn graph_op_inputs(&self, graph: &mut Graph) -> Result<GraphOpInputs<'_>, String> {
+        Ok(GraphOpInputs {
             first: self.add_to(graph, None)?,
             others: &self.others,
             work_area: &self.work_area,
             formats: self.formats.clone(),
             first_source: &self.source,
             is_the_rasters: self.is_the_rasters,
-        };
+        })
+    }
+
+    fn add_graph_op_to(&self, graph: &mut Graph, op: &GraphOp) -> Result<NodeId, String> {
+        let inputs = self.graph_op_inputs(graph)?;
         op.add_to(graph, &inputs)
+    }
+
+    fn given_to(&self, map: &SuitabilityMap) -> Result<GivenRasters, String> {
+        let mut graph = Graph::new();
+        let inputs = self.graph_op_inputs(&mut graph)?;
+        let raster_of_band = map.raster_of_each_band(&inputs)?;
+        let node = map.add_stacked_to(&mut graph, &inputs)?;
+        let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
+        Ok(GivenRasters {
+            engine,
+            node,
+            raster_of_band,
+        })
     }
 
     fn solved(&self) -> Result<SolvedChain, String> {
@@ -938,6 +957,18 @@ impl RasterOpRun {
         else {
             return self.write_features(output).await;
         };
+        if let PublishedOp::Suitability(map) = &self.op {
+            let given = self.prepared.given_to(map)?;
+            let written = write_raster(self.chain, self.grid, output).await?;
+            return suitability::report_of_suitability(
+                written,
+                &map.tables,
+                &given,
+                &self.crs,
+                &self.grid,
+            )
+            .await;
+        }
         let mut classes = None;
         let chain = match self.untrained {
             None => self.chain,
@@ -1036,6 +1067,10 @@ impl RasterOpRun {
             PublishedOp::BasinReport { .. } => report::report_of_basin(&features),
             PublishedOp::StreamLines { .. } => report::report_of_streams(&features),
             PublishedOp::RaindropPath { .. } => report::report_of_raindrop(&features),
+            PublishedOp::BestAreas {
+                total_square_metres,
+                ..
+            } => suitability::report_of_best_areas(&features, total_square_metres),
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
         let features = in_lonlat(features, &self.crs)?;

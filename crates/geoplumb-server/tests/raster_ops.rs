@@ -186,6 +186,11 @@ fn example_settings(entry: &Value) -> Value {
             ]);
         }
         "basin_report" => settings["snap_metres"] = json!(3000),
+        "best_areas" => settings["lowest_score"] = json!(600),
+        "suitability" => {
+            settings["lines"] = json!([{ "band": 0, "worst": 300, "best": 700 }]);
+            settings["weights"] = json!([{ "band": 0, "weight": 1 }]);
+        }
         _ => {}
     }
     for name in entry["required"].as_array().unwrap() {
@@ -238,6 +243,7 @@ fn example_settings(entry: &Value) -> Value {
             "valid_values" => json!([{ "value": 500 }]),
             "values" => json!([{ "value": 3 }]),
             "outlet" | "start" => json!(cell_of_utm_32(150.0, 150.0)),
+            "smallest_square_metres" => json!(10_000),
             "storm_depth_mm" => json!(50),
             "soil_group" => json!("B"),
             other => panic!("{} needs an example of {other}", entry["kind"]),
@@ -444,7 +450,10 @@ fn check_setting(op: &str, name: &str, setting: &Value) {
             let fields = setting["items"]["properties"].as_object();
             let fields = fields.unwrap_or_else(|| panic!("{op} {name}: {setting}"));
             for (field, setting) in fields {
-                assert!(setting["type"] == "number", "{op} {name} {field}");
+                let is_number = ["number", "integer"]
+                    .map(Value::from)
+                    .contains(&setting["type"]);
+                assert!(is_number, "{op} {name} {field}");
             }
         }
         _ => panic!("{op} has a setting {name} of an unknown shape: {setting}"),

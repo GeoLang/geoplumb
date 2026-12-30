@@ -21,7 +21,7 @@ use crate::{add_work_area, has_the_cells_of};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, JsonSchema)]
 #[serde(transparent)]
 #[schemars(extend("x-pick" = "raster"))]
-pub(super) struct RasterId(#[schemars(length(min = 1, max = 64))] String);
+pub(super) struct RasterId(#[schemars(length(min = 1, max = 64))] pub(super) String);
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

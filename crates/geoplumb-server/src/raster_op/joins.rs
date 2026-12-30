@@ -110,20 +110,19 @@ pub(super) fn add_mosaic(
     })
 }
 
-pub(super) fn add_stack(
+pub(super) fn add_stack<'a>(
     graph: &mut Graph,
     inputs: &GraphOpInputs<'_>,
-    ids: &[RasterId],
-    kind_of_others: ValueKind,
+    ids: impl IntoIterator<Item = (&'a RasterId, ValueKind)>,
 ) -> Result<NodeId, String> {
     let mut nodes = vec![inputs.first];
     let mut formats = inputs.formats.clone();
     let mut kinds = vec![ValueKind::Continuous; formats.len()];
-    for id in ids {
+    for (id, kind) in ids {
         let other = inputs.others.get(id)?;
         nodes.push(other.add_to(graph, inputs.work_area));
         formats.extend(&other.formats);
-        kinds.extend(other.formats.iter().map(|_| kind_of_others));
+        kinds.extend(other.formats.iter().map(|_| kind));
     }
     // each band of the result is computed, and 40 bands of 4000 columns need 5 GiB
     const MOST_BANDS: usize = 64;

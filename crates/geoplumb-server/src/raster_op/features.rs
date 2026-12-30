@@ -1,5 +1,5 @@
 use geoplumb::chunk::VectorChunk;
-use geoplumb::elements::project_geometry;
+use geoplumb::elements::{MOST_OUTLINE_POINTS, points_of_outlines, project_geometry};
 use geoplumb::export::{COG_TILE_PX, ExportGrid};
 use geoplumb::window::WindowReq;
 use geoplumb::{Chunk, Crs, Engine, NodeId, VectorFeature};
@@ -7,9 +7,8 @@ use terrano_core::Raster;
 
 use super::published::PublishedOp;
 
-// lines and outlines of noise have no limit but these, and joining them takes 350 and 650 bytes a point
+// lines of noise have no limit but this, and joining them takes 350 bytes a point
 pub(super) const MOST_CONTOUR_POINTS: f64 = 5e5;
-pub(super) const MOST_OUTLINE_POINTS: f64 = 3e5;
 
 pub(super) fn strips(grid: &ExportGrid) -> impl Iterator<Item = WindowReq> {
     (0..grid.rows).step_by(COG_TILE_PX).map(|first_row| {
@@ -40,22 +39,6 @@ fn points_of_contours(heights: &Raster, interval: f64, base: f64) -> f64 {
     let down = 0..steps.len() - width;
     across.map(|index| crossed(index, index + 1)).sum::<f64>()
         + down.map(|index| crossed(index, index + width)).sum::<f64>()
-}
-
-// an outline has a point where the four cells around a corner are not two and two side by side
-fn points_of_outlines(classes: &Raster) -> f64 {
-    let width = classes.width();
-    let cells = classes.data();
-    let same = |a: f64, b: f64| a == b || (classes.is_nodata(a) && classes.is_nodata(b));
-    let corners = (width..cells.len()).filter(|index| index % width > 0);
-    let points = corners.filter(|&index| {
-        let (top_left, top_right) = (cells[index - width - 1], cells[index - width]);
-        let (bottom_left, bottom_right) = (cells[index - 1], cells[index]);
-        let straight_down = same(top_left, bottom_left) && same(top_right, bottom_right);
-        let straight_across = same(top_left, top_right) && same(bottom_left, bottom_right);
-        !straight_down && !straight_across
-    });
-    points.count() as f64
 }
 
 async fn raster_strip(engine: &Engine, node: NodeId, strip: WindowReq) -> Result<Raster, String> {

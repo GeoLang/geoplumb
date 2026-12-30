@@ -19,6 +19,7 @@ use super::other_rasters::{
 };
 use super::published::PublishedOp;
 use super::shapes::{Outline, VALUE_PROPERTY, ValuedShapes};
+use super::suitability::SuitabilityMap;
 use crate::config::{BinaryOpConfig, WorkAreaConfig};
 use crate::region_bbox;
 
@@ -83,6 +84,7 @@ pub(super) enum GraphOp {
     StackBands {
         others: Vec<RasterId>,
     },
+    Suitability(Box<SuitabilityMap>),
     Mosaic {
         others: Vec<RasterId>,
     },
@@ -122,7 +124,8 @@ impl GraphOp {
             GraphOp::WorkGridOnly
             | GraphOp::Focal { .. }
             | GraphOp::RemoveDepressions { .. }
-            | GraphOp::StackBands { .. } => Ok(raster.extent),
+            | GraphOp::StackBands { .. }
+            | GraphOp::Suitability(_) => Ok(raster.extent),
             GraphOp::Mosaic { others: ids } => extent_of_all(raster, ids, others),
             GraphOp::Rasterize { features } => {
                 let touched = features
@@ -214,8 +217,10 @@ impl GraphOp {
                 graph.add_fanin(&[first, outline], Box::new(ClipRaster::new(None)))
             }
             GraphOp::StackBands { others } => {
-                add_stack(graph, inputs, others, ValueKind::Continuous)?
+                let numbers = others.iter().map(|id| (id, ValueKind::Continuous));
+                add_stack(graph, inputs, numbers)?
             }
+            GraphOp::Suitability(map) => map.add_to(graph, inputs)?,
             GraphOp::Mosaic { others } => add_mosaic(graph, inputs, others)?,
             GraphOp::Rasterize { features } => {
                 let features = graph.add_source(Box::new(features.0.source(work_area)?));
@@ -223,8 +228,7 @@ impl GraphOp {
                 graph.add_transform(features, Box::new(Rasterize { burn }))
             }
             GraphOp::WithClasses { classes } => {
-                let classes = std::slice::from_ref(classes);
-                add_stack(graph, inputs, classes, ValueKind::Categorical)?
+                add_stack(graph, inputs, [(classes, ValueKind::Categorical)])?
             }
             GraphOp::Pansharpen { colours } => add_pansharpen(graph, inputs, colours)?,
             GraphOp::WithSunIncidence {
@@ -251,6 +255,13 @@ pub(super) fn kernel_of_graph_op(op: &PublishedOp, level: &LevelCells) -> Kernel
         ),
         PublishedOp::Rasterize { features } => {
             level.by_chunks(level.cells * 40.0 + of_corners(features.0.corners()), 120.0)
+        }
+        PublishedOp::Suitability(map) => {
+            let bands = level.raster_bands + map.rasters_beside_the_first() as f64;
+            level.by_chunks(
+                level.cells * (60.0 + 120.0 * bands) + of_corners(map.corners()),
+                260.0,
+            )
         }
         PublishedOp::ClassStatistics { .. } => level.per_value(130.0, 160.0),
         PublishedOp::Pansharpen { .. } => level.per_value(250.0, 260.0),

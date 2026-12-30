@@ -108,6 +108,8 @@ pub enum Error {
     },
     #[error("least cost search: {0}")]
     LeastCostInput(String),
+    #[error("best areas: {0}")]
+    NoBestAreas(String),
     #[error("basin: {0}")]
     NoStreamAtOutlet(String),
     #[error("{0}")]

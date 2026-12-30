@@ -18,6 +18,7 @@ use super::graph_ops::{GraphOp, WindowShape, WindowStatistic};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::{Outline, ValuedShapes};
+use super::suitability::SuitabilityMap;
 use super::summary::ShownBands;
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
@@ -854,6 +855,27 @@ pub(super) enum PublishedOp {
         others: Vec<RasterId>,
     },
     #[schemars(
+        title = "Suitability map",
+        description = "How suitable each place is for something, from 0 to 1. Each raster gets a score from 0 to 1, and the scores are added up by their weights. The tables name a raster by its number: 0 is the first one, then the other rasters of numbers in the order you pick them, then the rasters of classes. A raster with several bands takes one number for each band. Messages write b1 for number 1. Type the weights, or compare the rasters in pairs and they are worked out. Ground that is ruled out has no score, however good the rest is.",
+        extend("x-input" = "raster")
+    )]
+    Suitability(SuitabilityMap),
+    #[schemars(
+        title = "Best areas",
+        description = "The best connected areas of a suitability map, or of any raster where more is better, as polygons. The one with the highest mean score is number 1, and each has its mean score and its size. Give the lowest score a cell may have, or the total area you need, and the limit that gives it is found. Where many cells have the same score, the areas can be larger than that total. Cells that touch only at a corner are not connected.",
+        extend("x-input" = "raster", "x-one-band" = true, "x-metres" = true, "x-output" = "features")
+    )]
+    BestAreas {
+        #[schemars(title = "Smallest area", range(min = 0.000001), extend("x-unit" = "m²"))]
+        smallest_square_metres: f64,
+        #[serde(default)]
+        #[schemars(with = "f64", title = "Lowest score, or give the total")]
+        lowest_score: Option<f64>,
+        #[serde(default)]
+        #[schemars(with = "f64", title = "Total area you need, or give the lowest score", range(min = 0.000001), extend("x-unit" = "m²"))]
+        total_square_metres: Option<f64>,
+    },
+    #[schemars(
         title = "Join map sheets",
         description = "One raster from several that lie side by side, on the cells of the first. Where two overlap, the one named first is used.",
         extend("x-input" = "raster")
@@ -1130,6 +1152,15 @@ impl PublishedOp {
                 storm_depth_mm,
                 curve_number,
             },
+            PublishedOp::BestAreas {
+                smallest_square_metres,
+                lowest_score,
+                total_square_metres,
+            } => OpConfig::BestAreas {
+                smallest_square_metres,
+                lowest_score,
+                total_square_metres,
+            },
             PublishedOp::CurveNumberRunoff {
                 storm_depth_mm,
                 soil_group,
@@ -1364,6 +1395,9 @@ impl PublishedOp {
             PublishedOp::StackBands { others } => {
                 return ChainOp::Graph(GraphOp::StackBands { others });
             }
+            PublishedOp::Suitability(map) => {
+                return ChainOp::Graph(GraphOp::Suitability(Box::new(map)));
+            }
             PublishedOp::Mosaic { others } => {
                 return ChainOp::Graph(GraphOp::Mosaic { others });
             }
@@ -1487,6 +1521,7 @@ impl PublishedOp {
             | PublishedOp::StreamLines { .. }
             | PublishedOp::StreamBasins { .. }
             | PublishedOp::RaindropPath { .. }
+            | PublishedOp::BestAreas { .. }
             | PublishedOp::HeightAboveDrainage { .. }
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }
@@ -1560,7 +1595,7 @@ pub(super) fn entries_of<Ops: JsonSchema>() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 21] = [
+    const KINDS: [&str; 22] = [
         "apply_constant",
         "apply_function",
         "bandmath",
@@ -1580,6 +1615,7 @@ pub fn works_on_single_cells(op: &Value) -> bool {
         "rasterize",
         "reclassify",
         "stack_bands",
+        "suitability",
         "topographic_correction",
         "trend",
     ];

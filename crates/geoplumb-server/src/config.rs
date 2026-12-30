@@ -29,6 +29,8 @@ use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
 use topoi_core::MultiPolygon;
 use topoi_core::geojson::FeatureGeometry;
 
+use crate::suitability::SuitabilityTables;
+
 /// the gray range png encoding stretches over when neither an op nor the
 /// layer names one, hillshade's own range
 const DEFAULT_GRAY: (f64, f64) = (0.0, 255.0);
@@ -39,6 +41,7 @@ const PERCENT_GRAY: (f64, f64) = (0.0, 100.0);
 const ASPECT_GRAY: (f64, f64) = (0.0, 360.0);
 // viewshed cells are 0 where hidden and 1 where visible
 const VIEWSHED_GRAY: (f64, f64) = (0.0, 1.0);
+const SUITABILITY_GRAY: (f64, f64) = (0.0, 1.0);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -975,6 +978,12 @@ pub enum OpConfig {
     },
     ClassValues {
         values: Vec<ClassValue>,
+    },
+    Suitability(SuitabilityTables),
+    BestAreas {
+        smallest_square_metres: f64,
+        lowest_score: Option<f64>,
+        total_square_metres: Option<f64>,
     },
     FloodDepth {
         water_level: f64,
@@ -2174,12 +2183,14 @@ impl LayerConfig {
                 }),
                 OpConfig::Aspect => Some(ASPECT_GRAY),
                 OpConfig::Viewshed { .. } => Some(VIEWSHED_GRAY),
+                OpConfig::Suitability(_) => Some(SUITABILITY_GRAY),
                 OpConfig::Contours { .. }
                 | OpConfig::Polygonize
                 | OpConfig::BasinReport { .. }
                 | OpConfig::StreamLines { .. }
                 | OpConfig::StreamBasins { .. }
                 | OpConfig::RaindropPath { .. }
+                | OpConfig::BestAreas { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }

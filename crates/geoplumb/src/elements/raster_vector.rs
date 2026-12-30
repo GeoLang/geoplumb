@@ -222,6 +222,25 @@ pub(crate) fn class_outlines(
     Ok(classes)
 }
 
+// outlines of noise have no limit but this, and joining them takes 650 bytes a point
+pub const MOST_OUTLINE_POINTS: f64 = 3e5;
+
+pub fn points_of_outlines(classes: &Raster) -> f64 {
+    let width = classes.width();
+    let cells = classes.data();
+    let same = |a: f64, b: f64| a == b || (classes.is_nodata(a) && classes.is_nodata(b));
+    let corners = (width..cells.len()).filter(|index| index % width > 0);
+    // outlines have a point where the four cells around a corner are not two and two side by side
+    let points = corners.filter(|&index| {
+        let (top_left, top_right) = (cells[index - width - 1], cells[index - width]);
+        let (bottom_left, bottom_right) = (cells[index - 1], cells[index]);
+        let straight_down = same(top_left, bottom_left) && same(top_right, bottom_right);
+        let straight_across = same(top_left, top_right) && same(bottom_left, bottom_right);
+        !straight_down && !straight_across
+    });
+    points.count() as f64
+}
+
 #[derive(Default)]
 pub struct Polygonize {
     data_bounds: Option<Bbox>,

@@ -27,6 +27,7 @@ mod pca;
 pub mod pixel_info;
 pub mod raster_op;
 pub mod segment;
+mod suitability;
 pub mod tile_index;
 mod topographic_correction;
 mod training;
@@ -58,20 +59,20 @@ use geoplumb::elements::sensor_ortho::{
 };
 use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::{
-    Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, Cast, ClassBand, ClassValues,
-    ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost, CurveNumberRunoff, DesignStorm,
-    Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
-    FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade, IdwGrid, LasSrc, LeastCostPath,
-    LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer,
-    NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc,
-    PostgisSrc, Proximity, ProximityOptions, QualityMask, RaindropPath, RaindropSettings,
-    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff,
-    Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc, StoredRaster, StreamBasins, StreamLines,
-    StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex,
-    TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip,
-    VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc,
-    Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp,
-    geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
+    Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, BestAreas, BestAreasGoal, Cast,
+    ClassBand, ClassValues, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
+    CurveNumberRunoff, DesignStorm, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc,
+    FloodDepth, FlowAccumulation, FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade,
+    IdwGrid, LasSrc, LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift,
+    Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
+    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
+    RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
+    RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc, StoredRaster,
+    StreamBasins, StreamLines, StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand,
+    TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor,
+    TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
+    VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer,
+    ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -1043,6 +1044,26 @@ fn add_ops(
             OpConfig::ClassValues { values } => {
                 graph.add_transform(node, Box::new(class_values(values)))
             }
+            OpConfig::BestAreas {
+                smallest_square_metres,
+                lowest_score,
+                total_square_metres,
+            } => {
+                let goal = match (*lowest_score, *total_square_metres) {
+                    (Some(lowest), None) => BestAreasGoal::LowestScore(lowest),
+                    (None, Some(total)) => BestAreasGoal::TotalSquareMetres(total),
+                    _ => {
+                        return Err(
+                            "best_areas takes either the lowest score or the total area, one of the two: lowest_score or total_square_metres"
+                                .into(),
+                        );
+                    }
+                };
+                let region = region_of("best_areas")?;
+                let element = BestAreas::new(crs.clone(), region, *smallest_square_metres, goal);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::Suitability(tables) => graph.add_transform(node, Box::new(tables.element()?)),
             OpConfig::FloodDepth {
                 water_level,
                 starting_points,
@@ -2223,7 +2244,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::SunPosition(_)
         | geoplumb::Error::LeastCostInput(_)
         | geoplumb::Error::NoStreamAtOutlet(_)
-        | geoplumb::Error::StreamInput(_) => StatusCode::BAD_REQUEST,
+        | geoplumb::Error::StreamInput(_)
+        | geoplumb::Error::NoBestAreas(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()
