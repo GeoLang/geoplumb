@@ -31,6 +31,7 @@ use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
 use topoi_core::MultiPolygon;
 use topoi_core::geojson::FeatureGeometry;
 
+use crate::fire::{FireConditions, FireStart};
 use crate::suitability::SuitabilityTables;
 
 /// the gray range png encoding stretches over when neither an op nor the
@@ -1060,6 +1061,28 @@ pub enum OpConfig {
         #[serde(default)]
         minimize: TravelCostConfig,
     },
+    // `fuel` is the layer with the classes of fuel, and the layer of the op has the heights
+    FireSpreadRate {
+        fuel: String,
+        #[serde(flatten)]
+        conditions: FireConditions,
+    },
+    FireArrivalTime {
+        fuel: String,
+        #[serde(flatten)]
+        start: FireStart,
+        hours: f64,
+        #[serde(flatten)]
+        conditions: FireConditions,
+    },
+    FirePath {
+        fuel: String,
+        #[serde(flatten)]
+        start: FireStart,
+        destination: LonLat,
+        #[serde(flatten)]
+        conditions: FireConditions,
+    },
     LsFactor {
         #[serde(default = "default_longest_slope_metres")]
         longest_slope_metres: f64,
@@ -1572,6 +1595,11 @@ impl Config {
                 match op {
                     OpConfig::ClipRaster { cutline, .. } => {
                         cutline_layer(&config.layers, cutline).map_err(named)?;
+                    }
+                    OpConfig::FireSpreadRate { fuel, .. }
+                    | OpConfig::FireArrivalTime { fuel, .. }
+                    | OpConfig::FirePath { fuel, .. } => {
+                        class_layer(&config.layers, fuel).map_err(named)?;
                     }
                     OpConfig::TopographicCorrection { dem, classes, .. } => {
                         dem_layer(&config.layers, dem).map_err(named)?;
@@ -2169,18 +2197,20 @@ pub(crate) fn class_layer<'a>(
         .iter()
         .find(|layer| layer.name == name)
         .ok_or_else(|| {
-            format!(
-                "topographic_correction names the class layer {name}, which the file does not hold"
-            )
+            format!("an op names the class layer {name}, which the file does not hold")
         })?;
     if classes.chain_ops().any(|op| {
         matches!(
             op,
-            OpConfig::ClipRaster { .. } | OpConfig::TopographicCorrection { .. }
+            OpConfig::ClipRaster { .. }
+                | OpConfig::TopographicCorrection { .. }
+                | OpConfig::FireSpreadRate { .. }
+                | OpConfig::FireArrivalTime { .. }
+                | OpConfig::FirePath { .. }
         )
     }) {
         return Err(format!(
-            "the class layer {name} has a clip_raster or a topographic_correction, and classes are read without either"
+            "the class layer {name} has a clip_raster or another op that reads a second layer, and classes are read without either"
         ));
     }
     Ok(classes)
@@ -2233,6 +2263,9 @@ impl LayerConfig {
     pub fn poll_seconds(&self, layer_file: &[LayerConfig]) -> Option<u64> {
         let named_layers = self.chain_ops().flat_map(|op| match op {
             OpConfig::ClipRaster { cutline, .. } => [cutline_layer(layer_file, cutline).ok(), None],
+            OpConfig::FireSpreadRate { fuel, .. }
+            | OpConfig::FireArrivalTime { fuel, .. }
+            | OpConfig::FirePath { fuel, .. } => [class_layer(layer_file, fuel).ok(), None],
             OpConfig::TopographicCorrection { dem, classes, .. } => {
                 let classes = classes.as_deref();
                 [
@@ -2319,6 +2352,7 @@ impl LayerConfig {
                 | OpConfig::BestAreas { .. }
                 | OpConfig::WaterHollows { .. }
                 | OpConfig::HorizonReport { .. }
+                | OpConfig::FirePath { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
@@ -2345,6 +2379,8 @@ impl LayerConfig {
                 | OpConfig::HollowDepth { .. }
                 | OpConfig::CumulativeCost { .. }
                 | OpConfig::WalkingTime { .. }
+                | OpConfig::FireSpreadRate { .. }
+                | OpConfig::FireArrivalTime { .. }
                 | OpConfig::Geomorphon { .. }
                 | OpConfig::SlopePosition { .. }
                 | OpConfig::LargestDeviation { .. }

@@ -30,7 +30,7 @@ fn map_cells(cells: &Raster, value: impl Fn(f64) -> Option<f64>) -> Result<Raste
     )?)
 }
 
-fn one_band_of(value_kind: ValueKind) -> CapsSet {
+pub(crate) fn one_band_of(value_kind: ValueKind) -> CapsSet {
     CapsSet::one(CapsPattern::Raster(RasterPattern {
         bands: SetField::one(1),
         value_kinds: SetField::one(BandKinds::from(value_kind)),

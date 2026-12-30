@@ -42,6 +42,7 @@ A served layer file can name these:
 - `suitability` scores the bands of a raster from 0 to 1 and gives their weighted mean, and `best_areas` turns such a map into ranked polygons. See below.
 - `water_hollows` gives the outline, area, volume, depth and water level of each hollow that holds water and the point where it spills over, and `hollow_depth` the depth of that water, over a one-band DEM. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
+- Fire ops: `fire_spread_rate`, `fire_arrival_time` and `fire_path`, the spread of a surface fire over a DEM and a layer with classes of fuel. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
 - `solar_energy_of_period` gives the clear sky energy from one date to another, such as a year. See below.
 - `horizon_report` gives a point with the height of the horizon in each direction and the hours of sun there. See below.
@@ -147,11 +148,11 @@ A `cog` source with `poll_seconds` serves a file that is replaced while the serv
 
 A `stac` source with `poll_seconds` serves scenes published while the server runs. Without it, a tile or zonal request that names no `t`, or repeats a `t`, gives the scenes of the first one until the server restarts. At that interval the server repeats every search it has made, one for each 2 by 2 degree block and `t` requested, at most 256, so pick an interval the API allows. Where a search lists other scenes than before, the cached tiles over its block are dropped. A scene whose files are replaced under the same asset urls is not noticed.
 
-`work_area = { crs = "EPSG:32632", region = [380000, 5170000, 400000, 5190000], resolution = 10 }` on a layer is the grid the layer is computed on. Its source, or the source of each input of a fan-in, is reprojected onto the grid before any op, so `slope` or `focal` measure on it. `region` is `[min_x, min_y, max_x, max_y]` in units of `crs`, and its west and north edges are where the cells start. The hydrology ops, `solar_energy`, `runoff`, `ls_factor` and the least cost ops compute this region as a whole and need a `work_area`: without one the layer fails at startup. `flood_depth`, `sieve` and `proximity` compute it when the layer has one, else the whole extent of their input. `viewshed` then sees only the ground inside it, and its observer has to be there. All other ops also give the ground outside the region. Cells are resampled by the value kind of each band, also when `crs` is the source's, and a source that already has these cells is not resampled. Points of a `las` or `copc` source are gridded first, and the result of `idw`, `spline` or `grid` is put on the grid.
+`work_area = { crs = "EPSG:32632", region = [380000, 5170000, 400000, 5190000], resolution = 10 }` on a layer is the grid the layer is computed on. Its source, or the source of each input of a fan-in, is reprojected onto the grid before any op, so `slope` or `focal` measure on it. `region` is `[min_x, min_y, max_x, max_y]` in units of `crs`, and its west and north edges are where the cells start. The hydrology ops, `solar_energy`, `runoff`, `ls_factor`, the least cost ops, `fire_arrival_time` and `fire_path` compute this region as a whole and need a `work_area`: without one the layer fails at startup. `flood_depth`, `sieve` and `proximity` compute it when the layer has one, else the whole extent of their input. `viewshed` then sees only the ground inside it, and its observer has to be there. All other ops also give the ground outside the region. Cells are resampled by the value kind of each band, also when `crs` is the source's, and a source that already has these cells is not resampled. Points of a `las` or `copc` source are gridded first, and the result of `idw`, `spline` or `grid` is put on the grid.
 
 A point in an op is `[longitude, latitude]` in degrees, such as `observer = [7.65, 46.64]`, whatever the CRS of the layer.
 
-Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize`, `stream_lines`, `stream_basins`, `raindrop_path`, `least_cost_path`, `basin_report` or `horizon_report`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `topographic_correction`, `cumulative_cost`, `walking_time`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `solar_energy_of_period`, `ls_factor` or a hydrology op, since class numbers, burned values, corrected bands, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
+Every layer ends reprojected to web mercator and encoded as PNG. Neither step is named in the file. A layer whose chain ends in features, a `geojson`, `gpkg`, `geoparquet`, `flatgeobuf`, `postgis`, `shapefile`, `filegdb`, `osm`, `gpx`, `gml`, `mvt`, `mbtiles`, `pmtiles` or `csv` source with no `rasterize` or a chain ending in `contours`, `polygonize`, `stream_lines`, `stream_basins`, `raindrop_path`, `least_cost_path`, `fire_path`, `basin_report` or `horizon_report`, is a vector layer instead: it is served only as Mapbox Vector Tiles and names no `gray`. The PNG stretch range comes from the last op that fixes one, or from the layer's own `gray = { min, max }`. A layer has to name `gray` when it ends in `reclassify`, `rasterize`, `idw`, `grid`, `proximity`, `topographic_correction`, `cumulative_cost`, `walking_time`, `fire_spread_rate`, `fire_arrival_time`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `profile_curvature`, `tangential_curvature`, `solar_energy`, `solar_energy_of_period`, `ls_factor` or a hydrology op, since class numbers, burned values, corrected bands, interpolated heights, distances, costs, seconds, landform codes, curvatures, energies, soil loss factors, direction codes, areas, basin labels, stream orders, heights above a stream and water depths carry no range. `viewshed` stretches over 0 to 1. A fan-in layer with no range-fixing op after the join has to name it too.
 
 A layer can colour its PNG from a gdaldem colour file instead. `ramp = "relief.txt"` renders the layer's one band through the file's stops in place of the gray stretch, leaving `.tif` tiles, exports and zonal statistics on the values. A `color_relief` op turns the band into four u8 bands, red, green, blue and alpha, which the PNG serves as RGBA and `.tif` tiles and exports write as bands. It has to be the layer's last op, and such a layer names neither `gray` nor `ramp`.
 
@@ -370,6 +371,57 @@ destination = [7.535, 46.646]
 ```
 
 `geoplumb run layers.toml pipeline --bbox 360000,5140020,390000,5170020 --crs EPSG:32632 --resolution 30 -o pipeline.geojson` writes the line.
+
+The fire ops estimate how a surface fire spreads, a fire in grass, shrubs, litter and slash, from heights, a map of fuel and one steady weather. They are for planning and not for decisions during a fire. They leave out fire in tree crowns, flying sparks, changing weather, firefighting, and the time a small fire needs to reach its full speed. A real fire can be much faster.
+
+- `fire_spread_rate` gives the rate where the fire is fastest in metres a minute (`b0`) and the direction it heads to in degrees from north (`b1`). The rate is 0 where the fuel is too wet to burn, and `b1` is nodata where the fire is as fast in every direction.
+- `fire_arrival_time` gives the hours from the start until the fire is in a cell, up to `hours`. Cells it does not reach are nodata.
+- `fire_path` gives the way the fire takes to `destination` as one line with the properties `hours` and `reaches_edge`. The second is true when the fire is at the edge of the region before it is at the place, and then a faster way can lead outside.
+
+```toml
+[[layer]]
+name = "cover"
+source = { kind = "cog", path = "worldcover.tif", value_kind = "categorical" }
+gray = { min = 0.0, max = 100.0 }
+
+[[layer]]
+name = "fire"
+source = { kind = "cog", path = "dem-utm32.tif" }
+gray = { min = 0.0, max = 6.0 }
+work_area = { crs = "EPSG:32632", region = [360000.0, 5140020.0, 390000.0, 5170020.0], resolution = 30.0 }
+
+[[layer.op]]
+kind = "fire_arrival_time"
+fuel = "cover"                      # the layer with the classes of fuel
+fuel_models = [                     # trees, shrubs, grass, crops and sparse plants of ESA WorldCover
+  { class = 10, fuel_model = 8 },
+  { class = 20, fuel_model = 5 },
+  { class = 30, fuel_model = 1 },
+  { class = 40, fuel_model = 3 },
+  { class = 60, fuel_model = 1 },
+]
+wind_at_flames_of_classes = [{ class = 10, percent = 15.0 }]
+starts = [[7.33, 46.49]]
+hours = 6.0
+wind_kmh = 25.0                     # 10 m above open ground
+wind_from = 270.0
+dead_moisture_percent = 6.0
+```
+
+The layer of the op has the heights in metres. `fuel` names a layer of classes, and `fuel_models` gives the number of the fuel model of each class. A class that is not in the table stops the fire, so give fields and grass a model too: without grass, a fire in the Alps burnt 0.005 km² in 6 hours in place of 0.6. The report of a published op lists the classes without a fuel model with their areas. Without a table the classes are the numbers themselves, as in the FBFM13 and FBFM40 rasters of LANDFIRE, whose classes 91 to 99 do not burn. A map with any other class is then refused with a 400. There is no table for a land cover map such as ESA WorldCover. The numbers are 1 to 13 (Anderson 1982) and 101 to 109, 121 to 124, 141 to 149, 161 to 165, 181 to 189 and 201 to 204 for GR1 to SB4 (Scott and Burgan 2005). The choice of a fuel model for a land cover is yours, and both reports have photographs of each.
+
+| Setting | Meaning |
+|---|---|
+| `starts`, `burning_area` | points, and an area that burns from the first minute as the coordinates of a GeoJSON MultiPolygon. One of the two is required. Every cell an area touches burns. A start, or a polygon of the area, that sets no cell on fire answers 400 |
+| `wind_kmh`, `wind_from` | the speed 10 m above open ground, and the direction the wind comes from in degrees from north |
+| `wind_at_flames_of_classes` | the share of that wind at the flames of single classes, for forest. Without it, the share follows from the depth of the fuel on open ground (Andrews 2012), 24% over litter and 48% over chaparral. Under trees it is less, 7 to 26% in table 6 of that report |
+| `wind_at_flames_percent` | one share for all classes that have none of their own. It slows open ground too: with 10% a fire in short grass is six times slower than with the share of open ground, so leave it out where grass or shrubs are part of the area |
+| `dead_moisture_percent` | of dead grass, leaves and twigs up to 6 mm. Dead wood up to 25 mm gets 1 percent more and up to 76 mm 2 more, as in the scenarios of Scott and Burgan |
+| `grass_moisture_percent`, `shrub_moisture_percent` | of living grass, 60 when absent, and of living shrubs, 90. In the models with curing grass, all grass is dead at 30% and none at 120%. For a dry summer set 30: a fire in model GR2 is then 40% faster than with 60 |
+
+The rate is that of Rothermel (1972) with the changes of Albini (1976), the equations Andrews (2018) lists. Rothermel's limit on the wind is left out, as that report advises. Wind and slope are added as vectors. A fire from one point grows to an ellipse with the start in a focus and the length to width of Finney (1998), at most 8. `fire_arrival_time` is the shortest travel time over these ellipses, as in Finney (2002), by a search over 32 to 68 straight moves a cell, which lie closest together around the heading. On level ground with one fuel the hours are 0.5% too long on average, and up to 5% beside the heading of the longest ellipses. In a patchwork of fuels they are 2 to 5% too long, more where the patches are single cells, and in single places up to twice as long, since the way goes from cell centre to cell centre and not along the edge of a patch. A smaller `resolution` reduces it: cells cut 3 by 3 took the median from 1.8 to 0.6%. The distances are those along the slope, 15% longer than on the map at 30 degrees.
+
+Cells without fuel and cells without a slope, those beside nodata and at the border, do not burn. A road or a river one cell wide stops the fire, also where its cells touch only at a corner. Each zoom level computes the region again on its own cells, where a narrow river can vanish. In them a start without fuel moves to the nearest cell that burns. `fire_arrival_time` and `fire_path` need a `work_area` in a projected CRS whose distances are within 5% of those on the ground, so not web mercator or world mercator. `walking_time` has the same limit.
 
 ```toml
 [[layer]]
@@ -1270,12 +1322,12 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `water_hollows`, `hollow_depth`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `height_change` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `water_hollows`, `hollow_depth`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `fire_spread_rate`, `fire_arrival_time`, `fire_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction`, `water_map`, `water_areas`, `automatic_threshold`, `tasseled_cap`, `plant_water_use`, `plant_water_from_temperatures` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy`, `horizon_report` and `plant_water_use` take `year`, `month` and `day`, and `solar_energy_of_period` takes them for the first and the last day. `plant_water_from_temperatures` is `plant_water_use` with `weather = "temperatures"`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
+They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy`, `horizon_report` and `plant_water_use` take `year`, `month` and `day`, and `solar_energy_of_period` takes them for the first and the last day. `plant_water_from_temperatures` is `plant_water_use` with `weather = "temperatures"`. The `fuel` of the fire ops is another raster, opened as classes, and `hours` is at most 24. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
 
 | Op | Result |
 |---|---|
@@ -1321,7 +1373,7 @@ Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in 
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `water_hollows`, `hollow_depth`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `sieve` and `proximity`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `water_hollows`, `hollow_depth`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `fire_arrival_time` and `fire_path`, `sieve` and `proximity`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. A processor that also does other work can take longer than the estimate. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
@@ -1337,7 +1389,7 @@ The border of the area is the edge of the ground for an op that computes its are
 {"kind": "class_statistics", "classes": [{"value": 10.0, "square_metres": 12000.0, "mean": 21.4, "lowest": 0.0, "highest": 61.2, "standard_deviation": 8.1, "sum": 256800.0}]}
 ```
 
-`report` is the summary of `basin_report`, `horizon_report`, `water_hollows`, `stream_lines`, `raindrop_path`, `curve_number_runoff`, `best_areas` and `suitability`, which has its weights and consistency ratio, and of `smooth_terrain` when it has a note: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon`, `slope_position` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`report` is the summary of `basin_report`, `horizon_report`, `water_hollows`, `stream_lines`, `raindrop_path`, `curve_number_runoff`, `best_areas`, `suitability`, which has its weights and consistency ratio, the fire ops, and of `smooth_terrain` when it has a note: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon`, `slope_position` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ### Buildings of an aerial photo
 

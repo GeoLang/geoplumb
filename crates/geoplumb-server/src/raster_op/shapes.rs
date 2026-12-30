@@ -20,7 +20,7 @@ pub(super) const VALUE_PROPERTY: &str = "value";
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "Vec<Vec<Vec<[f64; 2]>>>")]
 #[schemars(extend("x-pick" = "polygons"))]
-pub(super) struct Outline(#[schemars(with = "Vec<Vec<Vec<[f64; 2]>>>")] pub(super) Shapes);
+pub struct Outline(#[schemars(with = "Vec<Vec<Vec<[f64; 2]>>>")] pub(crate) Shapes);
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +37,7 @@ pub(super) struct ValuedGeometry {
 pub(super) struct ValuedShapes(#[schemars(with = "Vec<ValuedGeometry>")] pub(super) Shapes);
 
 #[derive(Debug, Clone)]
-pub(super) struct Shapes {
+pub(crate) struct Shapes {
     features: Vec<Feature>,
 }
 
@@ -243,7 +243,7 @@ impl Shapes {
         properties.map(|value| value.as_str().expect("the property is a text"))
     }
 
-    pub(super) fn geometries_in(&self, crs: &Crs) -> Result<Vec<FeatureGeometry>, String> {
+    pub(crate) fn geometries_in(&self, crs: &Crs) -> Result<Vec<FeatureGeometry>, String> {
         let to_crs = self.to_crs(crs)?;
         self.geometries().map(|of| to_crs.geometry(of)).collect()
     }

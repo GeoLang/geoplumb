@@ -18,6 +18,7 @@ mod classifier;
 pub mod cli;
 pub mod config;
 mod export;
+mod fire;
 pub mod image_periods;
 pub mod info;
 mod kmeans;
@@ -95,6 +96,7 @@ use config::{
     LayerConfig, LayerShape, LonLat, OpConfig, OrthoConfig, OrthoResamplingConfig, PngEncoding,
     SourceConfig, WorkAreaConfig,
 };
+use fire::{FireArea, FireConditions, FireResult, add_fire};
 use topographic_correction::{TopographicTraining, train_topographic_correction};
 use training::{Trained, TrainingChain, TrainingGrid};
 
@@ -666,6 +668,17 @@ fn add_ops(
             )
         })
     };
+    let add_fire_over = |graph: &mut Graph,
+                         heights: NodeId,
+                         fuel: &str,
+                         conditions: &FireConditions,
+                         result: &FireResult| {
+        let fuel_layer = config::class_layer(files.layer_file, fuel)?;
+        let classes = add_layer_chain(graph, fuel_layer, files)
+            .map_err(|e| format!("class layer {fuel}: {e}"))?;
+        let area = FireArea { crs, region };
+        add_fire(graph, [heights, classes.node], area, conditions, result)
+    };
     let mut node = node;
     for (index, op) in ops.iter().enumerate() {
         let training_image = || {
@@ -1207,6 +1220,33 @@ fn add_ops(
                 let search = least_cost_search(crs, region, starts, (*minimize).into())?;
                 let destination = projected_point(crs, *destination, "destination")?;
                 graph.add_transform(node, Box::new(LeastCostPath::new(search, destination)))
+            }
+            OpConfig::FireSpreadRate { fuel, conditions } => {
+                add_fire_over(graph, node, fuel, conditions, &FireResult::SpreadRate)?
+            }
+            OpConfig::FireArrivalTime {
+                fuel,
+                start,
+                hours,
+                conditions,
+            } => {
+                let result = FireResult::ArrivalTime {
+                    start: start.clone(),
+                    hours: *hours,
+                };
+                add_fire_over(graph, node, fuel, conditions, &result)?
+            }
+            OpConfig::FirePath {
+                fuel,
+                start,
+                destination,
+                conditions,
+            } => {
+                let result = FireResult::Path {
+                    start: start.clone(),
+                    destination: *destination,
+                };
+                add_fire_over(graph, node, fuel, conditions, &result)?
             }
             OpConfig::LsFactor {
                 longest_slope_metres,
@@ -2408,6 +2448,7 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::Reflectance(_)
         | geoplumb::Error::LeastCostInput(_)
         | geoplumb::Error::NoHorizon(_)
+        | geoplumb::Error::FireInput(_)
         | geoplumb::Error::NoStreamAtOutlet(_)
         | geoplumb::Error::StreamInput(_)
         | geoplumb::Error::NoBestAreas(_)

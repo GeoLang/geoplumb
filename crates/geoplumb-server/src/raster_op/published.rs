@@ -32,6 +32,7 @@ use crate::config::{
     default_smallest_hollow_cubic_metres, default_soil_depth_metres,
     default_soil_kilograms_per_cubic_metre,
 };
+use crate::fire::{FireConditions, FireResult, FireStart};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -616,6 +617,47 @@ pub(super) enum PublishedOp {
         starts: Vec<LonLat>,
         #[schemars(title = "Destination")]
         destination: LonLat,
+    },
+    #[schemars(
+        title = "Fire spread rate",
+        description = "How fast a fire in grass, shrubs and litter spreads where it is fastest, in metres a minute, and the direction it heads to in a second band. It reads the heights, a map of fuel and the weather. It leaves out fire in tree crowns, flying sparks, changing weather and firefighting. An estimate for planning, not for decisions during a fire.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    FireSpreadRate {
+        #[schemars(title = "Map of fuel", extend("x-values" = "classes"))]
+        fuel: RasterId,
+        #[serde(flatten)]
+        conditions: FireConditions,
+    },
+    #[schemars(
+        title = "Fire spread over time",
+        description = "The hours a fire in grass, shrubs and litter needs to each cell, from the places where it starts, in one steady wind. It leaves out fire in tree crowns, flying sparks, changing weather and firefighting. An estimate for planning, not for decisions during a fire.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    FireArrivalTime {
+        #[schemars(title = "Map of fuel", extend("x-values" = "classes"))]
+        fuel: RasterId,
+        #[serde(flatten)]
+        start: FireStart,
+        #[schemars(title = "How long the fire spreads", range(min = 0.1, max = 24.0), extend("x-unit" = "h"))]
+        hours: f64,
+        #[serde(flatten)]
+        conditions: FireConditions,
+    },
+    #[schemars(
+        title = "Way of a fire to a place",
+        description = "The way a fire in grass, shrubs and litter takes to a place first, with its hours, in one steady wind. It leaves out fire in tree crowns, flying sparks, changing weather and firefighting. An estimate for planning, not for decisions during a fire.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    FirePath {
+        #[schemars(title = "Map of fuel", extend("x-values" = "classes"))]
+        fuel: RasterId,
+        #[serde(flatten)]
+        start: FireStart,
+        #[schemars(title = "Place the fire comes to")]
+        destination: LonLat,
+        #[serde(flatten)]
+        conditions: FireConditions,
     },
     #[schemars(
         title = "Neighbourhood statistics",
@@ -1533,6 +1575,37 @@ impl PublishedOp {
                 destination,
                 minimize: TravelCostConfig::Cost,
             },
+            PublishedOp::FireSpreadRate { fuel, conditions } => {
+                return ChainOp::Graph(GraphOp::Fire {
+                    fuel,
+                    conditions,
+                    result: FireResult::SpreadRate,
+                });
+            }
+            PublishedOp::FireArrivalTime {
+                fuel,
+                start,
+                hours,
+                conditions,
+            } => {
+                return ChainOp::Graph(GraphOp::Fire {
+                    fuel,
+                    conditions,
+                    result: FireResult::ArrivalTime { start, hours },
+                });
+            }
+            PublishedOp::FirePath {
+                fuel,
+                start,
+                destination,
+                conditions,
+            } => {
+                return ChainOp::Graph(GraphOp::Fire {
+                    fuel,
+                    conditions,
+                    result: FireResult::Path { start, destination },
+                });
+            }
             PublishedOp::Focal { op, radius, shape } => {
                 return ChainOp::Graph(GraphOp::Focal {
                     statistic: op.into(),
@@ -1905,6 +1978,8 @@ impl PublishedOp {
             | PublishedOp::WalkingPath { .. }
             | PublishedOp::CumulativeCost { .. }
             | PublishedOp::LeastCostPath { .. }
+            | PublishedOp::FireArrivalTime { .. }
+            | PublishedOp::FirePath { .. }
             | PublishedOp::Sieve { .. }
             | PublishedOp::Proximity { .. } => Some(1),
             _ => None,

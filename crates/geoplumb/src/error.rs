@@ -121,6 +121,8 @@ pub enum Error {
     LeastCostInput(String),
     #[error("best areas: {0}")]
     NoBestAreas(String),
+    #[error("fire: {0}")]
+    FireInput(String),
     #[error("basin: {0}")]
     NoStreamAtOutlet(String),
     #[error("{0}")]

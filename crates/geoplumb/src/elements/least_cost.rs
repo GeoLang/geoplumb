@@ -7,7 +7,9 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk, VectorChunk, VectorFeature, tile_contains};
 use crate::element::{InputArea, Transform};
-use crate::elements::hydrology::{check_crs_and_region, check_ground_distances};
+use crate::elements::hydrology::{
+    check_crs_and_region, check_ground_distances, check_ground_scale,
+};
 use crate::elements::raster_vector::raster_to_features;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
@@ -45,12 +47,20 @@ struct SearchedRegion {
     least_costs: LeastCosts,
 }
 
-impl SearchedRegion {
-    fn center(&self, cell: GridCell) -> Coord {
+pub(crate) fn line_through_centers(grid: &RasterChunk, path: &[GridCell]) -> FeatureGeometry {
+    let center = |cell: &GridCell| {
         Coord::new(
-            self.grid.bbox.min_x + (cell.column as f64 + 0.5) * self.grid.resolution,
-            self.grid.bbox.max_y - (cell.row as f64 + 0.5) * self.grid.resolution,
+            grid.bbox.min_x + (cell.column as f64 + 0.5) * grid.resolution,
+            grid.bbox.max_y - (cell.row as f64 + 0.5) * grid.resolution,
         )
+    };
+    FeatureGeometry::LineString(LineString::new(path.iter().map(center).collect()))
+}
+
+pub(crate) fn cell_under(grid: &RasterChunk, point: &Coord) -> GridCell {
+    GridCell {
+        row: ((grid.bbox.max_y - point.y) / grid.resolution).floor() as usize,
+        column: ((point.x - grid.bbox.min_x) / grid.resolution).floor() as usize,
     }
 }
 
@@ -60,10 +70,7 @@ fn cell_with_value(
     point: &Coord,
     role: &str,
 ) -> Result<GridCell> {
-    let cell = GridCell {
-        row: ((grid.bbox.max_y - point.y) / grid.resolution).floor() as usize,
-        column: ((point.x - grid.bbox.min_x) / grid.resolution).floor() as usize,
-    };
+    let cell = cell_under(grid, point);
     match surface.get(cell.row, cell.column) {
         Some(value) if !surface.is_nodata(value) => Ok(cell),
         _ => Err(Error::LeastCostInput(format!(
@@ -71,6 +78,24 @@ fn cell_with_value(
             point.x, point.y, grid.resolution
         ))),
     }
+}
+
+pub(crate) fn check_inside(region: &Bbox, crs: &Crs, point: &Coord, role: &str) -> Result<()> {
+    if tile_contains(region, point.x, point.y) {
+        return Ok(());
+    }
+    let Bbox {
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+    } = region;
+    Err(Error::InvalidGraph(format!(
+        "the {role} at {}, {} in {crs} is outside the region {:?}",
+        point.x,
+        point.y,
+        [min_x, min_y, max_x, max_y]
+    )))
 }
 
 impl LeastCostSearch {
@@ -86,36 +111,18 @@ impl LeastCostSearch {
         }))
     }
 
-    fn check_point(&self, point: &Coord, role: &str) -> Result<()> {
-        if tile_contains(&self.region, point.x, point.y) {
-            return Ok(());
-        }
-        let Bbox {
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-        } = self.region;
-        Err(Error::InvalidGraph(format!(
-            "the {role} at {}, {} in {} is outside the region {:?}",
-            point.x,
-            point.y,
-            self.crs,
-            [min_x, min_y, max_x, max_y]
-        )))
-    }
-
     fn check(&self, element: &str) -> Result<()> {
         check_crs_and_region(element, &self.crs, &self.region)?;
         if self.travel_cost == TravelCost::WalkingTime {
             check_ground_distances(element, &self.crs)?;
+            check_ground_scale(element, &self.crs, &self.region)?;
         }
         if self.starts.is_empty() {
             return Err(Error::InvalidGraph(format!("{element} needs a start")));
         }
         self.starts
             .iter()
-            .try_for_each(|start| self.check_point(start, "start"))
+            .try_for_each(|start| check_inside(&self.region, &self.crs, start, "start"))
     }
 
     fn run(
@@ -239,7 +246,8 @@ impl Transform for LeastCostPath {
     fn configure(&mut self, _input: &Caps, area: InputArea, _output: &Caps) -> Result<()> {
         self.data_bounds = area.data_bounds;
         self.search.check("least cost path")?;
-        self.search.check_point(&self.destination, "destination")
+        let LeastCostSearch { region, crs, .. } = &self.search;
+        check_inside(region, crs, &self.destination, "destination")
     }
 
     fn region(&self) -> Option<Bbox> {
@@ -268,9 +276,7 @@ impl Transform for LeastCostPath {
         let total = costs.data()[destination.row * costs.width() + destination.column];
         let feature = VectorFeature {
             id: 1,
-            geometry: FeatureGeometry::LineString(LineString::new(
-                path.iter().map(|cell| searched.center(*cell)).collect(),
-            )),
+            geometry: line_through_centers(&searched.grid, &path),
             properties: HashMap::from([(
                 self.search.travel_cost.name().to_string(),
                 Value::from(total),

@@ -8,6 +8,7 @@ use geoplumb::{Crs, Engine, Error, Graph, NodeId, VectorFeature};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
+use terrano_core::GridCell;
 use topoi_core::MultiPolygon;
 use topoi_core::geojson::FeatureGeometry;
 
@@ -233,9 +234,11 @@ impl ThresholdRun<'_> {
             low: 0.0,
             high: 0.0,
         };
-        for_each_value(written, |_, row, value| match value == 1.0 {
-            true => areas.high += square_metres[row],
-            false => areas.low += square_metres[row],
+        for_each_value(written, |_, GridCell { row, .. }, value| {
+            match value == 1.0 {
+                true => areas.high += square_metres[row],
+                false => areas.low += square_metres[row],
+            }
         })
         .map_err(|e| e.to_string())?;
         Ok(areas)

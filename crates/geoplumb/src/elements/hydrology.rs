@@ -5,6 +5,7 @@ use crate::caps::{
 };
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{InputArea, Transform};
+use crate::elements::solar::EarthPositions;
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
 use terrano_core::{
@@ -72,6 +73,27 @@ pub(crate) fn cell_center(out: &WindowReq, cell: &GridCell) -> Coord {
         out.bbox.min_x + (cell.column as f64 + 0.5) * out.resolution,
         out.bbox.max_y - (cell.row as f64 + 0.5) * out.resolution,
     )
+}
+
+pub(crate) fn check_ground_scale(element: &str, crs: &Crs, region: &Bbox) -> Result<()> {
+    // utm is 3.5 % off 15 degrees from its middle, and world mercator 45 % in the alps
+    const MOST_STRETCH: f64 = 0.05;
+    const METRES: f64 = 100.0;
+    let side = METRES / crs.metres_per_unit()?;
+    let middle = EarthPositions::new(crs)?.cell(
+        (region.min_x + region.max_x) / 2.0,
+        (region.min_y + region.max_y) / 2.0,
+        side,
+    )?;
+    for offset in [middle.to_next_column, middle.to_next_row] {
+        let on_the_ground = offset.east.hypot(offset.north);
+        if (METRES / on_the_ground - 1.0).abs() > MOST_STRETCH {
+            return Err(Error::InvalidGraph(format!(
+                "{element} needs ground distances, and {METRES} m in {crs} are {on_the_ground:.0} m on the ground in the middle of the region, so name another projected crs such as a utm zone"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_region(element: &str, region: &Bbox) -> Result<()> {

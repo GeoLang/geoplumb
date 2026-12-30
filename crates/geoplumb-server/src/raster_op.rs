@@ -64,6 +64,7 @@ use other_rasters::{OtherRasters, PreparedOthers};
 use published::{ChainOp, OpAfterReading, PublishedOp, ReadOp, TrainedOp, read_op};
 pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
+pub use shapes::Outline;
 use suitability::{GivenRasters, SuitabilityMap};
 pub use summary::{BandValues, ClassArea, FirstBandDrawnAs, RasterOpSummary, ShownBands};
 use water_map::{ThresholdOp, ThresholdRun};
@@ -800,6 +801,8 @@ impl RasterOpRun {
             PublishedOp::Bandmath { expr } => bands_of_formula(expr, raster.bands)?,
             // the curve numbers are held once between its two elements and once in its result
             PublishedOp::CurveNumberRunoff { .. } => 3,
+            // 1000 x 1000 cells took 222 MiB, as much as the estimate with one
+            PublishedOp::FireSpreadRate { .. } => 3,
             // the trees read all bands and write one, 13 bands of 3000 x 3000 cells took 213 MiB
             PublishedOp::LandCover { .. } => 1,
             _ => raster.bands,
@@ -1020,6 +1023,7 @@ impl RasterOpRun {
         {
             return self.write_smoothed(largest_change_metres, output).await;
         }
+        let without_fuel = self.classes_without_fuel().await?;
         let mut classes = None;
         let chain = match self.untrained {
             None => self.chain,
@@ -1047,6 +1051,20 @@ impl RasterOpRun {
             PublishedOp::LandslideRain { .. } => {
                 report::report_of_landslides(written, self.op.shown_bands(), &self.crs, &self.grid)
             }
+            PublishedOp::FireSpreadRate { conditions, .. } => report::report_of_fire_spread(
+                written,
+                conditions,
+                without_fuel,
+                &self.crs,
+                &self.grid,
+            ),
+            PublishedOp::FireArrivalTime { conditions, .. } => report::report_of_fire_arrival(
+                written,
+                conditions,
+                without_fuel,
+                &self.crs,
+                &self.grid,
+            ),
             PublishedOp::HeightChange { .. } => {
                 summary::summary_of_height_change(written, &self.crs, &self.grid)
             }
@@ -1056,6 +1074,27 @@ impl RasterOpRun {
             }
             _ => summary::summary_of_values(written, bands, self.op.shown_bands()),
         }
+    }
+
+    async fn classes_without_fuel(&self) -> Result<Vec<ReportValue>, String> {
+        let (PublishedOp::FireSpreadRate {
+            fuel, conditions, ..
+        }
+        | PublishedOp::FireArrivalTime {
+            fuel, conditions, ..
+        }
+        | PublishedOp::FirePath {
+            fuel, conditions, ..
+        }) = &self.op
+        else {
+            return Ok(Vec::new());
+        };
+        let mut graph = Graph::new();
+        let classes = self.prepared.others.get(fuel)?;
+        let node = classes.add_to(&mut graph, &self.prepared.work_area);
+        let engine = Engine::new(graph, CACHE_BYTES).map_err(|e| e.to_string())?;
+        report::classes_without_fuel(&engine, node, &conditions.fuels()?, &self.crs, &self.grid)
+            .await
     }
 
     async fn write_from_examples(
@@ -1120,6 +1159,7 @@ impl RasterOpRun {
         let raster = self.prepared.solved()?;
         check_features(&self.op, &raster.engine, raster.node, &self.grid).await?;
         drop(raster);
+        let without_fuel = self.classes_without_fuel().await?;
         let mut features = features_of(&self.chain.engine, self.chain.node, &self.grid).await?;
         for feature in &mut features {
             let value = feature.properties.get("value").and_then(Value::as_f64);
@@ -1138,6 +1178,9 @@ impl RasterOpRun {
             } => suitability::report_of_best_areas(&features, total_square_metres),
             PublishedOp::WaterHollows { .. } => report::report_of_hollows(&features),
             PublishedOp::HorizonReport { .. } => report::report_of_horizon(&features),
+            PublishedOp::FirePath { conditions, .. } => {
+                report::report_of_fire_path(&features, &conditions, without_fuel, &self.crs)?
+            }
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
         let features = in_lonlat(features, &self.crs)?;

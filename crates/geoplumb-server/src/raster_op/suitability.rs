@@ -8,6 +8,7 @@ use geoplumb::{Chunk, Crs, Engine, Graph, NodeId, VectorFeature};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
+use terrano_core::GridCell;
 
 use super::features::strips;
 use super::graph_ops::GraphOpInputs;
@@ -163,7 +164,7 @@ pub(super) async fn report_of_suitability(
     let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let (mut with_score, mut weighted) = (0.0, 0.0);
     let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
-    for_each_value(file, |_, row, score| {
+    for_each_value(file, |_, GridCell { row, .. }, score| {
         with_score += row_square_metres[row];
         weighted += score * row_square_metres[row];
         lowest = lowest.min(score);

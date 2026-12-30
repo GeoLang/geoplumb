@@ -114,6 +114,7 @@ pub mod wcs;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 mod where_clause;
+mod wildfire;
 pub mod wms;
 pub mod wmts;
 mod xml;
@@ -220,6 +221,10 @@ pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc, nodata_number};
 pub use water_hollows::{HollowDepth, HollowSearch, WaterHollows};
 pub use wcs::{WcsCoverage, WcsSrc};
 pub use where_clause::WhereClause;
+pub use wildfire::{
+    CheckedFuelClasses, FireArrivalTime, FirePath, FireSearch, FireSpreadRate, FuelClasses,
+    is_at_the_edge,
+};
 pub use wms::WmsSrc;
 pub use wmts::WmtsLayer;
 pub use zarr::{ZarrLayer, ZarrSrc, ZarrStore};

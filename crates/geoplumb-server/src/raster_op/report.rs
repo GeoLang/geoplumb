@@ -1,13 +1,19 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 
-use geoplumb::elements::PathEnd;
+use geoplumb::elements::{PathEnd, is_at_the_edge};
 use geoplumb::export::ExportGrid;
-use geoplumb::{Crs, VectorFeature};
+use geoplumb::{Chunk, Crs, Engine, NodeId, VectorFeature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use terrano_core::SlopeState;
+use terrano_core::{ClassFuel, GridCell, SlopeState};
 
-use super::summary::{RasterOpSummary, ShownBands, for_each_value, square_metres_of_a_cell_by_row};
+use super::features::strips;
+use super::summary::{
+    RasterOpSummary, ShownBands, for_each_value, square_metres_of_a_cell_by_row,
+    summary_of_features,
+};
+use crate::fire::{FireConditions, WindSetting};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReportValue {
@@ -425,7 +431,7 @@ pub(super) fn report_of_runoff(
 ) -> Result<RasterOpSummary, String> {
     let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let (mut with_number, mut runoff_cubic_metres, mut curve_numbers) = (0.0, 0.0, 0.0);
-    for_each_value(file, |band, row, value| {
+    for_each_value(file, |band, GridCell { row, .. }, value| {
         let square_metres = row_square_metres[row];
         match band {
             0 => {
@@ -479,7 +485,7 @@ pub(super) fn report_of_landslides(
     const STATE_BAND: usize = 1;
     let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let (mut dry, mut in_rain, mut never) = (0.0, 0.0, 0.0);
-    for_each_value(file, |band, row, value| {
+    for_each_value(file, |band, GridCell { row, .. }, value| {
         if band != STATE_BAND {
             return;
         }
@@ -515,4 +521,240 @@ pub(super) fn report_of_landslides(
         notes: Vec::new(),
         shown,
     })
+}
+
+pub(super) async fn classes_without_fuel(
+    engine: &Engine,
+    node: NodeId,
+    fuels: &[ClassFuel],
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<Vec<ReportValue>, String> {
+    // a map of measurements opened as classes can have a value for every cell
+    const MOST_CLASSES: usize = 1000;
+    const MOST_LISTED: usize = 12;
+    let with_fuel: HashSet<u64> = fuels.iter().map(|fuel| fuel.class.to_bits()).collect();
+    let square_metres_by_row = square_metres_of_a_cell_by_row(crs, grid)?;
+    let mut has_fuel = false;
+    let mut by_class: HashMap<u64, f64> = HashMap::new();
+    let (mut cells_with_class, mut square_metres_with_class) = (0, 0.0);
+    for strip in strips(grid) {
+        let pulled = engine.pull(node, strip).await.and_then(Chunk::into_raster);
+        let pulled = pulled.map_err(|e| e.to_string())?.crop_to(&strip.bbox);
+        // integer bands with no nodata value are 0 outside the extent
+        let pulled = pulled.cropped_to_extent(engine.data_bounds(node));
+        let first_row = ((grid.origin_y - pulled.bbox.max_y) / grid.pixel_size).round() as usize;
+        let classes = pulled.bands.band(0).expect("one band").to_raster();
+        let classes = classes.map_err(|e| e.to_string())?;
+        for (index, &class) in classes.data().iter().enumerate() {
+            if classes.is_nodata(class) {
+                continue;
+            }
+            let square_metres = square_metres_by_row[first_row + index / classes.width()];
+            cells_with_class += 1;
+            square_metres_with_class += square_metres;
+            if with_fuel.contains(&class.to_bits()) {
+                has_fuel = true;
+            } else {
+                *by_class.entry(class.to_bits()).or_default() += square_metres;
+            }
+        }
+        if by_class.len() > MOST_CLASSES {
+            return Err(format!(
+                "the map of fuel has more than {MOST_CLASSES} values without a fuel model, and it has to be a map of classes"
+            ));
+        }
+    }
+    if !has_fuel {
+        return Err(
+            "no cell has a class with a fuel model: the table needs the classes of the map of fuel"
+                .into(),
+        );
+    }
+    let whole: f64 = square_metres_by_row
+        .iter()
+        .map(|square_metres| square_metres * grid.cols as f64)
+        .sum();
+    let without_class = match cells_with_class == grid.rows * grid.cols {
+        true => 0.0,
+        false => whole - square_metres_with_class,
+    };
+    let total = without_class + by_class.values().sum::<f64>();
+    if total == 0.0 {
+        return Ok(Vec::new());
+    }
+    let mut largest_first: Vec<(u64, f64)> = by_class.into_iter().collect();
+    largest_first.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let others = largest_first.split_off(largest_first.len().min(MOST_LISTED));
+    let others: f64 = others.iter().map(|(_, square_metres)| square_metres).sum();
+    let of_class = |(class, square_metres): (u64, f64)| {
+        let name = format!("Class {}, without a fuel model", f64::from_bits(class));
+        ReportValue::new(name, square_metres, "m²")
+    };
+    let rest = [
+        ("Other classes without a fuel model", others),
+        ("No class in the map of fuel", without_class),
+    ];
+    let rest = rest
+        .into_iter()
+        .filter(|(_, square_metres)| *square_metres > 0.0)
+        .map(|(name, square_metres)| ReportValue::new(name, square_metres, "m²"));
+    Ok(
+        std::iter::once(ReportValue::new("Area that stops the fire", total, "m²"))
+            .chain(largest_first.into_iter().map(of_class))
+            .chain(rest)
+            .collect(),
+    )
+}
+
+fn notes_of_a_fire(conditions: &FireConditions, without_fuel: &[ReportValue]) -> Vec<&'static str> {
+    let mut notes = vec![
+        "This is an estimate for planning. Do not use it for decisions during a fire.",
+        "It has a fire in grass, shrubs and litter, in one steady wind. It leaves out fire in tree crowns, flying sparks that start new fires, changing weather and firefighting. A real fire can be much faster.",
+    ];
+    match conditions.wind_setting() {
+        WindSetting::OpenGround => notes.push("The wind at the flames is that of open ground. Under trees it is weaker, and the fire is slower: set the share of the wind for the classes of forest."),
+        WindSetting::OneShare => notes.push("One share of the wind is set for all classes without their own. Grass and shrubs in the open get more of the wind than forest, and the fire there is faster: set the share for the classes of forest alone."),
+        WindSetting::ByClass => {}
+    }
+    match (conditions.has_table(), without_fuel.is_empty()) {
+        (true, false) => notes.push("Ground without a fuel model stops the fire, and its classes are in the list. Grass, fields and shrubs burn too: when one of them is there, the fire is too small, so give it a fuel model in the table."),
+        (true, true) => {}
+        (false, _) => notes.push("There is no table of fuel models, so the classes are read as the numbers of fuel models. When they mean something else, the result is wrong."),
+    }
+    notes
+}
+
+const PATCHWORK: &str = "The hours are a little too long: under 1 % where all fuel is the same, 2 to 5 % in a patchwork of fuels, and much more in single places. A smaller cell size makes them more exact.";
+
+#[derive(Default)]
+struct AreaByRate {
+    square_metres: BTreeMap<i32, f64>,
+}
+
+impl AreaByRate {
+    // a step is 0.1 percent of the rate
+    const STEPS: f64 = 1000.0;
+
+    fn add(&mut self, rate: f64, square_metres: f64) {
+        let step = (rate.ln() * Self::STEPS).round() as i32;
+        *self.square_metres.entry(step).or_default() += square_metres;
+    }
+
+    fn rate_not_exceeded_on(&self, share: f64) -> f64 {
+        let whole: f64 = self.square_metres.values().sum();
+        let mut slower = 0.0;
+        for (step, square_metres) in &self.square_metres {
+            slower += square_metres;
+            if slower >= share * whole {
+                return (f64::from(*step) / Self::STEPS).exp();
+            }
+        }
+        unreachable!("all of the area is more than a share of it")
+    }
+}
+
+pub(super) fn report_of_fire_spread(
+    file: File,
+    conditions: &FireConditions,
+    without_fuel: Vec<ReportValue>,
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<RasterOpSummary, String> {
+    let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
+    let (mut with_fuel, mut burns, mut rates) = (0.0, 0.0, 0.0);
+    let mut by_rate = AreaByRate::default();
+    for_each_value(file, |band, GridCell { row, .. }, rate| {
+        if band > 0 {
+            return;
+        }
+        let square_metres = row_square_metres[row];
+        with_fuel += square_metres;
+        if rate > 0.0 {
+            burns += square_metres;
+            rates += rate * square_metres;
+            by_rate.add(rate, square_metres);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    if with_fuel == 0.0 {
+        return Err("no cell with a fuel model has a slope: the heights have gaps there, or the area is too narrow".into());
+    }
+    let mut values = vec![
+        ReportValue::new("Area with fuel", with_fuel, "m²"),
+        ReportValue::new("Area with fuel that burns", burns, "m²"),
+    ];
+    let mut notes = notes_of_a_fire(conditions, &without_fuel);
+    if burns > 0.0 {
+        values.push(ReportValue::new("Mean rate", rates / burns, "m/min"));
+        // the slope of a cliff gives rates of hundreds of kilometres an hour
+        let rate = by_rate.rate_not_exceeded_on(0.99);
+        values.push(ReportValue::new(
+            "Rate not exceeded on 99 % of the area that burns",
+            rate,
+            "m/min",
+        ));
+    }
+    if burns < with_fuel {
+        notes.push("Where the rate is 0 the fuel is too wet to burn.");
+    }
+    values.extend(without_fuel);
+    Ok(RasterOpSummary::report(values, notes))
+}
+
+pub(super) fn report_of_fire_arrival(
+    file: File,
+    conditions: &FireConditions,
+    without_fuel: Vec<ReportValue>,
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<RasterOpSummary, String> {
+    let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
+    let (mut burnt, mut last_arrival) = (0.0, 0f64);
+    let mut reaches_edge = false;
+    for_each_value(file, |_, cell, hours| {
+        burnt += row_square_metres[cell.row];
+        last_arrival = last_arrival.max(hours);
+        reaches_edge |= is_at_the_edge(cell, grid.rows, grid.cols);
+    })
+    .map_err(|e| e.to_string())?;
+    let mut notes = notes_of_a_fire(conditions, &without_fuel);
+    notes.push(PATCHWORK);
+    if reaches_edge {
+        notes.push("The fire reaches the edge of the area and can come back over it. Run it again on a larger area.");
+    }
+    let mut values = vec![
+        ReportValue::new("Burnt area", burnt, "m²"),
+        ReportValue::new("Last arrival", last_arrival, "h"),
+    ];
+    values.extend(without_fuel);
+    Ok(RasterOpSummary::report(values, notes))
+}
+
+pub(super) fn report_of_fire_path(
+    features: &[VectorFeature],
+    conditions: &FireConditions,
+    without_fuel: Vec<ReportValue>,
+    crs: &Crs,
+) -> Result<RasterOpSummary, String> {
+    let path = &features.first().expect("a fire path has a line").properties;
+    let hours = path["hours"].as_f64().expect("a fire path has its hours");
+    let RasterOpSummary::Features {
+        length_metres: Some(metres),
+        ..
+    } = summary_of_features(features, crs)?
+    else {
+        unreachable!("the path is a line")
+    };
+    let mut notes = notes_of_a_fire(conditions, &without_fuel);
+    notes.push(PATCHWORK);
+    if path["reaches_edge"] == true {
+        notes.push("The fire reaches the edge of the area before it is at the place, and a faster way can lead outside. Run it again on a larger area.");
+    }
+    let mut values = vec![
+        ReportValue::new("Time until the fire is there", hours, "h"),
+        ReportValue::new("Length of the way", metres, "m"),
+    ];
+    values.extend(without_fuel);
+    Ok(RasterOpSummary::report(values, notes))
 }

@@ -196,6 +196,10 @@ fn example_settings(entry: &Value) -> Value {
             settings["last_month"] = json!(1);
             settings["last_day"] = json!(1);
         }
+        // the outermost cells have no slope and do not burn
+        "fire_arrival_time" | "fire_path" => {
+            settings["starts"] = json!([cell_of_utm_32(150.0, 150.0)]);
+        }
         _ => {}
     }
     for name in entry["required"].as_array().unwrap() {
@@ -203,6 +207,12 @@ fn example_settings(entry: &Value) -> Value {
         settings[name] = match name {
             "expr" => json!("b0 * 2"),
             "classes" if entry["kind"] == "class_statistics" => json!("classes"),
+            // the classes 1 to 8 are fuel models too
+            "fuel" => json!("classes"),
+            "wind_kmh" => json!(20),
+            "wind_from" => json!(270),
+            "dead_moisture_percent" => json!(6),
+            "hours" => json!(24),
             "dates" => json!("2020, 2021, 2022, 2023, 2024"),
             "classes" => json!([{ "min": 0.0, "max": 500.0, "value": 1.0 }]),
             "search_metres" | "distance_metres" | "smallest_distance_metres" => json!(100),

@@ -459,6 +459,14 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::LeastCostPath { .. } => level.as_a_region(least_cost(380.0)),
         PublishedOp::WalkingTime { .. } => level.as_a_region(least_cost(480.0)),
         PublishedOp::WalkingPath { .. } => level.as_a_region(least_cost(480.0)),
+        PublishedOp::FireSpreadRate { .. } => level.per_value(250.0, 260.0),
+        PublishedOp::FireArrivalTime { .. } | PublishedOp::FirePath { .. } => {
+            level.as_a_region(RegionKernel {
+                nanoseconds: 3500.0,
+                bytes: 170.0,
+                encode: 260.0,
+            })
+        }
         PublishedOp::Sieve { .. } => level.as_a_region(RegionKernel {
             nanoseconds: 120.0,
             bytes: 96.0,
@@ -989,10 +997,23 @@ impl RunCost<'_> {
                 let chunks_across = (level.cols as f64 / chunk_px).ceil();
                 let reads = chunks_across * (level.rows as f64 / rows_per_read).ceil();
                 let others = self.reads_of_others();
+                // the report of a fire counts the classes without fuel in a second read
+                let reads_of_classes = match self.op {
+                    PublishedOp::FireSpreadRate { .. }
+                    | PublishedOp::FireArrivalTime { .. }
+                    | PublishedOp::FirePath { .. }
+                        if index == 0 =>
+                    {
+                        2.0
+                    }
+                    _ => 1.0,
+                };
                 let pulled = self.nanoseconds_of_pull(index, &level)
                     + others
                         .map(|(read, other)| {
-                            read.share_of_grid * other.nanoseconds_of_pull(index, &level)
+                            read.share_of_grid
+                                * reads_of_classes
+                                * other.nanoseconds_of_pull(index, &level)
                         })
                         .sum::<f64>();
                 let chunks_at_once = match kernel.region_bytes > 0.0 {

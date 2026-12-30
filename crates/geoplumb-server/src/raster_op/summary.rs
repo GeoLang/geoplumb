@@ -7,7 +7,7 @@ use geoplumb::export::{COG_TILE_PX, ExportGrid};
 use geoplumb::{Crs, VectorFeature};
 use projicio_core::{Coord3d, Transform};
 use serde::Serialize;
-use terrano_core::CogReader;
+use terrano_core::{CogReader, GridCell};
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, LineString};
 
@@ -334,7 +334,7 @@ impl RunningValues {
 
 pub(super) fn for_each_value(
     file: File,
-    mut visit: impl FnMut(usize, usize, f64),
+    mut visit: impl FnMut(usize, GridCell, f64),
 ) -> Result<(), terrano_core::Error> {
     let reader = CogReader::open(file)?;
     let (width, height) = (reader.levels()[0].width, reader.levels()[0].height);
@@ -344,7 +344,11 @@ pub(super) fn for_each_value(
         for (band, cells) in strip.bands().iter().enumerate() {
             for (index, &value) in cells.data().iter().enumerate() {
                 if !cells.is_nodata(value) {
-                    visit(band, first_row + index / width, value);
+                    let cell = GridCell {
+                        row: first_row + index / width,
+                        column: index % width,
+                    };
+                    visit(band, cell, value);
                 }
             }
         }
@@ -379,7 +383,7 @@ pub(super) fn summary_of_height_change(
     let cell_square_metres = cell_areas_by_row(&Ground::on_earth(crs)?, grid)?;
     let [mut cut, mut fill, mut lowered, mut raised, mut unchanged] = [0.0; 5];
     let (mut lowest, mut highest) = (0f64, 0f64);
-    for_each_value(file, |_, row, metres| {
+    for_each_value(file, |_, GridCell { row, .. }, metres| {
         let square_metres = cell_square_metres[row];
         let cubic_metres = metres * square_metres;
         lowest = lowest.min(metres);
@@ -416,7 +420,7 @@ pub(super) fn summary_of_classes(
 ) -> Result<RasterOpSummary, String> {
     let cell_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
     let mut areas = ClassAreas::default();
-    for_each_value(file, |_, row, value| {
+    for_each_value(file, |_, GridCell { row, .. }, value| {
         areas.add(value, cell_square_metres[row]);
     })
     .map_err(|e| e.to_string())?;

@@ -21,6 +21,7 @@ use super::published::PublishedOp;
 use super::shapes::{Outline, VALUE_PROPERTY, ValuedShapes};
 use super::suitability::SuitabilityMap;
 use crate::config::{BinaryOpConfig, WorkAreaConfig};
+use crate::fire::{FireArea, FireConditions, FireResult, add_fire};
 use crate::region_bbox;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -102,6 +103,11 @@ pub(super) enum GraphOp {
         height_unit: Option<HeightUnit>,
         sun: SunPosition,
     },
+    Fire {
+        fuel: RasterId,
+        conditions: FireConditions,
+        result: FireResult,
+    },
 }
 
 pub(super) struct GraphOpInputs<'a> {
@@ -136,7 +142,9 @@ impl GraphOp {
                     .then_some(raster.extent)
                     .ok_or_else(|| "the shapes do not touch the raster".to_string())
             }
-            GraphOp::WithClasses { classes: id } | GraphOp::WithSunIncidence { dem: id, .. } => {
+            GraphOp::WithClasses { classes: id }
+            | GraphOp::WithSunIncidence { dem: id, .. }
+            | GraphOp::Fire { fuel: id, .. } => {
                 let other = &others.get(id).raster;
                 if other.bands != 1 {
                     return Err(format!(
@@ -236,6 +244,19 @@ impl GraphOp {
                 height_unit,
                 sun,
             } => add_sun_incidence(graph, inputs, dem, *height_unit, *sun)?,
+            GraphOp::Fire {
+                fuel,
+                conditions,
+                result,
+            } => {
+                let fuel = others.get(fuel)?.add_to(graph, work_area);
+                let heights_and_classes = [first, fuel];
+                let area = FireArea {
+                    crs: &work_area.crs.0,
+                    region: Some(region_bbox(work_area.region)),
+                };
+                add_fire(graph, heights_and_classes, area, conditions, result)?
+            }
         })
     }
 }
