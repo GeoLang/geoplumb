@@ -2,6 +2,8 @@
 
 ## 2026-12-30
 
+- `heights_from_contours`, a layer op and a raster op, makes a terrain model from contour lines and points with a height. The raster op reports the largest difference to a contour line and ground that has no heights
+- The raster op `height_accuracy` gives the errors of a terrain model at survey points: mean error, RMSE, the accuracy at 95 % after the NSSDA and the 95th percentile
 - `valley_flatness` gives how flat and low the ground is, from small valleys to wide plains, after Gallant and Dowling (2003), in layer files and raster ops. `proofs/valley-flatness.sh` compares it with the GRASS addon `r.valley.bottom`.
 - The op `raise_walls` puts a dike, wall or berm on a DEM, to find out whether it keeps a site dry
 - The ops `carve_lines`, which cuts culverts and streams into a DEM so that water passes roads, and `blocked_crossings`, points where a road dams a stream in the DEM with the height of the dam

@@ -36,6 +36,7 @@ pub mod gpkg;
 pub mod gpx;
 mod grib;
 pub mod height_above_drainage;
+mod heights_from_contours;
 mod horizon_report;
 pub mod hydrology;
 pub mod jp2;
@@ -170,6 +171,7 @@ pub use gml::{GmlFile, read_gml};
 pub use gpkg::{GpkgSrc, feature_tables, read_geopackage, write_geopackage};
 pub use gpx::{GPX_LAYERS, read_gpx_layer};
 pub use height_above_drainage::HeightAboveDrainage;
+pub use heights_from_contours::{HeightsFromContours, contour_margin_cells};
 pub use horizon_report::{HORIZON_DIRECTIONS, HorizonReport, HorizonReportSettings};
 pub use hydrology::{
     DepressionRouting, FlowAccumulation, FlowDirection, FlowPartition, StreamOrder, Watershed,

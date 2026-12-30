@@ -2287,6 +2287,75 @@ resolution = 30.0
 }
 
 #[tokio::test]
+async fn a_contour_layer_in_degrees_becomes_heights_on_its_work_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tile_x, tile_y) = tile_of(13, 7.3, 46.8);
+    // 1 m higher for each 0.001 degrees to the east, with contours that bend 6 m to both sides every 500 m
+    let bend = |latitude: f64| 0.000_08 * (latitude * std::f64::consts::TAU / 0.0045).sin();
+    let features: Vec<serde_json::Value> = (0..14)
+        .map(|step| {
+            let height = f64::from(step) * 10.0;
+            let line: Vec<[f64; 2]> = (0..=2000)
+                .map(|step| 46.7 + f64::from(step) * 0.0001)
+                .map(|latitude| [7.23 + height / 1000.0 + bend(latitude), latitude])
+                .collect();
+            serde_json::json!({
+                "type": "Feature",
+                "properties": { "elev": height },
+                "geometry": { "type": "LineString", "coordinates": line },
+            })
+        })
+        .collect();
+    let collection = serde_json::json!({ "type": "FeatureCollection", "features": features });
+    let path = write_geojson(dir.path(), "contours.geojson", collection.to_string());
+    let layer = format!(
+        r#"
+[[layer]]
+name = "heights"
+source = {{ kind = "geojson", path = "{path}" }}
+gray = {{ min = 0.0, max = 130.0 }}
+work_area = {{ crs = 32632, region = [365000, 5177000, 380000, 5190000], resolution = 30.0 }}
+
+[[layer.op]]
+kind = "heights_from_contours"
+property = "elev"
+"#
+    );
+    let uri = format!("/tiles/heights/13/{tile_x}/{tile_y}.tif");
+    let heights = tile_band(&app(&layer), &uri).await;
+    assert_eq!(heights.len(), 256 * 256);
+    let (min_x, min_y, max_x, max_y) = tile_bounds(13, tile_x, tile_y);
+    let earth = 6_378_137.0;
+    let mut compared = 0;
+    for (index, height) in heights.iter().enumerate() {
+        let share = |count: usize| (count as f64 + 0.5) / 256.0;
+        let x = min_x + share(index % 256) * (max_x - min_x);
+        let y = max_y - share(index / 256) * (max_y - min_y);
+        let longitude = (x / earth).to_degrees();
+        let latitude = (2.0 * (y / earth).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
+        let expected = (longitude - 7.23 - bend(latitude)) * 1000.0;
+        // the bends fade between two contours, which are 760 m apart
+        let from_contour = (expected / 10.0 - (expected / 10.0).round()).abs() * 10.0;
+        if from_contour < 0.4 {
+            compared += 1;
+            assert!(
+                (height - expected).abs() < 0.04,
+                "pixel {index}: {height} not {expected}"
+            );
+        }
+    }
+    assert!(compared > 2000, "{compared}");
+
+    let without_area = layer.lines().filter(|line| !line.starts_with("work_area"));
+    let without_area: Vec<&str> = without_area.collect();
+    let config = Config::parse(&without_area.join("\n")).unwrap();
+    let refused = Layer::build_all(config, 64 << 20, None, None)
+        .err()
+        .unwrap();
+    assert!(refused.contains("needs a work_area"), "{refused}");
+}
+
+#[tokio::test]
 async fn a_las_layer_grids_its_points_into_the_tile() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(&las_layer_file(dir.path()));

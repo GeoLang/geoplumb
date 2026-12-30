@@ -981,6 +981,10 @@ pub enum OpConfig {
         #[serde(default)]
         base: f64,
     },
+    // a surface through contour lines and spot heights, `property` is the height of each
+    HeightsFromContours {
+        property: String,
+    },
     // one polygon set per class code of a categorical raster
     Polygonize,
     // cells an observer sees, `radius` in the crs units of the chain before it
@@ -1868,6 +1872,10 @@ pub(crate) fn grids_points(op: &OpConfig) -> bool {
     )
 }
 
+pub(crate) fn grids_contours(op: &OpConfig) -> bool {
+    matches!(op, OpConfig::HeightsFromContours { .. })
+}
+
 /// what one source and the chain over it have to satisfy before the layer
 /// can serve tiles
 fn check_branch(source: &SourceConfig, ops: &[OpConfig]) -> Result<(), String> {
@@ -2443,6 +2451,7 @@ impl LayerConfig {
                 | OpConfig::PlantWaterUse { .. }
                 | OpConfig::TopographicCorrection { .. }
                 | OpConfig::Rasterize { .. }
+                | OpConfig::HeightsFromContours { .. }
                 | OpConfig::Idw { .. }
                 | OpConfig::Spline { .. }
                 | OpConfig::Grid(_)

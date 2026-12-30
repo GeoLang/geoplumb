@@ -1062,6 +1062,21 @@ pub(super) enum PublishedOp {
         checks: ClassShapes,
     },
     #[schemars(
+        title = "Accuracy of a terrain model",
+        description = "Compares the heights of a terrain model with points you measured, such as those of a survey with GPS. The report has the mean error, the root mean square error and the error that 95 % of the points stay within, and each point gets its own error. The heights of both have to be above the same level.",
+        extend("x-input" = "elevation", "x-output" = "features")
+    )]
+    HeightAccuracy {
+        #[schemars(
+            title = "Survey points and the column with their height",
+            length(min = 1, max = 10000)
+        )]
+        points: ValuedShapes,
+        #[serde(default)]
+        #[schemars(title = "Unit of the survey heights")]
+        points_unit: HeightUnit,
+    },
+    #[schemars(
         title = "Remove small patches",
         description = "Gives each patch of one class that is smaller than the limit the class of its largest neighbour.",
         extend("x-input" = "classes", "x-one-band" = true)
@@ -1274,6 +1289,28 @@ pub(super) enum PublishedOp {
     Rasterize {
         #[schemars(title = "Layer and column", length(min = 1, max = 10000))]
         features: ValuedShapes,
+    },
+    #[schemars(
+        title = "Heights from contour lines",
+        description = "A terrain model from the contour lines of a plan, and from measured heights of single points if there are any. How high a hilltop rises above its last line is a guess from the slope around it, so add its height as a point if you know it. The raster gives the place and the cell size, not the heights, so any map of the site will do.",
+        extend("x-input" = "raster", "x-metres" = true)
+    )]
+    HeightsFromContours {
+        #[schemars(
+            title = "Contour lines and the column with their height",
+            length(min = 1, max = 10000)
+        )]
+        contours: ValuedShapes,
+        #[serde(default)]
+        #[schemars(
+            with = "ValuedShapes",
+            title = "Points with a height, such as hilltops",
+            length(min = 1, max = 10000)
+        )]
+        spot_heights: Option<ValuedShapes>,
+        #[serde(default)]
+        #[schemars(title = "Unit of the heights")]
+        height_unit: HeightUnit,
     },
     #[schemars(
         title = "Statistics for each class",
@@ -1926,6 +1963,15 @@ impl PublishedOp {
             PublishedOp::ClassAccuracy { checks } => {
                 return ChainOp::FromExamples(ExamplesOp::ClassAccuracy { checks });
             }
+            PublishedOp::HeightAccuracy {
+                points,
+                points_unit,
+            } => {
+                return ChainOp::FromExamples(ExamplesOp::HeightAccuracy {
+                    points,
+                    points_unit,
+                });
+            }
             PublishedOp::Objects {
                 range,
                 smallest,
@@ -1994,6 +2040,17 @@ impl PublishedOp {
             }
             PublishedOp::Rasterize { features } => {
                 return ChainOp::Graph(GraphOp::Rasterize { features });
+            }
+            PublishedOp::HeightsFromContours {
+                contours,
+                spot_heights,
+                height_unit,
+            } => {
+                return ChainOp::Graph(GraphOp::HeightsFromContours {
+                    contours,
+                    spot_heights,
+                    height_unit,
+                });
             }
             PublishedOp::ClassStatistics { classes, statistic } => {
                 return ChainOp::GraphThen {
@@ -2186,6 +2243,7 @@ impl PublishedOp {
             | PublishedOp::LeastCostPath { .. }
             | PublishedOp::FireArrivalTime { .. }
             | PublishedOp::FirePath { .. }
+            | PublishedOp::HeightsFromContours { .. }
             | PublishedOp::Sieve { .. }
             | PublishedOp::Proximity { .. } => Some(1),
             _ => None,

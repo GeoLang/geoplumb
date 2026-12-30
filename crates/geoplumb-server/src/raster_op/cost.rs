@@ -6,13 +6,14 @@ use geoplumb::element::CellsHeldByRead;
 use geoplumb::elements::stac::days_from_civil;
 use geoplumb::elements::{
     DepressionRouting, FlowPartition, MOST_OUTLINE_POINTS, MOST_PATCH_POINTS, MOST_PATCHES,
-    MOST_STREAM_BASIN_CORNERS, MOST_STREAM_POINTS,
+    MOST_STREAM_BASIN_CORNERS, MOST_STREAM_POINTS, contour_margin_cells,
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 use terrano_core::{MOST_SUNS_OF_A_PERIOD, SMOOTH_TERRAIN_REACH_CELLS};
 
 use super::METRES_PER_DEGREE;
+use super::contour_plan::ContourPlan;
 use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseconds_of_training};
 use super::features::MOST_CONTOUR_POINTS;
 use super::from_examples::MOST_OBJECT_POINTS;
@@ -65,6 +66,7 @@ pub(super) struct LevelCells {
     result_bands: f64,
     latitude: Option<f64>,
     crossings: Option<usize>,
+    contour_plan: Option<ContourPlan>,
 }
 
 impl LevelCells {
@@ -525,6 +527,20 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
                 encode: 260.0,
             })
         }
+        PublishedOp::HeightsFromContours { .. } => {
+            let plan = level.contour_plan.expect("open sets it for this op");
+            let margins = 2.0 * contour_margin_cells(plan.margin, level.cell_size) as f64;
+            let shorter_side = level.cells / level.longest_side;
+            let solved = (level.longest_side + margins) * (shorter_side + margins) / level.cells;
+            // a million cells took 2 to 4 seconds with 5 cells to the nearest line, 3 to 12 with 50, 18 to 26 with 167 and 25 to 33 with 500 and more
+            let way_to_a_line = plan.longest_way_to_a_line / level.cell_size;
+            let nanoseconds = (4000.0 + 1600.0 * way_to_a_line.sqrt()).min(30_000.0);
+            level.as_a_region(RegionKernel {
+                nanoseconds: solved * nanoseconds,
+                bytes: solved * 130.0,
+                encode: 260.0,
+            })
+        }
         PublishedOp::CumulativeCost { .. } => level.as_a_region(least_cost(380.0)),
         PublishedOp::LeastCostPath { .. } => level.as_a_region(least_cost(380.0)),
         PublishedOp::WalkingTime { .. } => level.as_a_region(least_cost(480.0)),
@@ -551,6 +567,7 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::Reproject { .. } => level.per_value(600.0, 260.0),
         PublishedOp::LandCover { .. }
         | PublishedOp::ClassAccuracy { .. }
+        | PublishedOp::HeightAccuracy { .. }
         | PublishedOp::Objects { .. } => kernel_of_examples_op(op, level),
         PublishedOp::Combine { .. }
         | PublishedOp::HeightChange { .. }
@@ -824,6 +841,7 @@ pub(super) struct RunCost<'a> {
     pub(super) latitude: Option<f64>,
     // of an op that searches where lines cross
     pub(super) crossings: Option<usize>,
+    pub(super) contour_plan: Option<ContourPlan>,
     pub(super) others: &'a [OtherRead],
     pub(super) metres_per_crs_unit: f64,
     // read for a pixel of the finest level, a side
@@ -980,8 +998,17 @@ impl RunCost<'_> {
             PublishedOp::BlockedCrossings { roads, streams, .. } => {
                 roads.0.corners() + streams.0.corners()
             }
+            PublishedOp::HeightsFromContours {
+                contours,
+                spot_heights,
+                ..
+            } => {
+                let of_points = spot_heights.as_ref().map_or(0, |points| points.0.corners());
+                contours.0.corners() + of_points
+            }
             PublishedOp::LandCover { examples } => examples.0.corners(),
             PublishedOp::ClassAccuracy { checks } => checks.0.corners(),
+            PublishedOp::HeightAccuracy { points, .. } => points.0.corners(),
             _ => 0,
         };
         corners as f64 * BYTES_PER_CORNER
@@ -1087,6 +1114,7 @@ impl RunCost<'_> {
                 result_bands: f64::from(self.result_bands),
                 latitude: self.latitude,
                 crossings: self.crossings,
+                contour_plan: self.contour_plan,
             },
         )
     }

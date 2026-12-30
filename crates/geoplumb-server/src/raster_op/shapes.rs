@@ -327,6 +327,31 @@ impl Shapes {
         Shapes::new(read.features)
     }
 
+    pub(super) fn with(&self, others: &Shapes) -> Shapes {
+        let features = self.features.iter().chain(&others.features);
+        Shapes {
+            features: features.cloned().collect(),
+        }
+    }
+
+    pub(super) fn are_lines(&self) -> bool {
+        self.geometries().all(|geometry| {
+            matches!(
+                geometry,
+                FeatureGeometry::LineString(_) | FeatureGeometry::MultiLineString(_)
+            )
+        })
+    }
+
+    pub(super) fn are_points(&self) -> bool {
+        self.geometries().all(|geometry| {
+            matches!(
+                geometry,
+                FeatureGeometry::Point(_) | FeatureGeometry::MultiPoint(_)
+            )
+        })
+    }
+
     // in longitude and latitude
     pub(super) fn geometries(&self) -> impl Iterator<Item = &FeatureGeometry> {
         self.features.iter().filter_map(|of| of.geometry.as_ref())
@@ -336,6 +361,11 @@ impl Shapes {
     pub(super) fn texts<'a>(&'a self, property: &'a str) -> impl Iterator<Item = &'a str> {
         let properties = self.features.iter().map(|of| &of.properties[property]);
         properties.map(|value| value.as_str().expect("the property is a text"))
+    }
+
+    pub(super) fn numbers<'a>(&'a self, property: &'a str) -> impl Iterator<Item = f64> + 'a {
+        let properties = self.features.iter().map(|of| &of.properties[property]);
+        properties.map(|value| value.as_f64().expect("the property is a number"))
     }
 
     pub(crate) fn geometries_in(&self, crs: &Crs) -> Result<Vec<FeatureGeometry>, String> {

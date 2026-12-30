@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
 use geoplumb::caps::ValueKind;
+use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::{
     BandMath, BlockedCrossings, BlockedCrossingsSettings, Burn, CarveLines, ClipRaster, Combine,
-    CorrectedDem, DepressionRouting, Focal, FocalOp, RaiseWalls, Rasterize,
+    CorrectedDem, DepressionRouting, Focal, FocalOp, HeightsFromContours, MapAlgebra, RaiseWalls,
+    Rasterize,
 };
 use geoplumb::{Bbox, Graph, NodeId, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use terrano_core::{BinaryOp, Neighborhood, SampleFormat, SunPosition};
+use terrano_core::{BinaryOp, Neighborhood, SampleFormat, SunPosition, UnaryOp};
 
 use super::OpenedRaster;
+use super::contour_plan::ContourPlan;
 use super::cost::{Kernel, LevelCells};
 use super::joins::{
     add_mosaic, add_pansharpen, add_stack, add_sun_incidence, check_colour_image, extent_of_all,
@@ -131,6 +134,11 @@ pub(super) enum GraphOp {
     Rasterize {
         features: ValuedShapes,
     },
+    HeightsFromContours {
+        contours: ValuedShapes,
+        spot_heights: Option<ValuedShapes>,
+        height_unit: HeightUnit,
+    },
     WithClasses {
         classes: RasterId,
     },
@@ -156,6 +164,7 @@ pub(super) struct GraphOpInputs<'a> {
     pub(super) formats: Vec<SampleFormat>,
     pub(super) first_source: &'a Arc<dyn Source>,
     pub(super) is_the_rasters: bool,
+    pub(super) contour_plan: Option<ContourPlan>,
 }
 
 impl GraphOp {
@@ -183,6 +192,27 @@ impl GraphOp {
                 touched
                     .then_some(raster.extent)
                     .ok_or_else(|| "the shapes do not touch the raster".to_string())
+            }
+            GraphOp::HeightsFromContours {
+                contours,
+                spot_heights,
+                ..
+            } => {
+                if !contours.0.are_lines() {
+                    return Err("the contour lines have points or areas among them, and a height for single points is a setting of its own".to_string());
+                }
+                let mut extent = contours.0.extent_in(&raster.crs)?;
+                if let Some(ValuedShapes(points)) = spot_heights {
+                    if !points.are_points() {
+                        return Err(
+                            "the points with a height have lines or areas among them".to_string()
+                        );
+                    }
+                    extent = extent.union(&points.extent_in(&raster.crs)?);
+                }
+                extent
+                    .intersection(&raster.extent)
+                    .ok_or_else(|| "the contour lines enclose no ground of the raster: they lie beside it, or they are one straight line".to_string())
             }
             GraphOp::WithClasses { classes: id }
             | GraphOp::WithSunIncidence { dem: id, .. }
@@ -318,6 +348,28 @@ impl GraphOp {
                 let features = graph.add_source(Box::new(features.0.source(work_area)?));
                 let burn = Burn::Property(VALUE_PROPERTY.to_string());
                 graph.add_transform(features, Box::new(Rasterize { burn }))
+            }
+            GraphOp::HeightsFromContours {
+                contours,
+                spot_heights,
+                height_unit,
+            } => {
+                let measured = match spot_heights {
+                    Some(points) => contours.0.with(&points.0),
+                    None => contours.0.clone(),
+                };
+                let measured = graph.add_source(Box::new(measured.source(work_area)?));
+                let element = HeightsFromContours::new(
+                    VALUE_PROPERTY.to_string(),
+                    work_area.crs.0.clone(),
+                    region_bbox(work_area.region),
+                    work_area.resolution,
+                );
+                let plan = inputs.contour_plan.expect("open sets it for this op");
+                let element = element.map_err(|e| e.to_string())?.with_margin(plan.margin);
+                let heights = graph.add_transform(measured, Box::new(element));
+                let in_metres = AlgebraOp::Unary(UnaryOp::Multiply(height_unit.metres()));
+                graph.add_transform(heights, Box::new(MapAlgebra::new(in_metres)))
             }
             GraphOp::WithClasses { classes } => {
                 add_stack(graph, inputs, [(classes, ValueKind::Categorical)])?

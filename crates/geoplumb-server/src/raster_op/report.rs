@@ -3,12 +3,18 @@ use std::fs::File;
 
 use geoplumb::elements::{PathEnd, is_at_the_edge};
 use geoplumb::export::ExportGrid;
-use geoplumb::{Chunk, Crs, Engine, NodeId, VectorFeature};
+use geoplumb::{Bbox, Chunk, Crs, Engine, NodeId, VectorFeature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terrano_core::{ClassFuel, GridCell, SlopeState};
+use terrano_core::{CogReader, Raster};
+use topoi_core::Coord;
+use topoi_core::geojson::FeatureGeometry;
 
+use super::contour_plan::cells_inside_hull;
 use super::features::strips;
+use super::height_accuracy::height_between_cells;
+use super::shapes::{VALUE_PROPERTY, ValuedShapes, lines_of};
 use super::summary::{
     RasterOpSummary, ShownBands, for_each_value, square_metres_of_a_cell_by_row,
     summary_of_features,
@@ -756,5 +762,190 @@ pub(super) fn report_of_fire_path(
         ReportValue::new("Length of the way", metres, "m"),
     ];
     values.extend(without_fuel);
+    Ok(RasterOpSummary::report(values, notes))
+}
+
+pub(super) struct MeasuredShapes<'a> {
+    pub(super) contours: &'a ValuedShapes,
+    pub(super) spot_heights: Option<&'a ValuedShapes>,
+    pub(super) metres_per_height_unit: f64,
+}
+
+struct ShapesByPlace {
+    inside: usize,
+    partly_outside: usize,
+    outside: usize,
+}
+
+impl ShapesByPlace {
+    fn new(shapes: &[FeatureGeometry], grid: &ExportGrid) -> ShapesByPlace {
+        let area = grid.bbox();
+        // the grid begins and ends on whole cells
+        let with_a_cell_around = area.expand(grid.pixel_size);
+        let mut places = ShapesByPlace {
+            inside: 0,
+            partly_outside: 0,
+            outside: 0,
+        };
+        for geometry in shapes {
+            let corners = lines_of(geometry).into_iter().flatten();
+            let boxes = corners.map(|at| Bbox::new(at.x, at.y, at.x, at.y));
+            // geojson allows a multipoint of no points
+            let Some(extent) = boxes.reduce(|extent, corner| extent.union(&corner)) else {
+                continue;
+            };
+            let count = if !extent.intersects(&area) {
+                &mut places.outside
+            } else if extent.union(&with_a_cell_around) != with_a_cell_around {
+                &mut places.partly_outside
+            } else {
+                &mut places.inside
+            };
+            *count += 1;
+        }
+        places
+    }
+}
+
+struct ContourOnGrid<'a> {
+    metres: f64,
+    geometry: &'a FeatureGeometry,
+}
+
+impl ContourOnGrid<'_> {
+    fn largest_distance_to(&self, heights: &Raster, grid: &ExportGrid) -> f64 {
+        let mut largest = 0f64;
+        for ends in lines_of(self.geometry)
+            .iter()
+            .flat_map(|line| line.windows(2))
+        {
+            let (from, to) = (ends[0], ends[1]);
+            let pieces = ((to.x - from.x).hypot(to.y - from.y) / grid.pixel_size).ceil();
+            for piece in 0..pieces as usize {
+                let along = (piece as f64 + 0.5) / pieces;
+                let x = from.x + along * (to.x - from.x);
+                let y = from.y + along * (to.y - from.y);
+                let column = (x - grid.origin_x) / grid.pixel_size - 0.5;
+                let row = (grid.origin_y - y) / grid.pixel_size - 0.5;
+                if let Some(height) = height_between_cells(heights, column, row) {
+                    largest = largest.max((height - self.metres).abs());
+                }
+            }
+        }
+        largest
+    }
+}
+
+fn median_step(contours: &[ContourOnGrid]) -> Option<f64> {
+    let mut heights: Vec<f64> = contours.iter().map(|contour| contour.metres).collect();
+    heights.sort_unstable_by(f64::total_cmp);
+    heights.dedup();
+    let mut steps: Vec<f64> = heights.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    steps.sort_unstable_by(f64::total_cmp);
+    steps.get(steps.len() / 2).copied()
+}
+
+pub(super) fn report_of_contours(
+    file: File,
+    measured: &MeasuredShapes,
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<RasterOpSummary, String> {
+    let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
+    let reader = CogReader::open(file).map_err(|e| e.to_string())?;
+    let read = reader.read_window_bands(0, 0, 0, grid.cols, grid.rows);
+    let read = read.map_err(|e| e.to_string())?;
+    let heights = &read.bands()[0];
+    let geometries = measured.contours.0.geometries_in(crs)?;
+    let points = match measured.spot_heights {
+        Some(points) => Some(points.0.geometries_in(crs)?),
+        None => None,
+    };
+    let measured_places = geometries.iter().chain(points.iter().flatten());
+    let measured_places: Vec<Coord> = measured_places
+        .flat_map(lines_of)
+        .flatten()
+        .copied()
+        .collect();
+    let is_inside = cells_inside_hull(&measured_places, &grid.bbox(), grid.cols, grid.rows);
+
+    let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut square_metres, mut square_metres_missing) = (0.0, 0.0);
+    for (cell, height) in heights.data().iter().enumerate() {
+        let of_cell = row_square_metres[cell / grid.cols];
+        if !heights.is_nodata(*height) {
+            square_metres += of_cell;
+            lowest = lowest.min(*height);
+            highest = highest.max(*height);
+        } else if is_inside[cell] {
+            square_metres_missing += of_cell;
+        }
+    }
+    if lowest > highest {
+        return Err(
+            "the contour lines enclose no ground: it takes two lines beside each other, or one that bends around some ground".into(),
+        );
+    }
+    let of_contours = measured.contours.0.numbers(VALUE_PROPERTY).zip(&geometries);
+    let contours: Vec<ContourOnGrid> = of_contours
+        .map(|(height, geometry)| ContourOnGrid {
+            metres: height * measured.metres_per_height_unit,
+            geometry,
+        })
+        .collect();
+    let distances = contours
+        .iter()
+        .map(|contour| contour.largest_distance_to(heights, grid));
+    let largest_distance = distances.fold(0.0, f64::max);
+    let mut values = vec![
+        ReportValue::new("Area with heights", square_metres, "m²"),
+        ReportValue::new("Lowest height", lowest, "m"),
+        ReportValue::new("Highest height", highest, "m"),
+        ReportValue::new(
+            "Largest difference to a contour line",
+            largest_distance,
+            "m",
+        ),
+    ];
+    let mut notes = vec![
+        "The heights between two lines are estimated. How high a hilltop rises above its last line, or how deep a hollow lies below it, is a guess from the slope around it, and on nearly level ground the top is flat. A point with its height there makes it sure.",
+    ];
+    if median_step(&contours).is_some_and(|step| largest_distance > step / 2.0) {
+        notes.push("In at least one place the result is more than half a contour interval off a line. Either lines with different heights cross or lie on each other there, or a wall or cliff is too steep for the cells. Check the heights of the lines, and take smaller cells for a wall.");
+    }
+    // the edge of the ground can pass a few cells on the other side of their middles
+    const LEAST_SHARE_MISSING: f64 = 0.01;
+    if square_metres_missing > LEAST_SHARE_MISSING * square_metres {
+        values.push(ReportValue::new(
+            "Area without heights between lines",
+            square_metres_missing,
+            "m²",
+        ));
+        notes.push("Some ground at the edge has no heights, since the next contour line is too far outside the raster. Take a raster that reaches that line.");
+    }
+    let mut reaches_outside = false;
+    let shapes = [
+        ("Contour lines", Some(&geometries)),
+        ("Points with a height", points.as_ref()),
+    ];
+    for (name, shapes) in shapes {
+        let Some(shapes) = shapes else { continue };
+        let places = ShapesByPlace::new(shapes, grid);
+        let used = places.inside + places.partly_outside;
+        values.push(ReportValue::new(format!("{name} used"), used as f64, ""));
+        for (count, where_they_lie) in [
+            (places.partly_outside, "partly outside the raster"),
+            (places.outside, "outside the raster"),
+        ] {
+            if count > 0 {
+                reaches_outside = true;
+                let name = format!("{name} {where_they_lie}");
+                values.push(ReportValue::new(name, count as f64, ""));
+            }
+        }
+    }
+    if reaches_outside {
+        notes.push("The heights end at the edge of the raster, or of the area you chose, and the plan goes on. For the whole plan, take a raster that covers it.");
+    }
     Ok(RasterOpSummary::report(values, notes))
 }

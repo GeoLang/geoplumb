@@ -68,8 +68,8 @@ use geoplumb::elements::{
     BlockedCrossings, BlockedCrossingsSettings, CarveLines, Cast, ClassBand, ClassValues,
     ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost, CurveNumberRunoff, DesignStorm,
     Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
-    FlowDirection, Focal, ForestFragmentation, GpkgSrc, HeightAboveDrainage, Hillshade,
-    HollowDepth, HollowSearch, HorizonReport, HorizonReportSettings, IdwGrid, LasSrc,
+    FlowDirection, Focal, ForestFragmentation, GpkgSrc, HeightAboveDrainage, HeightsFromContours,
+    Hillshade, HollowDepth, HollowSearch, HorizonReport, HorizonReportSettings, IdwGrid, LasSrc,
     LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MOST_PATCH_POINTS, MapAlgebra, MeanShift,
     Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, NumberedLine, Observer, OpenedSource, Pansharpen,
     PatchSettings, Patches, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
@@ -461,13 +461,14 @@ fn add_layer_chain(
     files: ChainFiles<'_>,
 ) -> Result<LayerChain, String> {
     let (node, crs, info) = match layer.shape()? {
-        LayerShape::Single(source) => add_source_node(graph, layer, source, files)?,
+        LayerShape::Single(source) => add_source_node(graph, layer, source, &layer.ops, files)?,
         LayerShape::Fanin(fanin, inputs) => {
             let mut tips = Vec::with_capacity(inputs.len());
             let mut infos = Vec::with_capacity(inputs.len());
             let mut input_crs = Vec::with_capacity(inputs.len());
             for input in inputs {
-                let (head, crs, info) = add_source_node(graph, layer, &input.source, files)?;
+                let (head, crs, info) =
+                    add_source_node(graph, layer, &input.source, &input.ops, files)?;
                 let chain = OpChain::Input { input, layer };
                 tips.push(add_ops(graph, head, &crs, chain, files)?);
                 infos.push(info);
@@ -1117,6 +1118,14 @@ fn add_ops(
             OpConfig::Contours { interval, base } => {
                 graph.add_transform(node, Box::new(Contours::new(*interval, *base)))
             }
+            OpConfig::HeightsFromContours { property } => {
+                let region = region_of("heights_from_contours")?;
+                let resolution = work_area.expect("region_of needs one").resolution;
+                let element =
+                    HeightsFromContours::new(property.clone(), crs.clone(), region, resolution)
+                        .map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(element))
+            }
             OpConfig::Polygonize => graph.add_transform(node, Box::new(Polygonize::default())),
             OpConfig::Viewshed {
                 observer,
@@ -1590,6 +1599,7 @@ fn add_source_node(
     graph: &mut Graph,
     layer: &LayerConfig,
     source: &SourceConfig,
+    ops: &[OpConfig],
     files: ChainFiles<'_>,
 ) -> Result<(NodeId, Crs, LayerInfo), String> {
     if let Some(scene) = source.sensor_scene()? {
@@ -1644,6 +1654,7 @@ fn add_source_node(
     let node = match caps {
         // points get cells from the op that grids them
         Caps::PointCloud(_) => node,
+        Caps::Vector(_) if ops.iter().any(config::grids_contours) => node,
         _ if keeps_cells => node,
         _ => add_work_area(graph, node, area),
     };

@@ -253,6 +253,17 @@ fn example_settings(entry: &Value) -> Value {
             }
             "top_metres" => json!(3),
             "top_measured_from" => json!("ground"),
+            "points" => {
+                let place = cell_of_utm_32(20.0, 30.0);
+                json!([{ "value": 480, "geometry": { "type": "Point", "coordinates": place } }])
+            }
+            "contours" => {
+                let lines = [(0.0, -2.0), (150.0, 150.0), (302.0, 302.0)];
+                json!(lines.map(|(height, row)| {
+                    let ends = [cell_of_utm_32(-2.0, row), cell_of_utm_32(302.0, row)];
+                    json!({ "value": height, "geometry": { "type": "LineString", "coordinates": ends } })
+                }))
+            }
             "examples" | "checks" => {
                 let places = [("1", 20.0, 30.0), ("7", 270.0, 200.0)];
                 json!(places.map(|(class, column, row)| {

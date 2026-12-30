@@ -29,6 +29,16 @@ pub(super) fn kernel_of_examples_op(op: &PublishedOp, level: &LevelCells) -> Ker
             let one_by_one = level.cells * 60.0 + chunks * corners * NANOSECONDS_PER_CORNER;
             level.by_chunks(one_by_one * processors(), 0.0)
         }
+        PublishedOp::HeightAccuracy { points, .. } => {
+            // the points are read on one processor, and each can be in a chunk of its own
+            const NANOSECONDS_PER_POINT: f64 = 30_000.0;
+            const NANOSECONDS_PER_CELL_READ: f64 = 60.0;
+            let points = points.0.corners() as f64;
+            let cells_read = level.cells.min(points * level.chunk_px.powi(2));
+            let one_by_one =
+                points * NANOSECONDS_PER_POINT + cells_read * NANOSECONDS_PER_CELL_READ;
+            level.by_chunks(one_by_one * processors(), 0.0)
+        }
         _ => unreachable!("the other ops have no examples"),
     }
 }
@@ -51,6 +61,8 @@ pub(super) fn bytes_of_examples_op(op: &PublishedOp, grid: &ExportGrid, raster_b
         PublishedOp::LandCover { .. } => (50.0 + raster_bands) * MEBIBYTE,
         // 9000 areas over a map of 7000 x 7000 cells took 180 MiB with all else
         PublishedOp::ClassAccuracy { .. } => 50.0 * MEBIBYTE,
+        // 10000 points on 6000 x 6000 cells took 188 MiB with all else
+        PublishedOp::HeightAccuracy { .. } => 90.0 * MEBIBYTE,
         PublishedOp::Objects { radius, .. } => {
             // 860000 points of 21000 objects took 360 MiB with all else
             const BYTES_PER_POINT: f64 = 300.0;

@@ -25,8 +25,9 @@ use topoi_core::geojson::FeatureGeometry;
 use super::class_shapes::{ClassCodes, ClassName, ClassShapes};
 use super::cut_to_area::CutToArea;
 use super::features::{check_outlines, in_lonlat};
-use super::other_rasters::KnownClasses;
-use super::shapes::lines_of;
+use super::height_accuracy::check_points;
+use super::other_rasters::{HeightUnit, KnownClasses};
+use super::shapes::{ValuedShapes, lines_of};
 use super::summary::{ClassArea, RasterOpSummary, square_metres_of_a_cell_by_row};
 use super::{CACHE_BYTES, OpenedRaster, PreparedRaster, RasterOpResult, SolvedChain};
 
@@ -57,6 +58,10 @@ pub(super) enum ExamplesOp {
     },
     ClassAccuracy {
         checks: ClassShapes,
+    },
+    HeightAccuracy {
+        points: ValuedShapes,
+        points_unit: HeightUnit,
     },
     Objects {
         radius: u32,
@@ -119,9 +124,9 @@ impl ExamplesOp {
                 is_categorical: true,
                 bands: 1,
             },
-            ExamplesOp::ClassAccuracy { .. } | ExamplesOp::Objects { .. } => {
-                RasterOpResult::Features
-            }
+            ExamplesOp::ClassAccuracy { .. }
+            | ExamplesOp::HeightAccuracy { .. }
+            | ExamplesOp::Objects { .. } => RasterOpResult::Features,
         }
     }
 
@@ -132,6 +137,7 @@ impl ExamplesOp {
                 examples
             }
             ExamplesOp::ClassAccuracy { checks } => checks,
+            ExamplesOp::HeightAccuracy { points, .. } => return check_points(points),
             ExamplesOp::Objects { examples: None, .. } => return Ok(()),
             ExamplesOp::Objects {
                 examples: Some(examples),
@@ -292,7 +298,7 @@ pub(super) struct FoundFeatures {
 }
 
 impl ExamplesRun<'_> {
-    fn image(&self) -> Result<SolvedChain, String> {
+    pub(super) fn image(&self) -> Result<SolvedChain, String> {
         let mut graph = Graph::new();
         let image = self.prepared.add_to(&mut graph, None)?;
         let area = self.grid.bbox();

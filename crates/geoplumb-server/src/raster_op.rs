@@ -3,12 +3,14 @@ mod base_cells;
 mod buildings;
 mod class_shapes;
 mod class_statistics;
+mod contour_plan;
 pub(crate) mod cost;
 mod cut_to_area;
 mod examples_cost;
 mod features;
 mod from_examples;
 mod graph_ops;
+mod height_accuracy;
 mod joins;
 mod land_cover;
 mod other_rasters;
@@ -58,6 +60,7 @@ pub use buildings::{BuildingsPlan, BuildingsRun, find_buildings_op};
 pub use class_shapes::ClassName;
 pub use class_statistics::StatisticsOfClass;
 use class_statistics::{ClassStatistic, painted, statistics_by_class};
+use contour_plan::ContourPlan;
 use cost::{FileLayout, Regridding, RunCost};
 use features::{check_features, features_of, in_lonlat};
 pub use from_examples::{CheckedClass, TrainedClass, TrainingReport};
@@ -559,6 +562,7 @@ struct PreparedRaster {
     // of each band of the raster
     formats: Vec<SampleFormat>,
     before_training: Option<GraphOp>,
+    contour_plan: Option<ContourPlan>,
 }
 
 impl PreparedRaster {
@@ -591,6 +595,7 @@ impl PreparedRaster {
             others,
             formats: raster.formats(),
             before_training: None,
+            contour_plan: None,
         }
     }
 
@@ -637,6 +642,7 @@ impl PreparedRaster {
             formats: self.formats.clone(),
             first_source: &self.source,
             is_the_rasters: self.is_the_rasters,
+            contour_plan: self.contour_plan,
         })
     }
 
@@ -823,6 +829,16 @@ impl RasterOpRun {
             request.metres_per_height_unit,
             PreparedOthers::new(&others, &work)?,
         );
+        if let PublishedOp::HeightsFromContours {
+            contours,
+            spot_heights,
+            ..
+        } = &op.op
+        {
+            let area = work.grid.bbox();
+            let plan = ContourPlan::new(contours, spot_heights.as_ref(), &work.crs, &area)?;
+            prepared.contour_plan = Some(plan);
+        }
         let mut graph = Graph::new();
         let (mut from_examples, mut by_threshold) = (None, None);
         let (node, untrained) = match chain_op {
@@ -913,6 +929,7 @@ impl RasterOpRun {
                 }
                 _ => None,
             },
+            contour_plan: prepared.contour_plan,
             others: &reads_of_others,
             cells_per_pixel: match work.resampling {
                 Some(_) => CELLS_PER_RESAMPLED_PIXEL,
@@ -1076,6 +1093,18 @@ impl RasterOpRun {
                 &self.crs,
                 &self.grid,
             ),
+            PublishedOp::HeightsFromContours {
+                contours,
+                spot_heights,
+                height_unit,
+            } => {
+                let measured = report::MeasuredShapes {
+                    contours,
+                    spot_heights: spot_heights.as_ref(),
+                    metres_per_height_unit: height_unit.metres(),
+                };
+                report::report_of_contours(written, &measured, &self.crs, &self.grid)
+            }
             PublishedOp::HeightChange { .. } => {
                 summary::summary_of_height_change(written, &self.crs, &self.grid)
             }
@@ -1141,6 +1170,10 @@ impl RasterOpRun {
                 );
             }
             ExamplesOp::ClassAccuracy { checks } => run.class_accuracy(&checks).await?,
+            ExamplesOp::HeightAccuracy {
+                points,
+                points_unit,
+            } => run.height_accuracy(&points, points_unit).await?,
             ExamplesOp::Objects {
                 range,
                 smallest,

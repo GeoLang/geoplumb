@@ -746,6 +746,406 @@ async fn shapes_with_numbers_become_cells() {
 }
 
 #[tokio::test]
+async fn contour_lines_and_hilltops_become_heights() {
+    // a hill 47 m high in the middle of 1 km, with contours 10 m apart
+    let files = Files::new().write("map", &SITE, &[&ground]);
+    let middle = (100.0, 100.0);
+    let contour = |height: f64| {
+        let radius = ((47.0 - height) / 47.0).sqrt() * 50.0;
+        let around = (0..=72).map(|step| f64::from(step % 72) * std::f64::consts::TAU / 72.0);
+        let places = around.map(|angle| {
+            lon_lat(
+                middle.0 + radius * angle.cos(),
+                middle.1 + radius * angle.sin(),
+            )
+        });
+        let places: Vec<_> = places.collect();
+        json!({ "value": height, "geometry": { "type": "LineString", "coordinates": places } })
+    };
+    let contours: Vec<Value> = [0.0, 10.0, 20.0, 30.0, 40.0].map(contour).into();
+    let op = |more: Value| {
+        let mut op = json!({ "kind": "heights_from_contours", "contours": contours });
+        op.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        op
+    };
+    let (hill, summary) = files.run("map", op(json!({}))).await;
+    // the box of the lowest contour
+    assert!((100..=102).contains(&hill.width()), "{}", hill.width());
+    let highest = |raster: &Raster| {
+        let heights = raster
+            .data()
+            .iter()
+            .copied()
+            .filter(|value| !value.is_nan());
+        heights.fold(f64::NEG_INFINITY, f64::max)
+    };
+    assert_close(highest(&hill), 47.0, 1.0);
+    assert!(hill.get(0, 0).unwrap().is_nan());
+    assert_close(reported(&summary, "Lowest height").unwrap(), 0.0, 1.0);
+    assert_eq!(reported(&summary, "Contour lines used"), Some(5.0));
+    assert_eq!(
+        reported(&summary, "Contour lines partly outside the raster"),
+        None
+    );
+
+    let top = json!([{ "value": 58, "geometry": { "type": "Point", "coordinates": lon_lat(middle.0, middle.1) } }]);
+    let (hill, summary) = files
+        .run("map", op(json!({ "spot_heights": top.clone() })))
+        .await;
+    assert_close(highest(&hill), 58.0, 1.0);
+    assert_eq!(reported(&summary, "Points with a height used"), Some(1.0));
+    let in_feet = op(json!({ "spot_heights": top.clone(), "height_unit": "feet" }));
+    let (hill, _) = files.run("map", in_feet).await;
+    assert_close(highest(&hill), 58.0 * 0.3048, 0.3);
+
+    // the raster ends 10 cells west of the summit, and the highest contour is 19 cells wide to both sides
+    let west_part = Placed {
+        columns: 90,
+        ..SITE
+    };
+    let files = files.write("part", &west_part, &[&ground]);
+    let far = json!([{ "value": 58, "geometry": { "type": "Point", "coordinates": lon_lat(250.0, 100.0) } }]);
+    let (_, summary) = files.run("part", op(json!({ "spot_heights": far }))).await;
+    assert_eq!(
+        reported(&summary, "Contour lines partly outside the raster"),
+        Some(5.0)
+    );
+    assert_eq!(
+        reported(&summary, "Points with a height outside the raster"),
+        Some(1.0)
+    );
+
+    let in_survey_feet =
+        op(json!({ "spot_heights": top.clone(), "height_unit": "us_survey_feet" }));
+    let (hill, _) = files.run("map", in_survey_feet).await;
+    assert_close(highest(&hill), 58.0 * 0.3048, 0.3);
+
+    // two lines one behind the other, between the middles of the cells
+    let behind = |height: f64, from: [f64; 2], to: [f64; 2]| json!({ "value": height, "geometry": { "type": "LineString", "coordinates": [lon_lat(from[0], from[1]), lon_lat(to[0], to[1])] } });
+    let refusal_of_run = async |lines: Value| {
+        let op = json!({ "kind": "heights_from_contours", "contours": lines });
+        let run = files.open("map", &request(op), PLENTY).unwrap();
+        let written = run.write(&files.directory.path().join("refused")).await;
+        written.unwrap_err()
+    };
+    let straight = json!([
+        behind(5.0, [20.0, 20.0], [40.0, 55.0]),
+        behind(6.0, [40.0, 55.0], [60.0, 90.0])
+    ]);
+    let refused = refusal_of_run(straight).await;
+    assert!(refused.contains("enclose no ground"), "{refused}");
+    let without_a_column = json!([
+        behind(1.0, [20.0, 20.0], [20.0, 90.0]),
+        behind(1.0, [60.0, 20.0], [60.0, 90.0])
+    ]);
+    let refused = refusal_of_run(without_a_column).await;
+    assert!(refused.contains("Pick the column"), "{refused}");
+
+    let refused = files.refusal("map", op(json!({ "spot_heights": contours })));
+    assert!(refused.contains("lines or areas"), "{refused}");
+    let refused = files.refusal(
+        "map",
+        json!({ "kind": "heights_from_contours", "contours": top }),
+    );
+    assert!(refused.contains("points or areas"), "{refused}");
+}
+
+fn contours_down_the_site(height_and_column: &[(f64, f64)]) -> Value {
+    let contours: Vec<Value> = height_and_column
+        .iter()
+        .map(|(height, column)| {
+            let ends = [lon_lat(*column, -5.0), lon_lat(*column, 205.0)];
+            json!({ "value": height, "geometry": { "type": "LineString", "coordinates": ends } })
+        })
+        .collect();
+    json!({ "kind": "heights_from_contours", "contours": contours })
+}
+
+fn report(summary: &RasterOpSummary) -> (Vec<(&str, f64)>, String) {
+    let RasterOpSummary::Report { values, notes, .. } = summary else {
+        panic!("the op has a report");
+    };
+    let values = values
+        .iter()
+        .map(|value| (value.name.as_str(), value.value));
+    (values.collect(), notes.join(" "))
+}
+
+fn reported(summary: &RasterOpSummary, name: &str) -> Option<f64> {
+    let (values, _) = report(summary);
+    let mut values = values.into_iter().filter(|(of, _)| *of == name);
+    values.next().map(|(_, value)| value)
+}
+
+#[tokio::test]
+async fn ground_at_the_edge_reaches_the_next_contour_outside_the_raster() {
+    let files = Files::new().write("map", &SITE, &[&ground]);
+    // the raster ends 60 cells past the last line inside, and 40 before the first and the next one
+    let lines = [-40.0, 80.0, 160.0, 240.0, 340.0].map(|column| (column, column));
+    let (heights, summary) = files.run("map", contours_down_the_site(&lines)).await;
+    assert_eq!(valid_cells(&heights), 300 * 200);
+    assert_close(heights.get(100, 295).unwrap(), 295.5, 1.0);
+    assert_eq!(
+        reported(&summary, "Area without heights between lines"),
+        None
+    );
+
+    let far = [-40.0, 80.0, 160.0, 240.0, 600.0].map(|column| (column, column));
+    let (heights, summary) = files.run("map", contours_down_the_site(&far)).await;
+    assert!(heights.get(100, 245).unwrap().is_nan());
+    let missing = reported(&summary, "Area without heights between lines");
+    assert_close(missing.unwrap(), 60.0 * 200.0 * 100.0, 200.0 * 100.0);
+}
+
+#[tokio::test]
+async fn contours_that_contradict_each_other_or_the_cells_are_in_the_report() {
+    let files = Files::new().write("map", &SITE, &[&ground]);
+    const OFF_A_LINE: &str = "Largest difference to a contour line";
+    let slope: Vec<(f64, f64)> = (0..=10)
+        .map(|step| 20.0 * f64::from(step))
+        .map(|height| (height, 5.0 + height))
+        .collect();
+    let (_, summary) = files.run("map", contours_down_the_site(&slope)).await;
+    assert!(reported(&summary, OFF_A_LINE).unwrap() < 1.0);
+    let (_, notes) = report(&summary);
+    assert!(!notes.contains("off a line"), "{notes}");
+
+    // 20 contours in 0.4 cells
+    let wall: Vec<(f64, f64)> = (0..=30)
+        .map(f64::from)
+        .map(|height| match height {
+            5.0..=24.0 => (height, 100.1 + 0.02 * (height - 5.0)),
+            ..5.0 => (height, 20.0 * height + 10.0),
+            _ => (height, 20.0 * (height - 20.0) + 10.0),
+        })
+        .collect();
+    let (_, summary) = files.run("map", contours_down_the_site(&wall)).await;
+    let (_, notes) = report(&summary);
+    assert!(notes.contains("too steep for the cells"), "{notes}");
+
+    let mut crossed = contours_down_the_site(&slope);
+    let across = [lon_lat(20.0, 80.0), lon_lat(180.0, 120.0)];
+    let across =
+        json!({ "value": 100, "geometry": { "type": "LineString", "coordinates": across } });
+    crossed["contours"].as_array_mut().unwrap().push(across);
+    let (_, summary) = files.run("map", crossed).await;
+    // it crosses the line of 180 m, and the surface can only meet one of the two
+    let largest = reported(&summary, OFF_A_LINE).unwrap();
+    assert!((30.0..=90.0).contains(&largest), "{largest}");
+    let (_, notes) = report(&summary);
+    assert!(notes.contains("off a line"), "{notes}");
+}
+
+#[test]
+fn the_time_for_contours_grows_with_the_ground_between_them() {
+    let files = Files::new().write("map", &SITE, &[&ground]);
+    let evenly = |count: u32| -> Vec<(f64, f64)> {
+        let step = 298.0 / f64::from(count);
+        let lines = (0..=count).map(|line| 1.0 + step * f64::from(line));
+        lines.map(|column| (column, column)).collect()
+    };
+    let seconds_and_bytes_for_a_cell = |count: u32| {
+        let request = RasterOpRequest {
+            cell_size_metres: Some(2.5),
+            ..request(contours_down_the_site(&evenly(count)))
+        };
+        let run = files.open("map", &request, PLENTY).unwrap();
+        const CELLS: f64 = 1200.0 * 800.0;
+        let seconds = run.estimated_time().as_secs_f64() / CELLS;
+        (seconds, run.memory_bytes() as f64 / CELLS)
+    };
+    // 1000 x 1000 cells with straight lines at these distances took 1.7 and 25 seconds, and 161 MiB
+    let (dense, dense_bytes) = seconds_and_bytes_for_a_cell(100);
+    let (wide, _) = seconds_and_bytes_for_a_cell(1);
+    assert!((1.7e-6..20e-6).contains(&dense), "{dense}");
+    assert!((25e-6..60e-6).contains(&wide), "{wide}");
+    assert!(dense_bytes > 170.0, "{dense_bytes}");
+}
+
+#[test]
+fn survey_points_are_in_the_estimated_memory() {
+    let files = Files::new().write("dem", &SITE, &[&ground]);
+    let memory = |points: usize| {
+        let point = |index: usize| {
+            let place = lon_lat(1.0 + (index % 290) as f64, 1.0 + (index / 290) as f64);
+            json!({ "value": 500, "geometry": { "type": "Point", "coordinates": place } })
+        };
+        let points: Vec<Value> = (0..points).map(point).collect();
+        let request = RasterOpRequest {
+            cell_size_metres: Some(0.5),
+            ..request(json!({ "kind": "height_accuracy", "points": points }))
+        };
+        files.open("dem", &request, PLENTY).unwrap().memory_bytes()
+    };
+    // 10000 points on 6000 x 6000 cells took 188 MiB
+    let of_many = memory(10_000);
+    assert!(of_many > 188 << 20, "{of_many}");
+    assert!(of_many > memory(1) + (4 << 20));
+}
+
+#[tokio::test]
+async fn one_gross_mistake_neither_hides_an_offset_nor_stays_unnoticed() {
+    let files = Files::new().write("dem", &SITE, &[&|column, _| 500.0 + column as f64]);
+    let point = |column: f64, error: f64| {
+        let place = lon_lat(column, 40.0);
+        json!({ "value": 499.5 + column - error, "geometry": { "type": "Point", "coordinates": place } })
+    };
+    let notes_of = async |offset: f64, mistake: f64| {
+        // 0.2 m to both sides
+        let mut points: Vec<Value> = (0..40)
+            .map(|index| {
+                point(
+                    5.0 + 7.0 * f64::from(index),
+                    offset + 0.2 * f64::from(index % 3 - 1),
+                )
+            })
+            .collect();
+        points.push(point(150.0, mistake));
+        let op = json!({ "kind": "height_accuracy", "points": points });
+        let run = files.open("dem", &request(op), PLENTY).unwrap();
+        let summary = run.write(&files.directory.path().join("checked")).await;
+        report(&summary.unwrap()).1
+    };
+    let off = notes_of(48.0, 548.0).await;
+    assert!(off.contains("same height"), "{off}");
+    assert!(off.contains("Look for a mistake"), "{off}");
+    let one_mistake = notes_of(0.0, 100.0).await;
+    assert!(!one_mistake.contains("same height"), "{one_mistake}");
+    assert!(one_mistake.contains("Look for a mistake"), "{one_mistake}");
+    let good = notes_of(0.0, 0.1).await;
+    assert_eq!(good, "");
+}
+
+#[tokio::test]
+async fn survey_points_have_an_error_each_and_a_report() {
+    // 1 m higher for each cell to the east
+    let files = Files::new().write("dem", &SITE, &[&|column, _| 500.0 + column as f64]);
+    // the ground halfway between the middles of columns 10 and 11 is at 510.5
+    let point = |column: f64, height: f64| {
+        let place = lon_lat(column, 40.0);
+        json!({ "value": height, "geometry": { "type": "Point", "coordinates": place } })
+    };
+    let errors = [1.0, -1.0, 2.0, -2.0, 5.0];
+    let at = |index: usize| 11.0 + 7.0 * index as f64;
+    let mut points: Vec<Value> = errors
+        .iter()
+        .enumerate()
+        .map(|(index, error)| point(at(index), 499.5 + at(index) - error))
+        .collect();
+    points.push(point(400.0, 500.0));
+    let checked = request(json!({ "kind": "height_accuracy", "points": points }));
+    let output = files.directory.path().join("checked");
+    let run = files.open("dem", &checked, PLENTY).unwrap();
+    let RasterOpSummary::Report { values, notes, .. } = run.write(&output).await.unwrap() else {
+        panic!("height_accuracy has a report");
+    };
+    let expected = [
+        ("Points compared", 5.0),
+        ("Mean error, model less survey", 1.0),
+        ("Root mean square error (RMSE)", 7f64.sqrt()),
+        // rank 3.8 of 1, 1, 2, 2 and 5
+        ("95th percentile of the errors", 4.4),
+        (
+            "Accuracy at 95 % by NSSDA (1.96 x RMSE)",
+            1.96 * 7f64.sqrt(),
+        ),
+        ("Largest error", 5.0),
+        ("Points without a height in the model", 1.0),
+    ];
+    assert_eq!(values.len(), expected.len());
+    for (value, (name, expected)) in values.iter().zip(expected) {
+        assert_eq!(value.name, name);
+        assert_close(value.value, expected, 0.01);
+    }
+    assert_eq!(notes.len(), 2, "{notes:?}");
+
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    let features = written["features"].as_array().unwrap();
+    assert_eq!(features.len(), 6);
+    for (feature, error) in features.iter().zip(errors) {
+        assert_close(
+            feature["properties"]["error"].as_f64().unwrap(),
+            error,
+            0.01,
+        );
+    }
+    assert!(features[5]["properties"]["error"].is_null());
+
+    let offset: Vec<Value> = (0..3)
+        .map(|index| point(at(index), 449.5 + at(index)))
+        .collect();
+    let in_feet = |points: &[Value], unit: &str| {
+        request(json!({ "kind": "height_accuracy", "points": points, "points_unit": unit }))
+    };
+    let run = files
+        .open("dem", &in_feet(&offset, "metres"), PLENTY)
+        .unwrap();
+    let RasterOpSummary::Report { notes, .. } = run.write(&output).await.unwrap() else {
+        panic!("height_accuracy has a report");
+    };
+    assert!(
+        notes.iter().any(|note| note.contains("same height")),
+        "{notes:?}"
+    );
+
+    let feet = [point(at(0), (499.5 + at(0)) / 0.3048)];
+    let run = files.open("dem", &in_feet(&feet, "feet"), PLENTY).unwrap();
+    let RasterOpSummary::Report { values, .. } = run.write(&output).await.unwrap() else {
+        panic!("height_accuracy has a report");
+    };
+    assert_close(values[2].value, 0.0, 0.01);
+    let dem_in_feet = RasterOpRequest {
+        metres_per_height_unit: Some(0.3048),
+        ..in_feet(&feet, "metres")
+    };
+    let run = files.open("dem", &dem_in_feet, PLENTY).unwrap();
+    let RasterOpSummary::Report { values, .. } = run.write(&output).await.unwrap() else {
+        panic!("height_accuracy has a report");
+    };
+    let height = 499.5 + at(0);
+    assert_close(values[1].value, height * 0.3048 - height / 0.3048, 0.01);
+}
+
+#[tokio::test]
+async fn a_survey_point_needs_a_height_on_all_sides() {
+    let with_a_hole = |column: usize, row: usize| match (column, row) {
+        (50, 40) => f64::NAN,
+        _ => 500.0 + 10.0 * column as f64,
+    };
+    let files = Files::new().write("dem", &SITE, &[&with_a_hole]);
+    let height = |column: f64| 500.0 + 10.0 * (column - 0.5);
+    let point = |column: f64, row: f64| json!({ "value": height(column), "geometry": { "type": "Point", "coordinates": lon_lat(column, row) } });
+    let points = [
+        point(20.3, 40.2),
+        // on the outer half of the first column, and on the middle of a cell
+        point(0.2, 40.5),
+        point(0.5, 60.5),
+        // beside the cell without a height
+        point(49.8, 40.6),
+        point(51.2, 41.1),
+        point(48.9, 40.6),
+    ];
+    let checked = request(json!({ "kind": "height_accuracy", "points": points }));
+    let output = files.directory.path().join("checked");
+    let run = files.open("dem", &checked, PLENTY).unwrap();
+    run.write(&output).await.unwrap();
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    let errors: Vec<Option<f64>> = written["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|feature| feature["properties"]["error"].as_f64())
+        .collect();
+    let is_compared: Vec<bool> = errors.iter().map(Option::is_some).collect();
+    assert_eq!(is_compared, [true, false, true, false, false, true]);
+    for error in errors.into_iter().flatten() {
+        assert_close(error, 0.0, 0.01);
+    }
+}
+
+#[tokio::test]
 async fn each_class_has_the_statistics_of_the_other_raster() {
     // class 1 has the values 0 and 4 as often, class 2 has 10, and class 3 has none
     let measured = |column: usize, row: usize| match column {

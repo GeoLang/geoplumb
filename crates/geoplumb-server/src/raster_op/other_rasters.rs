@@ -6,7 +6,7 @@ use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::{MapAlgebra, Reproject, projected_envelope};
 use geoplumb::{Bbox, Crs, Engine, Graph, NodeId, Source};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terrano_core::{SampleFormat, UnaryOp};
 
@@ -23,16 +23,17 @@ use crate::{add_work_area, has_the_cells_of};
 #[schemars(extend("x-pick" = "raster"))]
 pub(super) struct RasterId(#[schemars(length(min = 1, max = 64))] pub(super) String);
 
-#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum HeightUnit {
+    #[default]
     Metres,
     Feet,
     UsSurveyFeet,
 }
 
 impl HeightUnit {
-    fn metres(self) -> f64 {
+    pub(super) fn metres(self) -> f64 {
         match self {
             HeightUnit::Metres => 1.0,
             HeightUnit::Feet => 0.3048,
