@@ -15,7 +15,7 @@ mod other_rasters;
 mod patches;
 mod published;
 mod report;
-mod shapes;
+pub(crate) mod shapes;
 mod sheets;
 mod smoothing;
 mod suitability;
@@ -138,9 +138,12 @@ impl WorkGrid {
         }
     }
 
+    fn area_in_degrees(&self) -> Result<Bbox, String> {
+        projected_envelope(&self.crs, &Crs::wgs84(), &self.grid.bbox()).map_err(|e| e.to_string())
+    }
+
     fn latitude(&self) -> Result<f64, String> {
-        let area = projected_envelope(&self.crs, &Crs::wgs84(), &self.grid.bbox())
-            .map_err(|e| e.to_string())?;
+        let area = self.area_in_degrees()?;
         Ok((area.min_y + area.max_y) / 2.0)
     }
 }
@@ -901,6 +904,12 @@ impl RasterOpRun {
             latitude: match op.op {
                 PublishedOp::SolarEnergy { .. } | PublishedOp::SolarEnergyOfPeriod { .. } => {
                     Some(work.latitude()?)
+                }
+                _ => None,
+            },
+            crossings: match &op.op {
+                PublishedOp::BlockedCrossings { roads, streams, .. } => {
+                    Some(roads.crossings_with(streams, &work.area_in_degrees()?))
                 }
                 _ => None,
             },

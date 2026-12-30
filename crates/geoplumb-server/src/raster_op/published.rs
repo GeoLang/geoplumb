@@ -27,10 +27,10 @@ use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_cohesion_kilopascals,
     default_conductivity_metres_per_day, default_fill_maximum_distance,
-    default_friction_angle_degrees, default_largest_height_change, default_linke_turbidity,
-    default_longest_slope_metres, default_slope_position_flatness,
-    default_smallest_hollow_cubic_metres, default_soil_depth_metres,
-    default_soil_kilograms_per_cubic_metre,
+    default_friction_angle_degrees, default_largest_height_change, default_least_dam_metres,
+    default_linke_turbidity, default_longest_slope_metres, default_road_width_metres,
+    default_slope_position_flatness, default_smallest_hollow_cubic_metres,
+    default_soil_depth_metres, default_soil_kilograms_per_cubic_metre,
 };
 use crate::fire::{FireConditions, FireResult, FireStart};
 
@@ -400,6 +400,47 @@ pub(super) enum PublishedOp {
         #[serde(default = "default_largest_height_change")]
         #[schemars(title = "Largest change of a height, the top of a dike too", range(min = 0.01, max = 100.0), extend("x-unit" = "m"))]
         largest_change_metres: f64,
+    },
+    #[schemars(
+        title = "Roads that dam a stream",
+        description = "Points where a road or path crosses a stream and holds its water back in the heights, so that a culvert or bridge is missing there. Each has the height of the dam in metres and the numbers of its road and stream. The streams have to follow the lowest ground of the heights, and one that is split at a road is not found there.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    BlockedCrossings {
+        #[schemars(
+            title = "Roads, and a column with their numbers",
+            length(min = 1, max = 10000)
+        )]
+        roads: ValuedShapes,
+        #[schemars(
+            title = "Streams, and a column with their numbers",
+            length(min = 1, max = 10000)
+        )]
+        streams: ValuedShapes,
+        #[serde(default = "default_road_width_metres")]
+        #[schemars(title = "Widest road, with its slopes", range(min = 1.0, max = 500.0), extend("x-unit" = "m"))]
+        road_width_metres: f64,
+        #[serde(default = "default_least_dam_metres")]
+        #[schemars(title = "Lowest dam that counts", range(min = 0.01, max = 100.0), extend("x-unit" = "m"))]
+        least_dam_metres: f64,
+    },
+    #[schemars(
+        title = "Cut culverts and streams into the ground",
+        description = "The heights with the lines of a layer cut into them, such as culverts, so that water passes roads that dam it. Each line falls from its higher to its lower end and never rises. Lines have to follow the lowest ground of the heights, a culvert from above the road to below it. Follow with contributing area or runoff.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    CarveLines {
+        #[schemars(
+            title = "Lines, and the column with their width in metres",
+            length(min = 1, max = 10000)
+        )]
+        lines: ValuedShapes,
+        #[serde(default)]
+        #[schemars(title = "Least width, one cell as a minimum", range(min = 0.0, max = 100.0), extend("x-unit" = "m"))]
+        least_width_metres: f64,
+        #[serde(default)]
+        #[schemars(title = "Extra depth", range(min = 0.0, max = 100.0), extend("x-unit" = "m"))]
+        extra_depth_metres: f64,
     },
     #[schemars(
         title = "Drainage basins",
@@ -1522,6 +1563,30 @@ impl PublishedOp {
                 strength,
                 largest_change_metres,
             },
+            PublishedOp::BlockedCrossings {
+                roads,
+                streams,
+                road_width_metres,
+                least_dam_metres,
+            } => {
+                return ChainOp::Graph(GraphOp::BlockedCrossings {
+                    roads,
+                    streams,
+                    road_width_metres,
+                    least_dam_metres,
+                });
+            }
+            PublishedOp::CarveLines {
+                lines,
+                least_width_metres,
+                extra_depth_metres,
+            } => {
+                return ChainOp::Graph(GraphOp::CarveLines {
+                    lines,
+                    least_width_metres,
+                    extra_depth_metres,
+                });
+            }
             PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
             PublishedOp::StreamLines { threshold } => OpConfig::StreamLines { threshold },
             PublishedOp::StreamBasins { threshold } => OpConfig::StreamBasins { threshold },
@@ -2058,6 +2123,8 @@ impl PublishedOp {
             | PublishedOp::FlowAccumulation { .. }
             | PublishedOp::Watershed { .. }
             | PublishedOp::RemoveDepressions { .. }
+            | PublishedOp::CarveLines { .. }
+            | PublishedOp::BlockedCrossings { .. }
             | PublishedOp::StreamOrder { .. }
             | PublishedOp::BasinReport { .. }
             | PublishedOp::StreamLines { .. }

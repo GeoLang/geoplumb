@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::{
-    BandMath, Burn, ClipRaster, Combine, CorrectedDem, DepressionRouting, Focal, FocalOp, Rasterize,
+    BandMath, BlockedCrossings, BlockedCrossingsSettings, Burn, CarveLines, ClipRaster, Combine,
+    CorrectedDem, DepressionRouting, Focal, FocalOp, Rasterize,
 };
 use geoplumb::{Bbox, Graph, NodeId, Source};
 use schemars::JsonSchema;
@@ -22,7 +23,7 @@ use super::shapes::{Outline, VALUE_PROPERTY, ValuedShapes};
 use super::suitability::SuitabilityMap;
 use crate::config::{BinaryOpConfig, WorkAreaConfig};
 use crate::fire::{FireArea, FireConditions, FireResult, add_fire};
-use crate::region_bbox;
+use crate::{numbered_lines, region_bbox, wide_lines};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +96,17 @@ pub(super) enum GraphOp {
         other: RasterId,
         op: BinaryOpConfig,
     },
+    BlockedCrossings {
+        roads: ValuedShapes,
+        streams: ValuedShapes,
+        road_width_metres: f64,
+        least_dam_metres: f64,
+    },
+    CarveLines {
+        lines: ValuedShapes,
+        least_width_metres: f64,
+        extra_depth_metres: f64,
+    },
     HeightChange {
         earlier: RasterId,
         earlier_unit: Option<HeightUnit>,
@@ -151,6 +163,8 @@ impl GraphOp {
             GraphOp::WorkGridOnly
             | GraphOp::Focal { .. }
             | GraphOp::RemoveDepressions { .. }
+            | GraphOp::BlockedCrossings { .. }
+            | GraphOp::CarveLines { .. }
             | GraphOp::StackBands { .. }
             | GraphOp::Suitability(_) => Ok(raster.extent),
             GraphOp::Mosaic { others: ids } => extent_of_all(raster, ids, others),
@@ -222,6 +236,35 @@ impl GraphOp {
                 let region = region_bbox(work_area.region);
                 let corrected = CorrectedDem::new(work_area.crs.0.clone(), region, *method);
                 graph.add_transform(first, Box::new(corrected))
+            }
+            GraphOp::BlockedCrossings {
+                roads,
+                streams,
+                road_width_metres,
+                least_dam_metres,
+            } => {
+                let crs = &work_area.crs.0;
+                let settings = BlockedCrossingsSettings {
+                    crs: crs.clone(),
+                    region: region_bbox(work_area.region),
+                    roads: numbered_lines(roads, crs)?,
+                    streams: numbered_lines(streams, crs)?,
+                    road_width_metres: *road_width_metres,
+                    least_height: *least_dam_metres,
+                };
+                graph.add_transform(first, Box::new(BlockedCrossings::new(settings)))
+            }
+            GraphOp::CarveLines {
+                lines,
+                least_width_metres,
+                extra_depth_metres,
+            } => {
+                let crs = &work_area.crs.0;
+                let wide = wide_lines(lines, crs, *least_width_metres)?;
+                lines.check_two_ends()?;
+                let region = region_bbox(work_area.region);
+                let carved = CarveLines::new(crs.clone(), region, wide, *extra_depth_metres);
+                graph.add_transform(first, Box::new(carved))
             }
             GraphOp::Combine { other, op } => {
                 let other = others.get(other)?.add_to(graph, work_area);

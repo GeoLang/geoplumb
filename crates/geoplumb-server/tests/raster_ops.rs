@@ -240,6 +240,17 @@ fn example_settings(entry: &Value) -> Value {
                 let place = cell_of_utm_32(20.0, 30.0);
                 json!([{ "value": 2, "geometry": { "type": "Point", "coordinates": place } }])
             }
+            // a hollow of the raster has its middle at column 31 and row 94, and the ground rises behind it
+            "roads" => {
+                let ends = [85.0, 100.0].map(|row| cell_of_utm_32(45.0, row));
+                let line = json!({ "type": "LineString", "coordinates": ends });
+                json!([{ "value": 2, "geometry": line }])
+            }
+            "lines" | "streams" => {
+                let ends = [4.0, 55.0].map(|column| cell_of_utm_32(column, 94.0));
+                let line = json!({ "type": "LineString", "coordinates": ends });
+                json!([{ "value": 2, "geometry": line }])
+            }
             "examples" | "checks" => {
                 let places = [("1", 20.0, 30.0), ("7", 270.0, 200.0)];
                 json!(places.map(|(class, column, row)| {

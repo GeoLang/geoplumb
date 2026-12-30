@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::path::Path;
 
-use geoplumb::elements::VecSrc;
+use geoplumb::elements::{IndexedLines, VecSrc};
 use geoplumb::{Bbox, Crs};
 use projicio_core::{Coord3d, Transform};
 use schemars::JsonSchema;
@@ -11,7 +12,7 @@ use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
 
-use crate::config::WorkAreaConfig;
+use crate::config::{WorkAreaConfig, geometry_kind};
 
 const MOST_CORNERS: usize = 100_000;
 pub(super) const VALUE_PROPERTY: &str = "value";
@@ -34,7 +35,7 @@ pub(super) struct ValuedGeometry {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "Vec<ValuedGeometry>")]
 #[schemars(extend("x-pick" = "features"))]
-pub(super) struct ValuedShapes(#[schemars(with = "Vec<ValuedGeometry>")] pub(super) Shapes);
+pub(crate) struct ValuedShapes(#[schemars(with = "Vec<ValuedGeometry>")] pub(super) Shapes);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Shapes {
@@ -84,6 +85,100 @@ impl TryFrom<Vec<ValuedGeometry>> for ValuedShapes {
             .map(|ValuedGeometry { value, geometry }| (json!({ VALUE_PROPERTY: value }), geometry));
         Shapes::read(shapes).map(ValuedShapes)
     }
+}
+
+pub(crate) struct ValuedLine {
+    // the number of its shape in the layer, from 1
+    pub(crate) shape: usize,
+    pub(crate) value: f64,
+    pub(crate) line: LineString,
+}
+
+impl ValuedShapes {
+    pub(crate) fn of_file(path: &Path, property: Option<&str>) -> Result<ValuedShapes, String> {
+        let named = |reason: String| format!("{}: {reason}", path.display());
+        let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
+        // geojson is in longitude and latitude
+        let collection = read_geojson(&text).map_err(|e| named(e.to_string()))?;
+        let mut features = Vec::with_capacity(collection.features.len());
+        for (index, of) in collection.features.into_iter().enumerate() {
+            let shape = index + 1;
+            let geometry = of
+                .geometry
+                .ok_or_else(|| named(format!("shape {shape} has no geometry")))?;
+            let value = match property {
+                Some(property) => of
+                    .properties
+                    .get(property)
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| named(format!("shape {shape} has no number in {property}")))?,
+                None => 1.0,
+            };
+            let properties = HashMap::from([(VALUE_PROPERTY.to_string(), json!(value))]);
+            features.push(feature(geometry, properties));
+        }
+        Shapes::new(features).map(ValuedShapes).map_err(named)
+    }
+
+    pub(super) fn degrees_and_values(&self) -> impl Iterator<Item = (f64, f64)> {
+        self.0.features.iter().map(|of| {
+            let lines = of.geometry.iter().flat_map(lines_of);
+            let sides = lines.flat_map(|line| line.windows(2));
+            (sides.map(side_degrees).sum(), number_of(of))
+        })
+    }
+
+    pub(super) fn crossings_with(&self, lines: &ValuedShapes, area: &Bbox) -> usize {
+        let indexed = IndexedLines::new(self.0.lines());
+        let crossings = |line| indexed.crossings_within(line, area).len();
+        lines.0.lines().map(crossings).sum()
+    }
+
+    pub(crate) fn check_two_ends(&self) -> Result<(), String> {
+        for (index, of) in self.0.features.iter().enumerate() {
+            let mut lines = of.geometry.iter().flat_map(lines_of);
+            if lines.any(|line| line.first() == line.last()) {
+                return Err(format!(
+                    "shape {} ends where it starts, so it has no higher and no lower end",
+                    index + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn lines_in(&self, crs: &Crs) -> Result<Vec<ValuedLine>, String> {
+        let to_crs = self.0.to_crs(crs)?;
+        let mut lines = Vec::with_capacity(self.0.features.len());
+        for (index, of) in self.0.features.iter().enumerate() {
+            let value = number_of(of);
+            let parts = match &of.geometry {
+                Some(FeatureGeometry::LineString(line)) => std::slice::from_ref(line),
+                Some(FeatureGeometry::MultiLineString(lines)) => lines.linestrings(),
+                other => {
+                    return Err(format!(
+                        "shape {} is {}, and the op takes lines",
+                        index + 1,
+                        geometry_kind(other)
+                    ));
+                }
+            };
+            for part in parts {
+                let line = LineString::new(to_crs.line(part.coords())?);
+                lines.push(ValuedLine {
+                    shape: index + 1,
+                    value,
+                    line,
+                });
+            }
+        }
+        Ok(lines)
+    }
+}
+
+fn number_of(shape: &Feature) -> f64 {
+    let value = &shape.properties[VALUE_PROPERTY];
+    value.as_f64().expect("every shape has a number")
 }
 
 fn feature(geometry: FeatureGeometry, properties: HashMap<String, Value>) -> Feature {
@@ -248,7 +343,7 @@ impl Shapes {
         self.geometries().map(|of| to_crs.geometry(of)).collect()
     }
 
-    fn lines(&self) -> impl Iterator<Item = &[Coord]> {
+    pub(super) fn lines(&self) -> impl Iterator<Item = &[Coord]> {
         self.geometries().flat_map(lines_of)
     }
 

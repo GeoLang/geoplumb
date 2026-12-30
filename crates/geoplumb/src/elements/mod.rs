@@ -4,6 +4,8 @@ pub mod band_math;
 mod band_trend;
 mod basin_report;
 mod best_areas;
+mod blocked_crossings;
+mod carve_lines;
 pub mod cast;
 mod cf_calendar;
 mod cf_grid;
@@ -135,6 +137,10 @@ pub use band_math::BandMath;
 pub use band_trend::{BandTrend, SIGNIFICANT_CHANCE, TREND_BAND_NAMES, TREND_BANDS, trend_bands};
 pub use basin_report::{BasinReport, BasinReportSettings, DesignStorm};
 pub use best_areas::{BestAreas, BestAreasGoal};
+pub use blocked_crossings::{
+    BlockedCrossings, BlockedCrossingsSettings, IndexedLines, NumberedLine,
+};
+pub use carve_lines::{CarveLines, WideLine};
 pub use cast::Cast;
 pub use class_band::ClassBand;
 pub use clip_raster::ClipRaster;

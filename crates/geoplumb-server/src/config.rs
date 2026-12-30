@@ -1176,6 +1176,26 @@ pub enum OpConfig {
         cutline: String,
         nodata: Option<f64>,
     },
+    // points where a road crosses a stream that the dem blocks, both from geojson files in longitude and latitude
+    BlockedCrossings {
+        roads: PathBuf,
+        road_property: Option<String>,
+        streams: PathBuf,
+        stream_property: Option<String>,
+        #[serde(default = "default_road_width_metres")]
+        road_width_metres: f64,
+        #[serde(default = "default_least_dam_metres")]
+        least_dam_metres: f64,
+    },
+    // the lines of a geojson file in longitude and latitude
+    CarveLines {
+        lines: PathBuf,
+        width_property: Option<String>,
+        #[serde(default)]
+        least_width_metres: f64,
+        #[serde(default)]
+        extra_depth_metres: f64,
+    },
     ColorRelief {
         color_file: PathBuf,
         #[serde(default)]
@@ -1389,6 +1409,14 @@ pub(crate) fn default_max_samples() -> usize {
 
 pub(crate) fn default_largest_height_change() -> f64 {
     // the max_diff of whitebox's FeaturePreservingSmoothing
+    0.5
+}
+
+pub(crate) fn default_road_width_metres() -> f64 {
+    40.0
+}
+
+pub(crate) fn default_least_dam_metres() -> f64 {
     0.5
 }
 
@@ -2237,7 +2265,7 @@ pub(crate) fn class_layer<'a>(
     Ok(classes)
 }
 
-fn geometry_kind(geometry: &Option<FeatureGeometry>) -> &'static str {
+pub(crate) fn geometry_kind(geometry: &Option<FeatureGeometry>) -> &'static str {
     match geometry {
         None => "a feature with no geometry",
         Some(FeatureGeometry::Point(_)) => "a point",
@@ -2375,6 +2403,7 @@ impl LayerConfig {
                 | OpConfig::WaterHollows { .. }
                 | OpConfig::HorizonReport { .. }
                 | OpConfig::FirePath { .. }
+                | OpConfig::BlockedCrossings { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
@@ -2433,6 +2462,7 @@ impl LayerConfig {
                 | OpConfig::Mask { .. }
                 | OpConfig::Cast { .. }
                 | OpConfig::ClipRaster { .. }
+                | OpConfig::CarveLines { .. }
                 | OpConfig::Unary { .. }
                 | OpConfig::Convolve { .. }
                 | OpConfig::VecFilter { .. }

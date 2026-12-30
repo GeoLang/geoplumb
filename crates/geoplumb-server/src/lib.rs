@@ -64,23 +64,24 @@ use geoplumb::elements::stac::format_rfc3339;
 use geoplumb::elements::tasseled_cap::TasseledCapBands;
 use geoplumb::elements::terrain_position::{TerrainPosition, TerrainPositionBands};
 use geoplumb::elements::{
-    Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, BestAreas, BestAreasGoal, Cast,
-    ClassBand, ClassValues, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
-    CurveNumberRunoff, DesignStorm, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc,
-    FloodDepth, FlowAccumulation, FlowDirection, Focal, ForestFragmentation, GpkgSrc,
-    HeightAboveDrainage, Hillshade, HollowDepth, HollowSearch, HorizonReport,
-    HorizonReportSettings, IdwGrid, LasSrc, LeastCostPath, LeastCostSearch, LiveSource, LsFactor,
-    MOST_PATCH_POINTS, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer,
-    OpenedSource, Pansharpen, PatchSettings, Patches, Polygonize, PostgisLayer, PostgisRasterSrc,
-    PostgisSrc, Proximity, ProximityOptions, QualityMask, RaindropPath, RaindropSettings,
-    RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff,
-    Sentinel2Src, Sieve, Slope, SmoothTerrain, SolarEnergy, SolarEnergyOfPeriod, StacSrc,
-    StoredRaster, StreamBasins, StreamLines, StreamOrder, StreamSettings, SunIncidence,
-    SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
-    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, WaterHollows, Watershed, WcsCoverage,
-    WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
-    read_esrijson, read_esrijson_url,
+    Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, BestAreas, BestAreasGoal,
+    BlockedCrossings, BlockedCrossingsSettings, CarveLines, Cast, ClassBand, ClassValues,
+    ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost, CurveNumberRunoff, DesignStorm,
+    Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc, FloodDepth, FlowAccumulation,
+    FlowDirection, Focal, ForestFragmentation, GpkgSrc, HeightAboveDrainage, Hillshade,
+    HollowDepth, HollowSearch, HorizonReport, HorizonReportSettings, IdwGrid, LasSrc,
+    LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MOST_PATCH_POINTS, MapAlgebra, MeanShift,
+    Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, NumberedLine, Observer, OpenedSource, Pansharpen,
+    PatchSettings, Patches, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
+    ProximityOptions, QualityMask, RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc,
+    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope,
+    SmoothTerrain, SolarEnergy, SolarEnergyOfPeriod, StacSrc, StoredRaster, StreamBasins,
+    StreamLines, StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand, TensorConv,
+    TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost,
+    VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
+    Viewshed, VrtSrc, WaterHollows, Watershed, WcsCoverage, WcsSrc, WideLine, WmsSrc, WmtsLayer,
+    ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
+    read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -98,6 +99,7 @@ use config::{
     SourceConfig, WorkAreaConfig,
 };
 use fire::{FireArea, FireConditions, FireResult, add_fire};
+use raster_op::shapes::{ValuedLine, ValuedShapes};
 use topographic_correction::{TopographicTraining, train_topographic_correction};
 use training::{Trained, TrainingChain, TrainingGrid};
 
@@ -618,6 +620,33 @@ fn projected_point(crs: &Crs, point: LonLat, role: &str) -> Result<Coord, String
         .map_err(|e| format!("{role} {longitude}, {latitude} into {crs}: {e}"))
 }
 
+pub(crate) fn wide_lines(
+    lines: &ValuedShapes,
+    crs: &Crs,
+    least_width_metres: f64,
+) -> Result<Vec<WideLine>, String> {
+    // of the setting for the least width too
+    const MOST_WIDTH_METRES: f64 = 100.0;
+    let wide = |ValuedLine { shape, value, line }: ValuedLine| {
+        let width_metres = value.max(least_width_metres);
+        if !(width_metres > 0.0 && width_metres <= MOST_WIDTH_METRES) {
+            return Err(format!(
+                "shape {shape} is {width_metres} m wide, and a width is above 0 and at most {MOST_WIDTH_METRES}: the numbers are taken as metres"
+            ));
+        }
+        Ok(WideLine { line, width_metres })
+    };
+    lines.lines_in(crs)?.into_iter().map(wide).collect()
+}
+
+pub(crate) fn numbered_lines(lines: &ValuedShapes, crs: &Crs) -> Result<Vec<NumberedLine>, String> {
+    let numbered = |of: ValuedLine| NumberedLine {
+        line: of.line,
+        number: of.value,
+    };
+    Ok(lines.lines_in(crs)?.into_iter().map(numbered).collect())
+}
+
 fn class_values(values: &[ClassValue]) -> ClassValues {
     ClassValues::new(values.iter().map(|row| (row.class, row.value)).collect())
 }
@@ -966,6 +995,41 @@ fn add_ops(
                 let polygons = add_layer_chain(graph, cutline_layer, files)
                     .map_err(|e| format!("cutline layer {cutline}: {e}"))?;
                 graph.add_fanin(&[node, polygons.node], Box::new(ClipRaster::new(*nodata)))
+            }
+            OpConfig::CarveLines {
+                lines,
+                width_property,
+                least_width_metres,
+                extra_depth_metres,
+            } => {
+                let region = region_of("carve_lines")?;
+                let shapes = ValuedShapes::of_file(lines, width_property.as_deref())?;
+                let lines = wide_lines(&shapes, crs, *least_width_metres)?;
+                shapes.check_two_ends()?;
+                let element = CarveLines::new(crs.clone(), region, lines, *extra_depth_metres);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::BlockedCrossings {
+                roads,
+                road_property,
+                streams,
+                stream_property,
+                road_width_metres,
+                least_dam_metres,
+            } => {
+                let numbered = |path: &Path, property: &Option<String>| {
+                    let lines = ValuedShapes::of_file(path, property.as_deref())?;
+                    numbered_lines(&lines, crs)
+                };
+                let settings = BlockedCrossingsSettings {
+                    crs: crs.clone(),
+                    region: region_of("blocked_crossings")?,
+                    roads: numbered(roads, road_property)?,
+                    streams: numbered(streams, stream_property)?,
+                    road_width_metres: *road_width_metres,
+                    least_height: *least_dam_metres,
+                };
+                graph.add_transform(node, Box::new(BlockedCrossings::new(settings)))
             }
             OpConfig::Rasterize { burn } => {
                 graph.add_transform(node, Box::new(Rasterize { burn: burn.into() }))

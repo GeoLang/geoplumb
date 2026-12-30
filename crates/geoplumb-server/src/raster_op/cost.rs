@@ -12,11 +12,13 @@ use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
 use terrano_core::{MOST_SUNS_OF_A_PERIOD, SMOOTH_TERRAIN_REACH_CELLS};
 
+use super::METRES_PER_DEGREE;
 use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseconds_of_training};
 use super::features::MOST_CONTOUR_POINTS;
 use super::from_examples::MOST_OBJECT_POINTS;
 use super::graph_ops::{WindowShape, WindowStatistic, kernel_of_graph_op};
 use super::published::PublishedOp;
+use super::shapes::ValuedShapes;
 
 pub(super) const MEBIBYTE: f64 = 1048576.0;
 const CHUNK_PX: f64 = 256.0;
@@ -62,6 +64,7 @@ pub(super) struct LevelCells {
     pub(super) raster_bands: f64,
     result_bands: f64,
     latitude: Option<f64>,
+    crossings: Option<usize>,
 }
 
 impl LevelCells {
@@ -409,6 +412,34 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             level.as_a_region(drainage(*depressions, of_partition))
         }
         PublishedOp::RemoveDepressions { method } => level.as_a_region(drainage(*method, 0.0)),
+        PublishedOp::BlockedCrossings {
+            streams,
+            road_width_metres,
+            ..
+        } => {
+            const NANOSECONDS_PER_CELL_OF_LENGTH: f64 = 400.0;
+            // the lowest way is searched in a square around each crossing
+            const NANOSECONDS_PER_CELL_SEARCHED: f64 = 60.0;
+            let degrees: f64 = streams
+                .degrees_and_values()
+                .map(|(degrees, _)| degrees)
+                .sum();
+            let cells = degrees * METRES_PER_DEGREE / level.cell_size;
+            let side = road_width_metres / level.cell_size + 7.0;
+            let crossings = level.crossings.expect("open sets it for this op") as f64;
+            let of_the_heights = level.as_a_region(HEIGHTS_AS_A_WHOLE);
+            Kernel {
+                nanoseconds: of_the_heights.nanoseconds
+                    + cells * NANOSECONDS_PER_CELL_OF_LENGTH
+                    + crossings * side.powi(2) * NANOSECONDS_PER_CELL_SEARCHED,
+                ..of_the_heights
+            }
+        }
+        PublishedOp::CarveLines {
+            lines,
+            least_width_metres,
+            ..
+        } => kernel_of_carved_lines(level, lines, *least_width_metres),
         PublishedOp::Watershed { depressions } => level.as_a_region(drainage(*depressions, 60.0)),
         PublishedOp::StreamOrder { depressions, .. } => {
             level.as_a_region(drainage(*depressions, 80.0))
@@ -505,6 +536,35 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         | PublishedOp::ClassStatistics { .. }
         | PublishedOp::Pansharpen { .. }
         | PublishedOp::TopographicCorrection { .. } => kernel_of_graph_op(op, level),
+    }
+}
+
+// ops along lines, whose own time and memory come on top
+const HEIGHTS_AS_A_WHOLE: RegionKernel = RegionKernel {
+    nanoseconds: 60.0,
+    bytes: 56.0,
+    encode: 260.0,
+};
+
+fn kernel_of_carved_lines(level: &LevelCells, lines: &ValuedShapes, least_width: f64) -> Kernel {
+    const NANOSECONDS_PER_CELL_OF_LENGTH: f64 = 400.0;
+    const NANOSECONDS_PER_CELL_OF_WINDOW: f64 = 25.0;
+    // the line with the most cells is in a hash map while it is cut
+    const BYTES_PER_CARVED_CELL: f64 = 60.0;
+    let (mut nanoseconds, mut most_carved_cells) = (0.0, 0.0f64);
+    for (degrees, width) in lines.degrees_and_values() {
+        let length = degrees * METRES_PER_DEGREE / level.cell_size;
+        let width = (width.max(least_width) / level.cell_size).max(1.0);
+        nanoseconds += length
+            * (NANOSECONDS_PER_CELL_OF_LENGTH + width.powi(2) * NANOSECONDS_PER_CELL_OF_WINDOW);
+        most_carved_cells = most_carved_cells.max(length * width);
+    }
+    let of_the_heights = level.as_a_region(HEIGHTS_AS_A_WHOLE);
+    Kernel {
+        nanoseconds: of_the_heights.nanoseconds + nanoseconds,
+        region_bytes: of_the_heights.region_bytes
+            + most_carved_cells.min(level.cells) * BYTES_PER_CARVED_CELL,
+        ..of_the_heights
     }
 }
 
@@ -732,6 +792,8 @@ pub(super) struct RunCost<'a> {
     pub(super) makes_features: bool,
     // of an op that follows the sun
     pub(super) latitude: Option<f64>,
+    // of an op that searches where lines cross
+    pub(super) crossings: Option<usize>,
     pub(super) others: &'a [OtherRead],
     pub(super) metres_per_crs_unit: f64,
     // read for a pixel of the finest level, a side
@@ -882,6 +944,10 @@ impl RunCost<'_> {
             PublishedOp::ClipToOutline { outline } => outline.0.corners(),
             PublishedOp::Rasterize { features } => features.0.corners(),
             PublishedOp::Suitability(map) => map.corners(),
+            PublishedOp::CarveLines { lines, .. } => lines.0.corners(),
+            PublishedOp::BlockedCrossings { roads, streams, .. } => {
+                roads.0.corners() + streams.0.corners()
+            }
             PublishedOp::LandCover { examples } => examples.0.corners(),
             PublishedOp::ClassAccuracy { checks } => checks.0.corners(),
             _ => 0,
@@ -988,6 +1054,7 @@ impl RunCost<'_> {
                 raster_bands: f64::from(self.raster_bands),
                 result_bands: f64::from(self.result_bands),
                 latitude: self.latitude,
+                crossings: self.crossings,
             },
         )
     }

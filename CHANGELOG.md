@@ -2,6 +2,7 @@
 
 ## 2026-12-30
 
+- The ops `carve_lines`, which cuts culverts and streams into a DEM so that water passes roads, and `blocked_crossings`, points where a road dams a stream in the DEM with the height of the dam
 - A refused layer or raster op answers with the reason alone. It began with "graph is not a valid pull dag"
 - The ops `patches`, the patches of a raster of classes as polygons with their measures and a report for the whole map and each class, `forest_fragmentation`, forest cells as interior, edge, perforated or patch, and `class_diversity`, the diversity of the classes around each cell. Over 500,000 points of outlines `patches` gives the report alone, and over 2,000,000 patches are refused
 - `focal` has `richness`, `shannon`, `simpson` and `pielou`
