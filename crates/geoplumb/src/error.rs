@@ -147,6 +147,8 @@ pub enum Error {
         "the raster has {found} patches, and the most is {most}: remove small ones with sieve first, or take a smaller area or larger cells"
     )]
     TooManyPatches { found: usize, most: usize },
+    #[error("raise walls: {0}")]
+    NoWallAboveGround(String),
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

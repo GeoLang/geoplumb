@@ -439,7 +439,28 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             lines,
             least_width_metres,
             ..
-        } => kernel_of_carved_lines(level, lines, *least_width_metres),
+        } => {
+            const NANOSECONDS_PER_CELL_OF_WINDOW: f64 = 25.0;
+            kernel_of_lines(
+                level,
+                lines,
+                *least_width_metres,
+                NANOSECONDS_PER_CELL_OF_WINDOW,
+            )
+        }
+        PublishedOp::RaiseWalls {
+            lines,
+            least_width_metres,
+            ..
+        } => {
+            const NANOSECONDS_PER_CELL_OF_WINDOW: f64 = 2.0;
+            kernel_of_lines(
+                level,
+                lines,
+                *least_width_metres,
+                NANOSECONDS_PER_CELL_OF_WINDOW,
+            )
+        }
         PublishedOp::Watershed { depressions } => level.as_a_region(drainage(*depressions, 60.0)),
         PublishedOp::StreamOrder { depressions, .. } => {
             level.as_a_region(drainage(*depressions, 80.0))
@@ -546,9 +567,13 @@ const HEIGHTS_AS_A_WHOLE: RegionKernel = RegionKernel {
     encode: 260.0,
 };
 
-fn kernel_of_carved_lines(level: &LevelCells, lines: &ValuedShapes, least_width: f64) -> Kernel {
+fn kernel_of_lines(
+    level: &LevelCells,
+    lines: &ValuedShapes,
+    least_width: f64,
+    nanoseconds_per_cell_of_window: f64,
+) -> Kernel {
     const NANOSECONDS_PER_CELL_OF_LENGTH: f64 = 400.0;
-    const NANOSECONDS_PER_CELL_OF_WINDOW: f64 = 25.0;
     // the line with the most cells is in a hash map while it is cut
     const BYTES_PER_CARVED_CELL: f64 = 60.0;
     let (mut nanoseconds, mut most_carved_cells) = (0.0, 0.0f64);
@@ -556,7 +581,7 @@ fn kernel_of_carved_lines(level: &LevelCells, lines: &ValuedShapes, least_width:
         let length = degrees * METRES_PER_DEGREE / level.cell_size;
         let width = (width.max(least_width) / level.cell_size).max(1.0);
         nanoseconds += length
-            * (NANOSECONDS_PER_CELL_OF_LENGTH + width.powi(2) * NANOSECONDS_PER_CELL_OF_WINDOW);
+            * (NANOSECONDS_PER_CELL_OF_LENGTH + width.powi(2) * nanoseconds_per_cell_of_window);
         most_carved_cells = most_carved_cells.max(length * width);
     }
     let of_the_heights = level.as_a_region(HEIGHTS_AS_A_WHOLE);
@@ -944,7 +969,9 @@ impl RunCost<'_> {
             PublishedOp::ClipToOutline { outline } => outline.0.corners(),
             PublishedOp::Rasterize { features } => features.0.corners(),
             PublishedOp::Suitability(map) => map.corners(),
-            PublishedOp::CarveLines { lines, .. } => lines.0.corners(),
+            PublishedOp::CarveLines { lines, .. } | PublishedOp::RaiseWalls { lines, .. } => {
+                lines.0.corners()
+            }
             PublishedOp::BlockedCrossings { roads, streams, .. } => {
                 roads.0.corners() + streams.0.corners()
             }

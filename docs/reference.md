@@ -41,6 +41,7 @@ A served layer file can name these:
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
 - `stream_lines` gives the streams of a DEM as lines with their orders, length and fall, `stream_basins` the ground of each line as a polygon, and `raindrop_path` the way water takes from a point. See below.
 - `carve_lines` cuts culverts and streams into a DEM so that water passes the roads that dam it. See below.
+- `raise_walls` puts dikes, walls and berms on a DEM, to find out whether they keep a site dry. See below.
 - `blocked_crossings` gives the points where a road crosses a stream that the DEM blocks, with the height of the dam. See below.
 - `basin_report` gives the basin above a point as a polygon with its numbers, and its longest flow path as a line. `curve_number_runoff` and `class_values` read a raster of land cover classes. See below.
 - `suitability` scores the bands of a raster from 0 to 1 and gives their weighted mean, and `best_areas` turns such a map into ranked polygons. See below.
@@ -254,6 +255,32 @@ kind = "flow_accumulation"
 - The cells under a line are always cut, and with a width the cells whose middle is within half of it from the middle of a cell under the line, to the height of the nearest one. Lower ground beside the line stays
 - Lines that meet or cross fall together, so a river does not rise after a tributary with a deeper bed. A line that comes back to a cell it left is cut without the loop
 - Cells without a height stay without one. Points, areas and closed lines are refused with the number of the shape, and so is a width of 0 or over 100 m, such as a diameter in millimetres. Lines past the region are ignored, but one has to be in it. A line that ends in the cell it starts in has nothing to cut through, and only `extra_depth_metres` lowers its cell
+
+`raise_walls` puts a dike, wall or berm along each line of a GeoJSON file in longitude and latitude on a DEM with heights in metres, and gives the DEM back. It needs the `work_area` of `carve_lines`. Put the op that answers the question after it, such as `flood_depth`, `runoff` or `flow_accumulation`:
+
+```toml
+[[layer.op]]
+kind = "raise_walls"
+lines = "/data/dike.geojson"
+top_metres = 412.5
+top_measured_from = "sea_level"   # or "ground"
+width_property = "width"          # optional, metres. Without it every line is 1 m wide
+least_width_metres = 4.0          # optional, 0 when absent
+
+[[layer.op]]
+kind = "flood_depth"
+water_level = 411.0
+starting_points = [[7.62, 46.75]]
+```
+
+- From `ground`, `top_metres` is added to the ground of each cell, above 0 and at most 100 m, so the top follows the ground. A higher number is refused, since it is a level sent as a height as a rule. From `sea_level`, cells below that level are raised to it and higher ground stays. It is the level of the DEM's heights, whatever they are measured from
+- All lines have the same top. For walls of different heights use the op once for each. Where lines cross, a height is added once
+- Water goes around the end of a wall, so draw it until the ground is as high as its top. A closed line is a ring around a site. Points and areas are refused, and a line past the area is ignored when another one is in it
+- A wall is at least one cell wide, and with a width it covers the cells `carve_lines` cuts. A width that is an even number of cells is built one cell wider, so 20 m on cells of 10 m gives 30 m. On a DEM with cells larger than the wall it covers more ground than the real one. A width is at most 100 m. Where two of its cells touch only at a corner, the higher of the two cells beside the corner is raised too, or water runs through. Two walls whose cells touch at a corner are joined the same way, so a gap has to be more than one cell wide to be sure to stay open. In an overview the cells are larger and a gap can close
+- Compute the next op at the cells the wall was put on. Larger ones average the wall with the ground beside it, so its top sinks and water that stands below the drawn top can pass. When the next op needs larger cells, put the wall on a DEM with those cells
+- Set `depressions = "fill"` in the hydrology ops after a wall, or use `flood_depth` or `runoff`, which have no such setting. The default, `breach`, cuts through a dike as it cuts through a road, and `height_above_drainage`, `basin_report` and `ls_factor` always do. So a house below a dike gets the water that the dike turns away, and the ground beyond its end gets none
+- Seepage and a dike that fails are not computed
+- When the ground under all lines is above the level already, the pull at the cells of the DEM is an error that says so
 
 `blocked_crossings` finds where culverts are missing in a DEM with heights in metres. It takes the same `work_area` as `carve_lines` and ends in points:
 
@@ -1405,12 +1432,12 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `carve_lines`, `blocked_crossings`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `water_hollows`, `hollow_depth`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `fire_spread_rate`, `fire_arrival_time`, `fire_path`, `height_change` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `carve_lines`, `raise_walls`, `blocked_crossings`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `water_hollows`, `hollow_depth`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `fire_spread_rate`, `fire_arrival_time`, `fire_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction`, `water_map`, `water_areas`, `automatic_threshold`, `tasseled_cap`, `plant_water_use`, `plant_water_from_temperatures` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize`, `patches`, `forest_fragmentation`, `class_diversity` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy`, `horizon_report` and `plant_water_use` take `year`, `month` and `day`, and `solar_energy_of_period` takes them for the first and the last day. `plant_water_from_temperatures` is `plant_water_use` with `weather = "temperatures"`. The `fuel` of the fire ops is another raster, opened as classes, and `hours` is at most 24. `carve_lines` takes its `lines` as `features`, whose number is the width in metres, and `blocked_crossings` its `roads` and `streams`, with the numbers its points get. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
+They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy`, `horizon_report` and `plant_water_use` take `year`, `month` and `day`, and `solar_energy_of_period` takes them for the first and the last day. `plant_water_from_temperatures` is `plant_water_use` with `weather = "temperatures"`. The `fuel` of the fire ops is another raster, opened as classes, and `hours` is at most 24. `carve_lines` and `raise_walls` take their `lines` as `features`, whose number is the width in metres, and `blocked_crossings` its `roads` and `streams`, with the numbers its points get. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
 
 | Op | Result |
 |---|---|
@@ -1457,7 +1484,7 @@ Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in 
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `water_hollows`, `hollow_depth`, `carve_lines` and `blocked_crossings`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `fire_arrival_time` and `fire_path`, `sieve`, `proximity` and `patches`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `water_hollows`, `hollow_depth`, `carve_lines`, `raise_walls` and `blocked_crossings`, `viewshed`, `solar_energy`, `solar_energy_of_period`, `horizon_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `fire_arrival_time` and `fire_path`, `sieve`, `proximity` and `patches`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. A processor that also does other work can take longer than the estimate. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. That of `patches` and `class_diversity` is for a map where nearly every cell has another class than its neighbour, and land cover took a fifth of it or less, with a round window up to a 22nd. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 

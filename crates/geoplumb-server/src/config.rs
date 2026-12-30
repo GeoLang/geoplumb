@@ -27,7 +27,7 @@ use projicio_core::registry::CrsCode;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use terrano_core::{BinaryOp, SampleFormat, UnaryOp};
+use terrano_core::{BinaryOp, Crest, SampleFormat, UnaryOp};
 use topoi_core::MultiPolygon;
 use topoi_core::geojson::FeatureGeometry;
 
@@ -1196,6 +1196,15 @@ pub enum OpConfig {
         #[serde(default)]
         extra_depth_metres: f64,
     },
+    // the lines of a geojson file in longitude and latitude
+    RaiseWalls {
+        lines: PathBuf,
+        width_property: Option<String>,
+        #[serde(default)]
+        least_width_metres: f64,
+        top_metres: f64,
+        top_measured_from: WallBase,
+    },
     ColorRelief {
         color_file: PathBuf,
         #[serde(default)]
@@ -1319,6 +1328,22 @@ impl ClassValue {
 pub enum BurnConfig {
     Constant(f64),
     Property(String),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WallBase {
+    Ground,
+    SeaLevel,
+}
+
+impl WallBase {
+    pub(crate) fn crest(self, top_metres: f64) -> Crest {
+        match self {
+            WallBase::Ground => Crest::AboveGround(top_metres),
+            WallBase::SeaLevel => Crest::AboveSeaLevel(top_metres),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -2463,6 +2488,7 @@ impl LayerConfig {
                 | OpConfig::Cast { .. }
                 | OpConfig::ClipRaster { .. }
                 | OpConfig::CarveLines { .. }
+                | OpConfig::RaiseWalls { .. }
                 | OpConfig::Unary { .. }
                 | OpConfig::Convolve { .. }
                 | OpConfig::VecFilter { .. }

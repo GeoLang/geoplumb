@@ -251,6 +251,8 @@ fn example_settings(entry: &Value) -> Value {
                 let line = json!({ "type": "LineString", "coordinates": ends });
                 json!([{ "value": 2, "geometry": line }])
             }
+            "top_metres" => json!(3),
+            "top_measured_from" => json!("ground"),
             "examples" | "checks" => {
                 let places = [("1", 20.0, 30.0), ("7", 270.0, 200.0)];
                 json!(places.map(|(class, column, row)| {

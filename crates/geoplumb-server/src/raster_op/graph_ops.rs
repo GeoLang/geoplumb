@@ -3,7 +3,7 @@ use std::sync::Arc;
 use geoplumb::caps::ValueKind;
 use geoplumb::elements::{
     BandMath, BlockedCrossings, BlockedCrossingsSettings, Burn, CarveLines, ClipRaster, Combine,
-    CorrectedDem, DepressionRouting, Focal, FocalOp, Rasterize,
+    CorrectedDem, DepressionRouting, Focal, FocalOp, RaiseWalls, Rasterize,
 };
 use geoplumb::{Bbox, Graph, NodeId, Source};
 use schemars::JsonSchema;
@@ -21,7 +21,7 @@ use super::other_rasters::{
 use super::published::PublishedOp;
 use super::shapes::{Outline, VALUE_PROPERTY, ValuedShapes};
 use super::suitability::SuitabilityMap;
-use crate::config::{BinaryOpConfig, WorkAreaConfig};
+use crate::config::{BinaryOpConfig, WallBase, WorkAreaConfig};
 use crate::fire::{FireArea, FireConditions, FireResult, add_fire};
 use crate::{numbered_lines, region_bbox, wide_lines};
 
@@ -107,6 +107,12 @@ pub(super) enum GraphOp {
         least_width_metres: f64,
         extra_depth_metres: f64,
     },
+    RaiseWalls {
+        lines: ValuedShapes,
+        least_width_metres: f64,
+        top_metres: f64,
+        top_measured_from: WallBase,
+    },
     HeightChange {
         earlier: RasterId,
         earlier_unit: Option<HeightUnit>,
@@ -165,6 +171,7 @@ impl GraphOp {
             | GraphOp::RemoveDepressions { .. }
             | GraphOp::BlockedCrossings { .. }
             | GraphOp::CarveLines { .. }
+            | GraphOp::RaiseWalls { .. }
             | GraphOp::StackBands { .. }
             | GraphOp::Suitability(_) => Ok(raster.extent),
             GraphOp::Mosaic { others: ids } => extent_of_all(raster, ids, others),
@@ -265,6 +272,19 @@ impl GraphOp {
                 let region = region_bbox(work_area.region);
                 let carved = CarveLines::new(crs.clone(), region, wide, *extra_depth_metres);
                 graph.add_transform(first, Box::new(carved))
+            }
+            GraphOp::RaiseWalls {
+                lines,
+                least_width_metres,
+                top_metres,
+                top_measured_from,
+            } => {
+                let crs = &work_area.crs.0;
+                let lines = wide_lines(lines, crs, *least_width_metres)?;
+                let region = region_bbox(work_area.region);
+                let crest = top_measured_from.crest(*top_metres);
+                let raised = RaiseWalls::new(crs.clone(), region, lines, crest);
+                graph.add_transform(first, Box::new(raised))
             }
             GraphOp::Combine { other, op } => {
                 let other = others.get(other)?.add_to(graph, work_area);

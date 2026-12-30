@@ -67,6 +67,7 @@ pub mod postgis_raster;
 mod postgis_writer;
 mod proj_grids;
 pub mod proximity;
+mod raise_walls;
 mod range_doppler;
 mod raster_file;
 pub mod raster_vector;
@@ -193,6 +194,7 @@ pub use postgis::{FeatureQuery, GeometryTable, PostgisLayer, PostgisSrc, geometr
 pub use postgis_raster::PostgisRasterSrc;
 pub use postgis_writer::write_postgis_table;
 pub use proximity::{DistanceUnits, Proximity, ProximityOptions};
+pub use raise_walls::RaiseWalls;
 pub use raster_file::{RasterFile, RasterFileFormat, RasterFileSrc};
 pub use raster_vector::{Contours, MOST_OUTLINE_POINTS, Polygonize, points_of_outlines};
 pub use remote::{RemoteRange, SasTokenService};

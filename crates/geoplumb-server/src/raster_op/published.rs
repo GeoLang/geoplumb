@@ -25,12 +25,13 @@ use super::summary::{FirstBandDrawnAs, ShownBands};
 use super::water_map::{ThresholdOp, WaterSettings};
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
-    OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_cohesion_kilopascals,
-    default_conductivity_metres_per_day, default_fill_maximum_distance,
-    default_friction_angle_degrees, default_largest_height_change, default_least_dam_metres,
-    default_linke_turbidity, default_longest_slope_metres, default_road_width_metres,
-    default_slope_position_flatness, default_smallest_hollow_cubic_metres,
-    default_soil_depth_metres, default_soil_kilograms_per_cubic_metre,
+    OpConfig, TravelCostConfig, UnaryOpConfig, WallBase, default_albedo,
+    default_cohesion_kilopascals, default_conductivity_metres_per_day,
+    default_fill_maximum_distance, default_friction_angle_degrees, default_largest_height_change,
+    default_least_dam_metres, default_linke_turbidity, default_longest_slope_metres,
+    default_road_width_metres, default_slope_position_flatness,
+    default_smallest_hollow_cubic_metres, default_soil_depth_metres,
+    default_soil_kilograms_per_cubic_metre,
 };
 use crate::fire::{FireConditions, FireResult, FireStart};
 
@@ -362,7 +363,7 @@ pub(super) enum PublishedOp {
     )]
     FlowDirection {
         #[serde(default)]
-        #[schemars(title = "Depressions")]
+        #[schemars(title = "Hollows: fill them, or breach what dams them, dikes too")]
         depressions: DepressionRouting,
     },
     #[schemars(
@@ -372,7 +373,7 @@ pub(super) enum PublishedOp {
     )]
     FlowAccumulation {
         #[serde(default)]
-        #[schemars(title = "Depressions")]
+        #[schemars(title = "Hollows: fill them, or breach what dams them, dikes too")]
         depressions: DepressionRouting,
         #[serde(default)]
         #[schemars(title = "Lower neighbours the water goes to")]
@@ -443,13 +444,32 @@ pub(super) enum PublishedOp {
         extra_depth_metres: f64,
     },
     #[schemars(
+        title = "Put a dike or wall on the ground",
+        description = "The heights with a dike, wall or berm along the lines of a layer, to find out whether it keeps a site dry. Draw it until the ground is as high as its top, or water goes around the end. Then run flood depth or runoff of a storm, with the same cell size. If that tool needs larger cells, set them here first, because averaging lowers a dike. In flow direction, contributing area, drainage basins and stream order set hollows to fill, because breach cuts through a dike. Height above the stream, basin above a point and slope length and steepness always cut through it.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    RaiseWalls {
+        #[schemars(
+            title = "Lines, and the column with their width in metres",
+            length(min = 1, max = 10000)
+        )]
+        lines: ValuedShapes,
+        #[schemars(title = "Top of the wall, at most 100 above the ground", range(min = -500.0, max = 9000.0), extend("x-unit" = "m"))]
+        top_metres: f64,
+        #[schemars(title = "The top is measured from")]
+        top_measured_from: WallBase,
+        #[serde(default)]
+        #[schemars(title = "Least width, one cell as a minimum", range(min = 0.0, max = 100.0), extend("x-unit" = "m"))]
+        least_width_metres: f64,
+    },
+    #[schemars(
         title = "Drainage basins",
         description = "A number for each basin that drains to one outlet at the edge of the area.",
         extend("x-input" = "elevation", "x-metres" = true)
     )]
     Watershed {
         #[serde(default)]
-        #[schemars(title = "Depressions")]
+        #[schemars(title = "Hollows: fill them, or breach what dams them, dikes too")]
         depressions: DepressionRouting,
     },
     #[schemars(
@@ -533,7 +553,7 @@ pub(super) enum PublishedOp {
     )]
     StreamOrder {
         #[serde(default)]
-        #[schemars(title = "Depressions")]
+        #[schemars(title = "Hollows: fill them, or breach what dams them, dikes too")]
         depressions: DepressionRouting,
         #[schemars(title = "Smallest catchment of a stream", range(min = 1.0), extend("x-unit" = "m²"))]
         threshold: f64,
@@ -1587,6 +1607,19 @@ impl PublishedOp {
                     extra_depth_metres,
                 });
             }
+            PublishedOp::RaiseWalls {
+                lines,
+                top_metres,
+                top_measured_from,
+                least_width_metres,
+            } => {
+                return ChainOp::Graph(GraphOp::RaiseWalls {
+                    lines,
+                    least_width_metres,
+                    top_metres,
+                    top_measured_from,
+                });
+            }
             PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
             PublishedOp::StreamLines { threshold } => OpConfig::StreamLines { threshold },
             PublishedOp::StreamBasins { threshold } => OpConfig::StreamBasins { threshold },
@@ -2124,6 +2157,7 @@ impl PublishedOp {
             | PublishedOp::Watershed { .. }
             | PublishedOp::RemoveDepressions { .. }
             | PublishedOp::CarveLines { .. }
+            | PublishedOp::RaiseWalls { .. }
             | PublishedOp::BlockedCrossings { .. }
             | PublishedOp::StreamOrder { .. }
             | PublishedOp::BasinReport { .. }

@@ -73,9 +73,9 @@ use geoplumb::elements::{
     LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MOST_PATCH_POINTS, MapAlgebra, MeanShift,
     Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, NumberedLine, Observer, OpenedSource, Pansharpen,
     PatchSettings, Patches, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
-    ProximityOptions, QualityMask, RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc,
-    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope,
-    SmoothTerrain, SolarEnergy, SolarEnergyOfPeriod, StacSrc, StoredRaster, StreamBasins,
+    ProximityOptions, QualityMask, RaindropPath, RaindropSettings, RaiseWalls, RasterFileFormat,
+    RasterFileSrc, RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve,
+    Slope, SmoothTerrain, SolarEnergy, SolarEnergyOfPeriod, StacSrc, StoredRaster, StreamBasins,
     StreamLines, StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand, TensorConv,
     TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost,
     VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
@@ -1007,6 +1007,20 @@ fn add_ops(
                 let lines = wide_lines(&shapes, crs, *least_width_metres)?;
                 shapes.check_two_ends()?;
                 let element = CarveLines::new(crs.clone(), region, lines, *extra_depth_metres);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::RaiseWalls {
+                lines,
+                width_property,
+                least_width_metres,
+                top_metres,
+                top_measured_from,
+            } => {
+                let region = region_of("raise_walls")?;
+                let lines = ValuedShapes::of_file(lines, width_property.as_deref())?;
+                let lines = wide_lines(&lines, crs, *least_width_metres)?;
+                let crest = top_measured_from.crest(*top_metres);
+                let element = RaiseWalls::new(crs.clone(), region, lines, crest);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::BlockedCrossings {
@@ -2538,7 +2552,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::NoStreamAtOutlet(_)
         | geoplumb::Error::StreamInput(_)
         | geoplumb::Error::NoBestAreas(_)
-        | geoplumb::Error::TooManyHollows { .. } => StatusCode::BAD_REQUEST,
+        | geoplumb::Error::TooManyHollows { .. }
+        | geoplumb::Error::NoWallAboveGround(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()
