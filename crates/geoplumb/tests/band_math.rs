@@ -199,6 +199,15 @@ async fn chunked_pull_matches_the_whole_window() {
     );
 }
 
+#[test]
+fn angles_are_radians_and_floor_goes_down() {
+    let value = |expr: &str| BandMath::new(expr).unwrap().value(&[0.5]);
+    assert_eq!(value("tan(b0)"), value("sin(b0) / cos(b0)"));
+    assert!((value("atan(tan(b0))") - 0.5).abs() < 1e-15);
+    assert!((value("sin(b0)") - 0.479_425_538_604_203).abs() < 1e-15);
+    assert_eq!(value("floor(0 - b0)"), -1.0);
+}
+
 #[tokio::test]
 async fn nan_propagates_through_every_operator() {
     // a nodata cell in the red band only, so min and max still have a

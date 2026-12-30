@@ -756,7 +756,7 @@ fn add_ops(
                 let trend = BandTrend::new(dates).map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(trend))
             }
-            OpConfig::Slope => graph.add_transform(node, Box::new(Slope::default())),
+            OpConfig::Slope { unit } => graph.add_transform(node, Box::new(Slope::new(*unit))),
             OpConfig::Aspect => graph.add_transform(node, Box::new(Aspect::default())),
             OpConfig::Ruggedness { algorithm } => graph.add_transform(
                 node,

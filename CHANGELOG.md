@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-30
+
+- The op `slope` takes `unit = "percent"`, and `bandmath` has `sin`, `cos`, `tan`, `atan` and `floor`
+
 ## 2026-12-28
 
 - `geoplumb_server::image_periods` computes a statistic of an index or band over the clear satellite images of a period, or the difference of two periods

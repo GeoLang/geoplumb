@@ -11,7 +11,7 @@ from a full read of every file, so take them as order of magnitude.
 Where GDAL still is today, across the org:
 
 - `geolang` (Python): `rasterio` and `pyogrio` for layer reads and
-  `read_info`, the QGIS `gdal` provider under `run_qgis_algorithm`. `GDAL_SKIP`
+  `read_info`, and `pyogrio` for the OSM extract. `GDAL_SKIP`
   removes `VRT`, `OGR_VRT` and `GDALG` at import so an uploaded document
   cannot name a local file.
 - `verne-gdb`: none. It reads and writes through geoplumb, and its tests
@@ -185,10 +185,6 @@ for analysis tiles.
 - Coordinate transforms: Projicio handles EPSG codes, Helmert, NTv2,
   geoid and vertical grids, and time-dependent transforms. Register grids
   locally before use.
-- The QGIS `gdal` provider in `geolang`'s `run_qgis_algorithm`. This is not a
-  format, it is every gdal processing algorithm a user can name. It goes
-  away only when the geodukt and geoplumb operator sets cover what users
-  ask for, which `viewtopia/DESIGN_TODO.md` already says to grow by demand.
 
 For a public user who brings any file GDAL opens, no. MrSID and ECW are
 proprietary SDKs and never pure Rust by license. JPEG 2000 through Kakadu

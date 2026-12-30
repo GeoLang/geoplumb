@@ -16,7 +16,8 @@ use geoplumb::elements::sentinel1::{
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
     FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RuggednessAlgorithm,
-    SasTokenService, SearchEllipse, Sentinel2Band, SolarOutput, Spline, StacSearch, TravelCost,
+    SasTokenService, SearchEllipse, Sentinel2Band, SlopeUnit, SolarOutput, Spline, StacSearch,
+    TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use nubis_core::SplineSettings;
@@ -32,7 +33,8 @@ use topoi_core::geojson::FeatureGeometry;
 /// layer names one, hillshade's own range
 const DEFAULT_GRAY: (f64, f64) = (0.0, 255.0);
 /// slope is degrees from horizontal
-const SLOPE_GRAY: (f64, f64) = (0.0, 90.0);
+const DEGREES_GRAY: (f64, f64) = (0.0, 90.0);
+const PERCENT_GRAY: (f64, f64) = (0.0, 100.0);
 /// aspect is compass degrees
 const ASPECT_GRAY: (f64, f64) = (0.0, 360.0);
 // viewshed cells are 0 where hidden and 1 where visible
@@ -807,7 +809,10 @@ pub enum OpConfig {
     Trend {
         dates: String,
     },
-    Slope,
+    Slope {
+        #[serde(default)]
+        unit: SlopeUnit,
+    },
     Aspect,
     #[serde(rename = "tri")]
     Ruggedness {
@@ -2151,7 +2156,10 @@ impl LayerConfig {
         for op in &self.ops {
             range = match op {
                 OpConfig::Bandmath { min, max, .. } => Some((*min, *max)),
-                OpConfig::Slope => Some(SLOPE_GRAY),
+                OpConfig::Slope { unit } => Some(match unit {
+                    SlopeUnit::Degrees => DEGREES_GRAY,
+                    SlopeUnit::Percent => PERCENT_GRAY,
+                }),
                 OpConfig::Aspect => Some(ASPECT_GRAY),
                 OpConfig::Viewshed { .. } => Some(VIEWSHED_GRAY),
                 OpConfig::Contours { .. }

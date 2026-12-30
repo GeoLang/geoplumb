@@ -212,8 +212,8 @@ pub(crate) fn default_adapters() -> Vec<crate::element::Adapter> {
     vec![Reproject::adapter(), Cast::adapter(), ToTensor::adapter()]
 }
 pub use terrain::{
-    Aspect, ElevationCells, GroundMetres, Hillshade, RuggednessAlgorithm, Slope, TerrainIndex,
-    TerrainIndexBand, gdaldem_aspect, gdaldem_hillshade,
+    Aspect, ElevationCells, GroundMetres, Hillshade, RuggednessAlgorithm, Slope, SlopeUnit,
+    TerrainIndex, TerrainIndexBand, gdaldem_aspect, gdaldem_hillshade,
 };
 pub mod mask;
 pub use mask::QualityMask;

@@ -1,6 +1,6 @@
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::{
-    DepressionRouting, FlowPartition, FocalOp, RuggednessAlgorithm, SolarOutput,
+    DepressionRouting, FlowPartition, FocalOp, RuggednessAlgorithm, SlopeUnit, SolarOutput,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use schemars::JsonSchema;
@@ -123,10 +123,14 @@ pub(super) struct CellValue {
 pub(super) enum PublishedOp {
     #[schemars(
         title = "Slope",
-        description = "How steep the ground is, in degrees.",
+        description = "How steep the ground is, in degrees or in percent. 45 degrees are 100 percent.",
         extend("x-input" = "elevation", "x-metres" = true)
     )]
-    Slope,
+    Slope {
+        #[serde(default)]
+        #[schemars(title = "Unit")]
+        unit: SlopeUnit,
+    },
     #[schemars(
         title = "Aspect",
         description = "The compass direction a slope faces, in degrees from north. Flat ground has no value.",
@@ -1026,7 +1030,7 @@ impl PublishedOp {
     pub(super) fn chain_op(self, raster_bands: u16) -> ChainOp {
         let listed = |values: Vec<CellValue>| values.iter().map(|listed| listed.value).collect();
         ChainOp::Layer(Box::new(match self {
-            PublishedOp::Slope => OpConfig::Slope,
+            PublishedOp::Slope { unit } => OpConfig::Slope { unit },
             PublishedOp::Aspect => OpConfig::Aspect,
             PublishedOp::Hillshade { azimuth, altitude } => {
                 OpConfig::Hillshade { azimuth, altitude }

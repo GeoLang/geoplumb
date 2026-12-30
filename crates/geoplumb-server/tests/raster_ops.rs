@@ -642,7 +642,7 @@ async fn a_region_cuts_the_raster_on_its_own_cells() {
 }
 
 #[tokio::test]
-async fn an_elevation_in_feet_gives_the_slope_in_metres() {
+async fn slopes_are_in_the_unit_of_the_request_and_heights_in_feet_become_metres() {
     let directory = tempfile::tempdir().unwrap();
     let source = dem(directory.path(), &UTM_32);
     let slope = request(json!({ "kind": "slope" }));
@@ -654,6 +654,10 @@ async fn an_elevation_in_feet_gives_the_slope_in_metres() {
     let feet = written(&source, &in_feet, &directory.path().join("feet.tif")).await;
     let tangent = |raster: &Raster| raster.get(150, 150).unwrap().to_radians().tan();
     assert!((tangent(&feet) / tangent(&metres) - 0.3048).abs() < 1e-5);
+
+    let percent = request(json!({ "kind": "slope", "unit": "percent" }));
+    let percent = written(&source, &percent, &directory.path().join("percent.tif")).await;
+    assert!((percent.get(150, 150).unwrap() / tangent(&metres) - 100.0).abs() < 1e-3);
 }
 
 #[test]

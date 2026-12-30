@@ -145,7 +145,7 @@ pub(crate) const TREND_NANOSECONDS_PER_PAIR: f64 = 12.0;
 // measured on 5 cores of an ARM server with terrain, noise and photos of 1000 to 16000 cells a side, which took a tenth to nine tenths of these
 fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
     match op {
-        PublishedOp::Slope => level.per_value(120.0, 260.0),
+        PublishedOp::Slope { .. } => level.per_value(120.0, 260.0),
         PublishedOp::Aspect => level.per_value(120.0, 220.0),
         PublishedOp::Hillshade { .. } => level.per_value(35.0, 50.0),
         PublishedOp::Tri { .. } => level.per_value(35.0, 150.0),

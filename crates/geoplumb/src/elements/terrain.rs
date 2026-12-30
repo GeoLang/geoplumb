@@ -317,8 +317,26 @@ fn gdaldem_window(dem: &Raster, row: usize, col: usize) -> Option<[f32; 9]> {
 
 const RADIANS_TO_DEGREES: f32 = (180.0 / std::f64::consts::PI) as f32;
 
-fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64) -> Raster {
-    // gdaldem's GDALCreateSlopeData and GDALSlopeHornAlg in float, in degrees
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SlopeUnit {
+    #[default]
+    Degrees,
+    Percent,
+}
+
+fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64, unit: SlopeUnit) -> Raster {
+    // gdaldem's GDALCreateSlopeData and GDALSlopeHornAlg in float
     let inverse_x_metres = 1.0f32 / (resolution * ground.per_x_unit) as f32;
     let inverse_y_metres = 1.0f32 / (-resolution * ground.per_y_unit) as f32;
     let mut slope = Raster::new(dem.width(), dem.height(), dem.cell_size, dem.nodata);
@@ -329,8 +347,12 @@ fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64) -> Raster 
             };
             let x = ((w[0] + w[3] + w[3] + w[6]) - (w[2] + w[5] + w[5] + w[8])) * inverse_x_metres;
             let y = ((w[6] + w[7] + w[7] + w[8]) - (w[0] + w[1] + w[1] + w[2])) * inverse_y_metres;
-            let degrees = ((x * x + y * y).sqrt() * (1.0 / 8.0)).atan() * RADIANS_TO_DEGREES;
-            slope.set(row, col, f64::from(degrees));
+            let rise_over_run = (x * x + y * y).sqrt() * (1.0 / 8.0);
+            let steepness = match unit {
+                SlopeUnit::Degrees => rise_over_run.atan() * RADIANS_TO_DEGREES,
+                SlopeUnit::Percent => 100.0 * rise_over_run,
+            };
+            slope.set(row, col, f64::from(steepness));
         }
     }
     slope
@@ -338,13 +360,23 @@ fn gdaldem_slope(dem: &Raster, ground: GroundMetres, resolution: f64) -> Raster 
 
 #[derive(Default)]
 pub struct Slope {
+    unit: SlopeUnit,
     ground_metres: Option<GroundMetres>,
     data_bounds: Option<Bbox>,
 }
 
+impl Slope {
+    pub fn new(unit: SlopeUnit) -> Slope {
+        Slope {
+            unit,
+            ..Slope::default()
+        }
+    }
+}
+
 impl Transform for Slope {
     fn identity(&self) -> String {
-        "Slope".into()
+        format!("Slope unit={:?}", self.unit)
     }
 
     fn constraint(&self) -> Constraint {
@@ -377,6 +409,7 @@ impl Transform for Slope {
             &*input.band_within(0, self.data_bounds)?,
             ground,
             input.resolution,
+            self.unit,
         );
         crop(TypedBand::F64(sloped), input, out)
     }

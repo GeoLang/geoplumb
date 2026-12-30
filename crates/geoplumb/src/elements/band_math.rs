@@ -79,10 +79,15 @@ enum Func {
     Pow,
     Log,
     Exp,
+    Sin,
+    Cos,
+    Tan,
+    Atan,
+    Floor,
     Where,
 }
 
-const FUNCS: [(&str, Func, usize); 8] = [
+const FUNCS: [(&str, Func, usize); 13] = [
     ("sqrt", Func::Sqrt, 1),
     ("abs", Func::Abs, 1),
     ("min", Func::Min, 2),
@@ -90,6 +95,11 @@ const FUNCS: [(&str, Func, usize); 8] = [
     ("pow", Func::Pow, 2),
     ("log", Func::Log, 1),
     ("exp", Func::Exp, 1),
+    ("sin", Func::Sin, 1),
+    ("cos", Func::Cos, 1),
+    ("tan", Func::Tan, 1),
+    ("atan", Func::Atan, 1),
+    ("floor", Func::Floor, 1),
     ("where", Func::Where, 3),
 ];
 
@@ -119,6 +129,11 @@ impl Func {
             Func::Pow => args[0].powf(args[1]),
             Func::Log => args[0].ln(),
             Func::Exp => args[0].exp(),
+            Func::Sin => args[0].sin(),
+            Func::Cos => args[0].cos(),
+            Func::Tan => args[0].tan(),
+            Func::Atan => args[0].atan(),
+            Func::Floor => args[0].floor(),
             Func::Where => {
                 if args[0] == FALSE_VALUE {
                     args[2]
@@ -379,8 +394,8 @@ impl Parser<'_> {
 /// one output band per pixel from an expression over the input bands.
 /// band variables are `b0`, `b1`, ..., with f64 literals, `+ - * /`, unary
 /// minus, parentheses, the comparisons `< <= > >= == !=` yielding 1.0 or
-/// 0.0, and `sqrt`, `abs`, `min`, `max`, `pow`, `log` (natural), `exp` and
-/// `where(cond, a, b)`, which takes `a` where `cond` is nonzero. a nodata
+/// 0.0, and `sqrt`, `abs`, `min`, `max`, `pow`, `log` (natural), `exp`,
+/// `sin`, `cos`, `tan` and `atan` in radians, `floor` and `where(cond, a, b)`, which takes `a` where `cond` is nonzero. a nodata
 /// cell enters the expression as NaN and NaN propagates through every
 /// operator, so the output nodata is NaN
 pub struct BandMath {

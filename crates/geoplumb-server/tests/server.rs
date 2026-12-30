@@ -775,7 +775,7 @@ fn config_parses_sources_ops_and_their_order() {
         other => panic!("unexpected source: {other:?}"),
     }
     assert!(matches!(dem.ops[..], [OpConfig::Hillshade { .. }]));
-    assert!(matches!(config.layers[2].ops[..], [OpConfig::Slope]));
+    assert!(matches!(config.layers[2].ops[..], [OpConfig::Slope { .. }]));
     assert!(matches!(config.layers[3].ops[..], [OpConfig::Aspect]));
 }
 
@@ -1245,7 +1245,7 @@ kind = "slope"
     assert!(change.inputs[1].ops.is_empty());
     // the layer's own ops are the chain after the join, not any input's
     assert!(change.ops.is_empty());
-    assert!(matches!(config.layers[1].ops[..], [OpConfig::Slope]));
+    assert!(matches!(config.layers[1].ops[..], [OpConfig::Slope { .. }]));
     assert_eq!(change.gray_range().unwrap(), (-1.0, 1.0));
     assert_eq!(config.layers[1].gray_range().unwrap(), (0.0, 90.0));
 }
