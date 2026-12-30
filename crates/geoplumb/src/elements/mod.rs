@@ -276,6 +276,8 @@ pub mod smooth_terrain;
 pub use smooth_terrain::{SmoothTerrain, SmoothingStrength};
 pub mod terrain_position;
 pub use terrain_position::{TerrainPosition, TerrainPositionBands};
+pub mod valley_flatness;
+pub use valley_flatness::ValleyFlatness;
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity

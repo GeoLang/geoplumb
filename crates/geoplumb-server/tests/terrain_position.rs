@@ -242,3 +242,21 @@ fn ground_is_flat_up_to_5_degrees_when_no_steepness_is_given() {
     let flatness = &entry.unwrap()["properties"]["flatness_degrees"];
     assert_eq!(flatness["default"], 5.0);
 }
+
+#[tokio::test]
+async fn valley_flatness_is_highest_in_the_valley_and_takes_time_for_each_cell() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dem(&directory.path().join("dem.tif"));
+    let floors = json!({ "kind": "valley_flatness" });
+    let (_, bands) = written(
+        &source,
+        floors.clone(),
+        &directory.path().join("floors.tif"),
+    )
+    .await;
+    assert!(bands[0].get(150, 150) > bands[0].get(150, 100));
+    let large = dem_of(&directory.path().join("large.tif"), 1500, 10.0);
+    let run = opened(&large, floors, PLENTY).ok().unwrap();
+    // one processor took 0.8 microseconds a cell
+    assert!(run.estimated_time() > Duration::from_micros(1500 * 1500));
+}

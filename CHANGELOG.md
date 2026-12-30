@@ -2,6 +2,7 @@
 
 ## 2026-12-30
 
+- `valley_flatness` gives how flat and low the ground is, from small valleys to wide plains, after Gallant and Dowling (2003), in layer files and raster ops. `proofs/valley-flatness.sh` compares it with the GRASS addon `r.valley.bottom`.
 - The op `raise_walls` puts a dike, wall or berm on a DEM, to find out whether it keeps a site dry
 - The ops `carve_lines`, which cuts culverts and streams into a DEM so that water passes roads, and `blocked_crossings`, points where a road dams a stream in the DEM with the height of the dam
 - A refused layer or raster op answers with the reason alone. It began with "graph is not a valid pull dag"

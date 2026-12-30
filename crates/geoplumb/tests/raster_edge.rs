@@ -9,8 +9,8 @@ use geoplumb::elements::{
     HorizonReportSettings, LandslideRain, LeastCostSearch, LsFactor, MeanShift, Mosaic, Observer,
     Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SmoothTerrain, SmoothingStrength,
     SolarEnergy, SolarEnergyOfPeriod, SolarOutput, StreamOrder, SunIncidence, TerrainIndex,
-    TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost, Viewshed,
-    Watershed, WetnessIndex,
+    TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost, ValleyFlatness,
+    Viewshed, Watershed, WetnessIndex,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -340,7 +340,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 15] = [
+    let elements: [(&str, Build); 16] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -411,6 +411,9 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
             };
             let dates = "2026-06-20".into()..="2026-06-21".into();
             Box::new(SolarEnergyOfPeriod::new(utm_32n(), region, dates, sky))
+        }),
+        ("valley_flatness", |region, _| {
+            Box::new(ValleyFlatness::new(utm_32n(), region))
         }),
         ("solar_energy", |region, _| {
             let sky = ClearSky {

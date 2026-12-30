@@ -869,6 +869,8 @@ pub enum OpConfig {
         #[serde(default)]
         distance_metres: Option<f64>,
     },
+    // the mrvbf of gallant and dowling 2003
+    ValleyFlatness,
     // r.geomorphon -m with its search and flat
     Geomorphon {
         search_metres: f64,
@@ -2464,6 +2466,7 @@ impl LayerConfig {
                 | OpConfig::HeightPercentile { .. }
                 | OpConfig::ProfileCurvature { .. }
                 | OpConfig::TangentialCurvature { .. }
+                | OpConfig::ValleyFlatness
                 | OpConfig::LsFactor { .. }
                 | OpConfig::WetnessIndex
                 | OpConfig::LandslideRain { .. }

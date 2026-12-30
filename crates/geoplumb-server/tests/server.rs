@@ -3837,6 +3837,7 @@ fn an_op_over_a_region_without_a_work_area_does_not_build() {
         ("ls_factor", ""),
         ("wetness_index", ""),
         ("landslide_rain", ""),
+        ("valley_flatness", ""),
         ("solar_energy", "date = \"2026-12-21\""),
         (
             "solar_energy_of_period",

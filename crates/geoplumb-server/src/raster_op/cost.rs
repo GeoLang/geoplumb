@@ -178,6 +178,11 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             }
             None => level.per_value(120.0, 300.0),
         },
+        PublishedOp::ValleyFlatness => level.as_a_region(RegionKernel {
+            nanoseconds: 1800.0,
+            bytes: 80.0,
+            encode: 260.0,
+        }),
         PublishedOp::Focal { op, radius, shape } => {
             let side = 2.0 * f64::from(*radius) + 1.0;
             let of_window = match op {

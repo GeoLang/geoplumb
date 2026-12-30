@@ -213,6 +213,12 @@ pub(super) enum PublishedOp {
         distance_metres: Option<f64>,
     },
     #[schemars(
+        title = "Flat valley floors",
+        description = "How flat and how low the ground is, from small valleys to wide plains. Under 0.5 a cell is no valley floor, from 0.5 to 1.5 it is a small or steep one, and higher numbers are wider and flatter floors, where rivers leave soil and floods spread. Ground outside the area is not looked at.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    ValleyFlatness,
+    #[schemars(
         title = "Landforms",
         description = "One of ten landforms for each cell: 1 flat, 2 peak, 3 ridge, 4 shoulder, 5 spur, 6 slope, 7 hollow, 8 footslope, 9 valley, 10 pit. The search distance is the size of the landforms, 10 to 50 cells as a rule.",
         extend("x-input" = "elevation", "x-metres" = true)
@@ -1495,6 +1501,7 @@ impl PublishedOp {
             PublishedOp::TangentialCurvature { distance_metres } => {
                 OpConfig::TangentialCurvature { distance_metres }
             }
+            PublishedOp::ValleyFlatness => OpConfig::ValleyFlatness,
             PublishedOp::Geomorphon {
                 search_metres,
                 flatness_degrees,
@@ -2172,6 +2179,7 @@ impl PublishedOp {
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }
             | PublishedOp::WetnessIndex
+            | PublishedOp::ValleyFlatness
             | PublishedOp::WalkingTime { .. }
             | PublishedOp::WalkingPath { .. }
             | PublishedOp::CumulativeCost { .. }

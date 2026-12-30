@@ -78,10 +78,10 @@ use geoplumb::elements::{
     Slope, SmoothTerrain, SolarEnergy, SolarEnergyOfPeriod, StacSrc, StoredRaster, StreamBasins,
     StreamLines, StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand, TensorConv,
     TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost,
-    VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat, VectorTileSrc,
-    Viewshed, VrtSrc, WaterHollows, Watershed, WcsCoverage, WcsSrc, WideLine, WmsSrc, WmtsLayer,
-    ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
-    read_esrijson_url,
+    ValleyFlatness, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
+    VectorTileSrc, Viewshed, VrtSrc, WaterHollows, Watershed, WcsCoverage, WcsSrc, WideLine,
+    WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf,
+    read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -1333,6 +1333,10 @@ fn add_ops(
                     destination: *destination,
                 };
                 add_fire_over(graph, node, fuel, conditions, &result)?
+            }
+            OpConfig::ValleyFlatness => {
+                let element = ValleyFlatness::new(crs.clone(), region_of("valley_flatness")?);
+                graph.add_transform(node, Box::new(element))
             }
             OpConfig::LsFactor {
                 longest_slope_metres,

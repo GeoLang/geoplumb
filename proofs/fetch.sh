@@ -66,6 +66,9 @@ fetch https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_Wor
   "$worldcover" 9d4d371430b1aaec777228df59616cb503a9b62fe192c1de855036c43b07e75d
 fetch https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N42E003_Map.tif \
   "$crau_worldcover" 5e53545a20a2093b6f1939a79d530302601f536fbfdad3c29359784ce22c356d
+# the r.valley.bottom addon of grass
+fetch https://raw.githubusercontent.com/OSGeo/grass-addons/5cb968f55a99751846ac9af8070831e07b9710e5/src/raster/r.valley.bottom/r.valley.bottom.py \
+  "$valley_bottom_script" 5d35200f7d85df3546010f4a1ba16b27d6d9f35205bb101f024850e3f7601998
 # natural earth 1:110m admin 0 countries at release v5.1.2 of the natural earth vector repository
 fetch https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson \
   "$countries" 6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f

@@ -11,6 +11,7 @@ sentinel2_l2a=$GEOPLUMB_PROOF_DATA/S2B_MSIL2A_20261121T102239_N0513_R065_T32TMT_
 # half metre terrain models of a square kilometre from lidar, hills at 2624000 1204000 and a plain with canals at 2574000 1204000
 lidar_terrains=("$GEOPLUMB_PROOF_DATA"/swissalti3d_2025_{2624,2574}-1204_0.5_2056_5728.tif)
 worldcover=$GEOPLUMB_PROOF_DATA/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif
+valley_bottom_script=$GEOPLUMB_PROOF_DATA/r.valley.bottom.py
 shading_cuts=("$GEOPLUMB_PROOF_DATA"/shading-{l1c,l2a,scl}-{20260927,20261027}.tif)
 landsat_cuts=("$GEOPLUMB_PROOF_DATA"/shading-landsat-{20260913,20261015}.tif)
 swir2_cuts=("$GEOPLUMB_PROOF_DATA"/shading-{l1c-20260927,landsat-20260913}-swir2.tif)

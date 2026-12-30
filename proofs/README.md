@@ -76,6 +76,7 @@ Each script prints one `RESULT <input>: ... PASS` or `FAIL` line per input and e
 | `geomorphon.sh` | `geomorphon` against GRASS `r.geomorphon -m` with four pairs of settings in UTM 32N and one in EPSG:4326, around nodata holes and on an exact plane, a window and a warp of the layer against the whole layer, and a zoomed out level against the finest one. Needs GRASS 8.4 |
 | `terrain-position.sh` | `largest_deviation` against GRASS `r.neighbors` for one window and for 15, `slope_position` against `r.neighbors` and `r.slope.aspect`, `height_percentile` against numpy and `r.neighbors`' median, in EPSG:4326 against numpy, a window against the whole layer, and the error of summed area tables in float32 and float64. Needs GRASS 8.4 |
 | `curvature-windows.sh` | `profile_curvature` and `tangential_curvature` with a distance against GRASS `r.param.scale` over 3, 11 and 31 cells, whole and with nodata holes. Needs GRASS 8.4 |
+| `valley-flatness.sh` | `valley_flatness` against the GRASS addon `r.valley.bottom`, with its smoothing corrected and with four lines corrected, against `r.slope.aspect`, and a window against the whole layer. Needs GRASS 8.4 |
 | `slope-aspect.sh` | `slope` and `aspect` against `gdaldem slope` and `gdaldem aspect` in EPSG:4326 and UTM 32N |
 | `bandmath.sh` | `bandmath` against `gdal_calc --type Float64` |
 | `mosaic.sh` | a `mosaic` fan-in against `gdal_merge -n`, float and categorical |
