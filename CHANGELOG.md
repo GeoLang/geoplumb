@@ -4,6 +4,7 @@
 
 - The ops `suitability`, a map from 0 to 1 of several rasters with weights or pairwise comparisons and ground that is ruled out, and `best_areas`, the best connected areas of a raster as ranked polygons, by a score limit or a total area
 - The example `raster_op` runs a raster op from a request file
+- The ops `wetness_index`, where the ground stays wet, and `landslide_rain`, the steady rain in mm a day at which thin soil slides, with the state of each slope in a second band: slides dry, slides in rain or never slides
 - The ops `stream_lines`, streams as lines with their orders, length, fall, slope and catchment, `stream_basins`, the ground of each line, and `raindrop_path`, the way of water from a point to the edge of the area or into the first hollow
 - The op `slope` takes `unit = "percent"`, and `bandmath` has `sin`, `cos`, `tan`, `atan` and `floor`
 

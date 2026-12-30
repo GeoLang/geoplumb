@@ -76,7 +76,7 @@ struct Reported {
 async fn reported(dem: &Path, op: Value, output: &Path) -> Reported {
     let run = opened(dem, op, 1 << 30).unwrap_or_else(|refusal| panic!("{refusal}"));
     let summary = run.write(output).await.unwrap();
-    let RasterOpSummary::Report { values, notes } = summary else {
+    let RasterOpSummary::Report { values, notes, .. } = summary else {
         panic!("{summary:?}");
     };
     let values = values.into_iter().map(|row| (row.name, row.value));

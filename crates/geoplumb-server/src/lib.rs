@@ -76,10 +76,11 @@ use geoplumb::elements::{
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
+use geoplumb::elements::{LandslideRain, WetnessIndex};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
-use terrano_core::{ClearSky, DespeckleFilter, Storm, SunPosition};
+use terrano_core::{ClearSky, DespeckleFilter, HillsideSoil, Storm, SunPosition};
 use topoi_core::Coord;
 
 use config::{
@@ -1100,6 +1101,27 @@ fn add_ops(
             } => {
                 let element =
                     LsFactor::new(crs.clone(), region_of("ls_factor")?, *longest_slope_metres);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::WetnessIndex => {
+                let element = WetnessIndex::new(crs.clone(), region_of("wetness_index")?);
+                graph.add_transform(node, Box::new(element))
+            }
+            OpConfig::LandslideRain {
+                soil_depth_metres,
+                soil_kilograms_per_cubic_metre,
+                friction_angle_degrees,
+                cohesion_kilopascals,
+                conductivity_metres_per_day,
+            } => {
+                let soil = HillsideSoil {
+                    depth_metres: *soil_depth_metres,
+                    kilograms_per_cubic_metre: *soil_kilograms_per_cubic_metre,
+                    friction_angle_degrees: *friction_angle_degrees,
+                    cohesion_pascals: cohesion_kilopascals * 1000.0,
+                    conductivity_metres_per_day: *conductivity_metres_per_day,
+                };
+                let element = LandslideRain::new(crs.clone(), region_of("landslide_rain")?, soil);
                 graph.add_transform(node, Box::new(element))
             }
             OpConfig::SolarEnergy {

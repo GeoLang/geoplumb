@@ -19,11 +19,16 @@ use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::{Outline, ValuedShapes};
 use super::suitability::SuitabilityMap;
-use super::summary::ShownBands;
+use super::summary::{FirstBandDrawnAs, ShownBands};
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
     default_linke_turbidity, default_longest_slope_metres,
+};
+use crate::config::{
+    default_cohesion_kilopascals, default_conductivity_metres_per_day,
+    default_friction_angle_degrees, default_soil_depth_metres,
+    default_soil_kilograms_per_cubic_metre,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -401,6 +406,34 @@ pub(super) enum PublishedOp {
         #[serde(default = "default_longest_slope_metres")]
         #[schemars(title = "Longest slope", range(min = 1.0, max = 304.8), extend("x-unit" = "m"))]
         longest_slope_metres: f64,
+    },
+    #[schemars(
+        title = "Wetness",
+        description = "Where the ground stays wet: high where much ground drains through a gentle slope, low on ridges and steep slopes. Most values are from 4 to 20, and flat ground and lakes are among the highest. Water from outside the area is not counted. Compare values only on maps with the same cell size.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    WetnessIndex,
+    #[schemars(
+        title = "Rain that starts landslides",
+        description = "The steady rain, in mm a day, at which thin soil slides on each slope. The lower it is, the more likely a landslide. A second band has the state of each slope: 1 slides even when dry, 2 slides in rain, 3 never slides, not even when soaked. The rain is 0 in state 1 and empty in state 3. Where the heights have a gap or end, both bands are empty. The rain is one that lasts for days, less what plants and deep ground take up. It is a first map of where to look, not a check of a building site.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    LandslideRain {
+        #[serde(default = "default_soil_depth_metres")]
+        #[schemars(title = "Depth of the soil", range(min = 0.1, max = 10.0), extend("x-unit" = "m"))]
+        soil_depth_metres: f64,
+        #[serde(default = "default_soil_kilograms_per_cubic_metre")]
+        #[schemars(title = "Weight of the wet soil", range(min = 1100.0, max = 2700.0), extend("x-unit" = "kg/m³"))]
+        soil_kilograms_per_cubic_metre: f64,
+        #[serde(default = "default_friction_angle_degrees")]
+        #[schemars(title = "Friction angle, the steepest slope of the dry soil: 45 without a cohesion, else 30 to 40", range(min = 10.0, max = 60.0), extend("x-unit" = "°"))]
+        friction_angle_degrees: f64,
+        #[serde(default = "default_cohesion_kilopascals")]
+        #[schemars(title = "Hold of roots and clay (cohesion)", range(min = 0.0, max = 100.0), extend("x-unit" = "kPa"))]
+        cohesion_kilopascals: f64,
+        #[serde(default = "default_conductivity_metres_per_day")]
+        #[schemars(title = "Speed of water in the soaked soil", range(min = 0.001, max = 1000.0), extend("x-unit" = "m/day"))]
+        conductivity_metres_per_day: f64,
     },
     #[schemars(
         title = "Contour lines",
@@ -1205,6 +1238,20 @@ impl PublishedOp {
             } => OpConfig::LsFactor {
                 longest_slope_metres,
             },
+            PublishedOp::WetnessIndex => OpConfig::WetnessIndex,
+            PublishedOp::LandslideRain {
+                soil_depth_metres,
+                soil_kilograms_per_cubic_metre,
+                friction_angle_degrees,
+                cohesion_kilopascals,
+                conductivity_metres_per_day,
+            } => OpConfig::LandslideRain {
+                soil_depth_metres,
+                soil_kilograms_per_cubic_metre,
+                friction_angle_degrees,
+                cohesion_kilopascals,
+                conductivity_metres_per_day,
+            },
             PublishedOp::Contours { interval, base } => OpConfig::Contours { interval, base },
             PublishedOp::WalkingTime { starts } => OpConfig::WalkingTime { starts },
             PublishedOp::WalkingPath {
@@ -1488,7 +1535,17 @@ impl PublishedOp {
     }
 
     pub(super) fn shown_bands(&self) -> Option<ShownBands> {
-        matches!(self, PublishedOp::Trend { .. }).then(ShownBands::of_a_trend)
+        match self {
+            PublishedOp::Trend { .. } => Some(ShownBands::of_a_trend()),
+            PublishedOp::LandslideRain { .. } => Some(ShownBands {
+                band_names: vec![
+                    "Rain that starts a slide, in mm a day",
+                    "State: 1 slides even when dry, 2 slides in rain, 3 never slides",
+                ],
+                first_band_drawn_as: FirstBandDrawnAs::Values,
+            }),
+            _ => None,
+        }
     }
 
     // its result has the codes of the raster it reads
@@ -1510,6 +1567,7 @@ impl PublishedOp {
     pub(super) fn bands_of_region(&self) -> Option<u16> {
         match self {
             PublishedOp::Runoff { .. } => Some(3),
+            PublishedOp::LandslideRain { .. } => Some(2),
             PublishedOp::Viewshed { .. }
             | PublishedOp::SolarEnergy { .. }
             | PublishedOp::FlowDirection { .. }
@@ -1525,6 +1583,7 @@ impl PublishedOp {
             | PublishedOp::HeightAboveDrainage { .. }
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }
+            | PublishedOp::WetnessIndex
             | PublishedOp::WalkingTime { .. }
             | PublishedOp::WalkingPath { .. }
             | PublishedOp::CumulativeCost { .. }

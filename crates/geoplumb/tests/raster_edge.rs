@@ -5,10 +5,10 @@ use geoplumb::caps::{CapsPattern, CapsSet, Constraint, FieldMask, RasterPattern,
 use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
-    HeightAboveDrainage, Hillshade, LeastCostSearch, LsFactor, MeanShift, Mosaic, Observer,
-    Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SolarEnergy, SolarOutput,
+    HeightAboveDrainage, Hillshade, LandslideRain, LeastCostSearch, LsFactor, MeanShift, Mosaic,
+    Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SolarEnergy, SolarOutput,
     StreamOrder, SunIncidence, TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed,
-    Watershed,
+    Watershed, WetnessIndex,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -17,7 +17,8 @@ use geoplumb::{
     Bbox, Chunk, Crs, Engine, Graph, NodeId, Source, Transform, VectorFeature, WindowReq,
 };
 use terrano_core::{
-    BinaryOp, ClearSky, CogParams, Raster, SampleFormat, Storm, SunPosition, write_cog,
+    BinaryOp, ClearSky, CogParams, HillsideSoil, Raster, SampleFormat, Storm, SunPosition,
+    write_cog,
 };
 use topoi_core::geojson::FeatureGeometry;
 use topoi_core::{Coord, Polygon};
@@ -310,7 +311,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 11] = [
+    let elements: [(&str, Build); 13] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -353,6 +354,19 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         }),
         ("ls_factor", |region, _| {
             Box::new(LsFactor::new(utm_32n(), region, 304.8))
+        }),
+        ("wetness_index", |region, _| {
+            Box::new(WetnessIndex::new(utm_32n(), region))
+        }),
+        ("landslide_rain", |region, _| {
+            let soil = HillsideSoil {
+                depth_metres: 1.0,
+                kilograms_per_cubic_metre: 1600.0,
+                friction_angle_degrees: 45.0,
+                cohesion_pascals: 0.0,
+                conductivity_metres_per_day: 65.0,
+            };
+            Box::new(LandslideRain::new(utm_32n(), region, soil))
         }),
         ("solar_energy", |region, _| {
             let sky = ClearSky {

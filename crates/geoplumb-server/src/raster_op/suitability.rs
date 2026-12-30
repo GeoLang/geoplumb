@@ -243,7 +243,11 @@ pub(super) async fn report_of_suitability(
             "m²",
         )
     }));
-    Ok(RasterOpSummary::Report { values, notes })
+    Ok(RasterOpSummary::Report {
+        values,
+        notes,
+        shown: None,
+    })
 }
 
 pub(super) fn report_of_best_areas(
@@ -277,5 +281,9 @@ pub(super) fn report_of_best_areas(
     if wanted_square_metres.is_some_and(|wanted| total > wanted * CLOSE_TO_THE_WANTED) {
         notes.push("The areas are larger than the total you asked for. Many cells have exactly the score of the limit, or join patches that were too small, so any higher limit gives less than the total.");
     }
-    RasterOpSummary::Report { values, notes }
+    RasterOpSummary::Report {
+        values,
+        notes,
+        shown: None,
+    }
 }

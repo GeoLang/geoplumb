@@ -3835,6 +3835,8 @@ fn an_op_over_a_region_without_a_work_area_does_not_build() {
         ("stream_order", "threshold = 100000.0"),
         ("height_above_drainage", "threshold = 100000.0"),
         ("ls_factor", ""),
+        ("wetness_index", ""),
+        ("landslide_rain", ""),
         ("solar_energy", "date = \"2026-12-21\""),
         ("runoff", storm),
         ("cumulative_cost", &starts),

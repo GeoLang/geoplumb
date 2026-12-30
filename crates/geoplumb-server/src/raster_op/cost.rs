@@ -303,6 +303,12 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         PublishedOp::LsFactor { .. } => {
             level.as_a_region(drainage(DepressionRouting::Breach, 280.0))
         }
+        PublishedOp::WetnessIndex => level.as_a_region(drainage(DepressionRouting::Breach, 330.0)),
+        PublishedOp::LandslideRain { .. } => level.as_a_region(RegionKernel {
+            // the second band, in the kernel and in the cache
+            bytes: 100.0,
+            ..drainage(DepressionRouting::Breach, 330.0)
+        }),
         PublishedOp::FloodDepth { .. } => level.as_a_region(RegionKernel {
             nanoseconds: 60.0,
             bytes: 56.0,

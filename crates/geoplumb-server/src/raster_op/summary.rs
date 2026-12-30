@@ -74,6 +74,8 @@ pub enum RasterOpSummary {
     Report {
         values: Vec<ReportValue>,
         notes: Vec<&'static str>,
+        #[serde(flatten)]
+        shown: Option<ShownBands>,
     },
 }
 

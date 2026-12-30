@@ -1458,7 +1458,7 @@ async fn a_distance_ends_at_its_longest_and_a_mask_empties_cells_of_a_photo() {
 }
 
 fn reported(summary: RasterOpSummary) -> (HashMap<String, f64>, Vec<&'static str>) {
-    let RasterOpSummary::Report { values, notes } = summary else {
+    let RasterOpSummary::Report { values, notes, .. } = summary else {
         panic!("{summary:?}");
     };
     let values = values.into_iter().map(|row| (row.name, row.value));

@@ -240,6 +240,10 @@ pub mod geomorphon;
 pub use geomorphon::Geomorphon;
 pub mod ls_factor;
 pub use ls_factor::LsFactor;
+pub mod landslide_rain;
+pub use landslide_rain::LandslideRain;
+pub mod wetness_index;
+pub use wetness_index::WetnessIndex;
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity

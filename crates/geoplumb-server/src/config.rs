@@ -1005,6 +1005,19 @@ pub enum OpConfig {
         #[serde(default = "default_longest_slope_metres")]
         longest_slope_metres: f64,
     },
+    WetnessIndex,
+    LandslideRain {
+        #[serde(default = "default_soil_depth_metres")]
+        soil_depth_metres: f64,
+        #[serde(default = "default_soil_kilograms_per_cubic_metre")]
+        soil_kilograms_per_cubic_metre: f64,
+        #[serde(default = "default_friction_angle_degrees")]
+        friction_angle_degrees: f64,
+        #[serde(default = "default_cohesion_kilopascals")]
+        cohesion_kilopascals: f64,
+        #[serde(default = "default_conductivity_metres_per_day")]
+        conductivity_metres_per_day: f64,
+    },
     // watt hours per square metre over one clear day, or its hours of direct sun
     SolarEnergy {
         date: String,
@@ -1265,6 +1278,28 @@ pub(crate) fn default_max_samples() -> usize {
 pub(crate) fn default_longest_slope_metres() -> f64 {
     // usda's rusle manual gives 400 feet as the length slopes usually do not exceed
     121.92
+}
+
+pub(crate) fn default_conductivity_metres_per_day() -> f64 {
+    // the shalstab manual has 65 square metres a day for the whole soil of the oregon hills it was made for
+    65.0
+}
+
+pub(crate) fn default_soil_depth_metres() -> f64 {
+    1.0
+}
+
+pub(crate) fn default_soil_kilograms_per_cubic_metre() -> f64 {
+    1600.0
+}
+
+pub(crate) fn default_friction_angle_degrees() -> f64 {
+    // the shalstab manual takes 45 degrees in place of the 35 of loose soil when the cohesion is 0
+    45.0
+}
+
+pub(crate) fn default_cohesion_kilopascals() -> f64 {
+    0.0
 }
 
 pub(crate) fn default_linke_turbidity() -> f64 {
@@ -2216,6 +2251,8 @@ impl LayerConfig {
                 | OpConfig::ProfileCurvature
                 | OpConfig::TangentialCurvature
                 | OpConfig::LsFactor { .. }
+                | OpConfig::WetnessIndex
+                | OpConfig::LandslideRain { .. }
                 | OpConfig::SolarEnergy { .. }
                 | OpConfig::Runoff { .. }
                 | OpConfig::Ruggedness { .. }

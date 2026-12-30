@@ -5,8 +5,9 @@ use geoplumb::export::ExportGrid;
 use geoplumb::{Crs, VectorFeature};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use terrano_core::SlopeState;
 
-use super::summary::{RasterOpSummary, for_each_value, square_metres_of_a_cell_by_row};
+use super::summary::{RasterOpSummary, ShownBands, for_each_value, square_metres_of_a_cell_by_row};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReportValue {
@@ -98,7 +99,11 @@ pub(super) fn report_of_basin(features: &[VectorFeature]) -> RasterOpSummary {
             notes.push("The NRCS lag method is for basins up to 49 km².");
         }
     }
-    RasterOpSummary::Report { values, notes }
+    RasterOpSummary::Report {
+        values,
+        notes,
+        shown: None,
+    }
 }
 
 pub(super) fn report_of_streams(pieces: &[VectorFeature]) -> RasterOpSummary {
@@ -125,7 +130,11 @@ pub(super) fn report_of_streams(pieces: &[VectorFeature]) -> RasterOpSummary {
             "No stream here has a catchment that large. Choose a smaller one, or a larger area.",
         ),
     }
-    RasterOpSummary::Report { values, notes }
+    RasterOpSummary::Report {
+        values,
+        notes,
+        shown: None,
+    }
 }
 
 pub(super) fn report_of_raindrop(path: &[VectorFeature]) -> RasterOpSummary {
@@ -157,6 +166,7 @@ pub(super) fn report_of_raindrop(path: &[VectorFeature]) -> RasterOpSummary {
             value("Mean slope", "slope", 100.0, "%"),
         ],
         notes,
+        shown: None,
     }
 }
 
@@ -210,5 +220,56 @@ pub(super) fn report_of_runoff(
         ));
         notes.push("Cells without a class, or with a class that is not in the table, have no runoff and are not in the volume.");
     }
-    Ok(RasterOpSummary::Report { values, notes })
+    Ok(RasterOpSummary::Report {
+        values,
+        notes,
+        shown: None,
+    })
+}
+
+pub(super) fn report_of_landslides(
+    file: File,
+    shown: Option<ShownBands>,
+    crs: &Crs,
+    grid: &ExportGrid,
+) -> Result<RasterOpSummary, String> {
+    const STATE_BAND: usize = 1;
+    let row_square_metres = square_metres_of_a_cell_by_row(crs, grid)?;
+    let (mut dry, mut in_rain, mut never) = (0.0, 0.0, 0.0);
+    for_each_value(file, |band, row, value| {
+        if band != STATE_BAND {
+            return;
+        }
+        let area = if value == f64::from(SlopeState::SlidesDry as u8) {
+            &mut dry
+        } else if value == f64::from(SlopeState::SlidesInRain as u8) {
+            &mut in_rain
+        } else {
+            &mut never
+        };
+        *area += row_square_metres[row];
+    })
+    .map_err(|e| e.to_string())?;
+    let whole: f64 = row_square_metres
+        .iter()
+        .map(|cell| cell * grid.cols as f64)
+        .sum();
+    let values = [
+        ("Ground that can slide", dry + in_rain),
+        ("1, slides even when dry", dry),
+        ("2, slides in rain", in_rain),
+        ("3, never slides", never),
+        // sums of the same cells in another order differ in the last digits
+        (
+            "Not known, no heights around the cell",
+            (whole - dry - in_rain - never).max(0.0),
+        ),
+    ];
+    Ok(RasterOpSummary::Report {
+        values: values
+            .map(|(name, square_metres)| ReportValue::new(name, square_metres, "m²"))
+            .into(),
+        notes: Vec::new(),
+        shown,
+    })
 }

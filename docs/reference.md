@@ -40,6 +40,7 @@ A served layer file can name these:
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
 - Soil loss op: `ls_factor`, the slope length and steepness factor of the soil loss equation RUSLE over a one-band DEM. See below.
+- Wet and unstable slopes: `wetness_index`, where the ground stays wet, and `landslide_rain`, the steady rain at which thin soil slides, each over a one-band DEM. See below.
 - `runoff` gives the water depth and the flow at the end of a storm over a one-band DEM. See below.
 - Fan-in: several `input` entries, each with its own op chain, joined by `mosaic`, a `combine` of two or more inputs, `pansharpen` or an `onnx` model with several inputs, with an optional chain after the join.
 
@@ -363,6 +364,52 @@ work_area = { crs = "EPSG:32632", region = [381810.0, 5152080.0, 411810.0, 51820
 [[layer.op]]
 kind = "solar_energy"
 date = "2026-12-21"
+```
+
+`wetness_index` shows where the ground stays wet, from a DEM with heights in metres. It is ln(a / s) after Beven and Kirkby (1979): `a` is the ground that drains through a metre of contour, in metres, and `s` the slope. The water of a cell is split over all its lower neighbours as in `flow_accumulation` with `partition = "multiple"` (Quinn and others 1991), and `s` is the mean of the slopes down to them, weighted by the water each one gets. It needs the layer's `work_area` as the hydrology ops do, web mercator is refused, and depressions are cut through as with `breach`. A cut lies on the map as a line of wet cells, also where it runs through a dam or a bridge that stands dry.
+
+Flat ground has a slope of 0 and no finite index. Its cells get the slope of half a height step over the width of a cell, as in Wolock and McCabe (1995), and so does every cell with less slope. The height step is 1 cm, so ground counts as flat under a slope of 0.017 percent in cells of 30 m and of 0.5 percent in cells of 1 m. Lakes and river plains are among the wettest cells and still differ by the ground that drains into them. GRASS `r.topidx` leaves such cells empty. The outermost cells of the region and cells next to nodata have no value. Where a slope runs along such an edge, or up to 30 degrees off it, the first two or three cells inside are too wet, by up to about 0.8 on a straight slope, since part of the water that leaves over the edge comes back in. The region has to reach uphill to the ridges, and should be some cells larger than the ground you look at. The index is higher in larger cells, so compare maps of one cell size, and export at the resolution of the DEM.
+
+```toml
+[[layer]]
+name = "wetness"
+source = { kind = "cog", path = "dem.tif" }
+gray = { min = 4.0, max = 16.0 }
+work_area = { crs = "EPSG:32632", region = [356000.0, 5190000.0, 386000.0, 5205000.0], resolution = 30.0 }
+
+[[layer.op]]
+kind = "wetness_index"
+```
+
+`landslide_rain` gives the steady rain, in mm a day, at which thin soil slides on each slope, after Montgomery and Dietrich (1994), the method of SHALSTAB. The lower the rain, the more likely a slide. It takes the same DEM, `work_area` and region as `wetness_index`, and beside such an edge its rain can be less than half of the right one. The result has two bands, and PNG tiles draw the first:
+
+| | `b0`, the rain | `b1`, the state |
+|---|---|---|
+| the slope is too steep even for dry soil, often bare rock | 0 | 1 |
+| the slope slides in enough rain | mm a day | 2 |
+| the soil stays when it is wet up to the surface | nodata | 3 |
+| the cell or one of its eight neighbours has no height, or lies outside the region | nodata | nodata |
+
+Tiles, and exports that are not on the cells of the `work_area`, mix the rain of neighbouring cells, so ground of state 3 can show a rain and ground of state 1 a rain over 0. The state is never mixed, so read it where the two differ.
+
+`bandmath` with `b1` takes the state out for an op that reads one band. The rain of `b0` goes on until the flow in the soil no longer changes, less what plants and deep ground take up. A storm of a few hours has to be stronger, so use the map to compare slopes. It knows no rock slides, no deep slides and no slope that is cut or built on. Its settings are the soil, one for the whole region:
+
+| Setting | Default | What to set |
+|---|---|---|
+| `soil_depth_metres` | 1 | depth down to rock or dense ground, straight down |
+| `soil_kilograms_per_cubic_metre` | 1600 | weight of the wet soil, 1600 to 2000 as a rule |
+| `friction_angle_degrees` | 45 | the steepest slope dry soil without roots stays on, about 35 for sandy soil |
+| `cohesion_kilopascals` | 0 | the hold of roots and clay |
+| `conductivity_metres_per_day` | 65 | how fast water runs through the soaked soil |
+
+The defaults are those of the SHALSTAB manual. It leaves the cohesion at 0 because roots differ from place to place, and takes 45 degrees, more than most soils have, to make up for it. When you set a cohesion, set the measured friction angle too. The depth times the conductivity is 65 m² a day, measured in the hills of Oregon. The rain is proportional to the conductivity, which differs a hundredfold between soils, so without a measured one read the map as an order of slopes and not as amounts of rain.
+
+```toml
+[[layer.op]]
+kind = "landslide_rain"
+soil_depth_metres = 1.5
+friction_angle_degrees = 35.0
+cohesion_kilopascals = 4.0
 ```
 
 `ls_factor` gives the slope length and steepness factor of the soil loss equation RUSLE, a number without a unit, from a DEM with heights in metres. It needs the layer's `work_area` as the hydrology ops do, and web mercator is refused. The method is Desmet and Govers (1996): the ground that drains into a cell, split over all lower neighbours, takes the place of the slope's length, so ground where flow converges gets a higher factor. It departs from their published equation in one point: that equation gives slopes that face between the compass points up to 32 percent too little, so the drained ground is divided by the mean step the flow takes to its neighbours and not by the width of the cell across the slope. The mean over a straight slope is then within 5 percent of the factor of the RUSLE handbook, whichever way the slope faces, and within 10 percent where flow spreads or converges evenly. Depressions are cut through as with `breach`. `longest_slope_metres` limits the length, 121.92 (400 feet) when absent. The RUSLE manual of the USDA says that slopes usually do not exceed it. Set the measured length where you know it, such as from a road or ditch down to the next one, and never more than 304.8 (1000 feet), since on most land the runoff gathers in channels before that. In the Alps 304.8 gives a mean factor 1.6 times that of 121.92, on farmland 1.3 times. Cells steeper than 60 percent are nodata, since the table of the handbook ends there, and their runoff still reaches the ground below. The region has to reach uphill to where the runoff starts, and its outermost cells and cells next to nodata have no value. The factor depends on the cell size, so export at the resolution of the DEM. Warp the DEM to the CRS of the `work_area` first and give the export a bbox on its cell edges, otherwise the export is resampled and cells steeper than 60 percent get the values of their neighbours. Give no other input of the layer smaller cells: the layer is worked out on the cells of its finest input. The layer names its own `gray`.
@@ -1081,7 +1128,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `contours`, `walking_time`, `walking_path`, `height_change` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
@@ -1130,11 +1177,11 @@ Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in 
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, the cost and walking ops, `sieve` and `proximity`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `sieve` and `proximity`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
-`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made, and `stream_lines` and `stream_basins` have the limits of the layer ops. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. `write` returns a `RasterOpSummary`, which serializes as one of:
+`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made, and `stream_lines` and `stream_basins` have the limits of the layer ops. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. The report of `landslide_rain` has the area of each state, and the `band_names` and `first_band_drawn_as` that say how to draw its bands. `write` returns a `RasterOpSummary`, which serializes as one of:
 
 ```json
 {"kind": "classes", "areas": [{"value": 1.0, "name": "visible", "square_metres": 12000.0}], "other_square_metres": 0.0}

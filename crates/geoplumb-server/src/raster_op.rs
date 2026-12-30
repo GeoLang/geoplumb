@@ -993,6 +993,9 @@ impl RasterOpRun {
             PublishedOp::CurveNumberRunoff { storm_depth_mm, .. } => {
                 report::report_of_runoff(written, *storm_depth_mm, &self.crs, &self.grid)
             }
+            PublishedOp::LandslideRain { .. } => {
+                report::report_of_landslides(written, self.op.shown_bands(), &self.crs, &self.grid)
+            }
             PublishedOp::HeightChange { .. } => {
                 summary::summary_of_height_change(written, &self.crs, &self.grid)
             }
