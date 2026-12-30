@@ -851,10 +851,7 @@ impl RasterOpRun {
             }
             None => CACHE_BYTES,
         };
-        let engine = Engine::new(graph, cache_bytes).map_err(|error| match error {
-            geoplumb::Error::InvalidGraph(reason) => reason,
-            error => error.to_string(),
-        })?;
+        let engine = Engine::new(graph, cache_bytes).map_err(|e| e.to_string())?;
         let whole = WindowReq {
             bbox: work.grid.bbox(),
             resolution: work.grid.pixel_size,

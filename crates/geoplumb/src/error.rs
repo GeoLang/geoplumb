@@ -18,7 +18,7 @@ pub enum Error {
         downstream: NodeId,
         remaining: CapsSet,
     },
-    #[error("graph is not a valid pull dag: {0}")]
+    #[error("{0}")]
     InvalidGraph(String),
     #[error("source read failed: {0}")]
     Source(String),
