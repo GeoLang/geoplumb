@@ -67,17 +67,17 @@ use geoplumb::elements::{
     ClassBand, ClassValues, ClipRaster, CogSrc, Combine, Contours, CopcSrc, CumulativeCost,
     CurveNumberRunoff, DesignStorm, Despeckle, Expression, FeatureQuery, FillNodata, FlatgeobufSrc,
     FloodDepth, FlowAccumulation, FlowDirection, Focal, GpkgSrc, HeightAboveDrainage, Hillshade,
-    IdwGrid, LasSrc, LeastCostPath, LeastCostSearch, LiveSource, LsFactor, MapAlgebra, MeanShift,
-    Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
-    PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
-    RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SmoothTerrain, SolarEnergy,
-    StacSrc, StoredRaster, StreamBasins, StreamLines, StreamOrder, StreamSettings, SunIncidence,
-    SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
-    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
-    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
-    WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
-    read_esrijson_url,
+    HollowDepth, HollowSearch, IdwGrid, LasSrc, LeastCostPath, LeastCostSearch, LiveSource,
+    LsFactor, MapAlgebra, MeanShift, Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer,
+    OpenedSource, Pansharpen, Polygonize, PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity,
+    ProximityOptions, QualityMask, RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc,
+    RasterSrc, Rasterize, RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope,
+    SmoothTerrain, SolarEnergy, StacSrc, StoredRaster, StreamBasins, StreamLines, StreamOrder,
+    StreamSettings, SunIncidence, SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand,
+    Texture, TileServiceSrc, ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter,
+    VecSchema, VecSrc, VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, WaterHollows, Watershed,
+    WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs,
+    read_dxf, read_esrijson, read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -1117,6 +1117,26 @@ fn add_ops(
                     storm,
                 };
                 graph.add_transform(node, Box::new(BasinReport::new(settings)))
+            }
+            OpConfig::WaterHollows {
+                smallest_cubic_metres,
+            } => {
+                let search = HollowSearch {
+                    crs: crs.clone(),
+                    region: region_of("water_hollows")?,
+                    smallest_cubic_metres: *smallest_cubic_metres,
+                };
+                graph.add_transform(node, Box::new(WaterHollows::new(search)))
+            }
+            OpConfig::HollowDepth {
+                smallest_cubic_metres,
+            } => {
+                let search = HollowSearch {
+                    crs: crs.clone(),
+                    region: region_of("hollow_depth")?,
+                    smallest_cubic_metres: *smallest_cubic_metres,
+                };
+                graph.add_transform(node, Box::new(HollowDepth::new(search)))
             }
             OpConfig::CurveNumberRunoff {
                 storm_depth_mm,
@@ -2360,7 +2380,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::LeastCostInput(_)
         | geoplumb::Error::NoStreamAtOutlet(_)
         | geoplumb::Error::StreamInput(_)
-        | geoplumb::Error::NoBestAreas(_) => StatusCode::BAD_REQUEST,
+        | geoplumb::Error::NoBestAreas(_)
+        | geoplumb::Error::TooManyHollows { .. } => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string()).into_response()

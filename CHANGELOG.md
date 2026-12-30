@@ -2,6 +2,7 @@
 
 ## 2026-12-30
 
+- The ops `water_hollows`, the outline, area, volume, depth and water level of each hollow that holds water with the point where it spills over, and `hollow_depth`, a raster of the depth of that water. The report of `water_hollows` says when gaps in the heights empty hollows, and has a point for each gap
 - The raster ops `water_map` and `water_areas` find open water in a satellite image or a water index, as a map and as polygons with their area. The limit is found from the image, and an image without water is refused. `automatic_threshold` splits any band in low and high. `water_map` and `automatic_threshold` are ops of a layer file too
 - `tasseled_cap` gives the brightness, greenness and wetness of a Landsat or Sentinel-2 image
 - `plant_water_use` gives the reference evapotranspiration of a day after FAO 56 from rasters of weather, and `plant_water_from_temperatures` from temperatures alone

@@ -170,6 +170,125 @@ pub(super) fn report_of_raindrop(path: &[VectorFeature]) -> RasterOpSummary {
     }
 }
 
+struct LargerHollows {
+    cubic_metres: f64,
+    count: usize,
+    share: f64,
+}
+
+fn larger_hollows(hollows: &[&VectorFeature]) -> Option<LargerHollows> {
+    const MANY_HOLLOWS: usize = 200;
+    const NEARLY_ALL: f64 = 0.95;
+    let volumes = hollows
+        .iter()
+        .filter_map(|hollow| hollow.properties["cubic_metres"].as_f64());
+    let volumes: Vec<f64> = volumes.collect();
+    if volumes.len() < MANY_HOLLOWS {
+        return None;
+    }
+    let whole: f64 = volumes.iter().sum();
+    let tens = std::iter::successors(Some(10.0), |volume| Some(volume * 10.0));
+    let limits = tens.map(|cubic_metres| {
+        let count = volumes.partition_point(|volume| *volume >= cubic_metres);
+        LargerHollows {
+            cubic_metres,
+            count,
+            share: volumes[..count].iter().sum::<f64>() / whole,
+        }
+    });
+    let largest = limits
+        .take_while(|larger| larger.share >= NEARLY_ALL)
+        .last();
+    largest.filter(|larger| larger.count <= volumes.len() / 2)
+}
+
+const GAPS_INSIDE_HOLLOWS: &str = "There are gaps in the heights, and water leaves into them, so a hollow with a gap inside is missing here or too small. Laser scans often have no heights of ponds. The points with the number of a gap show where the water leaves. Run Fill gaps on the heights first. A pond is then ground at the height of its shore, so the water in the pond itself is still not counted.";
+const GAPS_BESIDE_HOLLOWS: &str = "There are gaps in the heights, and water leaves into them, so a hollow beside a gap or a pond inside one can be missing. The points with the number of a gap show where they are. Run Fill gaps on the heights first.";
+
+pub(super) fn report_of_hollows(features: &[VectorFeature]) -> RasterOpSummary {
+    let number = |hollow: &VectorFeature, property: &str| {
+        hollow.properties[property]
+            .as_f64()
+            .expect("every hollow has its numbers")
+    };
+    let hollows: Vec<&VectorFeature> = features
+        .iter()
+        .filter(|feature| feature.properties.contains_key("cubic_metres"))
+        .collect();
+    let sum = |property: &str| {
+        let numbers = hollows.iter().map(|hollow| number(hollow, property));
+        // the sum of no f64 is -0
+        numbers.fold(0.0, |sum, value| sum + value)
+    };
+    let mut values = vec![
+        ReportValue::new("Hollows", hollows.len() as f64, ""),
+        ReportValue::new("Area under water", sum("square_metres"), "m²"),
+        ReportValue::new("Volume of water", sum("cubic_metres"), "m³"),
+    ];
+    let mut notes = Vec::new();
+    match hollows.first() {
+        None => notes.push("No hollow is as large as the smallest that counts."),
+        Some(largest) => {
+            let depths = hollows
+                .iter()
+                .map(|hollow| number(hollow, "greatest_depth"));
+            let of_largest = |property: &str, name: &str, unit: &'static str| {
+                ReportValue::new(name, number(largest, property), unit)
+            };
+            values.extend([
+                ReportValue::new("Greatest depth", depths.fold(0.0, f64::max), "m"),
+                of_largest("cubic_metres", "Largest hollow, volume", "m³"),
+                of_largest("square_metres", "Largest hollow, area", "m²"),
+                of_largest("greatest_depth", "Largest hollow, greatest depth", "m"),
+                of_largest("mean_depth", "Largest hollow, mean depth", "m"),
+                of_largest("water_level", "Largest hollow, water level", "m"),
+            ]);
+        }
+    }
+    if let Some(larger) = larger_hollows(&hollows) {
+        values.extend([
+            ReportValue::new(
+                format!("Hollows of {} m³ or more", larger.cubic_metres),
+                larger.count as f64,
+                "",
+            ),
+            ReportValue::new("Their share of the water", 100.0 * larger.share, "%"),
+        ]);
+        notes.push("Few of these hollows have nearly all of the water, and the table says from which volume. Raise the smallest hollow that counts to that volume to see only those.");
+    }
+    let gap = features
+        .iter()
+        .find(|feature| feature.properties.contains_key("gaps_in_all"));
+    if let Some(gap) = gap {
+        values.push(ReportValue::new(
+            "Gaps in the heights",
+            number(gap, "gaps_in_all"),
+            "",
+        ));
+        let in_hollows = number(gap, "gaps_in_hollows");
+        if in_hollows > 0.0 {
+            values.extend([
+                ReportValue::new("Gaps inside a hollow", in_hollows, ""),
+                ReportValue::new(
+                    "Largest hollow with a gap inside, volume if the gap had ground",
+                    number(gap, "cubic_metres_when_closed"),
+                    "m³",
+                ),
+            ]);
+            notes.push(GAPS_INSIDE_HOLLOWS);
+        } else {
+            notes.push(GAPS_BESIDE_HOLLOWS);
+        }
+    }
+    notes.push("Water leaves over the edge of the area, and over the edge of the heights where they end before it, so a hollow cut there is missing or too small. Run it on a larger area if one matters.");
+    notes.push("Each hollow is full to the point where it spills over. Rain, seepage, pipes and culverts are not known, and a lake counts only with the water above the level it has in the heights.");
+    RasterOpSummary::Report {
+        values,
+        notes,
+        shown: None,
+    }
+}
+
 pub(super) fn report_of_runoff(
     file: File,
     rain_mm: f64,

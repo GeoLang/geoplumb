@@ -121,6 +121,16 @@ pub enum Error {
     NoStreamAtOutlet(String),
     #[error("{0}")]
     StreamInput(String),
+    #[error(
+        "the outlines of the {hollows} hollows have {points} points, and {most} is the most: {}choose a larger cell size or a smaller area",
+        fitting_cubic_metres.map_or(String::new(), |volume| format!("raise the smallest hollow that counts to {volume} m³, or "))
+    )]
+    TooManyHollows {
+        hollows: usize,
+        points: f64,
+        most: f64,
+        fitting_cubic_metres: Option<f64>,
+    },
     #[error(transparent)]
     Terrano(#[from] terrano_core::Error),
 }

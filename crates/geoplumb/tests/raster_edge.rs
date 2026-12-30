@@ -5,11 +5,11 @@ use geoplumb::caps::{CapsPattern, CapsSet, Constraint, FieldMask, RasterPattern,
 use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
-    HeightAboveDrainage, Hillshade, LandslideRain, LeastCostSearch, LsFactor, MeanShift, Mosaic,
-    Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SmoothTerrain,
-    SmoothingStrength, SolarEnergy, SolarOutput, StreamOrder, SunIncidence, TerrainIndex,
-    TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost, Viewshed,
-    Watershed, WetnessIndex,
+    HeightAboveDrainage, Hillshade, HollowDepth, HollowSearch, LandslideRain, LeastCostSearch,
+    LsFactor, MeanShift, Mosaic, Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff,
+    Slope, SmoothTerrain, SmoothingStrength, SolarEnergy, SolarOutput, StreamOrder, SunIncidence,
+    TerrainIndex, TerrainIndexBand, TerrainPosition, TerrainPositionBands, Texture, TravelCost,
+    Viewshed, Watershed, WetnessIndex,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -339,7 +339,7 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         height: 2.0,
     };
     type Build = fn(Bbox, Observer) -> Box<dyn Transform>;
-    let elements: [(&str, Build); 13] = [
+    let elements: [(&str, Build); 14] = [
         ("flow_direction", |region, _| {
             Box::new(FlowDirection::new(utm_32n(), region))
         }),
@@ -359,6 +359,13 @@ async fn region_ops_leave_out_the_cells_past_a_byte_raster() {
         ("flood_depth", |region, center| {
             let start = Coord::new(center.x, center.y);
             Box::new(FloodDepth::new(129.0, vec![start], Some(region)))
+        }),
+        ("hollow_depth", |region, _| {
+            Box::new(HollowDepth::new(HollowSearch {
+                crs: utm_32n(),
+                region,
+                smallest_cubic_metres: 0.0,
+            }))
         }),
         ("cumulative_cost", |region, observer| {
             Box::new(CumulativeCost::new(LeastCostSearch {

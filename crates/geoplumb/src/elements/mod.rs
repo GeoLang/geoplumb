@@ -107,6 +107,7 @@ pub mod vector;
 pub mod vector_tile;
 pub mod viewshed;
 pub mod vrt;
+mod water_hollows;
 pub mod wcs;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
@@ -212,6 +213,7 @@ pub use vector::{Burn, OgrLayer, Rasterize, VecSrc};
 pub use vector_tile::{VectorTileFormat, VectorTileLayer, VectorTileSrc, vector_tile_layers};
 pub use viewshed::{Observer, Viewshed};
 pub use vrt::{PixelRect, VrtBand, VrtDataset, VrtSource, VrtSrc, nodata_number};
+pub use water_hollows::{HollowDepth, HollowSearch, WaterHollows};
 pub use wcs::{WcsCoverage, WcsSrc};
 pub use where_clause::WhereClause;
 pub use wms::WmsSrc;

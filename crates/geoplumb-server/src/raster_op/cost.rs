@@ -361,6 +361,13 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             bytes: 90.0,
             encode: 0.0,
         }),
+        PublishedOp::WaterHollows { .. } => {
+            // noise with a gap in every 20th cell is flooded twice and took 1410
+            level.as_a_region(drainage(DepressionRouting::Fill, 1100.0))
+        }
+        PublishedOp::HollowDepth { .. } => {
+            level.as_a_region(drainage(DepressionRouting::Fill, 250.0))
+        }
         PublishedOp::HeightAboveDrainage { .. } => {
             level.as_a_region(drainage(DepressionRouting::Breach, 130.0))
         }
@@ -562,6 +569,10 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
                 bytes: corners * 200.0 + pieces * 3500.0,
                 seconds: (corners * 4500.0 + pieces * 10000.0) * 1e-9,
             })
+        }
+        // hollows of one cell have two features for 4 points and took 1550 bytes a point
+        PublishedOp::WaterHollows { .. } => {
+            of_points(1700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells))
         }
         // bytes_of_examples_op has their bytes, since the image is cut before
         PublishedOp::Objects { .. } => of_points(0.0, 2000.0, MOST_OBJECT_POINTS.min(cells)),

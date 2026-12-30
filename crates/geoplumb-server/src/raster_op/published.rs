@@ -28,7 +28,8 @@ use crate::config::{
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_cohesion_kilopascals,
     default_conductivity_metres_per_day, default_fill_maximum_distance,
     default_friction_angle_degrees, default_largest_height_change, default_linke_turbidity,
-    default_longest_slope_metres, default_slope_position_flatness, default_soil_depth_metres,
+    default_longest_slope_metres, default_slope_position_flatness,
+    default_smallest_hollow_cubic_metres, default_soil_depth_metres,
     default_soil_kilograms_per_cubic_metre,
 };
 
@@ -398,6 +399,26 @@ pub(super) enum PublishedOp {
         #[serde(default)]
         #[schemars(title = "Where the path ends")]
         ends_at: RaindropEnd,
+    },
+    #[schemars(
+        title = "Hollows that hold water",
+        description = "Where water stands when each hollow is full to the point where it spills over: an outline with its area, volume, depth and water level, and that point. A hollow inside another counts with the outer one. Rain, seepage, pipes and culverts are not known, so the ground behind a road with a culvert counts as a hollow. Water leaves over the edge of the area and into gaps in the heights, such as ponds a laser scan has no heights of, so a hollow there is missing or too small. For the water of a storm, use Runoff of a storm.",
+        extend("x-input" = "elevation", "x-metres" = true, "x-output" = "features")
+    )]
+    WaterHollows {
+        #[serde(default = "default_smallest_hollow_cubic_metres")]
+        #[schemars(title = "Smallest hollow that counts", range(min = 0.0, max = 1e9), extend("x-unit" = "m³"))]
+        smallest_cubic_metres: f64,
+    },
+    #[schemars(
+        title = "Depth of water in hollows",
+        description = "The depth of the water in metres when each hollow is full to the point where it spills over. Dry ground has no value. Rain, seepage, pipes and culverts are not known, so the ground behind a road with a culvert counts as a hollow. Water leaves over the edge of the area and into gaps in the heights, so a hollow there is missing or too small. Hollows that hold water gives the outlines and volumes.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    HollowDepth {
+        #[serde(default = "default_smallest_hollow_cubic_metres")]
+        #[schemars(title = "Smallest hollow that counts", range(min = 0.0, max = 1e9), extend("x-unit" = "m³"))]
+        smallest_cubic_metres: f64,
     },
     #[schemars(
         title = "Stream order",
@@ -1334,6 +1355,16 @@ impl PublishedOp {
                 lowest_score,
                 total_square_metres,
             },
+            PublishedOp::WaterHollows {
+                smallest_cubic_metres,
+            } => OpConfig::WaterHollows {
+                smallest_cubic_metres,
+            },
+            PublishedOp::HollowDepth {
+                smallest_cubic_metres,
+            } => OpConfig::HollowDepth {
+                smallest_cubic_metres,
+            },
             PublishedOp::CurveNumberRunoff {
                 storm_depth_mm,
                 soil_group,
@@ -1771,6 +1802,8 @@ impl PublishedOp {
             | PublishedOp::StreamBasins { .. }
             | PublishedOp::RaindropPath { .. }
             | PublishedOp::BestAreas { .. }
+            | PublishedOp::WaterHollows { .. }
+            | PublishedOp::HollowDepth { .. }
             | PublishedOp::HeightAboveDrainage { .. }
             | PublishedOp::FloodDepth { .. }
             | PublishedOp::LsFactor { .. }

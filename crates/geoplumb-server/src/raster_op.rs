@@ -1134,6 +1134,7 @@ impl RasterOpRun {
                 total_square_metres,
                 ..
             } => suitability::report_of_best_areas(&features, total_square_metres),
+            PublishedOp::WaterHollows { .. } => report::report_of_hollows(&features),
             _ => summary::summary_of_features(&features, &self.crs)?,
         };
         let features = in_lonlat(features, &self.crs)?;

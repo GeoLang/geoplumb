@@ -40,6 +40,7 @@ A served layer file can name these:
 - `stream_lines` gives the streams of a DEM as lines with their orders, length and fall, `stream_basins` the ground of each line as a polygon, and `raindrop_path` the way water takes from a point. See below.
 - `basin_report` gives the basin above a point as a polygon with its numbers, and its longest flow path as a line. `curve_number_runoff` and `class_values` read a raster of land cover classes. See below.
 - `suitability` scores the bands of a raster from 0 to 1 and gives their weighted mean, and `best_areas` turns such a map into ranked polygons. See below.
+- `water_hollows` gives the outline, area, volume, depth and water level of each hollow that holds water and the point where it spills over, and `hollow_depth` the depth of that water, over a one-band DEM. See below.
 - Least cost ops: `cumulative_cost`, `walking_time` and `least_cost_path`, from start points over a cost raster or a DEM. See below.
 - Solar op: `solar_energy`, the clear sky energy or the hours of direct sun of one day over a one-band DEM. See below.
 - Soil loss op: `ls_factor`, the slope length and steepness factor of the soil loss equation RUSLE over a one-band DEM. See below.
@@ -249,6 +250,40 @@ The outlet moves to the nearest cell with a contributing area of at least `thres
 | `kirpich_minutes` | time of concentration after Kirpich (1940), `0.0195 L^0.77 S^-0.385` with the length in metres, equation 4-15 of the TxDOT Hydraulic Design Manual. `null` when the path does not fall. It was made from seven basins of 1.25 to 112 acres |
 | `rain_mm`, `curve_number`, `runoff_mm`, `runoff_cubic_metres` | with a storm: the runoff depth after equations 10-11 and 10-12 of the NRCS National Engineering Handbook, part 630, with first losses of 0.2 S |
 | `watershed_lag_minutes` | with a storm: time of concentration after the NRCS lag method, equation 15-4b of the same handbook, from the length of the flow path, the mean slope and the curve number. `null` for a curve number under 50 or over 95, where the handbook does not allow it. The handbook names 19 square miles as the upper limit of the area |
+
+`water_hollows` and `hollow_depth` take a DEM with heights in metres and a layer with a `work_area` like `basin_report`. Each hollow is full to the point where it spills over:
+
+```toml
+[[layer.op]]
+kind = "water_hollows"
+smallest_cubic_metres = 10.0   # the default
+```
+
+`water_hollows` has one feature for each hollow, the largest volume first, and then one point for each hollow at the middle of the cell it spills over, with `spill_of_hollow` and `water_level`. The outlines have these properties:
+
+| Property | |
+|---|---|
+| `hollow` | the number of the hollow, 1 for the largest |
+| `square_metres`, `cubic_metres` | the area under water and the volume of the water, from whole cells |
+| `greatest_depth`, `mean_depth`, `water_level` | in metres, the level in the heights of the DEM. The mean is the volume over the area |
+| `spills_at_edge` | true when the spill point is at the border of the region or beside nodata. The hollow can hold more then |
+
+After them comes one point for each gap, a group of nodata cells that does not touch the border of the region, at the lowest cell beside it. Nodata cells that touch the border are the end of the heights and have no point. At most 1000 have a point, those in the largest hollows first:
+
+| Property | |
+|---|---|
+| `gap`, `gap_square_metres` | the number and the area of the gap |
+| `cubic_metres_when_closed` | the volume of the hollow the gap is in when each gap is ground as high as the lowest cell beside it, 0 when that is under the smallest hollow |
+| `gaps_in_all`, `gaps_in_hollows` | the number of all gaps in the region, and of those in a hollow |
+
+`hollow_depth` is a raster of the depths of the same hollows in metres, with nodata on dry ground.
+
+- A hollow inside another counts once, with the outer one and at its level. Cells are connected across sides and corners.
+- Water leaves over the border of the region and into nodata, as in the hydrology ops. A hollow that the border cuts is full only to the lowest height there, and one missing cell at the bottom of a hollow empties it. Lidar terrain often has no heights on ponds. `fill_nodata` before this op closes the gaps with ground at the heights beside them, so the hollow around a pond counts and the water in the pond does not.
+- Rain, seepage, evaporation, pipes and culverts are not known. The ground behind a road with a culvert is a hollow when the DEM has the road. `runoff` gives the water of one storm.
+- A lake is level ground in most DEMs, so only the water above that level counts.
+- The smallest hollow is a volume, since the number of hollows over a volume does not change much with the cell size: on 1 km² of level ground by lidar, 67 hollows hold 10 m³ or more in cells of 1 m and 78 in cells of 2 m, where 646 and 320 are deeper than 0.1 m. One cell of 30 m with 0.012 m of water has 10.8 m³, so a DEM like Copernicus GLO-30 needs a larger number: 1430 hollows of 900 km² of the Alps are 1411 from 10 m³ and 257 from 10,000 m³, which have 96.9% of the water. 0 counts every hollow, also those that rounding leaves on level ground after a change of CRS.
+- Outlines with more than 300,000 points are refused with a 400, with a smallest hollow that fits when there is one. Coarse zoom levels compute the hollows of their own cells, so export at the resolution of the source for the numbers.
 
 `curve_number_runoff` reads one band of classes and gives two: the runoff depth of a storm in mm and the curve number. `class_values` gives the number of each class, such as Manning's roughness. A class that is not in the table is nodata, and a class can be in it once.
 
@@ -1201,7 +1236,7 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 
 | `x-input` | Ops |
 |---|---|
-| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `height_change` |
+| `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `water_hollows`, `hollow_depth`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
 | `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction`, `water_map`, `water_areas`, `automatic_threshold`, `tasseled_cap`, `plant_water_use`, `plant_water_from_temperatures` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
@@ -1252,11 +1287,11 @@ Snow and ice, herbaceous wetland, mangroves, and moss and lichen have no row in 
 - `cell_size_metres`, at least 0.001, replaces the cell size, and puts a raster in degrees or web mercator in UTM too
 - `metres_per_height_unit` is multiplied with the heights of an op that reads elevation
 
-The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `sieve` and `proximity`.
+The border of the area is the edge of the ground for an op that computes its area as a whole: hydrology with `basin_report`, `stream_lines`, `stream_basins` and `raindrop_path`, `best_areas`, `water_hollows`, `hollow_depth`, `viewshed`, `solar_energy`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, the cost and walking ops, `sieve` and `proximity`.
 
 `RasterOpLimits` has the memory and the time a run may take. A run over one of them, or over 16384 x 16384 values, is refused with the finest cell size that fits, and `focal` also with the largest radius. When the raster fits at its own size after `gdal_translate -of COG -co COMPRESS=DEFLATE`, because the blocks of its file are larger than 512 cells or it has no overviews, the refusal names that command too. When no cell size fits, it says whether converting the file or fewer bands helps. The time is estimated for every op, from the cells, the bands, the blocks and overviews of the file, a change of CRS, and the settings of the op. Measured on an ARM server with 5 processors, the estimate is 1.1 to 4 times the time of a run over a second. A processor that also does other work can take longer than the estimate. Where the time depends on the ground, the estimate is for the worst ground, up to 16 times the time: hydrology with `breach`, `viewshed`, `mean_shift` and `runoff`. `estimated_time()` and `memory_bytes()` give the estimates of an accepted run. `works_on_single_cells` is true for the ops that look at one cell at a time, which give right values on a copy of the raster with repeated cells.
 
-`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made, and `stream_lines` and `stream_basins` have the limits of the layer ops. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. The report of `landslide_rain` has the area of each state, and the `band_names` and `first_band_drawn_as` that say how to draw its bands. `write` returns a `RasterOpSummary`, which serializes as one of:
+`RasterOpRun::write` writes to a path. A raster is a deflate COG, with overviews computed on the coarser raster as `/export` does. Features are GeoJSON in longitude and latitude after RFC 7946. A result of more than 500,000 points for `contours` or 300,000 for `polygonize` is refused before it is made, and `stream_lines` and `stream_basins` have the limits of the layer ops, and one of more than 300,000 for `water_hollows` during the run. `result()` says before the run whether the result is a raster, with its bands and whether they are categorical, or features. The report of `landslide_rain` has the area of each state, and the `band_names` and `first_band_drawn_as` that say how to draw its bands. `write` returns a `RasterOpSummary`, which serializes as one of:
 
 ```json
 {"kind": "classes", "areas": [{"value": 1.0, "name": "visible", "square_metres": 12000.0}], "other_square_metres": 0.0}
@@ -1268,7 +1303,7 @@ The border of the area is the edge of the ground for an op that computes its are
 {"kind": "class_statistics", "classes": [{"value": 10.0, "square_metres": 12000.0, "mean": 21.4, "lowest": 0.0, "highest": 61.2, "standard_deviation": 8.1, "sum": 256800.0}]}
 ```
 
-`report` is the summary of `basin_report`, `stream_lines`, `raindrop_path`, `curve_number_runoff`, `best_areas` and `suitability`, which has its weights and consistency ratio, and of `smooth_terrain` when it has a note: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon`, `slope_position` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
+`report` is the summary of `basin_report`, `water_hollows`, `stream_lines`, `raindrop_path`, `curve_number_runoff`, `best_areas` and `suitability`, which has its weights and consistency ratio, and of `smooth_terrain` when it has a note: rows for a table, and sentences on what the numbers leave out. Net is fill minus cut. `areas` has the 256 values with the largest areas in the order of the values, and `other_square_metres` is the rest. `name` is there for `viewshed`, `geomorphon`, `slope_position` and `flow_direction`. `transparent_class()` is the value a map leaves unpainted, the hidden ground of `viewshed`. Areas and lengths are those of the CRS when it is in metres, else those on the ground. A band without any value is `null`. `length_metres` is `null` for polygons, and `cost` and `walking_seconds` are set for a path only.
 
 ### Buildings of an aerial photo
 

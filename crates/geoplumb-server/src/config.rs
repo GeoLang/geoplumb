@@ -1023,6 +1023,14 @@ pub enum OpConfig {
         storm_depth_mm: Option<f64>,
         curve_number: Option<f64>,
     },
+    WaterHollows {
+        #[serde(default = "default_smallest_hollow_cubic_metres")]
+        smallest_cubic_metres: f64,
+    },
+    HollowDepth {
+        #[serde(default = "default_smallest_hollow_cubic_metres")]
+        smallest_cubic_metres: f64,
+    },
     CurveNumberRunoff {
         storm_depth_mm: f64,
         curve_numbers: Vec<ClassValue>,
@@ -1356,6 +1364,11 @@ pub(crate) fn default_friction_angle_degrees() -> f64 {
 
 pub(crate) fn default_cohesion_kilopascals() -> f64 {
     0.0
+}
+
+pub(crate) fn default_smallest_hollow_cubic_metres() -> f64 {
+    // left 1 to 80 hollows on four lidar tiles of 1 km2, with 80 to 98 % of the water where there was over 200 m3
+    10.0
 }
 
 pub(crate) fn default_linke_turbidity() -> f64 {
@@ -2291,6 +2304,7 @@ impl LayerConfig {
                 | OpConfig::StreamBasins { .. }
                 | OpConfig::RaindropPath { .. }
                 | OpConfig::BestAreas { .. }
+                | OpConfig::WaterHollows { .. }
                 | OpConfig::LeastCostPath { .. } => Some(DEFAULT_GRAY),
                 OpConfig::Onnx(onnx) => onnx.gray_range(),
                 OpConfig::Reclassify { .. }
@@ -2314,6 +2328,7 @@ impl LayerConfig {
                 | OpConfig::CurveNumberRunoff { .. }
                 | OpConfig::ClassValues { .. }
                 | OpConfig::FloodDepth { .. }
+                | OpConfig::HollowDepth { .. }
                 | OpConfig::CumulativeCost { .. }
                 | OpConfig::WalkingTime { .. }
                 | OpConfig::Geomorphon { .. }
