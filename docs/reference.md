@@ -33,8 +33,9 @@ A served layer file can name these:
 - Vector ops: `vec_filter`, `vec_schema`, `vec_expression` and `vec_clip`, and `rasterize`, which burns a constant or a numeric property per feature into a raster. See below.
 - Raster clip: `clip_raster`, which turns every pixel whose centre lies outside the polygons of another layer of the file into nodata, as `gdalwarp -cutline` does without `-crop_to_cutline`. See below.
 - Point ops: `idw`, which grids LAS or COPC points into one raster band, `spline`, which lays a smooth surface through them, and `grid`, which grids them with one of `gdal_grid`'s algorithms. See below.
-- Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, and `kmeans`, clusters of similar pixels. See below.
+- Model ops: `onnx`, an ONNX model over a raster, in a server built with the `onnx` feature, `classifier`, a random forest trained on labelled points or polygons when the layer starts, `pca`, the principal components of the bands, `kmeans`, clusters of similar pixels, and `water_map` and `automatic_threshold`, which find the value that splits a band in two. See below.
 - Image op: `topographic_correction`, which takes the shading of the terrain out of a satellite image with a DEM and the sun's angles. See below.
+- Six band ops: `tasseled_cap`, the brightness, greenness and wetness of a satellite image, and `plant_water_use`, the reference evapotranspiration of a day from rasters of weather. See below.
 - Hydrology ops: `flow_direction`, `flow_accumulation`, `watershed`, `stream_order`, `height_above_drainage` and `flood_depth`, each over a one-band DEM. See below.
 - `stream_lines` gives the streams of a DEM as lines with their orders, length and fall, `stream_basins` the ground of each line as a polygon, and `raindrop_path` the way water takes from a point. See below.
 - `basin_report` gives the basin above a point as a polygon with its numbers, and its longest flow path as a line. `curve_number_runoff` and `class_values` read a raster of land cover classes. See below.
@@ -655,6 +656,46 @@ resolution = 6.0
 clusters = 8
 ```
 
+`water_map` marks open water: 1 from a threshold on, 0 below it, as one categorical band. It takes a one-band index that is high on water, such as `bandmath` with `(b1 - b3) / (b1 + b3)` over green and near infrared (NDWI, McFeeters 1996) or shortwave infrared (MNDWI, Xu 2006). The threshold is Otsu's (1979): of 256 bins from -1 to 1, the limit with the largest variance between the two sides. It is found once, over `crs`, `region` and `resolution` as for `pca`, so every tile has the same one, and it goes to stderr when the layer starts. The rest of the settings are those of `pca`.
+
+- Where little of the region is water, Otsu's limit falls inside the land. The cells above it are then split again, and so on while the lower side is dry on average, below 0, and the last limit with a gap is used.
+- A gap is a dip between two peaks of the histogram to at most half the lower peak. Each peak needs 64 cells of about the same index, 0.64 ha at 10 m, and the wet side one cell in a thousand of the region.
+- The layer fails when no limit has a gap, which is the case without water, with nothing but water, with too little of it, and where a city or a wetland fills the gap between water and land, such as a river in a city. It also fails when the wet side is below 0 on average, as brown lakes can be with near infrared, and the error has the limit that was found. Choose a `region` with more shore, use shortwave infrared, or use `reclassify` with a limit of your own.
+- Snow, ice, cloud and deep shadow can have the index of water. When the wet side has two peaks itself, stderr has the value between them, which leaves out the lower peak.
+
+`automatic_threshold` does the same for any one-band raster, with one limit on 256 bins from the lowest to the highest value, and fails without a gap between two groups of at least 64 cells. Calm water is low in a radar image, so there it is 0. `sieve` with a `work_area` removes specks after either, and `polygonize` draws the outlines.
+
+```toml
+[[layer.op]]
+kind = "water_map"
+crs = "EPSG:32632"
+region = [402000.0, 5157000.0, 417000.0, 5172000.0]
+resolution = 10.0
+```
+
+`tasseled_cap` turns six bands of reflectance into three, brightness, greenness and wetness, each a weighted sum as in GRASS `i.tasscap`. The bands are blue, green, red, near infrared and shortwave infrared at 1.6 and 2.2 µm, in this order, from 0 to 1. `reflectance` picks the weights:
+
+- `landsat_surface`, Landsat 8 and 9 collection 2 level 2, the weights of Zhai et al. 2022 for five bands. Blue has the weight 0, since its haze is hard to remove, and is still read, so that all three kinds take the same bands. The numbers come from the library ee_extra and were not compared with the table in the paper
+- `landsat_at_satellite`, Landsat 8 and 9 level 1, those of Baig et al. 2014
+- `sentinel2_at_satellite`, Sentinel-2 level 1C, those of Shi and Xu 2019. We know of no published weights for Sentinel-2 level 2A, whose haze is removed
+
+Counts have to become reflectance first, `0.0000275 * count - 0.2` for Landsat level 2, since the offset would add a constant to each result. A pull fails on a value above 10.
+
+`plant_water_use` is the reference evapotranspiration of FAO Irrigation and Drainage Paper 56 in mm for one `date`, the water that short grass with enough water uses in that day. Times a crop coefficient it is the need of a crop. `weather = "every"` is the equation of Penman and Monteith over six bands: highest and lowest temperature in °C, mean relative humidity in %, wind speed at 2 m in m/s, solar radiation of the day in MJ/m² and height above the sea in m. Weather stations and ERA5 have the wind at 10 m: times 0.75 it is that at 2 m (equation 47 of the paper). Radiation in kWh/m² times 3.6 is MJ/m². `weather = "temperatures"` is that of Hargreaves over the first two alone, which gives too little in strong wind and too much in humid air. The radiation above the air comes from the date and the latitude of each cell. The heat that goes into the ground in a day is taken as 0, as the paper does, so a mean day of a month is a little off in spring and autumn. A pull fails on a temperature above 60 °C, which kelvin and most °F have, a highest temperature under the lowest, a humidity past 100 % or of 1 % or less, which a share from 0 to 1 has, a height outside -500 to 9000 m, and radiation above that above the air, which a mean in W/m² has: times 0.0864 it is MJ/m². In the polar night the first equation has no value, since clouds are measured by the sunlight. On a cold clear winter day both can be a little below 0, which means that plants use no water. FAO 56 calls its radiation of limited validity in winter past 55 degrees of latitude.
+
+```toml
+[[layer.op]]
+kind = "tasseled_cap"
+reflectance = "landsat_surface"
+```
+
+```toml
+[[layer.op]]
+kind = "plant_water_use"
+weather = "every"
+date = "2026-07-06"
+```
+
 `topographic_correction` takes the shading of the terrain out of a satellite image, so that a forest has the same values on the sunny and the shaded side of a mountain. `dem` names another layer of the file, one source with no op and no `work_area`, with heights in metres in any CRS. A tile's `t` applies to the image, not to `dem` and `classes`.
 
 `sun_zenith` and `sun_azimuth` are the sun's angles in degrees when the scene was taken, from straight up and clockwise from true north. A `stac` layer of one scene needs neither: they come from the item's `view:sun_elevation` and `view:sun_azimuth`. Such a layer is refused at startup when the scenes in its `bbox` and `datetime` have different angles or none, and a tile or a `t` that reaches a scene with other angles answers 400. Neighbouring scenes of one pass differ too, and a zoomed out tile reaches them, so make `datetime` as narrow as the scene. For every other source set both. The zenith is 90 less the elevation, a Sentinel-2 `MTD_TL.xml` has them as `Mean_Sun_Angle`, and a Landsat `MTL.txt` as `SUN_ELEVATION` and `SUN_AZIMUTH`. Angles in the layer file are right for one scene only: they are used for every scene of the layer and every `t`, without a check.
@@ -1162,10 +1203,10 @@ let chunk = engine.pull(rp, WindowReq { bbox, resolution, time }).await?;
 |---|---|
 | `elevation` | `slope`, `aspect`, `hillshade`, `tri`, `tpi`, `roughness`, `profile_curvature`, `tangential_curvature`, `geomorphon`, `slope_position`, `largest_deviation`, `height_percentile`, `smooth_terrain`, `viewshed`, `solar_energy`, `flow_direction`, `flow_accumulation`, `watershed`, `remove_depressions`, `stream_order`, `stream_lines`, `stream_basins`, `raindrop_path`, `height_above_drainage`, `basin_report`, `flood_depth`, `runoff`, `ls_factor`, `wetness_index`, `landslide_rain`, `contours`, `walking_time`, `walking_path`, `height_change` |
 | `cost` | `cumulative_cost`, `least_cost_path` |
-| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction` |
+| `raster` | `focal`, `convolve`, `despeckle`, `despeckle_frost`, `mean_shift`, `texture`, `fill_nodata`, `bandmath`, `apply_constant`, `apply_function`, `cast`, `mask`, `reclassify`, `pca`, `kmeans`, `reproject`, `combine`, `clip_to_outline`, `stack_bands`, `mosaic`, `rasterize`, `suitability`, `best_areas`, `class_statistics`, `pansharpen`, `topographic_correction`, `water_map`, `water_areas`, `automatic_threshold`, `tasseled_cap`, `plant_water_use`, `plant_water_from_temperatures` |
 | `classes` | `sieve`, `most_common_class`, `proximity`, `curve_number_runoff`, `manning_roughness`, `polygonize` |
 
-They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` takes `year`, `month` and `day`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
+They compute what the ops of a layer file with the same name compute, with these differences. `curve_number_runoff` takes a `soil_group` and has a table for the classes of ESA WorldCover, and `manning_roughness` is `class_values` with such a table, both below. `walking_path` is `least_cost_path` with `minimize = "walking_time"`. `despeckle_frost` is `despeckle` with the `frost` filter. `apply_constant` and `apply_function` are `unary`. `solar_energy` and `plant_water_use` take `year`, `month` and `day`. `plant_water_from_temperatures` is `plant_water_use` with `weather = "temperatures"`. `proximity` gives metres, no value past `maximum_distance` and none on cells without a class. `pca` and `kmeans` are trained on the area of the run, and `kmeans` has a value in every overview. `sieve` and `proximity` round a raster of floats to whole numbers, `fill_nodata` reads whole numbers as f32 and `mask` as f64. These have no op of the same name in a layer file, or another form:
 
 | Op | Result |
 |---|---|
@@ -1181,6 +1222,8 @@ They compute what the ops of a layer file with the same name compute, with these
 | `rasterize` | the `value` of each shape, on the cells of the raster. A later shape lies over an earlier one |
 | `class_statistics` | the mean, lowest, highest, sum or standard deviation of the raster in each class of `classes`, at most 1000 classes |
 | `pansharpen` | the `colours` with the detail of the raster, the panchromatic band. Both are in one CRS |
+| `water_map` | 1 on water and 0 on land, with the areas, the limit and warnings as a report, one of them when more than half of the area is water, which can be snow or cloud. It takes an index of one band, or an image with `green_band` and `infrared_band`. `lowest_index` sets the limit, and patches under `smallest_area`, 1000 m² by default, take the class around them |
+| `water_areas` | the same water as one polygon for each lake, pond and river, with its `square_metres` |
 | `topographic_correction` | the image with one line for all covers, with the heights of `dem` and the height and direction of the sun |
 
 Another raster is put on the cells of the first by its value kind, and is read as it is when it has the same cells. The result of `combine`, `height_change`, `class_statistics`, `pansharpen` and `topographic_correction` ends where one of the two rasters does. Rasters without common ground, or with other band counts where the bands are paired, are refused. The heights of two DEMs are taken as they are: no op shifts one vertical datum to another. The volumes and areas of `height_change` are on the ground, on the ellipsoid, also when the CRS is in metres: those of UTM cells are up to 0.08 % smaller. Where the result has cells of twice the size of a raster or more, these ops average the raster's own cells and not its overviews, which can lie up to half an overview cell off when a side is odd.

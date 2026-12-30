@@ -2,6 +2,9 @@
 
 ## 2026-12-30
 
+- The raster ops `water_map` and `water_areas` find open water in a satellite image or a water index, as a map and as polygons with their area. The limit is found from the image, and an image without water is refused. `automatic_threshold` splits any band in low and high. `water_map` and `automatic_threshold` are ops of a layer file too
+- `tasseled_cap` gives the brightness, greenness and wetness of a Landsat or Sentinel-2 image
+- `plant_water_use` gives the reference evapotranspiration of a day after FAO 56 from rasters of weather, and `plant_water_from_temperatures` from temperatures alone
 - The ops `slope_position`, `largest_deviation` and `height_percentile` say where a cell lies in the ground around it, and `profile_curvature` and `tangential_curvature` take a `distance_metres`
 - A raster op whose search is over 1000 cells is refused before it starts, `geomorphon` too
 - The op `smooth_terrain` takes the noise out of a DEM and keeps its edges, with a strength and a largest change of a height. As a raster op it has a note for cells over 2.5 m, and when many cells moved by the largest change

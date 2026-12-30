@@ -231,6 +231,16 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+pub(crate) fn days_since_1970(date: &str) -> Result<i64> {
+    const MILLISECONDS_PER_DAY: i64 = 86_400_000;
+    let midnight = parse_rfc3339(&format!("{date}T00:00:00Z")).map_err(|_| {
+        Error::InvalidGraph(format!(
+            "date {date:?} is not YYYY-MM-DD or not a day of the calendar"
+        ))
+    })?;
+    Ok(midnight.div_euclid(MILLISECONDS_PER_DAY))
+}
+
 /// how a pull combines the items covering one window. `datetime`, or the
 /// pull's own interval where it has one, picks the interval and this
 /// picks what the interval collapses to. the composite is fixed at the

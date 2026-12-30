@@ -2,7 +2,8 @@
 # usage: GEOPLUMB_PROOF_DATA=<directory> proofs/fetch_shading.sh, run by fetch.sh
 # cuts 15 by 15 km around lauterbrunnen out of sentinel-2 tile 32TMS on two days, level 1c from google's public bucket and
 # level 2a from the aws open data bucket sentinel-cogs, and landsat 8 collection 2 level 2 on two other days from planetary
-# computer, whose tokens need no account, all as blue, green, red, near and short wave infrared, 45 MB in all
+# computer, whose tokens need no account, all as blue, green, red, near and short wave infrared, 45 MB in all, and the second
+# short wave infrared band of one day of each, 5 MB
 set -euo pipefail
 source "$(dirname "$0")/inputs.sh"
 export GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR GDAL_HTTP_MAX_RETRY=3
@@ -65,3 +66,19 @@ done <<'LIST'
 20260913 LC08_L2SP_195028_20260913_20260924_02_T1 32c34ff491646b7addbd8f9fe12de622e95996467e60c4ae2be7cb59469fed31
 20261015 LC08_L2SP_195028_20261015_20261021_02_T1 905245144225e3586a64ccbb4dd255ca1a37c2c0fe7e19633e12dd88dead588a
 LIST
+
+# the second shortwave infrared band of one day of each, for tasseled-cap.sh
+cut=$GEOPLUMB_PROOF_DATA/shading-l1c-20260927-swir2.tif
+if [ ! -s "$cut" ]; then
+  granule=S2C_MSIL1C_20260927T101801_N0513_R065_T32TMS_20260927T135918.SAFE/GRANULE/L1C_T32TMS_A010760_20260927T102053/IMG_DATA/T32TMS_20260927T101801
+  gdalwarp -q -overwrite -r bilinear "${window[@]}" "/vsicurl/$level_1c/${granule}_B12.jp2" "$work/B12.tif"
+  gdal_translate -q -ot Float32 -scale 1000 11000 0 1 "${compressed[@]}" "$work/B12.tif" "$cut"
+fi
+checked "$cut" 011be1dfed304a27ed7da34e06272b1a0ebd1b245b827f7e4eb10d4997f71ab4
+cut=$GEOPLUMB_PROOF_DATA/shading-landsat-20260913-swir2.tif
+if [ ! -s "$cut" ]; then
+  scene=LC08_L2SP_195028_20260913_20260924_02_T1
+  gdalwarp -q -overwrite -r near -te 401985 5156985 417015 5172015 -tr 30 30 "${compressed[@]}" \
+    "/vsicurl/https://landsateuwest.blob.core.windows.net/landsat-c2/level-2/standard/oli-tirs/2026/195/028/$scene/${scene}_SR_B7.TIF?$token" "$cut"
+fi
+checked "$cut" a6c56cab423f4e3fdf64ba79f18b0810417f435f2614c21a60cb4fffd5a0b159

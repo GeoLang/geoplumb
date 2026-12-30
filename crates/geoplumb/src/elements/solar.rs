@@ -3,7 +3,7 @@ use crate::caps::{Caps, Constraint, Crs, ValueKind};
 use crate::chunk::{Chunk, RasterChunk};
 use crate::element::{InputArea, Transform};
 use crate::elements::hydrology::{check_crs_and_region, projected_dem};
-use crate::elements::stac::{civil_from_days, days_from_civil, parse_rfc3339};
+use crate::elements::stac::{civil_from_days, days_from_civil, days_since_1970};
 use crate::error::{Error, Result};
 use crate::window::{Bbox, WindowReq};
 use projicio_core::Coord3d;
@@ -28,10 +28,7 @@ pub enum SolarOutput {
 }
 
 fn days_since_2000(date: &str) -> Result<i64> {
-    const MILLISECONDS_PER_DAY: i64 = 86_400_000;
-    let midnight = parse_rfc3339(&format!("{date}T00:00:00Z"))
-        .map_err(|_| Error::InvalidGraph(format!("date {date:?} is not YYYY-MM-DD")))?;
-    let days = midnight.div_euclid(MILLISECONDS_PER_DAY);
+    let days = days_since_1970(date)?;
     let (year, _, _) = civil_from_days(days);
     // us naval observatory gives its solar coordinates for two centuries on each side of 2000
     if !(1800..=2200).contains(&year) {

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::File;
 
 use geoplumb::elements::TREND_BAND_NAMES;
+use geoplumb::elements::tasseled_cap::TASSELED_CAP_BAND_NAMES;
 use geoplumb::export::{COG_TILE_PX, ExportGrid};
 use geoplumb::{Crs, VectorFeature};
 use projicio_core::{Coord3d, Transform};
@@ -90,6 +91,13 @@ impl ShownBands {
         ShownBands {
             band_names: TREND_BAND_NAMES.to_vec(),
             first_band_drawn_as: FirstBandDrawnAs::FallAndRise,
+        }
+    }
+
+    pub(super) fn of_the_tasseled_cap() -> ShownBands {
+        ShownBands {
+            band_names: TASSELED_CAP_BAND_NAMES.to_vec(),
+            first_band_drawn_as: FirstBandDrawnAs::Values,
         }
     }
 }

@@ -233,6 +233,9 @@ fn example_settings(entry: &Value) -> Value {
                 }))
             }
             "sun_height" => json!(40),
+            "reflectance" => json!("landsat_surface"),
+            "month" => json!(7),
+            "day" => json!(6),
             "sun_direction" => json!(120),
             "outline" => {
                 let corners = [(10.0, 10.0), (290.0, 10.0), (150.0, 290.0), (10.0, 10.0)];
@@ -290,15 +293,14 @@ fn classes(directory: &Path, format: SampleFormat) -> Arc<dyn Source> {
 struct Inputs {
     dem: Arc<dyn Source>,
     five_dates: Arc<dyn Source>,
+    two_bands: Arc<dyn Source>,
+    six_bands: Arc<dyn Source>,
     classes: Arc<dyn Source>,
 }
 
-fn five_dates(directory: &Path) -> Arc<dyn Source> {
-    let path = directory.join("dates.tif");
-    let layout = Layout {
-        bands: 5,
-        ..ONE_BAND
-    };
+fn dem_with_bands(directory: &Path, bands: usize) -> Arc<dyn Source> {
+    let path = directory.join(format!("{bands}-bands.tif"));
+    let layout = Layout { bands, ..ONE_BAND };
     write_dem(&path, &UTM_32, &layout);
     opened(&path)
 }
@@ -307,7 +309,9 @@ impl Inputs {
     fn new(directory: &Path) -> Inputs {
         Inputs {
             dem: dem(directory, &UTM_32),
-            five_dates: five_dates(directory),
+            five_dates: dem_with_bands(directory, 5),
+            two_bands: dem_with_bands(directory, 2),
+            six_bands: dem_with_bands(directory, 6),
             classes: classes(directory, SampleFormat::U8),
         }
     }
@@ -337,6 +341,13 @@ impl Inputs {
         match kind {
             ValueKind::Categorical => &self.classes,
             _ if entry["kind"] == "trend" => &self.five_dates,
+            _ if entry["kind"] == "plant_water_from_temperatures" => &self.two_bands,
+            _ if ["tasseled_cap", "plant_water_use"]
+                .map(Value::from)
+                .contains(&entry["kind"]) =>
+            {
+                &self.six_bands
+            }
             _ => &self.dem,
         }
     }
@@ -348,8 +359,19 @@ async fn every_published_op_writes_a_readable_file_from_its_defaults() {
     let inputs = Inputs::new(directory.path());
     for entry in &published_ops() {
         let kind = &entry["kind"];
-        // heights are no image of light on the ground
-        if kind == "topographic_correction" {
+        // heights are neither an image nor weather, and have one group of values
+        if [
+            "topographic_correction",
+            "tasseled_cap",
+            "water_map",
+            "water_areas",
+            "automatic_threshold",
+            "plant_water_use",
+            "plant_water_from_temperatures",
+        ]
+        .map(Value::from)
+        .contains(kind)
+        {
             continue;
         }
         let output = directory.path().join("result");
@@ -1783,7 +1805,7 @@ async fn roughness_from_land_cover_has_chows_values() {
 #[tokio::test]
 async fn a_trend_takes_the_bands_by_date_and_is_shown_where_it_is_significant() {
     let directory = tempfile::tempdir().unwrap();
-    let source = five_dates(directory.path());
+    let source = dem_with_bands(directory.path(), 5);
     let path = directory.path().join("trend.tif");
     // the bands rise by 1 m each, and their dates by 2 years
     let rising = request(json!({ "kind": "trend", "dates": "2010, 2012, 2014, 2016, 2018" }));

@@ -1,4 +1,6 @@
 use geoplumb::caps::{Dtype, ValueKind};
+use geoplumb::elements::plant_water_use::WeatherBands;
+use geoplumb::elements::tasseled_cap::ReflectanceKind;
 use geoplumb::elements::{
     DepressionRouting, FlowPartition, FocalOp, RaindropEnd, RuggednessAlgorithm, SlopeUnit,
     SmoothingStrength, SolarOutput,
@@ -20,15 +22,13 @@ use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::{Outline, ValuedShapes};
 use super::suitability::SuitabilityMap;
 use super::summary::{FirstBandDrawnAs, ShownBands};
+use super::water_map::{ThresholdOp, WaterSettings};
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
-    OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
-    default_largest_height_change, default_linke_turbidity, default_longest_slope_metres,
-    default_slope_position_flatness,
-};
-use crate::config::{
-    default_cohesion_kilopascals, default_conductivity_metres_per_day,
-    default_friction_angle_degrees, default_soil_depth_metres,
+    OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_cohesion_kilopascals,
+    default_conductivity_metres_per_day, default_fill_maximum_distance,
+    default_friction_angle_degrees, default_largest_height_change, default_linke_turbidity,
+    default_longest_slope_metres, default_slope_position_flatness, default_soil_depth_metres,
     default_soil_kilograms_per_cubic_metre,
 };
 
@@ -681,6 +681,63 @@ pub(super) enum PublishedOp {
         expr: String,
     },
     #[schemars(
+        title = "Water map",
+        description = "Open water in a satellite image: 1 for water, 0 for land. It reads the water index NDWI, or an image whose green and infrared bands you set. The limit between water and land is found from the image after Otsu 1979, and an image without clear water is refused. Snow, cloud and deep shadow can look like water.",
+        extend("x-input" = "raster", "x-metres" = true)
+    )]
+    WaterMap(WaterSettings),
+    #[schemars(
+        title = "Water areas",
+        description = "The lakes, ponds and rivers in a satellite image as polygons, each with its area. It reads the water index NDWI, or an image whose green and infrared bands you set. The limit between water and land is found from the image, and an image without clear water is refused. Snow, cloud and deep shadow can look like water.",
+        extend("x-input" = "raster", "x-metres" = true, "x-output" = "features")
+    )]
+    WaterAreas(WaterSettings),
+    #[schemars(
+        title = "Split into low and high",
+        description = "Finds the value that separates the cells of a raster into two groups, after Otsu 1979, and gives 0 below it and 1 from it on. A raster whose values form one group is refused. Calm water is low in a radar image, so it is 0 there.",
+        extend("x-input" = "raster", "x-one-band" = true)
+    )]
+    AutomaticThreshold,
+    #[schemars(
+        title = "Brightness, greenness and wetness",
+        description = "The tasseled cap: three bands from six, how bright the ground is, how green, and how wet its soil and plants are. The raster needs reflectance from 0 to 1 in the order blue, green, red, near infrared, shortwave infrared 1.6 and 2.2 µm. The tool for bands of several rasters in one puts them in order.",
+        extend("x-input" = "raster")
+    )]
+    TasseledCap {
+        #[schemars(
+            title = "Kind of image: Landsat 8 and 9 on the ground (level 2) or at the satellite (level 1), or Sentinel-2 at the satellite (level 1C)"
+        )]
+        reflectance: ReflectanceKind,
+    },
+    #[schemars(
+        title = "Water that plants use",
+        description = "The water a field of short grass with enough water uses in one day, in mm, after Penman and Monteith (FAO 56). Times the crop coefficient it is the need of a crop. The raster has six bands: highest and lowest temperature in °C, mean relative humidity in %, wind at 2 m in m/s (0.75 times that at 10 m), solar radiation of the day in MJ/m² and height above the sea in m.",
+        extend("x-input" = "raster")
+    )]
+    PlantWaterUse {
+        #[serde(default = "default_year")]
+        #[schemars(title = "Year", range(min = 1800, max = 2200))]
+        year: u16,
+        #[schemars(title = "Month", range(min = 1, max = 12))]
+        month: u8,
+        #[schemars(title = "Day", range(min = 1, max = 31))]
+        day: u8,
+    },
+    #[schemars(
+        title = "Water that plants use, from temperatures",
+        description = "The water a field of short grass with enough water uses in one day, in mm, from the highest and the lowest temperature of the day alone, two bands in °C, after Hargreaves (FAO 56). It is rougher than the tool that reads all weather, too low where it is windy and too high where the air is humid.",
+        extend("x-input" = "raster")
+    )]
+    PlantWaterFromTemperatures {
+        #[serde(default = "default_year")]
+        #[schemars(title = "Year", range(min = 1800, max = 2200))]
+        year: u16,
+        #[schemars(title = "Month", range(min = 1, max = 12))]
+        month: u8,
+        #[schemars(title = "Day", range(min = 1, max = 31))]
+        day: u8,
+    },
+    #[schemars(
         title = "Trend over time",
         description = "How much each cell changes per year, from a raster with one band for each date, in three bands: the change where it is significant, the change of every cell, and the chance of such a trend in values without one. Significant is a chance of 0.05 or less. A cell needs a value on 5 dates.",
         extend("x-input" = "raster")
@@ -1159,6 +1216,7 @@ pub(super) enum ChainOp {
     Layer(Box<OpConfig>),
     Trained(TrainedOp),
     FromExamples(ExamplesOp),
+    ByThreshold(ThresholdOp),
     Graph(GraphOp),
     GraphThen {
         graph_op: GraphOp,
@@ -1429,6 +1487,26 @@ impl PublishedOp {
                 min: 0.0,
                 max: 1.0,
             },
+            PublishedOp::TasseledCap { reflectance } => OpConfig::TasseledCap { reflectance },
+            PublishedOp::PlantWaterUse { year, month, day } => OpConfig::PlantWaterUse {
+                date: format!("{year:04}-{month:02}-{day:02}"),
+                weather: WeatherBands::Every,
+            },
+            PublishedOp::PlantWaterFromTemperatures { year, month, day } => {
+                OpConfig::PlantWaterUse {
+                    date: format!("{year:04}-{month:02}-{day:02}"),
+                    weather: WeatherBands::Temperatures,
+                }
+            }
+            PublishedOp::WaterMap(settings) => {
+                return ChainOp::ByThreshold(ThresholdOp::WaterMap(settings));
+            }
+            PublishedOp::WaterAreas(settings) => {
+                return ChainOp::ByThreshold(ThresholdOp::WaterAreas(settings));
+            }
+            PublishedOp::AutomaticThreshold => {
+                return ChainOp::ByThreshold(ThresholdOp::LowAndHigh);
+            }
             PublishedOp::Trend { dates } => OpConfig::Trend { dates },
             PublishedOp::ApplyConstant { op, constant } => OpConfig::Unary {
                 op: match op {
@@ -1587,6 +1665,8 @@ impl PublishedOp {
     pub(super) fn class_name(&self, value: f64) -> Option<&'static str> {
         let names: &[(f64, &'static str)] = match self {
             PublishedOp::Viewshed { .. } => &[(0.0, "hidden"), (1.0, "visible")],
+            PublishedOp::WaterMap(_) => &[(0.0, "land"), (1.0, "water")],
+            PublishedOp::AutomaticThreshold => &[(0.0, "low"), (1.0, "high")],
             PublishedOp::Geomorphon { .. } => &[
                 (1.0, "flat"),
                 (2.0, "peak"),
@@ -1638,6 +1718,16 @@ impl PublishedOp {
                 band_names: vec!["Height against the surroundings", "Distance in metres"],
                 first_band_drawn_as: FirstBandDrawnAs::FallAndRise,
             }),
+            PublishedOp::TasseledCap { .. } => Some(ShownBands::of_the_tasseled_cap()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn bands_needed(&self) -> Option<u16> {
+        // the order of the bands is in the description
+        match self {
+            PublishedOp::TasseledCap { .. } | PublishedOp::PlantWaterUse { .. } => Some(6),
+            PublishedOp::PlantWaterFromTemperatures { .. } => Some(2),
             _ => None,
         }
     }
@@ -1654,7 +1744,11 @@ impl PublishedOp {
     }
 
     pub(super) fn transparent_class(&self) -> Option<f64> {
-        matches!(self, PublishedOp::Viewshed { .. }).then_some(0.0)
+        matches!(
+            self,
+            PublishedOp::Viewshed { .. } | PublishedOp::WaterMap(_)
+        )
+        .then_some(0.0)
     }
 
     // for an op that computes its whole area at once
@@ -1662,6 +1756,9 @@ impl PublishedOp {
         match self {
             PublishedOp::Runoff { .. } => Some(3),
             PublishedOp::LandslideRain { .. } => Some(2),
+            PublishedOp::WaterMap(settings) | PublishedOp::WaterAreas(settings) => {
+                settings.removes_specks().then_some(1)
+            }
             PublishedOp::Viewshed { .. }
             | PublishedOp::SolarEnergy { .. }
             | PublishedOp::FlowDirection { .. }
@@ -1748,9 +1845,10 @@ pub(super) fn entries_of<Ops: JsonSchema>() -> Vec<Value> {
 }
 
 pub fn works_on_single_cells(op: &Value) -> bool {
-    const KINDS: [&str; 22] = [
+    const KINDS: [&str; 26] = [
         "apply_constant",
         "apply_function",
+        "automatic_threshold",
         "bandmath",
         "cast",
         "class_accuracy",
@@ -1765,10 +1863,13 @@ pub fn works_on_single_cells(op: &Value) -> bool {
         "mask",
         "mosaic",
         "pca",
+        "plant_water_from_temperatures",
+        "plant_water_use",
         "rasterize",
         "reclassify",
         "stack_bands",
         "suitability",
+        "tasseled_cap",
         "topographic_correction",
         "trend",
     ];

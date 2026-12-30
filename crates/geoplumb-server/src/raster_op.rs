@@ -19,6 +19,7 @@ mod sheets;
 mod smoothing;
 mod suitability;
 pub(crate) mod summary;
+mod water_map;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -65,6 +66,7 @@ pub use published::{published_ops, value_kind_of_input, works_on_single_cells};
 pub use report::ReportValue;
 use suitability::{GivenRasters, SuitabilityMap};
 pub use summary::{BandValues, ClassArea, FirstBandDrawnAs, RasterOpSummary, ShownBands};
+use water_map::{ThresholdOp, ThresholdRun};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RasterOpRequest {
@@ -280,6 +282,14 @@ impl OpenedRaster {
         if op.reads_one_band && self.bands != 1 {
             return Err(format!(
                 "the op reads a raster with one band, and this one has {}: pick one with bandmath, such as b0",
+                self.bands
+            ));
+        }
+        if let Some(needed) = op.op.bands_needed()
+            && self.bands != needed
+        {
+            return Err(format!(
+                "the op reads {needed} bands in the order of its description, and this raster has {}: put them in order with stack_bands",
                 self.bands
             ));
         }
@@ -723,6 +733,7 @@ pub struct RasterOpRun {
     // the chain ends before this op, which has not read the raster yet
     untrained: Option<OpAfterReading>,
     from_examples: Option<ExamplesOp>,
+    by_threshold: Option<ThresholdOp>,
     known: KnownClasses,
     kind: String,
     result: RasterOpResult,
@@ -751,6 +762,9 @@ impl RasterOpRun {
         }
         if let ChainOp::FromExamples(op) = &chain_op {
             op.check(&raster)?;
+        }
+        if let ChainOp::ByThreshold(op) = &chain_op {
+            op.check_bands(raster.bands)?;
         }
         let needs_metres = op.measures_ground || request.cell_size_metres.is_some();
         let mut work = match &op.op {
@@ -799,7 +813,7 @@ impl RasterOpRun {
             PreparedOthers::new(&others, &work)?,
         );
         let mut graph = Graph::new();
-        let mut from_examples = None;
+        let (mut from_examples, mut by_threshold) = (None, None);
         let (node, untrained) = match chain_op {
             ChainOp::Layer(layer_op) => (prepared.add_to(&mut graph, Some(*layer_op))?, None),
             ChainOp::Trained(trained) => (
@@ -808,6 +822,10 @@ impl RasterOpRun {
             ),
             ChainOp::FromExamples(op) => {
                 from_examples = Some(op);
+                (prepared.add_to(&mut graph, None)?, None)
+            }
+            ChainOp::ByThreshold(op) => {
+                by_threshold = Some(op);
                 (prepared.add_to(&mut graph, None)?, None)
             }
             ChainOp::GraphThen { graph_op, then } => {
@@ -854,6 +872,7 @@ impl RasterOpRun {
             _ => unreachable!("the published ops end in a raster or in features"),
         };
         let result = from_examples.as_ref().map_or(result, ExamplesOp::result);
+        let result = by_threshold.as_ref().map_or(result, ThresholdOp::result);
         let reads_of_others = prepared.others.reads_at(work.grid.pixel_size);
         let cost = RunCost {
             source: work.source.as_ref(),
@@ -925,6 +944,7 @@ impl RasterOpRun {
             chain: SolvedChain { engine, node },
             untrained,
             from_examples,
+            by_threshold,
             known,
             kind: request.op["kind"].as_str().unwrap_or_default().to_string(),
             result,
@@ -961,6 +981,16 @@ impl RasterOpRun {
     pub async fn write(mut self, output: &Path) -> Result<RasterOpSummary, String> {
         if let Some(op) = self.from_examples.take() {
             return self.write_from_examples(op, output).await;
+        }
+        if let Some(op) = self.by_threshold.take() {
+            let run = ThresholdRun {
+                prepared: &self.prepared,
+                crs: &self.crs,
+                grid: self.grid,
+                kind: &self.kind,
+                output,
+            };
+            return run.write(&op).await;
         }
         let RasterOpResult::Raster {
             is_categorical,

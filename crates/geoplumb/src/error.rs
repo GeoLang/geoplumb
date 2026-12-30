@@ -34,6 +34,12 @@ pub enum Error {
     SunPosition(String),
     #[error("kmeans: {0}")]
     KMeans(String),
+    #[error("plant water use: {0}")]
+    Weather(String),
+    #[error("tasseled cap: {0}")]
+    Reflectance(String),
+    #[error("threshold: {0}")]
+    Threshold(String),
     #[error("segmentation: {0}")]
     Segmentation(String),
     #[error("more than {most} segments before small ones are merged, take a wider range")]

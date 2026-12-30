@@ -181,6 +181,22 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
         }
         PublishedOp::Convolve { .. } => level.per_value(60.0, 260.0),
         PublishedOp::Bandmath { expr } => level.per_value(30.0 + 3.0 * expr.len() as f64, 170.0),
+        PublishedOp::WaterMap(settings) | PublishedOp::WaterAreas(settings) => {
+            match settings.removes_specks() {
+                true => level.as_a_region(RegionKernel {
+                    nanoseconds: 200.0,
+                    bytes: 96.0,
+                    encode: 60.0,
+                }),
+                false => level.per_value(100.0, 60.0),
+            }
+        }
+        PublishedOp::TasseledCap { .. } => level.per_value(60.0, 260.0),
+        // most of it is the latitude of the cell
+        PublishedOp::PlantWaterUse { .. } | PublishedOp::PlantWaterFromTemperatures { .. } => {
+            level.per_value(1000.0, 260.0)
+        }
+        PublishedOp::AutomaticThreshold => level.per_value(60.0, 60.0),
         PublishedOp::Trend { .. } => {
             let pairs = level.raster_bands.powi(2) / 2.0;
             level.by_chunks(
@@ -525,7 +541,7 @@ fn cost_of_features(op: &PublishedOp, grid: &ExportGrid) -> Option<FeatureCost> 
             seconds: MOST_CONTOUR_POINTS * 2500.0 * 1e-9,
         }),
         // no more corners than cells
-        PublishedOp::Polygonize | PublishedOp::BestAreas { .. } => {
+        PublishedOp::Polygonize | PublishedOp::BestAreas { .. } | PublishedOp::WaterAreas(_) => {
             of_points(700.0, 4500.0, MOST_OUTLINE_POINTS.min(cells))
         }
         PublishedOp::StreamLines { threshold } => {
@@ -559,6 +575,9 @@ fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
     let read = cells * raster_bands * NANOSECONDS_PER_VALUE;
     let nanoseconds = match op {
         PublishedOp::ClassStatistics { .. } => cells * 200.0,
+        PublishedOp::WaterMap(_) | PublishedOp::WaterAreas(_) => read + cells * 100.0,
+        // the first pass finds the lowest and the highest value
+        PublishedOp::AutomaticThreshold => 2.0 * read,
         PublishedOp::TopographicCorrection { .. } => cells * (6000.0 + 200.0 * raster_bands),
         PublishedOp::Pca { .. } => read + cells * raster_bands * raster_bands * 5.0,
         // 10000 cells are grouped, over and over

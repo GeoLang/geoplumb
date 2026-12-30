@@ -28,6 +28,7 @@ pub mod pixel_info;
 pub mod raster_op;
 pub mod segment;
 mod suitability;
+mod threshold;
 pub mod tile_index;
 mod topographic_correction;
 mod training;
@@ -53,11 +54,13 @@ use geoplumb::elements::Jp2Src;
 use geoplumb::elements::algebra::AlgebraOp;
 use geoplumb::elements::curvature::{Curvature, CurvatureBand};
 use geoplumb::elements::geomorphon::Geomorphon;
+use geoplumb::elements::plant_water_use::PlantWaterUse;
 use geoplumb::elements::sensor_heights::{DemInterpolation, DemOptions};
 use geoplumb::elements::sensor_ortho::{
     SceneGrid, SceneProduct, SensorOrtho, SensorSceneOptions, SensorSource,
 };
 use geoplumb::elements::stac::format_rfc3339;
+use geoplumb::elements::tasseled_cap::TasseledCapBands;
 use geoplumb::elements::terrain_position::{TerrainPosition, TerrainPositionBands};
 use geoplumb::elements::{
     Aspect, BandMath, BandTrend, BasinReport, BasinReportSettings, BestAreas, BestAreasGoal, Cast,
@@ -81,6 +84,7 @@ use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Prov
 use geoplumb::elements::{LandslideRain, WetnessIndex};
 use geoplumb::resample::Kernel;
 use geoplumb::tile::{XyzTile, render_tile_at};
+use geoplumb::two_groups::at_threshold;
 use geoplumb::{Bbox, Caps, CapsSet, Crs, Engine, Graph, NodeId, Source, TimeInterval};
 use terrano_core::{ClearSky, DespeckleFilter, HillsideSoil, Storm, SunPosition};
 use topoi_core::Coord;
@@ -743,6 +747,31 @@ fn add_ops(
                 };
                 let trained = kmeans::train_kmeans_classifier(&chain, &training)?;
                 add_trained(graph, node, &chain, trained)
+            }
+            OpConfig::TasseledCap { reflectance } => graph.add_transform(
+                node,
+                Box::new(TasseledCapBands {
+                    reflectance: *reflectance,
+                }),
+            ),
+            OpConfig::PlantWaterUse { date, weather } => {
+                let water_use = PlantWaterUse::new(*weather, date).map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(water_use))
+            }
+            OpConfig::WaterMap(training) | OpConfig::AutomaticThreshold(training) => {
+                let region = region_bbox(training.region);
+                let chain = training_chain(TrainingGrid::of_region(
+                    &training.crs.0,
+                    region,
+                    training.resolution,
+                ))?;
+                let splits = match op {
+                    OpConfig::WaterMap(_) => threshold::SplitCellsInto::WaterAndLand,
+                    _ => threshold::SplitCellsInto::TwoGroups,
+                };
+                let trained = threshold::find_threshold(&chain, region, splits)?;
+                eprintln!("layer {}: {}", chain.layer_name, trained.report);
+                graph.add_transform(node, Box::new(at_threshold(trained.element.threshold)))
             }
             OpConfig::TopographicCorrection {
                 dem,
@@ -2326,6 +2355,8 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::SeveralDates { .. }
         | geoplumb::Error::RunoffTooLong { .. }
         | geoplumb::Error::SunPosition(_)
+        | geoplumb::Error::Weather(_)
+        | geoplumb::Error::Reflectance(_)
         | geoplumb::Error::LeastCostInput(_)
         | geoplumb::Error::NoStreamAtOutlet(_)
         | geoplumb::Error::StreamInput(_)

@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::color_relief::{ColorFile, ColorSelection, ValueRange};
+use geoplumb::elements::plant_water_use::WeatherBands;
 use geoplumb::elements::sensor_ortho::SceneProduct;
 use geoplumb::elements::sentinel1::{
     Backscatter, Polarisation, ProductLocation, Sentinel1Bands, Sentinel1Scene,
 };
+use geoplumb::elements::tasseled_cap::ReflectanceKind;
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
     FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RaindropEnd,
@@ -752,6 +754,14 @@ fn default_triangulation_margin_pixels() -> f64 {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThresholdTraining {
+    pub crs: CrsConfig,
+    pub region: [f64; 4],
+    pub resolution: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpConfig {
     Onnx(OnnxConfig),
@@ -787,6 +797,19 @@ pub enum OpConfig {
         max_samples: usize,
         #[serde(default)]
         seed: u64,
+    },
+    // Otsu's threshold on a normalized difference of green and infrared, 1 on water and 0 on land
+    WaterMap(ThresholdTraining),
+    // Otsu's threshold on any band, 1 from it on and 0 below
+    AutomaticThreshold(ThresholdTraining),
+    // i.tasscap, over blue, green, red, near infrared and both shortwave infrared bands
+    TasseledCap {
+        reflectance: ReflectanceKind,
+    },
+    // reference evapotranspiration of FAO 56, by penman and monteith or by hargreaves
+    PlantWaterUse {
+        date: String,
+        weather: WeatherBands,
     },
     // i.topo.corr with method c-factor, the sun's angles in degrees, `dem` and `classes` other layers of the file
     TopographicCorrection {
@@ -1491,6 +1514,8 @@ impl Config {
                                 OpConfig::Classifier { .. }
                                     | OpConfig::PrincipalComponents { .. }
                                     | OpConfig::KMeans { .. }
+                                    | OpConfig::WaterMap(_)
+                                    | OpConfig::AutomaticThreshold(_)
                                     | OpConfig::TopographicCorrection { .. }
                             )
                         })
@@ -1642,7 +1667,7 @@ pub(crate) const ZARR_NEEDS_ONE_LOCATION: &str =
 pub(crate) const NETCDF_NEEDS_ONE_LOCATION: &str =
     "the netcdf source names exactly one of path and url";
 
-pub(crate) const TRAINED_OP_IN_INPUT: &str = "classifier, pca, kmeans and topographic_correction train on the layer's chain, so they go in the layer's own ops, after the fanin";
+pub(crate) const TRAINED_OP_IN_INPUT: &str = "classifier, pca, kmeans, water_map, automatic_threshold and topographic_correction train on the layer's chain, so they go in the layer's own ops, after the fanin";
 
 pub(crate) const ONNX_NOT_BUILT: &str =
     "an onnx model needs a server built with the onnx feature, this one was built without it";
@@ -1848,11 +1873,13 @@ fn check_ops(ops: &[OpConfig]) -> Result<(), String> {
             OpConfig::Classifier { resolution, .. }
             | OpConfig::PrincipalComponents { resolution, .. }
             | OpConfig::KMeans { resolution, .. }
+            | OpConfig::WaterMap(ThresholdTraining { resolution, .. })
+            | OpConfig::AutomaticThreshold(ThresholdTraining { resolution, .. })
             | OpConfig::TopographicCorrection { resolution, .. }
                 if !(resolution.is_finite() && *resolution > 0.0) =>
             {
                 return Err(format!(
-                    "classifier, pca, kmeans and topographic_correction need a positive resolution, got {resolution}"
+                    "classifier, pca, kmeans, water_map, automatic_threshold and topographic_correction need a positive resolution, got {resolution}"
                 ));
             }
             OpConfig::Classifier {
@@ -2270,6 +2297,10 @@ impl LayerConfig {
                 | OpConfig::Classifier { .. }
                 | OpConfig::PrincipalComponents { .. }
                 | OpConfig::KMeans { .. }
+                | OpConfig::WaterMap(_)
+                | OpConfig::AutomaticThreshold(_)
+                | OpConfig::TasseledCap { .. }
+                | OpConfig::PlantWaterUse { .. }
                 | OpConfig::TopographicCorrection { .. }
                 | OpConfig::Rasterize { .. }
                 | OpConfig::Idw { .. }

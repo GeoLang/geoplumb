@@ -34,6 +34,7 @@ mod spill;
 pub mod tile;
 pub mod topographic_correction;
 pub mod training;
+pub mod two_groups;
 pub mod window;
 pub mod zonal;
 

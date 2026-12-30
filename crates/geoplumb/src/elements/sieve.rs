@@ -202,8 +202,28 @@ pub(crate) fn region_within_input_extent(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SmallestPatch {
+    Cells(u32),
+    // in square units of the crs, so a coarse level loses no patch the finest one has
+    Area(f64),
+}
+
+impl SmallestPatch {
+    fn cells(self, resolution: f64) -> u32 {
+        // 1000 m2 of cells of 10 m can come out a hair above 10 cells
+        const PART_OF_A_CELL: f64 = 1e-6;
+        match self {
+            SmallestPatch::Cells(cells) => cells,
+            SmallestPatch::Area(area) => {
+                (area / (resolution * resolution) - PART_OF_A_CELL).ceil() as u32
+            }
+        }
+    }
+}
+
 pub struct Sieve {
-    pub threshold: u32,
+    smallest: SmallestPatch,
     pub connectedness: Connectedness,
     region: Option<Bbox>,
 }
@@ -211,7 +231,19 @@ pub struct Sieve {
 impl Sieve {
     pub fn new(threshold: u32, connectedness: Connectedness, region: Option<Bbox>) -> Sieve {
         Sieve {
-            threshold,
+            smallest: SmallestPatch::Cells(threshold),
+            connectedness,
+            region,
+        }
+    }
+
+    pub fn with_smallest_area(
+        square_units: f64,
+        connectedness: Connectedness,
+        region: Option<Bbox>,
+    ) -> Sieve {
+        Sieve {
+            smallest: SmallestPatch::Area(square_units),
             connectedness,
             region,
         }
@@ -220,9 +252,13 @@ impl Sieve {
 
 impl Transform for Sieve {
     fn identity(&self) -> String {
+        let smallest = match self.smallest {
+            SmallestPatch::Cells(cells) => format!("threshold={cells}"),
+            SmallestPatch::Area(area) => format!("smallest_area={area:?}"),
+        };
         format!(
-            "Sieve threshold={} connectedness={:?} region={:?}",
-            self.threshold, self.connectedness, self.region
+            "Sieve {smallest} connectedness={:?} region={:?}",
+            self.connectedness, self.region
         )
     }
 
@@ -250,7 +286,11 @@ impl Transform for Sieve {
             .bands
             .band(0)
             .ok_or(Error::Source("empty input chunk".into()))?;
-        let sieved = gdal_sieve(&*band.to_raster()?, self.threshold, self.connectedness);
+        let sieved = gdal_sieve(
+            &*band.to_raster()?,
+            self.smallest.cells(input.resolution),
+            self.connectedness,
+        );
         let sieved = narrowed_like(
             band,
             input.width(),
