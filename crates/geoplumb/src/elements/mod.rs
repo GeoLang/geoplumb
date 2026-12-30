@@ -244,6 +244,8 @@ pub mod landslide_rain;
 pub use landslide_rain::LandslideRain;
 pub mod wetness_index;
 pub use wetness_index::WetnessIndex;
+pub mod smooth_terrain;
+pub use smooth_terrain::{SmoothTerrain, SmoothingStrength};
 
 /// length and modification time of a file a source reads by path, so a
 /// rewritten file gets a new identity

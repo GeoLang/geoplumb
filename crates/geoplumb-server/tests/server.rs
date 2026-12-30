@@ -6202,6 +6202,40 @@ kind = "{curvature}_curvature"
 }
 
 #[tokio::test]
+async fn a_smoothed_terrain_has_no_roughness_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("noise.tif");
+    let elevation = |col: usize| if col.is_multiple_of(2) { 101.0 } else { 99.0 };
+    std::fs::write(&path, cog_of_columns(elevation)).unwrap();
+    let path = path.display().to_string().replace('\\', "/");
+    let smoothing = "[[layer.op]]\nkind = \"smooth_terrain\"\nlargest_change_metres = 5.0\n";
+    let layers = [("noisy", ""), ("smooth", smoothing)].map(|(name, smoothing)| {
+        format!(
+            r#"
+[[layer]]
+name = "{name}"
+source = {{ kind = "cog", path = "{path}" }}
+gray = {{ min = 0.0, max = 2.0 }}
+
+{smoothing}
+[[layer.op]]
+kind = "roughness"
+"#
+        )
+    });
+    let app = app(&layers.concat());
+    let (x, y) = tile_of(12, 7.4, 46.8);
+    for (layer, expected) in [("noisy", 254..=255), ("smooth", 0..=3)] {
+        let (status, png) = get(&app, &format!("/tiles/{layer}/12/{x}/{y}.png")).await;
+        assert_eq!(status, StatusCode::OK, "{layer}");
+        let grays = opaque_grays(&png);
+        assert!(!grays.is_empty(), "{layer}");
+        let outside = grays.iter().find(|gray| !expected.contains(*gray));
+        assert_eq!(outside, None, "{layer}");
+    }
+}
+
+#[tokio::test]
 async fn a_geomorphon_layer_serves_only_the_colours_of_its_landforms() {
     let dir = tempfile::tempdir().unwrap();
     let toml_path = |name: &str| {

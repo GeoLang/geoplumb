@@ -16,6 +16,7 @@ mod published;
 mod report;
 mod shapes;
 mod sheets;
+mod smoothing;
 mod suitability;
 pub(crate) mod summary;
 
@@ -969,6 +970,13 @@ impl RasterOpRun {
             )
             .await;
         }
+        if let PublishedOp::SmoothTerrain {
+            largest_change_metres,
+            ..
+        } = self.op
+        {
+            return self.write_smoothed(largest_change_metres, output).await;
+        }
         let mut classes = None;
         let chain = match self.untrained {
             None => self.chain,
@@ -1052,6 +1060,17 @@ impl RasterOpRun {
         };
         write_layer(output, &self.kind, features)?;
         Ok(summary)
+    }
+
+    async fn write_smoothed(
+        self,
+        largest_change: f64,
+        output: &Path,
+    ) -> Result<RasterOpSummary, String> {
+        let written = write_raster(self.chain, self.grid, output).await?;
+        let before = self.prepared.solved()?;
+        smoothing::summary_of_smoothing(written, &before, largest_change, &self.crs, &self.grid)
+            .await
     }
 
     async fn write_features(self, output: &Path) -> Result<RasterOpSummary, String> {

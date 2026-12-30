@@ -67,12 +67,13 @@ use geoplumb::elements::{
     Mosaic, NetcdfFile, NetcdfLayer, NetcdfSrc, Observer, OpenedSource, Pansharpen, Polygonize,
     PostgisLayer, PostgisRasterSrc, PostgisSrc, Proximity, ProximityOptions, QualityMask,
     RaindropPath, RaindropSettings, RasterFileFormat, RasterFileSrc, RasterSrc, Rasterize,
-    RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SolarEnergy, StacSrc, StoredRaster,
-    StreamBasins, StreamLines, StreamOrder, StreamSettings, SunIncidence, SunIncidenceBand,
-    TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc, ToRaster, ToTensor,
-    TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc, VectorTileFormat,
-    VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc, WmtsLayer, ZarrLayer,
-    ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson, read_esrijson_url,
+    RemoteRange, Reproject, Runoff, Sentinel2Src, Sieve, Slope, SmoothTerrain, SolarEnergy,
+    StacSrc, StoredRaster, StreamBasins, StreamLines, StreamOrder, StreamSettings, SunIncidence,
+    SunIncidenceBand, TensorConv, TerrainIndex, TerrainIndexBand, Texture, TileServiceSrc,
+    ToRaster, ToTensor, TravelCost, VecClip, VecExpression, VecFilter, VecSchema, VecSrc,
+    VectorTileFormat, VectorTileSrc, Viewshed, VrtSrc, Watershed, WcsCoverage, WcsSrc, WmsSrc,
+    WmtsLayer, ZarrLayer, ZarrSrc, ZarrStore, file_stamp, geojson_crs, read_dxf, read_esrijson,
+    read_esrijson_url,
 };
 #[cfg(feature = "onnx")]
 use geoplumb::elements::{BoxOutputs, ModelHead, OnnxModel, OnnxModelConfig, Provider, ToClasses};
@@ -815,6 +816,14 @@ fn add_ops(
                 let geomorphon = Geomorphon::new(*search_metres, *flatness_degrees)
                     .map_err(|e| e.to_string())?;
                 graph.add_transform(node, Box::new(geomorphon))
+            }
+            OpConfig::SmoothTerrain {
+                strength,
+                largest_change_metres,
+            } => {
+                let smooth_terrain = SmoothTerrain::new(*strength, *largest_change_metres)
+                    .map_err(|e| e.to_string())?;
+                graph.add_transform(node, Box::new(smooth_terrain))
             }
             OpConfig::MeanShift { radius, range } => {
                 let mean_shift = MeanShift::new(*radius, *range).map_err(|e| e.to_string())?;

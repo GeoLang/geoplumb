@@ -1,7 +1,7 @@
 use geoplumb::caps::{Dtype, ValueKind};
 use geoplumb::elements::{
     DepressionRouting, FlowPartition, FocalOp, RaindropEnd, RuggednessAlgorithm, SlopeUnit,
-    SolarOutput,
+    SmoothingStrength, SolarOutput,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use schemars::JsonSchema;
@@ -23,7 +23,7 @@ use super::summary::{FirstBandDrawnAs, ShownBands};
 use crate::config::{
     BinaryOpConfig, ClassRange, ConnectednessConfig, DespeckleConfig, DistanceUnitsConfig, LonLat,
     OpConfig, TravelCostConfig, UnaryOpConfig, default_albedo, default_fill_maximum_distance,
-    default_linke_turbidity, default_longest_slope_metres,
+    default_largest_height_change, default_linke_turbidity, default_longest_slope_metres,
 };
 use crate::config::{
     default_cohesion_kilopascals, default_conductivity_metres_per_day,
@@ -280,6 +280,19 @@ pub(super) enum PublishedOp {
         #[serde(default)]
         #[schemars(title = "Method")]
         method: DepressionRouting,
+    },
+    #[schemars(
+        title = "Smooth terrain",
+        description = "Smoothing for a height model from lidar, with cells up to 2 m. It takes noise out before slope or contour lines and keeps ditches, ridges and banks several cells wide. Low or narrow ones shrink or vanish, and the top or foot of a dike or wall can move by up to the largest change. Take heights for a flood from the original.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    SmoothTerrain {
+        #[serde(default)]
+        #[schemars(title = "Strength, a higher one also takes wider ditches and banks")]
+        strength: SmoothingStrength,
+        #[serde(default = "default_largest_height_change")]
+        #[schemars(title = "Largest change of a height, the top of a dike too", range(min = 0.01, max = 100.0), extend("x-unit" = "m"))]
+        largest_change_metres: f64,
     },
     #[schemars(
         title = "Drainage basins",
@@ -567,8 +580,8 @@ pub(super) enum PublishedOp {
         falloff: f64,
     },
     #[schemars(
-        title = "Smoothing that keeps edges",
-        description = "Moves each cell to the mean of the near cells with a similar value, so that fields and roofs become even and their edges stay.",
+        title = "Smooth an image, keep edges",
+        description = "Moves each cell to the mean of the near cells with a similar value, so that fields and roofs become even and their edges stay. For images. On a height model it leaves steps, and Smooth terrain does not.",
         extend("x-input" = "raster")
     )]
     MeanShift {
@@ -1166,6 +1179,13 @@ impl PublishedOp {
             PublishedOp::RemoveDepressions { method } => {
                 return ChainOp::Graph(GraphOp::RemoveDepressions { method });
             }
+            PublishedOp::SmoothTerrain {
+                strength,
+                largest_change_metres,
+            } => OpConfig::SmoothTerrain {
+                strength,
+                largest_change_metres,
+            },
             PublishedOp::Watershed { depressions } => OpConfig::Watershed { depressions },
             PublishedOp::StreamLines { threshold } => OpConfig::StreamLines { threshold },
             PublishedOp::StreamBasins { threshold } => OpConfig::StreamBasins { threshold },

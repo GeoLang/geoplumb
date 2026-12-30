@@ -1402,6 +1402,116 @@ async fn classes_have_names_and_only_hidden_ground_is_transparent() {
     assert!(basins.iter().all(|(_, name)| name.is_none()), "{basins:?}");
 }
 
+fn write_rough_hills(path: &Path, side: usize, cell_size: f64, roughness: f64) -> Arc<dyn Source> {
+    let heights = (0..side * side).map(|index| {
+        let (x, y) = ((index % side) as f64, (index / side) as f64);
+        let noise = roughness * (x * 12.9 + y * 78.2).sin();
+        cell_size * (x / 40.0).sin() * (y / 60.0).cos() + noise
+    });
+    let raster = Raster::from_vec(side, side, heights.collect(), cell_size, f64::NAN).unwrap();
+    let params = CogParams {
+        geo_keys: GeoKeyDirectory::projected(UTM_32.epsg),
+        origin_x: UTM_32.origin.0,
+        origin_y: UTM_32.origin.1,
+        pixel_width: cell_size,
+        pixel_height: cell_size,
+        overview_levels: 0,
+        format: SampleFormat::F32,
+        ..CogParams::default()
+    };
+    let bands = BandedRaster::new(vec![raster]).unwrap();
+    write_cog_bands(&bands, &params, &mut std::fs::File::create(path).unwrap()).unwrap();
+    opened(path)
+}
+
+#[tokio::test]
+async fn each_strength_smooths_more_and_the_default_is_medium_with_half_a_metre() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("result.tif");
+    let path = directory.path().join("hills.tif");
+    let source = write_rough_hills(&path, SIDE, 1.0, 0.3);
+    let smoothed = async |settings: Value| {
+        let mut op = settings;
+        op["kind"] = json!("smooth_terrain");
+        written(&source, &request(op), &output).await
+    };
+    // the hills bend by 0.0001 m between rows, so the bends left are those of the noise
+    let bends = |heights: &Raster| {
+        let rows = heights.data().iter().zip(&heights.data()[SIDE..]);
+        let rows = rows.zip(&heights.data()[2 * SIDE..]);
+        rows.map(|((above, middle), below)| (above - 2.0 * middle + below).abs())
+            .sum::<f64>()
+    };
+    let mut left = vec![bends(&first_band(&path))];
+    for strength in ["light", "medium", "strong"] {
+        let settings = json!({ "strength": strength, "largest_change_metres": 0.5 });
+        left.push(bends(&smoothed(settings).await));
+    }
+    assert!(left[1] < 0.1 * left[0], "{left:?}");
+    assert!(left[2] < 0.7 * left[1], "{left:?}");
+    assert!(left[3] < 0.7 * left[2], "{left:?}");
+
+    let by_default = smoothed(json!({})).await;
+    let medium = smoothed(json!({ "strength": "medium" })).await;
+    assert_eq!(by_default.data(), medium.data());
+
+    let source = write_rough_hills(&path, SIDE, 1.0, 1.0);
+    let op = json!({ "kind": "smooth_terrain", "strength": "strong" });
+    let original = first_band(&path);
+    let limited = written(&source, &request(op), &output).await;
+    let heights = limited.data().iter().zip(original.data());
+    let farthest = heights.map(|(after, before)| (after - before).abs());
+    let farthest = farthest.fold(0.0, f64::max);
+    assert!((farthest - 0.5).abs() < 1e-3, "{farthest}");
+}
+
+#[tokio::test]
+async fn smoothing_has_a_note_on_coarse_cells_and_on_many_cells_at_the_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("result.tif");
+    // the smooth heights are compared with those before in squares of 512 cells
+    let side = 600;
+    let op = || request(json!({ "kind": "smooth_terrain", "strength": "strong" }));
+    let summary_of = async |cell_size: f64, roughness: f64| {
+        let path = directory.path().join("hills.tif");
+        let source = write_rough_hills(&path, side, cell_size, roughness);
+        summarised(&source, &op(), &output).await
+    };
+    let RasterOpSummary::Values { bands, .. } = summary_of(2.0, 0.1).await else {
+        panic!("fine cells with little noise need no note");
+    };
+    assert!(bands[0].is_some());
+
+    let share = "Cells that moved by the full largest change";
+    let (values, notes) = reported(summary_of(3.0, 0.1).await);
+    assert_eq!(values["Size of a cell"], 3.0);
+    assert!(values[share] < 1.0, "{values:?}");
+    assert!(notes.len() == 1 && notes[0].contains("cells up to 2 m"));
+
+    let (values, notes) = reported(summary_of(2.0, 1.0).await);
+    let original = first_band(&directory.path().join("hills.tif"));
+    let smoothed = first_band(&output);
+    let heights = smoothed.data().iter().zip(original.data());
+    let at_the_limit = heights.filter(|(after, before)| (*after - *before).abs() > 0.499);
+    let expected = 100.0 * at_the_limit.count() as f64 / (side * side) as f64;
+    assert!(expected > 5.0 && (values[share] - expected).abs() < 1e-9);
+    assert!(notes.len() == 1 && notes[0].starts_with("Many heights moved"));
+}
+
+#[test]
+fn smoothing_counts_the_time_and_the_memory_of_its_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large.tif");
+    write_utm_dem(&path, 1100, |column, _| column as f64);
+    let source = opened(&path);
+    let smoothing = || json!({ "kind": "smooth_terrain" });
+    let slope = || json!({ "kind": "slope" });
+    let more = memory_of(&source, smoothing()) - memory_of(&source, slope());
+    assert!(more > 50 * 512 * 512, "{more}");
+    let time_of = |op: Value| estimated_time(&source, &request(op));
+    assert!(time_of(smoothing()) > 2 * time_of(slope()));
+}
+
 #[test]
 fn memory_grows_with_the_cells_read_around_a_chunk() {
     let directory = tempfile::tempdir().unwrap();

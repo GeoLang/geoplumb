@@ -2,6 +2,8 @@
 
 ## 2026-12-30
 
+- The op `smooth_terrain` takes the noise out of a DEM and keeps its edges, with a strength and a largest change of a height. As a raster op it has a note for cells over 2.5 m, and when many cells moved by the largest change
+- The raster op `mean_shift` has the title "Smooth an image, keep edges"
 - The ops `suitability`, a map from 0 to 1 of several rasters with weights or pairwise comparisons and ground that is ruled out, and `best_areas`, the best connected areas of a raster as ranked polygons, by a score limit or a total area
 - The example `raster_op` runs a raster op from a request file
 - The ops `wetness_index`, where the ground stays wet, and `landslide_rain`, the steady rain in mm a day at which thin soil slides, with the state of each slope in a second band: slides dry, slides in rain or never slides

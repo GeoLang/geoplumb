@@ -246,4 +246,10 @@ fetch_sentinel2 tiles/32/T/MT "$sentinel2_l1c_before_offsets" MTD_MSIL1C.xml 8fb
 # gdal gives its 20 and 60 m datasets no overviews without the cloud and snow masks
 fetch_sentinel2 L2/tiles/32/T/MT "$sentinel2_l2a" MTD_MSIL2A.xml beda0d5a5ddeaf44b022367c42b0539d69508c4d09261298d66b8863a7815e38 QI_DATA/MSK_{CLDPRB,SNWPRB}_{20,60}m.jp2
 "$(dirname "$0")/fetch_shading.sh"
+# swisstopo's open data
+swissalti3d=https://data.geo.admin.ch/ch.swisstopo.swissalti3d
+fetch "$swissalti3d/swissalti3d_2025_2624-1204/$(basename "${lidar_terrains[0]}")" "${lidar_terrains[0]}" \
+  e3a0dea7bf7dc26504b03a7932889179dce7c330b0715e69bfc29f144d5030be
+fetch "$swissalti3d/swissalti3d_2025_2574-1204/$(basename "${lidar_terrains[1]}")" "${lidar_terrains[1]}" \
+  5b0201f84e903345c8265dc1eb771a1136eb03ebfdbd6a11bf35dc095a8a954b
 echo "inputs in $GEOPLUMB_PROOF_DATA"

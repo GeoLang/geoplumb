@@ -16,8 +16,8 @@ use geoplumb::elements::sentinel1::{
 use geoplumb::elements::{
     Burn, ColorRelief, Composite, Connectedness, DepressionRouting, DistanceUnits, FlowPartition,
     FocalOp, GridAlgorithm, IdwGrid, ItemMask, OsmLayer, PointGrid, RaindropEnd,
-    RuggednessAlgorithm, SasTokenService, SearchEllipse, Sentinel2Band, SlopeUnit, SolarOutput,
-    Spline, StacSearch, TravelCost,
+    RuggednessAlgorithm, SasTokenService, SearchEllipse, Sentinel2Band, SlopeUnit,
+    SmoothingStrength, SolarOutput, Spline, StacSearch, TravelCost,
 };
 use geoplumb::{Crs, TimeInterval, Transform};
 use nubis_core::SplineSettings;
@@ -839,6 +839,13 @@ pub enum OpConfig {
         search_metres: f64,
         flatness_degrees: f64,
     },
+    // whitebox's FeaturePreservingSmoothing
+    SmoothTerrain {
+        #[serde(default)]
+        strength: SmoothingStrength,
+        #[serde(default = "default_largest_height_change")]
+        largest_change_metres: f64,
+    },
     // otb's MeanShiftSmoothing, `radius` in pixels and `range` in the units of the bands
     MeanShift {
         radius: u32,
@@ -1273,6 +1280,11 @@ pub(crate) fn default_trees() -> u16 {
 
 pub(crate) fn default_max_samples() -> usize {
     10_000
+}
+
+pub(crate) fn default_largest_height_change() -> f64 {
+    // the max_diff of whitebox's FeaturePreservingSmoothing
+    0.5
 }
 
 pub(crate) fn default_longest_slope_metres() -> f64 {
@@ -2268,6 +2280,7 @@ impl LayerConfig {
                 | OpConfig::Focal { .. }
                 | OpConfig::Despeckle(_)
                 | OpConfig::MeanShift { .. }
+                | OpConfig::SmoothTerrain { .. }
                 | OpConfig::Mask { .. }
                 | OpConfig::Cast { .. }
                 | OpConfig::ClipRaster { .. }

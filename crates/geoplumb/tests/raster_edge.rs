@@ -6,9 +6,9 @@ use geoplumb::elements::{
     Aspect, CogSrc, Combine, Contours, CumulativeCost, Curvature, CurvatureBand, FloodDepth,
     FlowAccumulation, FlowDirection, Focal, FocalOp, Geomorphon, GridResampling,
     HeightAboveDrainage, Hillshade, LandslideRain, LeastCostSearch, LsFactor, MeanShift, Mosaic,
-    Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SolarEnergy, SolarOutput,
-    StreamOrder, SunIncidence, TerrainIndex, TerrainIndexBand, Texture, TravelCost, Viewshed,
-    Watershed, WetnessIndex,
+    Observer, Polygonize, Reproject, RuggednessAlgorithm, Runoff, Slope, SmoothTerrain,
+    SmoothingStrength, SolarEnergy, SolarOutput, StreamOrder, SunIncidence, TerrainIndex,
+    TerrainIndexBand, Texture, TravelCost, Viewshed, Watershed, WetnessIndex,
 };
 use geoplumb::resample::{Footprint, Kernel, Resampling};
 use geoplumb::window::GridSpec;
@@ -128,7 +128,7 @@ fn assert_same(byte: &[f64], float: &[f64], tolerance: f64, name: &str) {
 async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
     let index_band = |index| Box::new(TerrainIndexBand::new(index)) as Box<dyn Transform>;
     type Build = fn() -> Box<dyn Transform>;
-    let ops: [(&str, Build); 8] = [
+    let ops: [(&str, Build); 9] = [
         ("focal", || Box::new(Focal::new(FocalOp::Mean, 2))),
         ("slope", || Box::new(Slope::default())),
         ("aspect", || Box::new(Aspect::default())),
@@ -138,6 +138,9 @@ async fn neighbourhood_ops_leave_out_the_cells_past_a_byte_raster() {
         }),
         ("geomorphon", || {
             Box::new(Geomorphon::new(45.0, 1.0).unwrap())
+        }),
+        ("smooth_terrain", || {
+            Box::new(SmoothTerrain::new(SmoothingStrength::Strong, 5.0).unwrap())
         }),
         ("mean_shift", || Box::new(MeanShift::new(2, 10.0).unwrap())),
         ("texture", || {

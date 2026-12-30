@@ -9,6 +9,7 @@ use geoplumb::elements::{
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
+use terrano_core::SMOOTH_TERRAIN_REACH_CELLS;
 
 use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseconds_of_training};
 use super::features::MOST_CONTOUR_POINTS;
@@ -206,6 +207,10 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
             };
             let computed = level.cells_with_margin(radius) * level.result_bands;
             level.by_chunks(computed * (160.0 + of_window_cell * window), 260.0)
+        }
+        PublishedOp::SmoothTerrain { .. } => {
+            let computed = level.cells_with_margin(SMOOTH_TERRAIN_REACH_CELLS as f64);
+            level.by_chunks(computed * 1500.0, 260.0)
         }
         PublishedOp::MeanShift { radius, .. } => {
             // a cell takes 1 to 100 steps, and all of them came to 1 to 9 on photos, hills and noise
@@ -408,6 +413,11 @@ fn far_window_of_op(op: &PublishedOp, cell_size: f64, raster_bands: f64) -> Opti
             margin_cells: search_metres / cell_size,
             bytes_per_chunk_cell: 30.0,
             bytes_per_margin_cell: 30.0,
+        }),
+        PublishedOp::SmoothTerrain { .. } => Some(FarWindow {
+            margin_cells: SMOOTH_TERRAIN_REACH_CELLS as f64,
+            bytes_per_chunk_cell: 116.0,
+            bytes_per_margin_cell: 116.0,
         }),
         PublishedOp::MeanShift { radius, .. } => Some(FarWindow {
             // up to 100 steps of the radius

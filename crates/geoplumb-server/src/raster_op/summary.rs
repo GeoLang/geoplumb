@@ -280,7 +280,7 @@ impl ClassAreas {
     }
 }
 
-struct RunningValues {
+pub(super) struct RunningValues {
     lowest: f64,
     highest: f64,
     sum: f64,
@@ -288,7 +288,21 @@ struct RunningValues {
 }
 
 impl RunningValues {
-    fn summary(&self) -> Option<BandValues> {
+    pub(super) const NONE: RunningValues = RunningValues {
+        lowest: f64::INFINITY,
+        highest: f64::NEG_INFINITY,
+        sum: 0.0,
+        count: 0,
+    };
+
+    pub(super) fn add(&mut self, value: f64) {
+        self.lowest = self.lowest.min(value);
+        self.highest = self.highest.max(value);
+        self.sum += value;
+        self.count += 1;
+    }
+
+    pub(super) fn summary(&self) -> Option<BandValues> {
         (self.count > 0).then_some(BandValues {
             lowest: self.lowest,
             highest: self.highest,
@@ -393,24 +407,13 @@ pub(crate) fn summary_of_values(
     bands: u16,
     shown: Option<ShownBands>,
 ) -> Result<RasterOpSummary, String> {
-    let mut running: Vec<RunningValues> = (0..bands)
-        .map(|_| RunningValues {
-            lowest: f64::INFINITY,
-            highest: f64::NEG_INFINITY,
-            sum: 0.0,
-            count: 0,
-        })
-        .collect();
+    let mut running: Vec<RunningValues> = (0..bands).map(|_| RunningValues::NONE).collect();
     for_each_value(file, |band, _, value| {
         // the mean of a band with an infinite value is infinite, and json has no infinity
         if !value.is_finite() {
             return;
         }
-        let band = &mut running[band];
-        band.lowest = band.lowest.min(value);
-        band.highest = band.highest.max(value);
-        band.sum += value;
-        band.count += 1;
+        running[band].add(value);
     })
     .map_err(|e| e.to_string())?;
     Ok(RasterOpSummary::Values {
