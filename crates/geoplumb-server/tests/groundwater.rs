@@ -847,7 +847,7 @@ fn the_layers_of_the_reference_run_as_they_are_written() {
     let reference = include_str!("../../../docs/reference.md");
     let example = |kind: &str| {
         let kind = format!("kind = \"{kind}\"");
-        let blocks = reference.split("```toml\n").skip(1);
+        let blocks = reference.split("```toml").skip(1);
         let mut blocks = blocks.map(|block| block.split("```").next().unwrap());
         blocks.find(|block| block.contains(&kind)).unwrap()
     };
