@@ -3,6 +3,7 @@
 ## 2026-12-31
 
 - The file geodatabase reader is its own crate, `geoplumb-filegdb`, and `geoplumb-filegdb-wasm` gives its layers as GeoJSON in a browser
+- `geoplumb-filegdb-wasm` lists the layers of a geodatabase with their table file and whether they are tables without geometry, before any layer is read
 
 ## 2026-12-30
 

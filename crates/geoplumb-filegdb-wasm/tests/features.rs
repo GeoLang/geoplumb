@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use geoplumb_filegdb::Geodatabase;
-use geoplumb_filegdb_wasm::{FeatureText, crs_candidates};
+use geoplumb_filegdb_wasm::{FeatureText, crs_candidates, listed_layers};
 use serde_json::Value;
 
 fn fixture_directory() -> PathBuf {
@@ -224,4 +224,26 @@ fn a_layer_lists_its_codes_before_its_wkt() {
     let candidates = crs_candidates(&geometry.spatial_reference_candidates);
     assert_eq!(candidates[0], "EPSG:4269");
     assert!(candidates[1].starts_with("GEOGCS["), "{candidates:?}");
+}
+
+#[test]
+fn layers_are_listed_with_their_table_file_and_whether_they_have_geometry() {
+    let mut compared = 0;
+    for name in ["fixture", "items"] {
+        let directory = fixture_directory().join(format!("{name}.gdb"));
+        let geodatabase = Geodatabase::open(directory.clone()).unwrap();
+        for listed in listed_layers(&geodatabase) {
+            let table_file = directory.join(&listed.table_file);
+            assert!(table_file.is_file(), "{name} {}", listed.name);
+            let table = geodatabase.table(&listed.name).unwrap();
+            assert_eq!(
+                listed.is_table_without_geometry,
+                table.geometry.is_none(),
+                "{name} {}",
+                listed.name
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 8);
 }

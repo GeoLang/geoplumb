@@ -37,9 +37,34 @@ fn js_error(error: geoplumb_filegdb::Error) -> JsError {
     JsError::new(&error.to_string())
 }
 
-#[wasm_bindgen(js_name = layerNames)]
-pub fn layer_names(files: JsFiles) -> Result<Vec<String>, JsError> {
-    Ok(Geodatabase::open(files).map_err(js_error)?.layers())
+#[wasm_bindgen]
+pub struct ListedLayer {
+    #[wasm_bindgen(getter_with_clone)]
+    pub name: String,
+    #[wasm_bindgen(getter_with_clone, js_name = tableFile)]
+    pub table_file: String,
+    // geodatabases of version 9 have no definitions, so their tables are only known after they are opened
+    #[wasm_bindgen(js_name = isTableWithoutGeometry)]
+    pub is_table_without_geometry: bool,
+}
+
+pub fn listed_layers(geodatabase: &Geodatabase<impl GeodatabaseFiles>) -> Vec<ListedLayer> {
+    geodatabase
+        .layers()
+        .into_iter()
+        .map(|name| ListedLayer {
+            table_file: geodatabase
+                .table_file(&name)
+                .expect("a listed layer is in the catalog"),
+            is_table_without_geometry: geodatabase.is_table_without_geometry(&name),
+            name,
+        })
+        .collect()
+}
+
+#[wasm_bindgen(js_name = listLayers)]
+pub fn list_layers(files: JsFiles) -> Result<Vec<ListedLayer>, JsError> {
+    Ok(listed_layers(&Geodatabase::open(files).map_err(js_error)?))
 }
 
 pub fn crs_candidates(references: &[StoredSpatialReference]) -> Vec<String> {

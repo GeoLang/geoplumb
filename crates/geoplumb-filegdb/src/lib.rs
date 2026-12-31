@@ -327,6 +327,16 @@ impl<Files: GeodatabaseFiles> Geodatabase<Files> {
         self.listed(true)
     }
 
+    pub fn table_file(&self, name: &str) -> Option<String> {
+        self.table_number(name)
+            .map(|table_number| table_file_name(table_number, "gdbtable"))
+    }
+
+    pub fn is_table_without_geometry(&self, name: &str) -> bool {
+        self.layer_definition(name)
+            .is_some_and(|definition| !definition.contains("DEFeatureClassInfo"))
+    }
+
     pub fn layer_definition(&self, name: &str) -> Option<&str> {
         self.table_item(name)?.definition.as_deref()
     }
