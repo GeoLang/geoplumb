@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-31
+
+- The file geodatabase reader is its own crate, `geoplumb-filegdb`, and `geoplumb-filegdb-wasm` gives its layers as GeoJSON in a browser
+
 ## 2026-12-30
 
 - `groundwater_level` and `groundwater_pollution` as layers and raster ops, with a report of the water and the kilograms that come in and go out, the concentration at the wells, and notes on where a clean result cannot be trusted.
