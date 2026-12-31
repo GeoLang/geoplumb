@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::super::xml::{Element, parse_xml};
-use super::Geodatabase;
 use super::domains::{cpl_node, cpl_value};
+use super::xml::{Element, parse_xml};
+use super::{Geodatabase, GeodatabaseFiles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cardinality {
@@ -72,7 +72,7 @@ pub struct Relationship {
 // gdal's pszRelationshipTypeUUID
 const RELATIONSHIP_TYPE_UUID: &str = "{b606a7e1-fa5b-439c-849c-6e9c2481537b}";
 
-impl Geodatabase {
+impl<Files: GeodatabaseFiles> Geodatabase<Files> {
     pub fn relationships(&self) -> Vec<Relationship> {
         // gdal keeps the relationships in a std::map, which sorts them by name and keeps the first of two with one name
         let mut relationships = BTreeMap::new();

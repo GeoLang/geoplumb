@@ -1,37 +1,29 @@
-mod curves;
-mod domains;
 mod geopackage;
-mod items;
-mod relationships;
-mod shape;
 mod spatial_reference;
-mod table;
 
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
+use geoplumb_filegdb::{TableRows, dimension_prefix, feature_geometry};
 use projicio_core::Coord3d;
 use projicio_core::iso19111::{self, WktDialect, WktLayout};
 use serde_json::Value;
 use topoi_core::geojson::{Feature, FeatureCollection};
 
-use self::items::{parse_definition, read_items, table_definition, table_info};
-use self::spatial_reference::{definition_spatial_reference, wkt_spatial_reference};
-use self::table::{RowValue, Table, table_path};
+use self::spatial_reference::spatial_reference;
 use super::vector::{OgrLayer, VecSrc};
 use crate::caps::Crs;
 use crate::error::{Error, Result};
 use crate::window::Bbox;
 
-pub use self::domains::{
-    CodedValue, DomainFieldType, DomainKind, FieldDomain, MergePolicy, RangeBound, RangeDateTime,
-    SplitPolicy,
-};
 pub use self::geopackage::{WrittenTable, write_filegdb_geopackage};
-pub use self::items::CatalogItem;
-pub use self::relationships::{Cardinality, RelatedTableType, Relationship, RelationshipType};
-pub use self::shape::{Geometry, Position, Shape, ShapeEnvelope};
-pub use self::table::{FieldKind, RasterStorage};
+pub use geoplumb_filegdb::{
+    Cardinality, CatalogItem, CodedValue, CoordinateResolution, DomainFieldType, DomainKind,
+    FieldDefinition, FieldDomain, FieldKind, FieldValue, Geometry, MergePolicy, Position,
+    RangeBound, RangeDateTime, RasterStorage, RelatedTableType, Relationship, RelationshipType,
+    Row, Shape, ShapeEnvelope, SplitPolicy,
+};
 
 impl VecSrc {
     pub fn from_filegdb(path: &Path, layer: Option<&str>, crs: Option<Crs>) -> Result<Self> {
@@ -77,7 +69,7 @@ pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<OgrLayer> {
     for row in table.rows() {
         let row = row?;
         let geometry = match row.shape {
-            Some(shape) => shape::feature_geometry(shape)
+            Some(shape) => feature_geometry(shape)
                 .map_err(|e| in_layer(format!("feature {}: {e}", row.object_id)))?,
             None => None,
         };
@@ -86,7 +78,7 @@ pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<OgrLayer> {
             .iter()
             .zip(row.values)
             .filter(|(field, _)| field.ogr_type() != "Binary")
-            .map(|(field, value)| (field.name.clone(), value.json()))
+            .filter_map(|(field, value)| Some((field.name.clone(), value.json()?)))
             .collect();
         features.push(Feature {
             id: Some(row.object_id.into()),
@@ -127,48 +119,74 @@ pub fn read_filegdb_layer(path: &Path, layer: &str) -> Result<OgrLayer> {
     })
 }
 
-fn private_layer_name(name: &str) -> bool {
-    // gdal's OpenFileGDB IsPrivateLayerName hides the GDB_ system tables and the VAT_ raster attribute tables
-    let prefix = name.get(..4).map(str::to_ascii_lowercase);
-    matches!(prefix.as_deref(), Some("gdb_" | "vat_"))
-}
-
-fn catalog(path: &Path) -> std::result::Result<Vec<(String, u64)>, String> {
-    // filegdb's GDB_SystemCatalog lists every table, and the table in row n is the file a<n in hex>
-    let table = Table::open(path, 1)?;
-    let name_field = table.field_index("Name", FieldKind::String)?;
-    let mut names = Vec::new();
-    for &(object_id, offset) in &table.rows {
-        let values = table.row_values(offset)?;
-        if let Some(RowValue::Text(name)) = values.into_iter().nth(name_field) {
-            names.push((name, object_id));
-        }
-    }
-    Ok(names)
-}
-
 pub struct Geodatabase {
     path: PathBuf,
-    catalog: Vec<(String, u64)>,
-    items: Vec<CatalogItem>,
+    stored: geoplumb_filegdb::Geodatabase<PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct FieldDefinition {
-    pub name: String,
-    pub alias: Option<String>,
-    pub kind: FieldKind,
-    pub nullable: bool,
-    pub width: Option<u32>,
-    pub domain: Option<String>,
-}
+impl Deref for Geodatabase {
+    type Target = geoplumb_filegdb::Geodatabase<PathBuf>;
 
-impl FieldDefinition {
-    pub fn ogr_type(&self) -> &'static str {
-        self.kind
-            .ogr_type()
-            .expect("the object id and geometry fields are not field definitions")
+    fn deref(&self) -> &Self::Target {
+        &self.stored
     }
+}
+
+fn in_geodatabase(path: &Path, error: impl std::fmt::Display) -> Error {
+    Error::Source(format!("{}: {error}", path.display()))
+}
+
+impl Geodatabase {
+    pub fn open(path: &Path) -> Result<Geodatabase> {
+        let stored = geoplumb_filegdb::Geodatabase::open(path.to_path_buf())
+            .map_err(|e| in_geodatabase(path, e))?;
+        Ok(Geodatabase {
+            path: path.to_path_buf(),
+            stored,
+        })
+    }
+
+    pub fn table(&self, name: &str) -> Result<FileGdbTable> {
+        let table = self
+            .stored
+            .table(name)
+            .map_err(|e| in_geodatabase(&self.path, e))?;
+        let geometry = table
+            .geometry
+            .map(geometry_definition)
+            .transpose()
+            .map_err(|e| in_geodatabase(&self.path, format!("layer {name}: {e}")))?;
+        Ok(FileGdbTable {
+            name: table.name,
+            fields: table.fields,
+            geometry,
+            stored_rows: table.rows,
+        })
+    }
+}
+
+fn geometry_definition(stored: geoplumb_filegdb::GeometryDefinition) -> Result<GeometryDefinition> {
+    let mut resolved = None;
+    for candidate in &stored.spatial_reference_candidates {
+        resolved = spatial_reference(candidate)?;
+        if resolved.is_some() {
+            break;
+        }
+    }
+    let crs = resolved.as_ref().map(Crs::from_identified).transpose()?;
+    Ok(GeometryDefinition {
+        name: stored.name,
+        kind: stored.kind,
+        has_z: stored.has_z,
+        has_m: stored.has_m,
+        nullable: stored.nullable,
+        spatial_reference: resolved,
+        crs,
+        extent: stored
+            .extent
+            .map(|[min_x, min_y, max_x, max_y]| Bbox::new(min_x, min_y, max_x, max_y)),
+        resolution: stored.resolution,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,13 +200,6 @@ pub struct GeometryDefinition {
     pub crs: Option<Crs>,
     pub extent: Option<Bbox>,
     pub resolution: CoordinateResolution,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct CoordinateResolution {
-    pub xy: Option<f64>,
-    pub z: Option<f64>,
-    pub m: Option<f64>,
 }
 
 pub(crate) fn ogc_camel_name(ogr_name: &str) -> String {
@@ -214,7 +225,7 @@ impl GeometryDefinition {
     pub fn ogr_name(&self) -> String {
         format!(
             "{}{}",
-            shape::dimension_prefix(self.has_z, self.has_m),
+            dimension_prefix(self.has_z, self.has_m),
             self.kind.unwrap_or("Unknown (any)")
         )
     }
@@ -268,440 +279,19 @@ impl ShapeTransform {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum FieldValue {
-    Null,
-    Integer(i64),
-    Real(f64),
-    Text(String),
-    Date(String),
-    Time(String),
-    DateTime(String),
-    Binary(Vec<u8>),
-}
-
-impl FieldValue {
-    fn json(self) -> Value {
-        match self {
-            FieldValue::Null => Value::Null,
-            FieldValue::Integer(number) => Value::from(number),
-            FieldValue::Real(number) => Value::from(number),
-            FieldValue::Text(text)
-            | FieldValue::Date(text)
-            | FieldValue::Time(text)
-            | FieldValue::DateTime(text) => Value::from(text),
-            FieldValue::Binary(_) => unreachable!("read_filegdb_layer leaves out binary fields"),
-        }
-    }
-}
-
-pub struct Row {
-    pub object_id: u64,
-    pub values: Vec<FieldValue>,
-    pub shape: Option<Shape>,
-}
-
 pub struct FileGdbTable {
     pub name: String,
     pub fields: Vec<FieldDefinition>,
     pub geometry: Option<GeometryDefinition>,
-    table: Table,
-    time_in_utc: bool,
-}
-
-fn layer_kind(esri_shape_type: &str) -> Option<&'static str> {
-    // gdal's GetGeometryTypeFromESRI, a multipatch being unknown until its features say otherwise
-    match esri_shape_type {
-        "esriGeometryPoint" => Some("Point"),
-        "esriGeometryMultipoint" => Some("Multi Point"),
-        "esriGeometryLine" | "esriGeometryPolyline" => Some("Multi Line String"),
-        "esriGeometryPolygon" => Some("Multi Polygon"),
-        _ => None,
-    }
-}
-
-fn header_kind(layer_geometry_type: u8) -> Option<&'static str> {
-    match layer_geometry_type {
-        1 => Some("Point"),
-        2 => Some("Multi Point"),
-        3 => Some("Multi Line String"),
-        4 => Some("Multi Polygon"),
-        _ => None,
-    }
-}
-
-const MULTIPATCH_LAYER: u8 = 9;
-
-impl Geodatabase {
-    pub fn open(path: &Path) -> Result<Geodatabase> {
-        let named = |message: String| Error::Source(format!("{}: {message}", path.display()));
-        let catalog = catalog(path).map_err(named)?;
-        // gdal's OpenFileGDB reads version 9 geodatabases, which lack GDB_Items, from the catalog alone
-        let items = match catalog.iter().find(|(name, _)| name == "GDB_Items") {
-            Some(&(_, items_number)) => read_items(path, items_number).map_err(named)?,
-            None => Vec::new(),
-        };
-        Ok(Geodatabase {
-            path: path.to_path_buf(),
-            catalog,
-            items,
-        })
-    }
-
-    pub fn items(&self) -> &[CatalogItem] {
-        &self.items
-    }
-
-    fn table_number(&self, name: &str) -> Option<u64> {
-        self.catalog
-            .iter()
-            .find(|(catalogued, _)| catalogued == name)
-            .map(|&(_, table_number)| table_number)
-    }
-
-    fn compressed(&self, table_number: u64) -> Option<&'static str> {
-        [
-            ("Compressed Data Format", "gdbtable.cdf"),
-            ("Smart Data Compression", "gdbtable.sdc"),
-        ]
-        .into_iter()
-        .find(|(_, extension)| table_path(&self.path, table_number, extension).is_file())
-        .map(|(compression, _)| compression)
-    }
-
-    fn table_item(&self, name: &str) -> Option<&CatalogItem> {
-        self.items.iter().find(|item| {
-            item.name == name
-                && item.definition.as_deref().is_some_and(|definition| {
-                    definition.contains("DEFeatureClassInfo") || definition.contains("DETableInfo")
-                })
-        })
-    }
-
-    fn feature_dataset_spatial_reference(
-        &self,
-        item: &CatalogItem,
-    ) -> Result<Option<iso19111::Crs>> {
-        // gdal's OpenFileGDB finds a table's feature dataset at the parent of its GDB_Items path
-        let Some(parent_path) = item
-            .path
-            .rfind('\\')
-            .filter(|&at| at != 0)
-            .map(|at| &item.path[..at])
-        else {
-            return Ok(None);
-        };
-        let Some(dataset) = self.items.iter().find(|candidate| {
-            candidate.path == parent_path
-                && candidate
-                    .definition
-                    .as_deref()
-                    .is_some_and(|definition| definition.contains("DEFeatureDataset"))
-        }) else {
-            return Ok(None);
-        };
-        let document = parse_definition(dataset)
-            .map_err(|e| Error::Source(format!("{}: {e}", self.path.display())))?;
-        let Some(info) = document.as_ref().and_then(|document| {
-            document
-                .children
-                .iter()
-                .find(|child| child.name == "DEFeatureDataset")
-        }) else {
-            return Ok(None);
-        };
-        definition_spatial_reference(info)
-    }
-
-    fn listed(&self, all_tables: bool) -> Vec<String> {
-        // gdal's OpenFileGDB lists the GDB_Items feature classes and tables first, then the other catalogued tables by name
-        let has_table =
-            |table_number: u64| table_path(&self.path, table_number, "gdbtable").is_file();
-        let mut remaining: Vec<(&str, u64)> = self
-            .catalog
-            .iter()
-            .map(|(name, table_number)| (name.as_str(), *table_number))
-            .collect();
-        let mut listed = Vec::new();
-        for item in &self.items {
-            let Some(definition) = &item.definition else {
-                continue;
-            };
-            if !definition.contains("DEFeatureClassInfo") && !definition.contains("DETableInfo") {
-                continue;
-            }
-            let Some(position) = remaining.iter().position(|(name, _)| *name == item.name) else {
-                continue;
-            };
-            let (name, table_number) = remaining.remove(position);
-            if has_table(table_number) {
-                listed.push(name.to_string());
-            }
-        }
-        // gdal's OpenFileGDB leaves out the tables behind a raster dataset
-        let raster_tables: Vec<String> = self
-            .items
-            .iter()
-            .filter(|item| {
-                item.definition
-                    .as_deref()
-                    .is_some_and(|definition| definition.contains("DERasterDataset"))
-            })
-            .flat_map(|item| {
-                ["", "fras_ras_", "fras_aux_", "fras_bnd_", "fras_blk_"]
-                    .map(|prefix| format!("{prefix}{}", item.name))
-            })
-            .collect();
-        remaining.sort_by(|a, b| a.0.cmp(b.0));
-        listed.extend(
-            remaining
-                .into_iter()
-                .filter(|(name, table_number)| {
-                    (all_tables || !private_layer_name(name))
-                        && !raster_tables.iter().any(|raster| raster == name)
-                        && has_table(*table_number)
-                })
-                .map(|(name, _)| name.to_string()),
-        );
-        listed
-    }
-
-    pub fn layers(&self) -> Vec<String> {
-        self.listed(false)
-    }
-
-    pub fn all_tables(&self) -> Vec<String> {
-        self.listed(true)
-    }
-
-    pub fn layer_definition(&self, name: &str) -> Option<&str> {
-        self.table_item(name)?.definition.as_deref()
-    }
-
-    pub fn layer_metadata(&self, name: &str) -> Option<&str> {
-        self.table_item(name)?.documentation.as_deref()
-    }
-
-    pub fn table(&self, name: &str) -> Result<FileGdbTable> {
-        let named = |message: String| Error::Source(format!("{}: {message}", self.path.display()));
-        let table_number = self
-            .table_number(name)
-            .ok_or_else(|| named(format!("the geodatabase has no layer {name}")))?;
-        let table_file = table_path(&self.path, table_number, "gdbtable");
-        let in_layer = |message: String| {
-            Error::Source(format!(
-                "{} layer {name} ({}): {message}",
-                self.path.display(),
-                table_file.display()
-            ))
-        };
-        if let Some(compression) = self.compressed(table_number) {
-            return Err(in_layer(format!(
-                "the layer is stored in Esri's {compression}, which gdal's OpenFileGDB driver does not read either"
-            )));
-        }
-        let table = Table::open(&self.path, table_number).map_err(in_layer)?;
-        let item = self.table_item(name);
-        let document = match item {
-            Some(item) => parse_definition(item).map_err(named)?,
-            None => None,
-        };
-        let info = document.as_ref().and_then(table_info);
-        let definition = info.map(table_definition);
-        let domain_of = |field: &str| {
-            definition.as_ref().and_then(|definition| {
-                definition
-                    .field_domains
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(field))
-                    .map(|(_, domain)| domain.clone())
-            })
-        };
-        let fields = table
-            .fields
-            .iter()
-            .filter(|field| field.kind.ogr_type().is_some())
-            .map(|field| FieldDefinition {
-                name: field.name.clone(),
-                alias: (!field.alias.is_empty()).then(|| field.alias.clone()),
-                kind: field.kind,
-                nullable: field.nullable,
-                // gdal's OpenFileGDB reports no width at 65536, which esri writes for unlimited strings
-                width: (field.kind == FieldKind::String && (1..65536).contains(&field.width))
-                    .then_some(field.width),
-                domain: domain_of(&field.name),
-            })
-            .collect();
-        let geometry_field = table
-            .fields
-            .iter()
-            .find(|field| field.kind == FieldKind::Geometry);
-        let geometry = match (geometry_field, &table.geometry) {
-            (Some(field), Some(grid)) => {
-                let spatial_reference = match (item, info) {
-                    // gdal's OpenFileGDB gives a table in a feature dataset the dataset's crs
-                    (Some(item), Some(info)) => {
-                        match self.feature_dataset_spatial_reference(item)? {
-                            Some(dataset_reference) => Some(dataset_reference),
-                            None => definition_spatial_reference(info)?,
-                        }
-                    }
-                    // esri writes a class id in braces for UnknownCoordinateSystem
-                    _ => Some(grid.wkt.as_str())
-                        .filter(|wkt| !wkt.is_empty() && !wkt.starts_with('{'))
-                        .map(wkt_spatial_reference)
-                        .transpose()?,
-                };
-                let crs = spatial_reference
-                    .as_ref()
-                    .map(Crs::from_identified)
-                    .transpose()
-                    .map_err(|e| in_layer(e.to_string()))?;
-                // gdal's OpenFileGDB GetExtent takes the geometry field's stored extent, NaN when it has none
-                let extent = Some(grid.extent)
-                    .filter(|extent| !table.rows.is_empty() && !extent[0].is_nan())
-                    .map(|[min_x, min_y, max_x, max_y]| Bbox::new(min_x, min_y, max_x, max_y));
-                let (kind, has_z, has_m, resolution) = match &definition {
-                    Some(definition) => (
-                        definition.shape_type.as_deref().and_then(layer_kind),
-                        definition.has_z,
-                        definition.has_m,
-                        definition.resolution,
-                    ),
-                    // gdal's OpenFileGDB reads the resolution only from the GDB_Items definition
-                    None => (
-                        header_kind(table.layer_geometry_type),
-                        table.layer_has_z,
-                        table.layer_has_m,
-                        CoordinateResolution::default(),
-                    ),
-                };
-                let mut geometry = GeometryDefinition {
-                    name: field.name.clone(),
-                    kind,
-                    has_z,
-                    has_m,
-                    nullable: field.nullable,
-                    spatial_reference,
-                    crs,
-                    extent,
-                    resolution,
-                };
-                if table.layer_geometry_type == MULTIPATCH_LAYER {
-                    let detected = multipatch_kind(&table).map_err(in_layer)?;
-                    geometry.kind = detected;
-                    geometry.has_z |= detected.is_some();
-                }
-                Some(geometry)
-            }
-            _ => None,
-        };
-        Ok(FileGdbTable {
-            name: name.to_string(),
-            fields,
-            geometry,
-            time_in_utc: definition
-                .as_ref()
-                .is_some_and(|definition| definition.time_in_utc),
-            table,
-        })
-    }
-}
-
-fn unwrapped_ogr_name(geometry: &Geometry) -> &'static str {
-    // gdal's GetAsGeometry gives a lone polygon, line or curve before OpenFileGDB wraps it in a multi geometry
-    match geometry {
-        Geometry::MultiPolygon(polygons) if polygons.len() == 1 => "Polygon",
-        Geometry::MultiLineString(lines) if lines.len() == 1 => "Line String",
-        Geometry::MultiSurface(members) | Geometry::MultiCurve(members) if members.len() == 1 => {
-            members[0].ogr_name()
-        }
-        other => other.ogr_name(),
-    }
-}
-
-fn multipatch_kind(table: &Table) -> std::result::Result<Option<&'static str>, String> {
-    // gdal's TryToDetectMultiPatchKind names the layer after its first and last features when the two agree
-    let shape_of = |offset: u64| -> std::result::Result<Option<&'static str>, String> {
-        let values = table.row_values(offset)?;
-        let grid = table
-            .geometry
-            .as_ref()
-            .expect("a multipatch table has a geometry field");
-        for (field, value) in table.fields.iter().zip(values) {
-            if let (FieldKind::Geometry, RowValue::Bytes(bytes)) = (field.kind, value) {
-                return Ok(
-                    shape::decode(&bytes, grid)?.map(|shape| unwrapped_ogr_name(&shape.geometry))
-                );
-            }
-        }
-        Ok(None)
-    };
-    let (Some(&(_, first)), Some(&(_, last))) = (table.rows.first(), table.rows.last()) else {
-        return Ok(None);
-    };
-    let Some(first_kind) = shape_of(first)? else {
-        return Ok(None);
-    };
-    if table.rows.len() == 1 {
-        return Ok(None);
-    }
-    match shape_of(last)? {
-        None => Ok(Some(first_kind)),
-        Some(last_kind) if last_kind == first_kind => Ok(Some(first_kind)),
-        Some(_) => Ok(None),
-    }
+    stored_rows: TableRows,
 }
 
 impl FileGdbTable {
     pub fn row_count(&self) -> usize {
-        self.table.rows.len()
+        self.stored_rows.count()
     }
 
     pub fn rows(&self) -> impl Iterator<Item = Result<Row>> + '_ {
-        self.table.rows.iter().map(|&(object_id, offset)| {
-            self.row(offset)
-                .map_err(|e| Error::Source(format!("layer {} feature {object_id}: {e}", self.name)))
-                .map(|(values, shape)| Row {
-                    object_id,
-                    values,
-                    shape,
-                })
-        })
-    }
-
-    fn row(&self, offset: u64) -> std::result::Result<(Vec<FieldValue>, Option<Shape>), String> {
-        let stored = self.table.row_values(offset)?;
-        let mut values = Vec::with_capacity(self.fields.len());
-        let mut shape = None;
-        for (field, value) in self.table.fields.iter().zip(stored) {
-            match (field.kind, value) {
-                (FieldKind::ObjectId, _) => {}
-                (FieldKind::Geometry, RowValue::Bytes(bytes)) => {
-                    let grid = self
-                        .table
-                        .geometry
-                        .as_ref()
-                        .expect("Table::open keeps the geometry field's grid");
-                    shape = shape::decode(&bytes, grid)?;
-                }
-                (FieldKind::Geometry, _) => {}
-                (_, RowValue::Null) => values.push(FieldValue::Null),
-                (_, RowValue::Integer(number)) => values.push(FieldValue::Integer(number)),
-                (_, RowValue::Real(number)) => values.push(FieldValue::Real(number)),
-                (_, RowValue::Bytes(bytes)) => values.push(FieldValue::Binary(bytes)),
-                (FieldKind::Date, RowValue::Text(text)) => values.push(FieldValue::Date(text)),
-                (FieldKind::Time, RowValue::Text(text)) => values.push(FieldValue::Time(text)),
-                // gdal's OpenFileGDB marks datetimes of a table with IsTimeInUTC as utc
-                (FieldKind::DateTime, RowValue::Text(text)) if self.time_in_utc => {
-                    values.push(FieldValue::DateTime(format!("{text}+00:00")))
-                }
-                (FieldKind::DateTime | FieldKind::DateTimeWithOffset, RowValue::Text(text)) => {
-                    values.push(FieldValue::DateTime(text))
-                }
-                (_, RowValue::Text(text)) => values.push(FieldValue::Text(text)),
-            }
-        }
-        Ok((values, shape))
+        self.stored_rows.iter().map(|row| Ok(row?))
     }
 }

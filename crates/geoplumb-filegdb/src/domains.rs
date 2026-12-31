@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::super::ogr_text::{gdal_atof, gdal_atoll, gdal_strtod};
-use super::super::xml::{Element, parse_xml};
-use super::Geodatabase;
+use super::numbers::{gdal_atof, gdal_atoll, gdal_strtod};
+use super::xml::{Element, parse_xml};
+use super::{Geodatabase, GeodatabaseFiles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainFieldType {
@@ -129,7 +129,7 @@ pub struct FieldDomain {
     pub merge_policy: MergePolicy,
 }
 
-impl Geodatabase {
+impl<Files: GeodatabaseFiles> Geodatabase<Files> {
     pub fn domains(&self) -> Vec<FieldDomain> {
         // gdal keeps the domains in a std::map, which sorts them by name and keeps the first of two with one name
         let mut domains = BTreeMap::new();

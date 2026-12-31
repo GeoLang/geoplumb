@@ -155,4 +155,10 @@ pub enum Error {
     Terrano(#[from] terrano_core::Error),
 }
 
+impl From<geoplumb_filegdb::Error> for Error {
+    fn from(error: geoplumb_filegdb::Error) -> Error {
+        Error::Source(error.to_string())
+    }
+}
+
 pub type Result<T> = core::result::Result<T, Error>;

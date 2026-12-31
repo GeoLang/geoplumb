@@ -56,7 +56,6 @@ mod netcdf_writer;
 mod ogr_text;
 #[cfg(feature = "onnx")]
 pub mod onnx;
-mod organize_polygons;
 pub mod osm;
 pub mod pam;
 mod pansharpen;
@@ -123,7 +122,6 @@ mod where_clause;
 mod wildfire;
 pub mod wms;
 pub mod wmts;
-mod xml;
 pub mod zarr;
 mod zarr_writer;
 
@@ -168,6 +166,7 @@ pub use flood_depth::FloodDepth;
 pub use geojson::{geojson_crs, write_geojson_layer, write_rfc7946_layer};
 #[cfg(feature = "geoparquet")]
 pub use geoparquet::{GeoparquetSrc, PropertyType, write_geoparquet};
+pub(crate) use geoplumb_filegdb::{organize_polygons, xml};
 pub use gml::{GmlFile, read_gml};
 pub use gpkg::{GpkgSrc, feature_tables, read_geopackage, write_geopackage};
 pub use gpx::{GPX_LAYERS, read_gpx_layer};

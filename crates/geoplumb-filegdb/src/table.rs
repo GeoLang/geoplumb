@@ -1,9 +1,7 @@
-use std::path::{Path, PathBuf};
+use super::GeodatabaseFiles;
 
-use super::super::stac::civil_from_days;
-
-pub(super) fn table_path(path: &Path, table_number: u64, extension: &str) -> PathBuf {
-    path.join(format!("a{table_number:08x}.{extension}"))
+pub(super) fn table_file_name(table_number: u64, extension: &str) -> String {
+    format!("a{table_number:08x}.{extension}")
 }
 
 pub(super) struct ByteCursor<'a> {
@@ -297,10 +295,11 @@ pub(super) enum RowValue {
 }
 
 impl Table {
-    pub(super) fn open(path: &Path, table_number: u64) -> Result<Table, String> {
-        let table_file = table_path(path, table_number, "gdbtable");
-        let bytes =
-            std::fs::read(&table_file).map_err(|e| format!("{}: {e}", table_file.display()))?;
+    pub(super) fn open(files: &impl GeodatabaseFiles, table_number: u64) -> Result<Table, String> {
+        let table_file = table_file_name(table_number, "gdbtable");
+        let bytes = files
+            .read(&table_file)
+            .map_err(|e| format!("{table_file}: {e}"))?;
         let mut header = ByteCursor::new(&bytes, 0);
         let version = header.u32()?;
         if !matches!(version, 3 | 4) {
@@ -379,7 +378,7 @@ impl Table {
             });
         }
         let nullable_count = fields.iter().filter(|field| field.nullable).count();
-        let rows = row_offsets(path, table_number, version)?;
+        let rows = row_offsets(files, table_number, version)?;
         Ok(Table {
             bytes,
             fields,
@@ -504,10 +503,14 @@ impl Table {
     }
 }
 
-fn row_offsets(path: &Path, table_number: u64, version: u32) -> Result<Vec<(u64, u64)>, String> {
-    let index_file = table_path(path, table_number, "gdbtablx");
-    let bytes = std::fs::read(&index_file).map_err(|e| format!("{}: {e}", index_file.display()))?;
-    let in_index = |message: String| format!("{}: {message}", index_file.display());
+fn row_offsets(
+    files: &impl GeodatabaseFiles,
+    table_number: u64,
+    version: u32,
+) -> Result<Vec<(u64, u64)>, String> {
+    let index_file = table_file_name(table_number, "gdbtablx");
+    let in_index = |message: String| format!("{index_file}: {message}");
+    let bytes = files.read(&index_file).map_err(in_index)?;
     let mut header = ByteCursor::new(&bytes, 0);
     let index_version = header.u32().map_err(in_index)?;
     if index_version != version {
@@ -604,6 +607,19 @@ fn row_offsets(path: &Path, table_number: u64, version: u32) -> Result<Vec<(u64,
         }
     }
     Ok(rows)
+}
+
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn iso_datetime(days: f64) -> Result<String, String> {

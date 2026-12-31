@@ -5,8 +5,8 @@ use topoi_core::{
     Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring,
 };
 
-use super::super::organize_polygons::{RingVertex, organize_polygons};
 use super::curves::{curve_geometry, widen_for_arcs};
+use super::organize_polygons::{RingVertex, organize_polygons};
 use super::table::{ByteCursor, GeometryField};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,7 +220,7 @@ impl Geometry {
     }
 }
 
-pub(super) fn dimension_prefix(has_z: bool, has_m: bool) -> &'static str {
+pub fn dimension_prefix(has_z: bool, has_m: bool) -> &'static str {
     // gdal's OGRGeometryTypeToName puts these before the type name
     match (has_z, has_m) {
         (false, false) => "",
@@ -860,7 +860,7 @@ fn multipatch_parts(parts: Vec<(usize, Vec<Position>)>) -> Geometry {
     }
 }
 
-pub(super) fn feature_geometry(shape: Shape) -> Result<Option<FeatureGeometry>, String> {
+pub fn feature_geometry(shape: Shape) -> Result<Option<FeatureGeometry>, String> {
     let xy = |positions: Vec<Position>| positions.into_iter().map(Position::xy).collect();
     Ok(Some(match shape.geometry {
         Geometry::Point(position) if position.x.is_nan() || position.y.is_nan() => return Ok(None),

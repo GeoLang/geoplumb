@@ -3,10 +3,10 @@ use std::ops::Range;
 
 use topoi_core::{Coord, Envelope, Ring};
 
-use super::super::organize_polygons::{NestingRing, polygon_nesting};
+use super::Error;
+use super::organize_polygons::{NestingRing, polygon_nesting};
 use super::shape::{Geometry, PathKind, Position, Shape, ShapeEnvelope, ShapeReader};
 use super::table::ByteCursor;
-use crate::error::{Error, Result as CrateResult};
 
 const SEGMENT_ARC: usize = 1;
 const SEGMENT_BEZIER: usize = 4;
@@ -339,23 +339,21 @@ fn straighten_arc(
     start: Position,
     middle: Position,
     end: Position,
-    max_offset: f64,
+    segment_count: &impl Fn(&ArcCircle) -> Result<u32, String>,
 ) -> Result<Vec<Position>, String> {
     if is_stroked_from_its_end(start.xy(), end.xy()) {
-        let mut line = straighten_arc(end, middle, start, max_offset)?;
+        let mut line = straighten_arc(end, middle, start, segment_count)?;
         line.reverse();
         return Ok(line);
     }
     let points = match arc_circle(start.xy(), middle.xy(), end.xy()) {
-        Some(circle) => {
-            points_between_arc_ends(&circle, segments_within_offset(&circle, max_offset)?)
-        }
+        Some(circle) => points_between_arc_ends(&circle, segment_count(&circle)?),
         None => vec![middle.xy()],
     };
-    let segment_count = (points.len() + 1) as f64;
+    let drawn_segments = (points.len() + 1) as f64;
     // filegdb stores no z or m for the middle of an arc
     let between = |from: f64, to: f64, index: usize| {
-        from + (to - from) * ((index + 1) as f64 / segment_count)
+        from + (to - from) * ((index + 1) as f64 / drawn_segments)
     };
     let mut line = vec![start];
     line.extend(points.iter().enumerate().map(|(index, point)| Position {
@@ -368,7 +366,10 @@ fn straighten_arc(
     Ok(line)
 }
 
-fn straight_path(curve: &Geometry, max_offset: f64) -> Result<Vec<Position>, String> {
+fn straight_path(
+    curve: &Geometry,
+    segment_count: &impl Fn(&ArcCircle) -> Result<u32, String>,
+) -> Result<Vec<Position>, String> {
     match curve {
         Geometry::LineString(points) => Ok(points.clone()),
         Geometry::CircularString(points) if points.is_empty() => Ok(Vec::new()),
@@ -379,39 +380,45 @@ fn straight_path(curve: &Geometry, max_offset: f64) -> Result<Vec<Position>, Str
             points
                 .windows(3)
                 .step_by(2)
-                .map(|arc| straighten_arc(arc[0], arc[1], arc[2], max_offset))
+                .map(|arc| straighten_arc(arc[0], arc[1], arc[2], segment_count))
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter(),
         )),
         Geometry::CompoundCurve(members) => {
-            Ok(joined(straight_paths(members, max_offset)?.into_iter()))
+            Ok(joined(straight_paths(members, segment_count)?.into_iter()))
         }
         other => Err(format!("a {} is not a curve", other.ogr_name())),
     }
 }
 
-fn straight_paths(curves: &[Geometry], max_offset: f64) -> Result<Vec<Vec<Position>>, String> {
+fn straight_paths(
+    curves: &[Geometry],
+    segment_count: &impl Fn(&ArcCircle) -> Result<u32, String>,
+) -> Result<Vec<Vec<Position>>, String> {
     curves
         .iter()
-        .map(|curve| straight_path(curve, max_offset))
+        .map(|curve| straight_path(curve, segment_count))
         .collect()
 }
 
-fn straightened(geometry: &Geometry, max_offset: f64) -> Result<Option<Geometry>, String> {
+fn straightened(
+    geometry: &Geometry,
+    segment_count: &impl Fn(&ArcCircle) -> Result<u32, String>,
+) -> Result<Option<Geometry>, String> {
     Ok(Some(match geometry {
         Geometry::CircularString(_) | Geometry::CompoundCurve(_) => {
-            Geometry::LineString(straight_path(geometry, max_offset)?)
+            Geometry::LineString(straight_path(geometry, segment_count)?)
         }
-        Geometry::CurvePolygon(rings) => Geometry::Polygon(straight_paths(rings, max_offset)?),
+        Geometry::CurvePolygon(rings) => Geometry::Polygon(straight_paths(rings, segment_count)?),
         Geometry::MultiCurve(curves) => {
-            Geometry::MultiLineString(straight_paths(curves, max_offset)?)
+            Geometry::MultiLineString(straight_paths(curves, segment_count)?)
         }
         Geometry::MultiSurface(surfaces) => Geometry::MultiPolygon(
             surfaces
                 .iter()
                 .map(|surface| match surface {
                     Geometry::Polygon(rings) => Ok(rings.clone()),
-                    Geometry::CurvePolygon(rings) => straight_paths(rings, max_offset),
+                    Geometry::CurvePolygon(rings) => straight_paths(rings, segment_count),
                     other => Err(format!("a {} is not a surface", other.ogr_name())),
                 })
                 .collect::<Result<_, _>>()?,
@@ -419,7 +426,7 @@ fn straightened(geometry: &Geometry, max_offset: f64) -> Result<Option<Geometry>
         Geometry::GeometryCollection(members) => {
             let straight = members
                 .iter()
-                .map(|member| straightened(member, max_offset))
+                .map(|member| straightened(member, segment_count))
                 .collect::<Result<Vec<_>, _>>()?;
             if straight.iter().all(Option::is_none) {
                 return Ok(None);
@@ -443,15 +450,31 @@ fn straightened(geometry: &Geometry, max_offset: f64) -> Result<Option<Geometry>
     }))
 }
 
+fn segments_of_default_step(circle: &ArcCircle) -> Result<u32, String> {
+    let span = (circle.end_angle - circle.start_angle).abs().to_degrees();
+    Ok((span / ARC_STEP_DEGREES).ceil().max(2.0) as u32)
+}
+
 impl Shape {
-    pub fn straightened(&self, max_offset: f64) -> CrateResult<Option<Shape>> {
+    fn with_straight_arcs(
+        &self,
+        segment_count: &impl Fn(&ArcCircle) -> Result<u32, String>,
+    ) -> Result<Option<Shape>, Error> {
+        let geometry = straightened(&self.geometry, segment_count).map_err(Error)?;
+        Ok(geometry.map(|geometry| Shape { geometry, ..*self }))
+    }
+
+    pub fn straightened(&self, max_offset: f64) -> Result<Option<Shape>, Error> {
         if !(max_offset > 0.0 && max_offset.is_finite()) {
-            return Err(Error::Source(format!(
+            return Err(Error(format!(
                 "{max_offset} is not a distance arcs can be kept within"
             )));
         }
-        let geometry = straightened(&self.geometry, max_offset).map_err(Error::Source)?;
-        Ok(geometry.map(|geometry| Shape { geometry, ..*self }))
+        self.with_straight_arcs(&|circle| segments_within_offset(circle, max_offset))
+    }
+
+    pub fn straightened_by_default_step(&self) -> Result<Option<Shape>, Error> {
+        self.with_straight_arcs(&segments_of_default_step)
     }
 }
 

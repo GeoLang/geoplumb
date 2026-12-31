@@ -59,10 +59,8 @@ fn sql_value(value: FieldValue) -> Sql {
 
 fn write_table_of(table: &FileGdbTable, path: &Path) -> Result<u64> {
     let object_id_field = table
-        .table
-        .fields
-        .iter()
-        .find(|field| field.kind == FieldKind::ObjectId)
+        .stored_rows
+        .object_id_field()
         .ok_or_else(|| Error::Source(format!("layer {} has no object id field", table.name)))?;
     let geometry_type_name = table.geometry.as_ref().map(|geometry| {
         geometry
@@ -71,7 +69,7 @@ fn write_table_of(table: &FileGdbTable, path: &Path) -> Result<u64> {
     });
     let definition = TableDefinition {
         name: &table.name,
-        fid_column: &object_id_field.name,
+        fid_column: object_id_field,
         geometry: table
             .geometry
             .as_ref()

@@ -3,12 +3,12 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 #[derive(Default)]
-pub(crate) struct Element {
-    pub(crate) name: String,
-    pub(crate) qualified_name: String,
-    pub(crate) attributes: Vec<(String, String)>,
-    pub(crate) children: Vec<Element>,
-    pub(crate) text: String,
+pub struct Element {
+    pub name: String,
+    pub qualified_name: String,
+    pub attributes: Vec<(String, String)>,
+    pub children: Vec<Element>,
+    pub text: String,
 }
 
 impl Element {
@@ -30,26 +30,26 @@ impl Element {
         })
     }
 
-    pub(crate) fn child(&self, name: &str) -> Option<&Element> {
+    pub fn child(&self, name: &str) -> Option<&Element> {
         self.children.iter().find(|child| child.name == name)
     }
 
-    pub(crate) fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
+    pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
         self.children.iter().filter(move |child| child.name == name)
     }
 
-    pub(crate) fn child_ignoring_case(&self, name: &str) -> Option<&Element> {
+    pub fn child_ignoring_case(&self, name: &str) -> Option<&Element> {
         self.children
             .iter()
             .find(|child| child.name.eq_ignore_ascii_case(name))
     }
 
-    pub(crate) fn path_ignoring_case(&self, path: &str) -> Option<&Element> {
+    pub fn path_ignoring_case(&self, path: &str) -> Option<&Element> {
         path.split('.')
             .try_fold(self, |element, name| element.child_ignoring_case(name))
     }
 
-    pub(crate) fn descendant_ignoring_case(&self, name: &str) -> Option<&Element> {
+    pub fn descendant_ignoring_case(&self, name: &str) -> Option<&Element> {
         if self.name.eq_ignore_ascii_case(name) {
             return Some(self);
         }
@@ -58,7 +58,7 @@ impl Element {
             .find_map(|child| child.descendant_ignoring_case(name))
     }
 
-    pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
+    pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(key, _)| {
@@ -69,7 +69,7 @@ impl Element {
             .map(|(_, value)| value.as_str())
     }
 
-    pub(crate) fn qualified_attribute(&self, name: &str) -> Option<&str> {
+    pub fn qualified_attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(key, _)| key == name)
@@ -79,7 +79,7 @@ impl Element {
 
 const MAX_ELEMENT_DEPTH: usize = 256;
 
-pub(crate) fn parse_xml(xml: &str) -> std::result::Result<Element, String> {
+pub fn parse_xml(xml: &str) -> std::result::Result<Element, String> {
     let mut reader = Reader::from_str(xml);
     let mut open = vec![Element::default()];
     loop {

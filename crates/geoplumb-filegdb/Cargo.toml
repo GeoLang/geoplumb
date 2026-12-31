@@ -1,0 +1,15 @@
+[package]
+name = "geoplumb-filegdb"
+description = "Reader of Esri file geodatabases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+topoi-core.workspace = true
+quick-xml = "0.42"
+serde_json = "1"
+thiserror = "2"

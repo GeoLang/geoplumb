@@ -1,9 +1,7 @@
-use std::path::Path;
-
-use super::super::ogr_text::gdal_atof;
-use super::super::xml::{Element, parse_xml};
-use super::CoordinateResolution;
+use super::numbers::gdal_atof;
 use super::table::{FieldKind, RowValue, Table};
+use super::xml::{Element, parse_xml};
+use super::{CoordinateResolution, GeodatabaseFiles};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogItem {
@@ -15,9 +13,12 @@ pub struct CatalogItem {
     pub documentation: Option<String>,
 }
 
-pub(super) fn read_items(path: &Path, items_number: u64) -> Result<Vec<CatalogItem>, String> {
+pub(super) fn read_items(
+    files: &impl GeodatabaseFiles,
+    items_number: u64,
+) -> Result<Vec<CatalogItem>, String> {
     let in_items = |message: String| format!("GDB_Items: {message}");
-    let items = Table::open(path, items_number).map_err(in_items)?;
+    let items = Table::open(files, items_number).map_err(in_items)?;
     let column = |name: &str, kind: FieldKind| items.field_index(name, kind).map_err(in_items);
     let name = column("Name", FieldKind::String)?;
     let item_path = column("Path", FieldKind::String)?;

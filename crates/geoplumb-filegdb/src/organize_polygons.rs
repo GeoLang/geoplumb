@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use topoi_core::{Coord, Envelope, Polygon, Ring};
 
-pub(crate) trait RingVertex: Copy {
+pub trait RingVertex: Copy {
     fn xy(&self) -> Coord;
 }
 
@@ -12,7 +12,13 @@ impl RingVertex for Coord {
     }
 }
 
-pub(crate) fn organize_polygons<V: RingVertex>(rings: Vec<Vec<V>>) -> Vec<Vec<Vec<V>>> {
+impl RingVertex for [f64; 3] {
+    fn xy(&self) -> Coord {
+        Coord::new(self[0], self[1])
+    }
+}
+
+pub fn organize_polygons<V: RingVertex>(rings: Vec<Vec<V>>) -> Vec<Vec<Vec<V>>> {
     // gdal's organizePolygons returns a single ring as its polygon without looking at it
     if rings.len() <= 1 {
         return rings.into_iter().map(|ring| vec![ring]).collect();
@@ -43,7 +49,7 @@ pub(crate) fn organize_polygons<V: RingVertex>(rings: Vec<Vec<V>>) -> Vec<Vec<Ve
         .collect()
 }
 
-pub(crate) fn polygons_from_rings(rings: Vec<Vec<Coord>>) -> Vec<Polygon> {
+pub fn polygons_from_rings(rings: Vec<Vec<Coord>>) -> Vec<Polygon> {
     organize_polygons(rings)
         .into_iter()
         .map(|rings| {
@@ -187,14 +193,14 @@ fn segments_meet_off_their_ends(first: (Coord, Coord), second: (Coord, Coord)) -
     touches(abc, abd) && touches(cda, cdb)
 }
 
-pub(crate) struct NestingRing {
-    pub(crate) coords: Vec<Coord>,
-    pub(crate) envelope: Option<Envelope>,
-    pub(crate) area: f64,
-    pub(crate) point_count: usize,
+pub struct NestingRing {
+    pub coords: Vec<Coord>,
+    pub envelope: Option<Envelope>,
+    pub area: f64,
+    pub point_count: usize,
 }
 
-pub(crate) fn polygon_nesting(rings: &[NestingRing]) -> Vec<(usize, Vec<usize>)> {
+pub fn polygon_nesting(rings: &[NestingRing]) -> Vec<(usize, Vec<usize>)> {
     // gdal's organizePolygons makes every ring a polygon of its own when one has fewer than four points
     if rings.iter().any(|ring| ring.point_count < 4) {
         return (0..rings.len()).map(|ring| (ring, Vec::new())).collect();
@@ -239,7 +245,7 @@ pub(crate) fn polygon_nesting(rings: &[NestingRing]) -> Vec<(usize, Vec<usize>)>
         .collect()
 }
 
-pub(crate) fn linear_area(ring: &[Coord]) -> f64 {
+pub fn linear_area(ring: &[Coord]) -> f64 {
     signed_linear_area(ring).abs()
 }
 

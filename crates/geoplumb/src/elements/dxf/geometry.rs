@@ -9,12 +9,6 @@ pub(super) type Vertex = [f64; 3];
 
 pub(super) const WORLD_Z: Vertex = [0.0, 0.0, 1.0];
 
-impl RingVertex for Vertex {
-    fn xy(&self) -> Coord {
-        Coord::new(self[0], self[1])
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Shape {
     Point(Vertex),

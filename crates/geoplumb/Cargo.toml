@@ -9,6 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+geoplumb-filegdb = { path = "../geoplumb-filegdb" }
 terrano-core.workspace = true
 projicio-core.workspace = true
 nubis-core.workspace = true

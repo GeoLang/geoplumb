@@ -1334,6 +1334,7 @@ dependencies = [
  "flate2",
  "flatgeobuf",
  "futures",
+ "geoplumb-filegdb",
  "grib",
  "hdf5-reader",
  "hdf5-writer",
@@ -1376,6 +1377,27 @@ dependencies = [
  "wgpu",
  "zarrs",
  "zip",
+]
+
+[[package]]
+name = "geoplumb-filegdb"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "serde_json",
+ "thiserror 2.0.21",
+ "topoi-core",
+]
+
+[[package]]
+name = "geoplumb-filegdb-wasm"
+version = "0.1.0"
+dependencies = [
+ "geoplumb-filegdb",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
