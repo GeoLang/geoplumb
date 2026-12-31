@@ -4384,7 +4384,7 @@ dependencies = [
 [[package]]
 name = "terrano-core"
 version = "0.3.0"
-source = "git+https://github.com/GeoLang/terrano.git?branch=master#89d103dbe7a9b2923eb35556af381d39009b6c7a"
+source = "git+https://github.com/GeoLang/terrano.git?branch=master#c5489ffaf9c5a0db3dc29e89621099e326b62f4e"
 dependencies = [
  "flate2",
  "geolang-geotiff-reader",
