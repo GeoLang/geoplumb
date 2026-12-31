@@ -363,6 +363,16 @@ impl Shapes {
         properties.map(|value| value.as_str().expect("the property is a text"))
     }
 
+    pub(super) fn has_points(&self) -> bool {
+        let is_point = |of: &FeatureGeometry| {
+            matches!(
+                of,
+                FeatureGeometry::Point(_) | FeatureGeometry::MultiPoint(_)
+            )
+        };
+        self.geometries().any(is_point)
+    }
+
     pub(super) fn numbers<'a>(&'a self, property: &'a str) -> impl Iterator<Item = f64> + 'a {
         let properties = self.features.iter().map(|of| &of.properties[property]);
         properties.map(|value| value.as_f64().expect("the property is a number"))

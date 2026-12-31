@@ -15,6 +15,7 @@ use terrano_core::{BinaryOp, Neighborhood, SampleFormat, SunPosition, UnaryOp};
 use super::OpenedRaster;
 use super::contour_plan::ContourPlan;
 use super::cost::{Kernel, LevelCells};
+use super::groundwater::GroundwaterOp;
 use super::joins::{
     add_mosaic, add_pansharpen, add_stack, add_sun_incidence, check_colour_image, extent_of_all,
 };
@@ -142,6 +143,8 @@ pub(super) enum GraphOp {
     WithClasses {
         classes: RasterId,
     },
+    // the inputs of the model in one raster
+    Groundwater(Box<GroundwaterOp>),
     Pansharpen {
         colours: RasterId,
     },
@@ -182,7 +185,8 @@ impl GraphOp {
             | GraphOp::CarveLines { .. }
             | GraphOp::RaiseWalls { .. }
             | GraphOp::StackBands { .. }
-            | GraphOp::Suitability(_) => Ok(raster.extent),
+            | GraphOp::Suitability(_)
+            | GraphOp::Groundwater(_) => Ok(raster.extent),
             GraphOp::Mosaic { others: ids } => extent_of_all(raster, ids, others),
             GraphOp::Rasterize { features } => {
                 let touched = features
@@ -374,6 +378,7 @@ impl GraphOp {
             GraphOp::WithClasses { classes } => {
                 add_stack(graph, inputs, [(classes, ValueKind::Categorical)])?
             }
+            GraphOp::Groundwater(op) => op.add_inputs(graph, inputs)?,
             GraphOp::Pansharpen { colours } => add_pansharpen(graph, inputs, colours)?,
             GraphOp::WithSunIncidence {
                 dem,

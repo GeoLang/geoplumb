@@ -2,6 +2,8 @@
 
 ## 2026-12-30
 
+- `groundwater_level` and `groundwater_pollution` as layers and raster ops, with a report of the water and the kilograms that come in and go out, the concentration at the wells, and notes on where a clean result cannot be trusted.
+- Points and lines on the edge of a cell are no longer cut off when shapes of an op are put on its grid.
 - `heights_from_contours`, a layer op and a raster op, makes a terrain model from contour lines and points with a height. The raster op reports the largest difference to a contour line and ground that has no heights
 - The raster op `height_accuracy` gives the errors of a terrain model at survey points: mean error, RMSE, the accuracy at 95 % after the NSSDA and the 95th percentile
 - `valley_flatness` gives how flat and low the ground is, from small valleys to wide plains, after Gallant and Dowling (2003), in layer files and raster ops. `proofs/valley-flatness.sh` compares it with the GRASS addon `r.valley.bottom`.

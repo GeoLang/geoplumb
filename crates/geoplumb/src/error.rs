@@ -117,6 +117,8 @@ pub enum Error {
         "the solar energy of a period takes too long for a map tile of a region of {cells} cells, the most is {most}. geoplumb run has no such limit"
     )]
     SolarPeriodTooLarge { cells: u64, most: u64 },
+    #[error("groundwater: {0}")]
+    Groundwater(String),
     #[error("least cost search: {0}")]
     LeastCostInput(String),
     #[error("best areas: {0}")]

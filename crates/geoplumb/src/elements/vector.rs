@@ -148,10 +148,19 @@ impl VecSrc {
 
     // cells of this size and finer read the features with every vertex
     pub fn on_grid(self, origin_x: f64, origin_y: f64, resolution: f64) -> VecSrc {
+        // cells that touch an extent only at an edge are cut off, and a point on that edge burns one of them
+        let margin = 1e-5 * resolution;
+        let extent = self.extent;
         VecSrc {
             origin_x,
             origin_y,
             base_resolution: resolution,
+            extent: Bbox::new(
+                extent.min_x - margin,
+                extent.min_y - margin,
+                extent.max_x + margin,
+                extent.max_y + margin,
+            ),
             ..self
         }
     }

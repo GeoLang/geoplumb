@@ -200,6 +200,8 @@ fn example_settings(entry: &Value) -> Value {
         "fire_arrival_time" | "fire_path" => {
             settings["starts"] = json!([cell_of_utm_32(150.0, 150.0)]);
         }
+        // a layer that is always full is solved in a few steps
+        "groundwater_level" | "groundwater_pollution" => settings["cover"] = json!("confined"),
         _ => {}
     }
     for name in entry["required"].as_array().unwrap() {
@@ -264,6 +266,19 @@ fn example_settings(entry: &Value) -> Value {
                     json!({ "value": height, "geometry": { "type": "LineString", "coordinates": ends } })
                 }))
             }
+            "fixed_levels" => {
+                let ends = [cell_of_utm_32(20.0, 5.0), cell_of_utm_32(20.0, 295.0)];
+                json!([{ "value": 480, "geometry": { "type": "LineString", "coordinates": ends } }])
+            }
+            "pollutant" => {
+                let place = cell_of_utm_32(200.0, 30.0);
+                json!([{ "value": 9, "geometry": { "type": "Point", "coordinates": place } }])
+            }
+            "thickness_metres" => json!(100),
+            "conductivity_metres_per_day" => json!(5),
+            "recharge_mm_per_year" => json!(200),
+            "days" => json!(30),
+            "dispersivity_metres" => json!(20),
             "examples" | "checks" => {
                 let places = [("1", 20.0, 30.0), ("7", 270.0, 200.0)];
                 json!(places.map(|(class, column, row)| {

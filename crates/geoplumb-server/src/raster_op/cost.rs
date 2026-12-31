@@ -10,6 +10,7 @@ use geoplumb::elements::{
 };
 use geoplumb::export::{COG_TILE_PX, ExportGrid, overview_levels};
 use geoplumb::{Crs, Source};
+use terrano_core::most_cell_steps;
 use terrano_core::{MOST_SUNS_OF_A_PERIOD, SMOOTH_TERRAIN_REACH_CELLS};
 
 use super::METRES_PER_DEGREE;
@@ -18,6 +19,7 @@ use super::examples_cost::{bytes_of_examples_op, kernel_of_examples_op, nanoseco
 use super::features::MOST_CONTOUR_POINTS;
 use super::from_examples::MOST_OBJECT_POINTS;
 use super::graph_ops::{WindowShape, WindowStatistic, kernel_of_graph_op};
+use super::groundwater::LastingFlowSettings;
 use super::published::PublishedOp;
 use super::shapes::ValuedShapes;
 
@@ -151,6 +153,28 @@ fn least_cost(nanoseconds: f64) -> RegionKernel {
 
 const SUMMED_AREA_NANOSECONDS_PER_CELL: f64 = 40.0;
 const RANKING_NANOSECONDS_PER_CELL: f64 = 150.0;
+
+fn nanoseconds_of_lasting_flow(flow: &LastingFlowSettings) -> f64 {
+    // a cell of the alps took 5 to 14 microseconds, one of a valley with 40 m of sand 113, one of a plain with 50 m of gravel 274 and one of ground whose conductivity varies ten thousandfold 318
+    const LEAST: f64 = 15_000.0;
+    const PER_SQUARE_METRE_A_DAY: f64 = 160.0;
+    const MOST: f64 = 350_000.0;
+    flow.transmissivity().map_or(MOST, |transmissivity| {
+        (LEAST + PER_SQUARE_METRE_A_DAY * transmissivity).min(MOST)
+    })
+}
+
+// a million cells took 14 seconds with a lasting level of 5 seconds
+const NANOSECONDS_OF_PUMPING: f64 = 30_000.0;
+const NANOSECONDS_PER_CELL_STEP: f64 = 40.0;
+
+fn groundwater(bytes: f64) -> RegionKernel {
+    RegionKernel {
+        nanoseconds: 0.0,
+        bytes,
+        encode: 260.0,
+    }
+}
 
 pub(crate) const TREND_NANOSECONDS_PER_CELL: f64 = 400.0;
 pub(crate) const TREND_NANOSECONDS_PER_PAIR: f64 = 12.0;
@@ -541,6 +565,9 @@ fn kernel_of_op(op: &PublishedOp, level: &LevelCells) -> Kernel {
                 encode: 260.0,
             })
         }
+        // training_seconds has their time, since the overviews are averaged from the finest level
+        PublishedOp::GroundwaterLevel(_) => level.as_a_region(groundwater(700.0)),
+        PublishedOp::GroundwaterPollution(_) => level.as_a_region(groundwater(800.0)),
         PublishedOp::CumulativeCost { .. } => level.as_a_region(least_cost(380.0)),
         PublishedOp::LeastCostPath { .. } => level.as_a_region(least_cost(380.0)),
         PublishedOp::WalkingTime { .. } => level.as_a_region(least_cost(480.0)),
@@ -799,6 +826,16 @@ fn training_seconds(op: &PublishedOp, cells: f64, raster_bands: f64) -> f64 {
         PublishedOp::LandCover { examples } => {
             read + nanoseconds_of_training(cells, raster_bands, examples)
         }
+        PublishedOp::GroundwaterLevel(settings) => {
+            let of_pumping = settings
+                .pumping_days
+                .map_or(0.0, |_| NANOSECONDS_OF_PUMPING);
+            cells * (nanoseconds_of_lasting_flow(&settings.flow) + of_pumping)
+        }
+        PublishedOp::GroundwaterPollution(settings) => {
+            cells * nanoseconds_of_lasting_flow(&settings.flow)
+                + most_cell_steps(cells) * NANOSECONDS_PER_CELL_STEP
+        }
         _ => 0.0,
     };
     nanoseconds * 1e-9
@@ -1009,6 +1046,8 @@ impl RunCost<'_> {
             PublishedOp::LandCover { examples } => examples.0.corners(),
             PublishedOp::ClassAccuracy { checks } => checks.0.corners(),
             PublishedOp::HeightAccuracy { points, .. } => points.0.corners(),
+            PublishedOp::GroundwaterLevel(settings) => settings.corners(),
+            PublishedOp::GroundwaterPollution(settings) => settings.corners(),
             _ => 0,
         };
         corners as f64 * BYTES_PER_CORNER

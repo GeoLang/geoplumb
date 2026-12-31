@@ -1437,6 +1437,16 @@ fn add_ops(
                 let element = Runoff::new(crs.clone(), region_of("runoff")?, storm);
                 graph.add_transform(node, Box::new(element))
             }
+            OpConfig::GroundwaterLevel(water) => {
+                let region = region_of("groundwater_level")?;
+                let work_area = work_area.expect("region_of found it");
+                water.add_to(graph, node, work_area, region)?
+            }
+            OpConfig::GroundwaterPollution(pollution) => {
+                let region = region_of("groundwater_pollution")?;
+                let work_area = work_area.expect("region_of found it");
+                pollution.add_to(graph, node, work_area, region)?
+            }
             OpConfig::FillNodata {
                 maximum_distance,
                 smoothing_iterations,
@@ -2562,6 +2572,7 @@ fn engine_failure(error: &geoplumb::Error) -> Response {
         | geoplumb::Error::Weather(_)
         | geoplumb::Error::Reflectance(_)
         | geoplumb::Error::LeastCostInput(_)
+        | geoplumb::Error::Groundwater(_)
         | geoplumb::Error::NoHorizon(_)
         | geoplumb::Error::FireInput(_)
         | geoplumb::Error::NoStreamAtOutlet(_)

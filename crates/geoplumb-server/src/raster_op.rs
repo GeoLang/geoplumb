@@ -10,6 +10,7 @@ mod examples_cost;
 mod features;
 mod from_examples;
 mod graph_ops;
+mod groundwater;
 mod height_accuracy;
 mod joins;
 mod land_cover;
@@ -66,6 +67,7 @@ use features::{check_features, features_of, in_lonlat};
 pub use from_examples::{CheckedClass, TrainedClass, TrainingReport};
 use from_examples::{ExamplesOp, ExamplesRun, FoundFeatures, MappedClasses};
 use graph_ops::{GraphOp, GraphOpInputs};
+pub(crate) use groundwater::{GroundwaterConfig, PollutionConfig};
 pub use other_rasters::{KnownClasses, NeededRaster, OpRasters, OtherSource, other_rasters_of_op};
 use other_rasters::{OtherRasters, PreparedOthers};
 use patches::reported_patches;
@@ -882,7 +884,7 @@ impl RasterOpRun {
         {
             return Err(RasterOpRefusal::Invalid(error.to_string()));
         }
-        let (chunk_px, result) = match (engine.caps(node), untrained) {
+        let (chunk_px, result) = match (engine.caps(node), &untrained) {
             (Caps::Raster(caps), Some(then)) => (caps.chunk_px, then.result()),
             (Caps::Raster(caps), None) => (
                 caps.chunk_px,
@@ -1061,6 +1063,11 @@ impl RasterOpRun {
                 let painted = self.prepared.painted(&found, statistic)?;
                 classes = Some(found);
                 painted
+            }
+            Some(OpAfterReading::Groundwater(op)) => {
+                let found = groundwater::computed(self.chain, &op, &self.crs, &self.grid).await?;
+                write_raster(found.chain, self.grid, output).await?;
+                return Ok(found.report);
             }
             Some(OpAfterReading::Trained(op)) => {
                 tokio::task::spawn_blocking(move || self.prepared.trained(op))

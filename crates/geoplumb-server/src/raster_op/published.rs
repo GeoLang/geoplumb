@@ -17,6 +17,7 @@ use super::class_shapes::ClassShapes;
 use super::class_statistics::ClassStatistic;
 use super::from_examples::ExamplesOp;
 use super::graph_ops::{DiversityMeasure, GraphOp, WindowShape, WindowStatistic};
+use super::groundwater::{GroundwaterLevelSettings, GroundwaterOp, GroundwaterPollutionSettings};
 use super::land_cover::{self, ClassCurveNumbers, ClassRoughness, SoilGroup};
 use super::other_rasters::{HeightUnit, RasterId};
 use super::shapes::{Outline, ValuedShapes};
@@ -604,6 +605,18 @@ pub(super) enum PublishedOp {
         )]
         roughness: f64,
     },
+    #[schemars(
+        title = "Groundwater level",
+        description = "The level of the groundwater in one layer of ground, in metres, from the rain that seeps in, rivers, lakes and wells. With wells, a second band has how far they lower it. The raster has the heights of the ground, or for a confined layer those of its top. It is a first estimate: flow between layers, muddy river beds and seasons are left out, and no water crosses the edge of the area.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    GroundwaterLevel(GroundwaterLevelSettings),
+    #[schemars(
+        title = "Spread of a pollutant in groundwater",
+        description = "How far a dissolved pollutant has moved in the groundwater after a time, in milligrams per litre. It works out the lasting level of the groundwater first, and the pollutant drifts with that flow, spreads, clings to the ground and breaks down. You choose how much it spreads, the dispersivity: about a tenth of the way from the pollutant to the place you ask about. Run it with a small and a large value, such as a third and three times of that. A small one gives a stronger cloud that arrives later, a large one a weaker cloud that arrives earlier. Use cells of at most half the dispersivity. It is a first estimate: nothing passes under a river, and pollutants that float or sink, cracks in rock and flow between layers are left out.",
+        extend("x-input" = "elevation", "x-metres" = true)
+    )]
+    GroundwaterPollution(GroundwaterPollutionSettings),
     #[schemars(
         title = "Slope length and steepness",
         description = "The LS factor of the soil loss equation RUSLE. Ground steeper than 60 percent has no value.",
@@ -1483,23 +1496,25 @@ pub(super) enum TrainedOp {
     TopographicCorrection { sun: SunPosition, image_bands: u16 },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) enum OpAfterReading {
     Trained(TrainedOp),
     ClassStatistics(ClassStatistic),
+    Groundwater(Box<GroundwaterOp>),
 }
 
 impl OpAfterReading {
-    pub(super) fn result(self) -> RasterOpResult {
+    pub(super) fn result(&self) -> RasterOpResult {
         let (is_categorical, bands) = match self {
             OpAfterReading::Trained(TrainedOp::PrincipalComponents { components }) => {
-                (false, components as u16)
+                (false, *components as u16)
             }
             OpAfterReading::Trained(TrainedOp::KMeans { .. }) => (true, 1),
             OpAfterReading::Trained(TrainedOp::TopographicCorrection { image_bands, .. }) => {
-                (false, image_bands)
+                (false, *image_bands)
             }
             OpAfterReading::ClassStatistics(_) => (false, 1),
+            OpAfterReading::Groundwater(op) => (false, op.result_bands()),
         };
         RasterOpResult::Raster {
             is_categorical,
@@ -1741,6 +1756,12 @@ impl PublishedOp {
                 duration_minutes,
                 roughness,
             },
+            PublishedOp::GroundwaterLevel(settings) => {
+                return GroundwaterOp::from(settings).chain_op();
+            }
+            PublishedOp::GroundwaterPollution(settings) => {
+                return GroundwaterOp::from(settings).chain_op();
+            }
             PublishedOp::LsFactor {
                 longest_slope_metres,
             } => OpConfig::LsFactor {

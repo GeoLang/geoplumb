@@ -34,6 +34,8 @@ use topoi_core::geojson::FeatureGeometry;
 use crate::fire::{FireConditions, FireStart};
 use crate::suitability::SuitabilityTables;
 
+use crate::raster_op::{GroundwaterConfig, PollutionConfig};
+
 /// the gray range png encoding stretches over when neither an op nor the
 /// layer names one, hillshade's own range
 const DEFAULT_GRAY: (f64, f64) = (0.0, 255.0);
@@ -1140,6 +1142,9 @@ pub enum OpConfig {
         duration_minutes: f64,
         roughness: f64,
     },
+    GroundwaterLevel(GroundwaterConfig),
+    // milligrams per litre
+    GroundwaterPollution(PollutionConfig),
     // gdal_fillnodata -md and -si, the distance in pixels
     FillNodata {
         #[serde(default = "default_fill_maximum_distance")]
@@ -2482,6 +2487,8 @@ impl LayerConfig {
                 | OpConfig::SolarEnergy { .. }
                 | OpConfig::SolarEnergyOfPeriod { .. }
                 | OpConfig::Runoff { .. }
+                | OpConfig::GroundwaterLevel(_)
+                | OpConfig::GroundwaterPollution(_)
                 | OpConfig::Ruggedness { .. }
                 | OpConfig::TopographicPosition
                 | OpConfig::Roughness
