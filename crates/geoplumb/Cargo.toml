@@ -36,7 +36,7 @@ encoding_rs = "0.8"
 oem_cp = "2.1"
 csv = "1.4"
 flatgeobuf = { version = "7.1", default-features = false }
-quick-xml = "0.42"
+quick-xml = "0.43"
 osmpbf = "0.3.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sqlparser = { version = "0.64", default-features = false, features = ["std"] }
