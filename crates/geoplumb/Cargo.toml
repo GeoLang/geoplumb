@@ -50,8 +50,8 @@ zarrs = { version = "0.23", default-features = false, features = ["filesystem", 
 ruzstd = "0.9"
 blusc = "0.0.8"
 grib = { version = "0.21", default-features = false, features = ["png-unpack-with-png-crate", "ccsds-unpack-with-rust-aec"] }
-netcdf-reader = { version = "=0.13.0", default-features = false, features = ["netcdf4"] }
-hdf5-reader = { version = "=0.13.0", default-features = false }
+netcdf-reader = { version = "=0.13.1", default-features = false, features = ["netcdf4"] }
+hdf5-reader = { version = "=0.13.1", default-features = false }
 bzip2-rs = "0.1.2"
 excalibur = { git = "https://github.com/GeoLang/excalibur.git", branch = "master" }
 memmap2 = "0.9"
